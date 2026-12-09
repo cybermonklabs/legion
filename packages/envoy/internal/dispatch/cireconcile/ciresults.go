@@ -50,16 +50,18 @@ const CIResultsRunTimeLimit = 35 * 24 * time.Hour
 // fell behind that limit.
 const CIResultsSweepReach = CIResultsRerunLimit + CIResultsRunTimeLimit + CIResultsRetention
 
-// CIResultsRecentReach is how far before a pass a process's first listing of each workflow's runs
-// of each repository reaches before any of its sweep's older windows (readRecentRuns). A restart,
-// or the lease moving to another process, can lose the workflow_run event of a run that completes
-// meanwhile, and the new process's first listing is a sweep of CIResultsSweepReach, oldest window
-// first, whose newest windows the runs' share of a pass's bound (CIResultsShare) can leave for
-// much later passes while a backlog of heads stands. An hour is longer than one Interval, the
-// longest the process before goes between two of its own listings, and than the half hour
-// ci-results.yaml lets a push run's jobs run, so a push run that completes around a restart is
-// one created within it; and an hour of runs is a few pages of the listing, which the runs' share
-// of the first pass's bound lists ahead of the sweep. An older run is the sweep's to list.
+// CIResultsRecentReach is how far before a process's start its first listing of each workflow's
+// runs of each repository reaches, ahead of any of its sweep's older windows (readRecentRuns,
+// Reconciler.recentSince). A restart, or the lease moving to another process, can lose the
+// workflow_run event of a run, and the new process's first listing is a sweep of
+// CIResultsSweepReach, oldest window first, whose newest windows the runs' share of a pass's bound
+// (CIResultsShare) can leave for much later passes while a backlog of heads stands. An hour is
+// longer than one Interval, the longest the process before goes between two of its own listings,
+// and than the half hour ci-results.yaml lets a push run's jobs run, so a push run that completes
+// around a restart is one created within it; and an hour of runs is a few pages of the listing,
+// which the runs' share of the first pass's bound lists ahead of the sweep. A run created earlier,
+// a later attempt of an older run or a scheduled run that lasts longer than the hour among them,
+// is the sweep's to list.
 const CIResultsRecentReach = time.Hour
 
 // CIResultsReadsPerPass is the most CI-results runs one pass reads from GitHub (readRun): a read is
@@ -117,7 +119,7 @@ type ciRunsKey struct {
 // resume, the creation time an unfinished sweep goes on from (sweepTo), zero where none is
 // unfinished; sweptAt, when a sweep last finished its range (CIResultsSweepInterval), zero
 // before the process's first has; and recent, whether the process's listing of the runs created in
-// the CIResultsRecentReach before its first listing has finished (readRecentRuns).
+// its recent window (Reconciler.recentSince, recentUntil) has finished (readRecentRuns).
 type ciRunsListing struct {
 	from, resume, sweptAt time.Time
 	recent                bool
@@ -147,13 +149,13 @@ type ciResultsRepository struct {
 // A process's first listing of each workflow of each repository is a sweep, which walks its
 // windows oldest first and would reach the runs created just before the process started only
 // after every older window. So before any listing from a watermark or a sweep, it lists, for
-// every repository and workflow, the runs created in the CIResultsRecentReach before the pass,
-// once in the process's life (readRecentRuns), and reads those whose latest attempt no read is
-// recorded of. That listing moves neither a watermark nor a sweep's resume position, so the
-// listings from the watermark miss no run and the sweep still lists every run of
-// CIResultsSweepReach in the passes after; its reads count among the CIResultsReadsPerPass of the
-// pass; and a run it recorded costs the sweep no request when the sweep lists it again, its read
-// being recorded.
+// every repository and workflow, the runs created from the CIResultsRecentReach before the process
+// started to its first pass (Reconciler.recentSince, recentUntil), once in the process's life
+// (readRecentRuns), and reads those whose latest attempt no read is recorded of. That listing
+// moves neither a watermark nor a sweep's resume position, so the listings from the watermark miss
+// no run and the sweep still lists every run of CIResultsSweepReach in the passes after; its reads
+// count among the CIResultsReadsPerPass of the pass; and a run it recorded costs the sweep no
+// request when the sweep lists it again, its read being recorded.
 //
 // Each page of a listing and each read is held as a head's read is: the pass's bound ends it where
 // it stands (cutShort), a limit in force on the App before it, or one GitHub answers it with, ends
@@ -225,28 +227,32 @@ func namesNow(renames refs.Renames, defaults []string) []string {
 	return slices.Compact(names)
 }
 
-// readRecentRuns lists the runs of path of owner/name created in the CIResultsRecentReach before
-// until, and reads each completed one whose latest attempt no read is recorded of, for project
-// (listRuns). It is the process's first listing of that workflow's runs of that repository, made
-// before any listing from a watermark or a sweep (readCIResultsRuns), so a run created just before
-// the process started is read in its first pass however many older windows its first sweep walks.
-// It moves neither the watermark nor the sweep's resume position: a run it leaves unread,
-// unfinished or unreached is one the listing from the watermark and the sweep list as they would
-// without it, and one it reads is a run whose read the sweep then finds recorded. Each read counts
-// among the CIResultsReadsPerPass of the pass.
+// readRecentRuns lists the runs of path of owner/name created in the process's recent window, from
+// recentSince to recentUntil (Reconciler), and reads each completed one whose latest attempt no
+// read is recorded of, for project (listRuns). The process's first pass to reach it fixes the
+// window's end at until, where the pass's CI-results runs began. It is the process's first listing
+// of that workflow's runs of that repository, made before any listing from a watermark or a sweep
+// (readCIResultsRuns), so a run created in the hour before the process started is read in its
+// first pass however many older windows its first sweep walks. It moves neither the watermark nor
+// the sweep's resume position: a run it leaves unread, unfinished or unreached is one the listing
+// from the watermark and the sweep list as they would without it, and one it reads is a run whose
+// read the sweep then finds recorded. Each read counts among the CIResultsReadsPerPass of the
+// pass.
 //
 // It is made once in the process's life for each workflow of each repository: once it finishes
 // (listRuns), the listing's state remembers that (ciRunsListing.recent) and no later pass makes
-// it; one that did not finish is made again at the next pass, from the CIResultsRecentReach
-// before that pass. ended reports that the pass ends here: at its bound, or at the limit at,
-// where.
+// it; one that did not finish is made again at the next pass, over the same window. ended reports
+// that the pass ends here: at its bound, or at the limit at, where.
 func (r *Reconciler) readRecentRuns(ctx context.Context, c *counts, project, owner, name, path string, until time.Time) (at *stop, where string, ended bool) {
 	repository := owner + "/" + name
 	key := ciRunsKey{repository: repository, path: path}
 	if r.ciRuns[key].recent {
 		return nil, "", false
 	}
-	finished, at, where, ended := r.listRuns(ctx, c, project, owner, name, key, until.Add(-CIResultsRecentReach), until,
+	if r.recentUntil.IsZero() {
+		r.recentUntil = until
+	}
+	finished, at, where, ended := r.listRuns(ctx, c, project, owner, name, key, r.recentSince, r.recentUntil,
 		"the listing of the recent "+path+" runs of "+repository, "ci reconcile listed no recent CI-results runs of a workflow", nil)
 	if finished {
 		r.recentListed(key)
@@ -296,13 +302,13 @@ func (r *Reconciler) recentListed(key ciRunsKey) {
 // the position and the sweep's time are held in memory alone: a process's first listing, a new
 // holder of the lease's among them, is a sweep, and lists every run of CIResultsSweepReach again.
 //
-// Ahead of that first sweep, in the same pass, the process lists the runs created in the
-// CIResultsRecentReach before the pass (readRecentRuns), so the sweep's older windows keep no run
-// that completed just before the process started from its first pass. That listing touches
-// neither the watermark nor the position, so the listing here misses no run and the sweep still
-// lists every run of CIResultsSweepReach in the passes after it; the runs it read count among the
-// pass's CIResultsReadsPerPass, and each it recorded is one this listing finds recorded, at no
-// request.
+// Ahead of that first sweep, in the same pass, the process lists the runs created from the
+// CIResultsRecentReach before it started to its first pass (readRecentRuns), so the sweep's older
+// windows keep no run created in the hour before the process started from its first pass. That
+// listing touches neither the watermark nor the position, so the listing here misses no run and
+// the sweep still lists every run of CIResultsSweepReach in the passes after it; the runs it read
+// count among the pass's CIResultsReadsPerPass, and each it recorded is one this listing finds
+// recorded, at no request.
 func (r *Reconciler) readRunsOf(ctx context.Context, c *counts, project, owner, name, path string, until time.Time) (at *stop, where string, ended bool) {
 	repository := owner + "/" + name
 	key := ciRunsKey{repository: repository, path: path}

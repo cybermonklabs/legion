@@ -90,10 +90,10 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// reads each completed run whose latest attempt no read is recorded of, at most 100 a pass
 	// (cireconcile's readCIResultsRuns), with the reader ciReconciler builds on the pass's own
 	// client and the rename pairs openDatabase read. A process's first listing of each workflow
-	// reads the runs created in the hour before the pass (cireconcile.CIResultsRecentReach) ahead
-	// of any sweep's older windows; it moves neither the watermark nor the sweep's position, so the
-	// watermark misses no run, the sweep still lists every run of the 72 days in later passes, and
-	// its reads count among the 100.
+	// reads the runs created from the hour before the process started to its first pass
+	// (cireconcile.CIResultsRecentReach) ahead of any sweep's older windows; it moves neither the
+	// watermark nor the sweep's position, so the watermark misses no run, the sweep still lists
+	// every run of the 72 days in later passes, and its reads count among the 100.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval

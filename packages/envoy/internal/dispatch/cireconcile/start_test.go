@@ -62,15 +62,18 @@ func (h *harness) readByAnEarlierProcess(runs ...int64) {
 // completed CI-results run in its first pass, even behind more held heads than its bound fits and
 // a 72-day sweep of more CI-results runs than its share of the bound lists. The preceding process
 // reads completed fork heads no webhook marked, leaving each unread and waiting; a restart forgets
-// those waits. The witness is a completed head with no record whose event is older than every held
-// head's, and the run is the newest CI-results run, completed in the hour before the restart with
-// no read recorded; the sweep's older windows hold a run with no read in its oldest window and 150
-// runs whose reads an earlier process recorded, which at ten runs a window take more pages than
-// the dozen the runs' share fits (a fifth of the bound, a minute, at a page each five seconds).
-// The first pass writes the witness's record and the run's result, and a later pass still records
-// the oldest window's run. A pass that takes the newest event first with no start read, or that
-// lists a new process's runs as a sweep alone, oldest window first, leaves the witness unread or
-// the run unlisted; that is the control.
+// those waits. The restarted process's first pass runs one Interval after the restart, as its loop
+// first ticks, and begins its CI-results runs where its heads leave the rest of its bound to them
+// (CIResultsShare). The witness is a completed head with no record whose event is older than every
+// held head's, and the run is the oldest CI-results run created in the hour before the restart, 59
+// minutes before it, with no read recorded, ahead of 12 more with none, more than the runs' share
+// of the bound reads at a call each five seconds; the sweep's older windows hold a run with no
+// read in its oldest window and 150 runs whose reads an earlier process recorded. The first pass
+// writes the witness's record and the run's result and ends in its listing of the hour, so the
+// oldest window's run has no read after it, and a later pass records that run. A pass that takes
+// the newest event first with no start read, that lists a new process's runs as a sweep alone,
+// oldest window first, or that lists the hour before its runs began rather than the hour before
+// the restart, leaves the witness unread or the run unlisted; that is the control.
 func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIResultsRunInItsFirstPass(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -92,11 +95,16 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	}
 
 	h.restart()
+	restarted := h.ciClock.Now()
 	h.logs = &syncBuffer{}
 	h.reconciler.Logger = slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	h.reconciler.Pace = backlogPace
 	h.reconciler.PassTimeout = Interval
 	h.pacedBound()
+	// The restarted process's loop first runs a pass one Interval after the restart, as
+	// cmd/dispatch's loop first ticks, on a clock its paced bound moves, so the pass begins its
+	// CI-results runs where the heads' share of its bound ends.
+	h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(harnessStart)) }
 
 	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(-time.Hour))
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -106,15 +114,21 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	}
 	// The sweep's older windows: run 6000 completed with no read, the oldest of them, then 150 runs
 	// an earlier process read, one each 11 hours from 71 days before the restart.
-	now := runs.now()
 	const oldest, swept = int64(6000), 150
-	runs.addAt(oldest, "completed", now.Add(-71*24*time.Hour-12*time.Hour))
+	runs.addAt(oldest, "completed", restarted.Add(-71*24*time.Hour-12*time.Hour))
 	for i := range swept {
 		id := int64(6001 + i)
-		runs.addAt(id, "completed", now.Add(-71*24*time.Hour+time.Duration(i)*11*time.Hour))
+		runs.addAt(id, "completed", restarted.Add(-71*24*time.Hour+time.Duration(i)*11*time.Hour))
 		h.readByAnEarlierProcess(id)
 	}
-	runs.addAt(8001, "completed", now.Add(-30*time.Minute))
+	// The hour before the restart: run 8001, 59 minutes before it, then hourRuns more with no read,
+	// one each 4 minutes from 50 minutes before it, more than the runs' share of the first pass
+	// reads, so that pass's listing of the hour ends at its bound before the sweep begins.
+	const hourRuns = 12
+	runs.addAt(8001, "completed", restarted.Add(-59*time.Minute))
+	for i := range hourRuns {
+		runs.addAt(int64(8002+i), "completed", restarted.Add(-50*time.Minute+time.Duration(i)*4*time.Minute))
+	}
 	for _, id := range []int64{oldest, 8001} {
 		if stored, found := h.readOf(id); found {
 			t.Fatalf("CI-results run %d already has a read before the new process's first pass: %+v", id, stored)
@@ -132,6 +146,9 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	}
 	if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
 		t.Errorf("the new process's first pass left CI-results run 8001 with outcome %q, found %t; want %q", stored.Outcome, found, specresults.ReadRecorded)
+	}
+	if stored, found := h.readOf(oldest); found {
+		t.Errorf("the new process's first pass read CI-results run %d, in the sweep's oldest window: %+v; want it left to a later pass", oldest, stored)
 	}
 	line := h.passLine()
 	if line["deadline_reached"] != true {

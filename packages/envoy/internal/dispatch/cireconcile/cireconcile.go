@@ -80,11 +80,11 @@
 // sweep from where it stopped. The pass reads each completed run whose latest attempt no read is
 // recorded of with the reader of CI-results runs (delivery.CIResults), at most
 // CIResultsReadsPerPass of them, under the same bound, pace and limits. Ahead of any sweep, a
-// process's first listing of each workflow reads the runs created in the hour before it
-// (CIResultsRecentReach, readRecentRuns), and moves neither a watermark nor a sweep's position. The
-// heads leave the runs a fifth of the pass's bound (CIResultsShare), and the heads they left are
-// taken up in what the runs leave of it, so heads that outlast a bound never keep the runs from
-// being read.
+// process's first listing of each workflow reads the runs created from the hour before the
+// process started to its first pass (CIResultsRecentReach, readRecentRuns), and moves neither a
+// watermark nor a sweep's position. The heads leave the runs a fifth of the pass's bound
+// (CIResultsShare), and the heads they left are taken up in what the runs leave of it, so heads
+// that outlast a bound never keep the runs from being read.
 //
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
 // before it takes up any, logs what the bucket holds of them, and takes up first the heads with no
@@ -267,10 +267,23 @@ type Reconciler struct {
 	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
 	// watermark, the creation time a pass lists that workflow's runs from (readRunsOf), never before
 	// CIResultsRetention ago, an unfinished sweep's resume position, when a listing last finished a
-	// sweep of CIResultsSweepReach, and whether the process's listing of the runs created in the
-	// CIResultsRecentReach before its first listing has finished (readRecentRuns). It is in memory
+	// sweep of CIResultsSweepReach, and whether the process's listing of the runs created in its
+	// recent window (recentSince, recentUntil) has finished (readRecentRuns). It is in memory
 	// alone, so a process's first pass sweeps once. Only Pass touches it.
 	ciRuns map[ciRunsKey]ciRunsListing
+	// recentSince and recentUntil are the window of creation times every recent listing of this
+	// process lists, a retry in a later pass included (readRecentRuns). recentSince is
+	// CIResultsRecentReach before one loop period (PassTimeout) before the process's first pass
+	// began, set as that pass begins (Pass): the loop's first tick comes one interval after the
+	// process starts (cmd/dispatch/startup_github_loops.go, duty.TickAfterInterval), so the window
+	// holds every run created in the hour before the start, whatever the heads' share of the first
+	// pass took, and a loop that ticks at start lists a few minutes more, which costs a page or so.
+	// recentUntil is the moment the first pass to reach the recent listings began its CI-results
+	// runs, set then: a run created after it is one this process heard of by its event while it
+	// ran, or one the sweep or the listing from the watermark lists. With both ends fixed, a
+	// listing that keeps failing costs a page a pass and its window never grows. Only Pass touches
+	// them.
+	recentSince, recentUntil time.Time
 	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
 	// Only Verify touches it.
 	readsListedAt time.Time
