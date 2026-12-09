@@ -41,7 +41,6 @@
 # no database and writes no file outside its own temporary directory; go may fill its module cache.
 #
 # Run from anywhere: .github/scripts/database-users.sh [--rule]
-# Its tests run in ci.yaml's test job (database-users.test.sh).
 set -euo pipefail
 
 rule=false

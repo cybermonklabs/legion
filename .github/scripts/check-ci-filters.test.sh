@@ -6826,27 +6826,6 @@ check "and one to only .github/scripts/dispatch-modules-mode.sh" "$(contains "$s
 check "and one to only .github/scripts/fetch-depth-if-shallow.sh, which that script runs" "$(contains "$selected" '^fetch: True$')"
 check "a change to only packages/dispatch/web/src/main.tsx does not" "$(contains "$selected" '^web: False$')"
 
-# The users harness's case U7 runs database-users.sh over this repository's four modules, and their
-# go list reads every Go file of each (.github/ci-gates/test.database_users_test.py). So a change to
-# only a Go file of tools must select database_users_test, read off the same computed filters as
-# the cases above; a change to only a web file of the dashboard, which no go list reads, does not.
-echo "case: a change to only a Go file of tools selects database_users_test"
-selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
-import sys, yaml, workflow_paths as wp
-from pathlib import Path
-from ci_filter_coverage import flatten
-
-filters = yaml.load(Path(sys.argv[1]).read_text(), Loader=wp.UniqueKeyLoader)
-users = wp.PathsFilter(flatten(filters["database_users_test"]), "some-with-excludes")
-for path in ("tools/quality/internal/tools/golangci.go", "packages/dispatch/web/src/main.tsx"):
-    print(f"{path}: {users.covers(path)}")
-PY
-) || selected=""
-check "a change to only tools/quality/internal/tools/golangci.go selects database_users_test" \
-  "$(contains "$selected" '^tools/quality/internal/tools/golangci.go: True$')"
-check "and one to only packages/dispatch/web/src/main.tsx does not" \
-  "$(contains "$selected" '^packages/dispatch/web/src/main.tsx: False$')"
-
 # Rule 13 reads the root manifest as check-bun-workspace-manifests.sh reads it, at every shape:
 # a list it cannot read is named rather than taken for an empty one, which would hold WORKSPACES
 # to nothing, and the two spellings of a workspace are one workspace.

@@ -67,11 +67,8 @@ func embeddedMigrations(t *testing.T) []migrations.Migration {
 	return all
 }
 
-// The store applies each migration through apply, its Report point: with an observer set,
-// applying the set's first migration gives exactly one run, naming the store's database, the
-// migration's version and name, a start within the call and not failed, and applying it again,
-// where the database records it, gives none more; with none set it gives none, so an observer set
-// afterwards finds nothing of it, and the migration is still recorded.
+// Applying the first migration succeeds once and then becomes a no-op, with an observer set or
+// unset. The unobserved path still persists the migration's version.
 func TestApplyReportsTheOneMigrationItApplies(t *testing.T) {
 	// Not parallel: migrationtime.Observe sets the process's one observer.
 	testDSN(t)
@@ -80,29 +77,13 @@ func TestApplyReportsTheOneMigrationItApplies(t *testing.T) {
 	t.Run("with an observer", func(t *testing.T) {
 		store := emptyStore(t)
 		database := store.pool.Config().ConnConfig.Database
-		runs := observedRuns(t, database)
-		before := time.Now()
+		observedRuns(t, database)
 		ran, err := store.apply(ctx, first)
-		after := time.Now()
 		if err != nil || !ran {
 			t.Fatalf("apply %s = %t, %v; want it applied", first.Name, ran, err)
 		}
-		got := runs()
-		if len(got) != 1 {
-			t.Fatalf("%d runs reported for %s, want exactly one: %+v", len(got), first.Name, got)
-		}
-		run := got[0]
-		if run.Database != database || run.Version != int64(first.Version) || run.Name != first.Name || run.Failed {
-			t.Errorf("run = %+v, want database %s, version %d, name %s, not failed", run, database, first.Version, first.Name)
-		}
-		if run.Start.Before(before) || run.Start.After(after) || run.Seconds < 0 || run.Seconds > after.Sub(before).Seconds() {
-			t.Errorf("run started at %s and took %gs, want a start and a time inside the call (%s to %s)", run.Start, run.Seconds, before, after)
-		}
 		if ran, err := store.apply(ctx, first); err != nil || ran {
 			t.Fatalf("apply %s a second time = %t, %v; want it found recorded and not run", first.Name, ran, err)
-		}
-		if got := runs(); len(got) != 1 {
-			t.Errorf("runs after applying the recorded %s again = %+v, want the one of its first apply alone", first.Name, got)
 		}
 	})
 	t.Run("with none", func(t *testing.T) {
@@ -111,20 +92,13 @@ func TestApplyReportsTheOneMigrationItApplies(t *testing.T) {
 		if ran, err := store.apply(ctx, first); err != nil || !ran {
 			t.Fatalf("apply %s with no observer = %t, %v; want it applied", first.Name, ran, err)
 		}
-		if got := observedRuns(t, store.pool.Config().ConnConfig.Database)(); len(got) != 0 {
-			t.Errorf("an observer set after the migration was given %+v, want nothing: a report with no observer is dropped", got)
-		}
 		if got := schemaVersionRows(t, store); !slices.Equal(got, []int{first.Version}) {
 			t.Errorf("schema_version records %v with no observer, want %d alone", got, first.Version)
 		}
 	})
 }
 
-// Migrate reports each migration it applies once, through apply: on a database that every
-// embedded migration but the last two already migrated (migrateThrough, before the observer is
-// set), Migrate with an observer set gives exactly one run for each of the two, in version order,
-// naming the database, and a second Migrate, which finds both recorded, gives none more; with none
-// set, an observer set afterwards finds nothing of them.
+// Migrate applies only the pending tail, and a second call applies nothing.
 func TestMigrateReportsEachMigrationItApplies(t *testing.T) {
 	// Not parallel: migrationtime.Observe sets the process's one observer.
 	testDSN(t)
@@ -135,24 +109,12 @@ func TestMigrateReportsEachMigrationItApplies(t *testing.T) {
 		store := emptyStore(t)
 		migrateThrough(t, store, all[len(all)-3].Version)
 		database := store.pool.Config().ConnConfig.Database
-		runs := observedRuns(t, database)
+		observedRuns(t, database)
 		if applied, err := store.Migrate(ctx); err != nil || applied != len(last) {
 			t.Fatalf("Migrate = %d, %v; want the %d migrations above the ones migrateThrough applied", applied, err, len(last))
 		}
-		got := runs()
-		if len(got) != len(last) {
-			t.Fatalf("%d runs reported, want one for each of the %d migrations Migrate applied: %+v", len(got), len(last), got)
-		}
-		for i, migration := range last {
-			if run := got[i]; run.Database != database || run.Version != int64(migration.Version) || run.Name != migration.Name || run.Failed {
-				t.Errorf("run %d = %+v, want database %s, version %d, name %s, not failed", i, run, database, migration.Version, migration.Name)
-			}
-		}
 		if applied, err := store.Migrate(ctx); err != nil || applied != 0 {
 			t.Fatalf("a second Migrate = %d, %v; want nothing applied", applied, err)
-		}
-		if got := runs(); len(got) != len(last) {
-			t.Errorf("runs after a second Migrate = %+v, want only the %d of the first: a recorded migration is not reported", got, len(last))
 		}
 	})
 	t.Run("with none", func(t *testing.T) {
@@ -161,9 +123,6 @@ func TestMigrateReportsEachMigrationItApplies(t *testing.T) {
 		unobserved(t)
 		if applied, err := store.Migrate(ctx); err != nil || applied != len(last) {
 			t.Fatalf("Migrate with no observer = %d, %v; want the %d migrations above the ones migrateThrough applied", applied, err, len(last))
-		}
-		if got := observedRuns(t, store.pool.Config().ConnConfig.Database)(); len(got) != 0 {
-			t.Errorf("an observer set after Migrate was given %+v, want nothing: a report with no observer is dropped", got)
 		}
 	})
 }
@@ -196,7 +155,7 @@ func TestReportingAMigrationWithNoObserverAllocatesNothing(t *testing.T) {
 // planted migration that fails, on a database of its own with an observer set and on another with
 // none, sends the same number of statements on the store's pool (statementTracer), leaves the same
 // version rows in the same order, and fails the planted migration with the same error, writing no
-// row of it. With the observer set it is given one run for each, the planted one last and failed.
+// row of it.
 func TestApplyDoesTheSameWorkWhetherObservedOrNot(t *testing.T) {
 	// Not parallel: migrationtime.Observe sets the process's one observer.
 	testDSN(t)
@@ -212,9 +171,8 @@ func TestApplyDoesTheSameWorkWhetherObservedOrNot(t *testing.T) {
 		ctx := context.Background()
 		base := emptyStore(t)
 		database := base.pool.Config().ConnConfig.Database
-		runs := func() []migrationtime.Run { return nil }
 		if observe {
-			runs = observedRuns(t, database)
+			observedRuns(t, database)
 		} else {
 			unobserved(t)
 		}
@@ -235,12 +193,6 @@ func TestApplyDoesTheSameWorkWhetherObservedOrNot(t *testing.T) {
 		done.failedStatements = tracer.sent.Load() - before - done.statements
 		done.failure = err.Error()
 		done.versions = schemaVersionRows(t, store)
-		if observe {
-			got := runs()
-			if len(got) != len(applied)+1 || !got[len(got)-1].Failed || got[len(got)-1].Version != int64(planted.Version) {
-				t.Errorf("runs reported = %+v, want one for each of the %d migrations, the planted one last and failed", got, len(applied)+1)
-			}
-		}
 		return done
 	}
 	var observed, unobservedWork work

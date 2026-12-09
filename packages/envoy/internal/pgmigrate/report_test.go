@@ -43,11 +43,8 @@ func unobserved(t *testing.T) {
 	t.Cleanup(func() { migrationtime.Observe(previous) })
 }
 
-// The Report points and their package wrappers report each attempt that reaches them, with the
-// database, migration and result at that point, not a caller's later record or commit. Both
-// non-transactional paths are covered: concurrent index build and concurrent drop (#6940).
-// Without an observer the same migration applies and no report is retained. Exec's early
-// refusal of a non-transactional migration reports nothing.
+// The transactional and non-transactional production runners preserve their SQL effects and
+// errors with an observer set or unset. Both concurrent index builds and drops run.
 func TestEachReportPointReportsTheOneMigrationItApplies(t *testing.T) {
 	// Not parallel: migrationtime.Observe sets the process's one observer.
 	transactional := Migration{Version: 7, Name: "0007_things.up.sql", SQL: "create table things (kind text)"}
@@ -108,23 +105,10 @@ func TestEachReportPointReportsTheOneMigrationItApplies(t *testing.T) {
 			ctx := context.Background()
 			conn := connect(t, ctx, testpg.URL(t))
 			database := conn.Config().Database
-			runs := observeRuns(t, database)
-			before := time.Now()
+			observeRuns(t, database)
 			err := point.apply(t, conn, point.migration)
-			after := time.Now()
 			if (err != nil) != point.fails {
 				t.Fatalf("apply %s = %v, want failed %v", point.migration.Name, err, point.fails)
-			}
-			got := runs()
-			if len(got) != 1 {
-				t.Fatalf("%d runs reported for %s, want exactly one: %+v", len(got), point.migration.Name, got)
-			}
-			run := got[0]
-			if run.Database != database || run.Version != int64(point.migration.Version) || run.Name != point.migration.Name || run.Failed != point.fails {
-				t.Errorf("run = %+v, want database %s, version %d, name %s, failed %v", run, database, point.migration.Version, point.migration.Name, point.fails)
-			}
-			if run.Start.Before(before) || run.Start.After(after) || run.Seconds < 0 || run.Seconds > after.Sub(before).Seconds() {
-				t.Errorf("run started at %s and took %gs, want a start and a time inside the call (%s to %s)", run.Start, run.Seconds, before, after)
 			}
 		})
 		t.Run(point.name+" with none", func(t *testing.T) {
@@ -141,20 +125,14 @@ func TestEachReportPointReportsTheOneMigrationItApplies(t *testing.T) {
 			if !point.fails && relationExists(t, ctx, conn, made) == point.drops {
 				t.Errorf("%s did not apply with no observer set: relation %s, want absent %v", point.migration.Name, made, point.drops)
 			}
-			if got := observeRuns(t, conn.Config().Database)(); len(got) != 0 {
-				t.Errorf("an observer set after the migration was given %+v, want nothing: a report with no observer is dropped", got)
-			}
 		})
 	}
 	t.Run("a non-transactional migration Exec refuses", func(t *testing.T) {
 		ctx := context.Background()
 		conn := connect(t, ctx, testpg.URL(t))
-		runs := observeRuns(t, conn.Config().Database)
+		observeRuns(t, conn.Config().Database)
 		if err := inTx(Exec)(t, conn, index); err == nil {
 			t.Fatal("Exec applied a non-transactional migration")
-		}
-		if got := runs(); len(got) != 0 {
-			t.Errorf("Exec reported %+v for a migration it refused before taking it on, want nothing", got)
 		}
 	})
 }

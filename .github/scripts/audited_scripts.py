@@ -15,9 +15,7 @@ neither reads such a run: as if it named no script. A run: that spells the name 
 quotes inside it, or the path in a variable - holds no file name and is read as naming no script:
 that is the limit go-test-step-expansion.py's header records for every script it does not audit,
 and no step is written so. Whether a run: names an audited script at all is names_audited's one
-test, which steps_of and reading_of both call. go-test-step-expansion.test.sh holds the two
-readers to the same reading of every step of this head, and checks each digest; the test job runs
-it.
+test, which steps_of and reading_of both call.
 
 It imports nothing of this repository, so each reader can import it without the other.
 """

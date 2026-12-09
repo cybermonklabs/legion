@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -88,12 +87,11 @@ const (
 // the release before it leaves it can only be written against the schema those migrations build.
 // internal/testpg's Clone copies a template migrated to the head instead, where those columns are
 // already gone. No store reports a migration applied here, so each one's SQL is timed as the
-// migration it is (testdbcost.Migration). The store takes the package's copy policy before its
-// pool opens (testpg.CopyPolicy).
+// migration it is (testdbcost.Migration).
 func preEntryStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.OpenConfiguredForTest(ctx, testdb.Database(t, "legion_phase_entry_upgrade"), testpg.CopyPolicy())
+	st, err := store.Open(ctx, testdb.Database(t, "legion_phase_entry_upgrade"))
 	if err != nil {
 		t.Fatalf("open the database of the release before the phase entry: %v", err)
 	}

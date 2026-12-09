@@ -63,7 +63,6 @@ type pgDiskRig struct {
 	link       string // the script's link on PATH, which every process of a run of the script names
 	log        *lockedBuffer
 	t          *testing.T
-	read       func(string) (string, testdbcost.Counters) // testdb.ReadCounters, replaced only by reading-window unit tests
 	mu         sync.Mutex
 	instanceID string
 }
@@ -111,7 +110,6 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		link:      link,
 		log:       &lockedBuffer{},
 		t:         t,
-		read:      testdb.ReadCounters,
 	}
 	r.dir = testPGDir(r.cfg.RolesDir)
 	r.dsn = r.databaseDSN("legion_test")
@@ -125,7 +123,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		t.Fatalf("the first ensure: %v\n%s", err, r.log)
 	}
 	if testdbcost.Recording() {
-		server, read := r.read(r.readingDSN())
+		server, read := testdb.ReadCounters(r.readingDSN())
 		testdbcost.ServerReading(t, server, "before", read)
 		if read.Unread == "" {
 			r.instanceID = server
@@ -140,7 +138,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		if r.instanceID == "" || !testdbcost.Recording() {
 			return
 		}
-		server, read := r.read(r.readingDSN())
+		server, read := testdb.ReadCounters(r.readingDSN())
 		if read.Unread == "" && server != r.instanceID {
 			// Another run serves, one no check or script of the rig started: the run the rig knew
 			// is gone unread.
@@ -283,13 +281,13 @@ func (r *pgDiskRig) aroundServerChange(fn func()) {
 	var prevID string
 	var prevRead testdbcost.Counters
 	if known != "" {
-		prevID, prevRead = r.read(r.readingDSN())
+		prevID, prevRead = testdb.ReadCounters(r.readingDSN())
 		if prevRead.Unread != "" {
 			prevID = known
 		}
 	}
 	fn()
-	postID, postRead := r.read(r.readingDSN())
+	postID, postRead := testdb.ReadCounters(r.readingDSN())
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if prevID != "" && prevID == r.instanceID && (postRead.Unread != "" || postID != prevID) {
@@ -323,7 +321,7 @@ func (r *pgDiskRig) endReading() {
 	if r.instanceID == "" || !testdbcost.Recording() {
 		return
 	}
-	server, read := r.read(r.readingDSN())
+	server, read := testdb.ReadCounters(r.readingDSN())
 	if read.Unread == "" && server != r.instanceID {
 		read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed, ReadStart: read.ReadStart, ReadEnd: read.ReadEnd}
 	}

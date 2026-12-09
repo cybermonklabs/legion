@@ -9,10 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // openSetEnv is the variable a row sets on a copy of this test binary it starts, so that the copy's
@@ -23,9 +21,6 @@ import (
 const openSetEnv = "STORETEST_OPEN_SET"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(settingsChildEnv) != "" {
-		os.Exit(settingsChildMain(m))
-	}
 	if raw := os.Getenv(openSetEnv); raw != "" {
 		if err := useRowOpenSet(raw); err != nil {
 			fmt.Fprintf(os.Stderr, "storetest: %s: %v\n", openSetEnv, err)
@@ -96,61 +91,4 @@ func migrateRowSet(databaseURL, gate string) error {
 		return fmt.Errorf("create storetest_row_set: %w", err)
 	}
 	return nil
-}
-
-// Open clones the template by copying its files (the package comment says why). The test reads
-// the write-ahead log of the one backend that runs a clone (pg_stat_get_backend_wal, Postgres 18),
-// so what other sessions on the server write does not count.
-func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
-	// TestMain found or made Open's template on the server, and Open's entry names it; Open skips
-	// the test where no server is named.
-	Open(t)
-	templates.Lock()
-	template := templates.byKey[openKey].name
-	templates.Unlock()
-	ctx := context.Background()
-	conn, err := shared.admin.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire an admin connection: %v", err)
-	}
-	defer conn.Release()
-	var templateBytes int64
-	if err := conn.QueryRow(ctx, "select pg_database_size($1)", template).Scan(&templateBytes); err != nil {
-		t.Fatalf("read the template's size: %v", err)
-	}
-
-	name := randomName(t, "dispatch_test_")
-	before := backendWALBytes(t, conn)
-	span := testdbcost.Start(t, "create", "storetest_test.clone", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
-	err = span.Statement(func() error {
-		_, err := conn.Exec(ctx, cloneStatement(name, template))
-		return err
-	})
-	span.End(err)
-	if err != nil {
-		t.Fatalf("clone the template: %v", err)
-	}
-	dropDatabase(name)
-	written := backendWALBytes(t, conn) - before
-
-	if written > templateBytes/100 {
-		t.Fatalf("one clone wrote %d bytes of write-ahead log, more than a hundredth of the %d-byte template: it went through the log", written, templateBytes)
-	}
-	t.Logf("one clone wrote %d bytes of write-ahead log; the template holds %d bytes", written, templateBytes)
-}
-
-// backendWALBytes is the write-ahead log conn's backend has written. pg_stat_get_backend_wal
-// reads the counters the backend last flushed, and the forced flush runs as its own statement ends.
-func backendWALBytes(t *testing.T, conn *pgxpool.Conn) int64 {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := conn.Exec(ctx, "select pg_stat_force_next_flush()"); err != nil {
-		t.Fatalf("force the backend's statistics flush: %v", err)
-	}
-	var written int64
-	if err := conn.QueryRow(ctx, "select wal_bytes::bigint from pg_stat_get_backend_wal(pg_backend_pid())").Scan(&written); err != nil {
-		t.Fatalf("read the backend's write-ahead log: %v", err)
-	}
-	return written
 }

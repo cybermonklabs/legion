@@ -63,15 +63,6 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
         (ENVOY, [f"./{package}/"], f"go test -parallel 1 -run of the rows of ./{package}/ whose bound is on time", {})
         for package in sorted(UNIT_ALONE_TESTS)
     ], workflow=ENVOY_GO_FILE),
-    # The counter's test: its controls run database-skips.sh on DATABASE_SKIPS_TEST_PKGS, one
-    # at a time, from packages/envoy (and the API package once more from a temporary checkout
-    # of the same commit, which compiles the same files). Each run's -run moves no closure -
-    # the whole package compiles whichever tests it selects - so each Run is the plain go test
-    # of its package, which is why this job reads everything the API's tests read.
-    pinned_step(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ".", DATABASE_SKIPS_TEST, [
-        (ENVOY, DATABASE_SKIPS_TEST_PKGS,
-         "packages/envoy/scripts/database-skips.test.sh's runs of the counter on each package", {}),
-    ], workflow=ENVOY_GO_FILE),
     # check-ci-filters.sh reduces only a one-line go test, so the legs' unit step is pinned whole:
     # its packages come from .github/scripts/go_legs.py through xargs into database-skips.sh
     # --count-table, which runs them in one go test -json and counts the skips of the broker's
@@ -126,9 +117,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),
     (".github/scripts/postgres-service-address.sh", f"{ROUNDTRIPS_SCRIPT} runs it in {ROUNDTRIPS_STARTS}"),
-    (DATABASE_SKIPS_SCRIPT, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} runs it, and "
-                            f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it and copies it"),
-    (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),
+    (DATABASE_SKIPS_SCRIPT, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} runs it"),
     (GO_LEGS_SCRIPT, at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)),
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
     (".github/scripts/harness-pool.sh",

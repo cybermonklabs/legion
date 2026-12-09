@@ -20,9 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -705,22 +703,8 @@ const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorp
 // TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap. The first of the three
 // to ask builds the template while the package's other parallel tests run, and the other two wait
 // in its build (storetest.OpenFrom's once), so their leaf times include that wait. The template's
-// migrate runs the runner's timers on the real clock, and its store keeps store.Open's pool
-// (openSmallCoverageCorpusOn).
+// migrate runs the runner's timers on the real clock, and its store keeps store.Open's pool.
 func openSmallCoverageCorpus(t *testing.T) *store.Store {
-	t.Helper()
-	return openSmallCoverageCorpusOn(t, nil, nil)
-}
-
-// openSmallCoverageCorpusOn is openSmallCoverageCorpus with the template's migrate running the
-// runner's timers on c (store.SetLockingClockForTest), the real clock where c is nil, and the
-// pool of the store it writes through opened with configure's change (store.OpenConfiguredForTest),
-// store.Open's pool where configure is nil. The set-and-unset scenario gives it a clocktest.Fake
-// that nothing moves, so the runner's lock watch never dials in its copies, and
-// store.PingEveryAcquireForTest, so that pool pings on every acquire in both copies
-// (setunset_test.go). The clock and the change reach the template only where this call is the
-// process's first ask for it.
-func openSmallCoverageCorpusOn(t *testing.T, c clock.Clock, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, smallCoverageCorpusKey, func(databaseURL string) error {
 		script, err := os.ReadFile(filepath.Join("testdata", "coverage_corpus.sql"))
@@ -728,14 +712,11 @@ func openSmallCoverageCorpusOn(t *testing.T, c clock.Clock, configure func(*pgxp
 			return fmt.Errorf("read the corpus script: %w", err)
 		}
 		ctx := context.Background()
-		database, err := store.OpenConfiguredForTest(ctx, databaseURL, configure)
+		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the corpus's template: %w", err)
 		}
 		defer database.Pool.Close()
-		if c != nil {
-			store.SetLockingClockForTest(database, c)
-		}
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate the corpus's template: %w", err)
 		}

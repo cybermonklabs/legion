@@ -5,8 +5,7 @@
 
 It is C5d of the db-cost plan of #7215 (its S7.5 and its Trace table): C5 builds the corpus
 of packages/envoy/internal/dispatch/api/priority_list_corpus_test.go with six side-table
-triggers paused, and the corpus the five tests read must be the one the head before it built.
-Its tests are in list_corpus_census.test.sh, beside it.
+triggers paused, and the corpus the seven native tests read must be the one the head before it built.
 
 Each path is a file of go test -json events (gotestsum's --jsonfile is one), a go test log, or a
 directory, every file under which is read: collect's go-test-events-<job id>/ of

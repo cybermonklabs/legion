@@ -43,14 +43,14 @@ func TestMain(m *testing.M) { os.Exit(runWithAPristineDataDirectory(m)) }
 // deferred, so it runs before that exit.
 func runWithAPristineDataDirectory(m *testing.M) int {
 	if os.Getenv(lockWaitChildURL) != "" {
-		return Main(m)
+		return m.Run()
 	}
 	dir, postgres, err := makePristineData()
 	if dir != "" {
 		defer os.RemoveAll(dir)
 	}
 	pristineData, ownServerPostgres, ownServerErr = dir, postgres, err
-	return Main(m)
+	return m.Run()
 }
 
 // makePristineData has initdb make the untouched data directory, with trust authentication, UTF8

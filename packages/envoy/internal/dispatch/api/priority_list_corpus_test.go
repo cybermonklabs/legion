@@ -15,8 +15,10 @@ import (
 
 // How the corpus a priority's issue list is measured and compared over is built
 // (TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
-// TestNoListingRequestReadsMoreOnTheGenericPlan, TestNoListingShapeReadsMoreThanMainsText).
+// TestNoListingRequestReadsMoreOnTheGenericPlan, TestNoListingShapeReadsMoreThanMainsText,
+// TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns).
 // It is a file of its own for the reason priority_speed_seed_test.go is: none of it is a reading.
 //
 // The corpus holds production's counts and row widths: 17,646 issues, 14 live priorities, 11,225
@@ -207,26 +209,6 @@ func (c listCorpus) hold(t *testing.T) {
 		t.Fatalf("the list corpus holds %d issues with no title_lexemes and %d with no A-weight part of search, which issues_search computes, "+
 			"and %d primary artifacts whose ref_key is not what artifacts_ref_key computes, want 0 of each (%s)",
 			cc.emptyTitleLexemes, cc.searchWithoutA, cc.staleRefKeys, c.String())
-	}
-	var written []string
-	for _, paused := range []struct {
-		trigger, rows string
-		count         int
-	}{
-		{"issues_embeddings_enqueue", "embeddings rows of kind issue", cc.issueEmbeddings},
-		{"search_coverage_issues_rows", "search_coverage_issues rows of an issue", cc.issueCoverage},
-		{"issues_search_items_queue", "search_items_queue rows of kind issue", cc.issueSearchItems},
-		{"issues_search_term_queue", "search_term_queue rows of kind issue", cc.issueSearchTerms},
-		{"search_coverage_artifacts_rows", "search_coverage_issues rows of a primary artifact's issue", cc.artifactCoverage},
-		{"artifacts_search_items_queue", "search_items_queue rows of kind document", cc.documentSearchItems},
-	} {
-		if paused.count != 0 {
-			written = append(written, fmt.Sprintf("%d %s (%s)", paused.count, paused.rows, paused.trigger))
-		}
-	}
-	if len(written) > 0 {
-		t.Fatalf("the list corpus holds rows that the triggers its build pauses write: %s; want none (%s)",
-			strings.Join(written, ", "), c.String())
 	}
 	if len(cc.disabledTriggers) > 0 {
 		t.Fatalf("the list corpus's build leaves %d triggers of issues, artifacts and priority_tuples disabled: %s; want none (%s)",

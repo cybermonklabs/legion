@@ -272,7 +272,7 @@ no module (or no go.mod at all), with the reason on stderr. The script talks to 
 through the gh CLI and gh's own credentials, holds every response in memory, and writes no file
 but the artifacts gh downloads into its temporary directory, each removed once read.
 
-Standard library only. Its tests are in go_cpu_record.test.sh.
+Standard library only.
 """
 
 import argparse

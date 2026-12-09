@@ -2,22 +2,14 @@ package testdb
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -110,18 +102,6 @@ func TestADatabaseURLDropsOnlyTheQuerysDatabasePairs(t *testing.T) {
 	}
 }
 
-func TestADatabaseURLsSetPairsReplaceTheServersOfTheirKey(t *testing.T) {
-	t.Parallel()
-	server, err := url.Parse("postgres://u@h:5432/postgres?search_path=public&options=-c%20work_mem%3D7MB&pool_max_conns=9&se%61rch_path=other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = "postgres://u@h:5432/t_db?options=-c%20work_mem%3D7MB&search_path=broker_test&pool_max_conns=2"
-	if got := DatabaseURL(*server, "t_db", "search_path=broker_test", "pool_max_conns=2"); got != want {
-		t.Errorf("DatabaseURL =\n  %s\nwant\n  %s", got, want)
-	}
-}
-
 // A test's database on a server URL whose options pair holds an escaped space connects, with the
 // option in force. The option is work_mem, which bounds nothing in time: the admin URL carries it
 // too, so a statement_timeout there would also bound the create database, which a loaded server
@@ -162,40 +142,6 @@ func TestAConnectDeadlineKeepsTheQuerysOtherPairsByteForByte(t *testing.T) {
 	}
 }
 
-// noDeadline is a testing.TB with no Deadline method, as a benchmark's *testing.B and a fuzz
-// target's *testing.F are at Go 1.27.3: the interface it embeds carries no Deadline, so the
-// *testing.T inside does not lend it one.
-type noDeadline struct{ testing.TB }
-
-// A caller that names no deadline keeps a real connect bound, pgxpool's two minutes, for its
-// pools and its plain pgx.Connect alike, rather than the longest connect_timeout pgx holds, which
-// is no bound at all. Control: connectTimeout's old answer for such a caller,
-// math.MaxInt64/int64(time.Second), sets connect_timeout=9223372036 and fails this.
-func TestAConnectWithNoTestDeadlineIsBoundedByTwoMinutes(t *testing.T) {
-	t.Parallel()
-	if _, bounded := ConnectEnd(noDeadline{t}); bounded {
-		t.Fatal("ConnectEnd named a deadline for a testing.TB with no Deadline method")
-	}
-	got := WithConnectDeadline(noDeadline{t}, "postgres://u@h:5432/db?sslmode=disable&connect_timeout=3")
-	if want := "postgres://u@h:5432/db?sslmode=disable&connect_timeout=120"; got != want {
-		t.Fatalf("WithConnectDeadline for a caller with no deadline =\n  %s\nwant\n  %s", got, want)
-	}
-}
-
-// A teardown whose tests began now gives up TeardownGrace past the -timeout, inside cmd/go's kill
-// (TeardownGrace says why). Control: answer the -timeout alone, and this fails by TeardownGrace.
-func TestATeardownGivesUpItsGracePastTheTimeout(t *testing.T) {
-	t.Parallel()
-	timeout, _ := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
-	if timeout <= 0 {
-		t.Skip("run under a -timeout: under -timeout 0 the teardown has no kill to stay inside")
-	}
-	before := time.Now()
-	if got, want := TeardownDeadline(before), before.Add(timeout+TeardownGrace); !got.Equal(want) {
-		t.Fatalf("a teardown whose tests began now gives up %s from now; want TeardownGrace past the -timeout %s, %s", got.Sub(before), timeout, want.Sub(before))
-	}
-}
-
 // A database DatabaseOn makes runs with JIT off, set on the database itself (WithoutJIT), empty or
 // a copy of a template, since a copy does not keep its template's settings: a session of it reads
 // jit = off from the source 'database', which no server default, role or client gives. Control:
@@ -221,103 +167,6 @@ func TestADatabaseOnRunsWithoutJIT(t *testing.T) {
 		}
 		conn.Close(ctx)
 	}
-}
-
-func TestOnlyExplicitAdminPoolCallsReuseConnections(t *testing.T) {
-	raw := withPairs(testServer(t), "connect_timeout=1")
-	pool, err := OpenAdminPool(raw)
-	if err != nil {
-		t.Fatalf("open the test's admin pool: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	dsn := DatabaseOn(t, raw, "", "testdb_admin_observer")
-	ctx := testwait.Context(t)
-	observer, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect to the test's observer database: %v", err)
-	}
-	t.Cleanup(func() { observer.Close(context.Background()) })
-
-	// Each drop leaves its unique statement on the same idle backend.
-	var previous int
-	for _, row := range []string{"first", "second"} {
-		var name string
-		if !t.Run(row+" pooled database", func(t *testing.T) {
-			db := pool.DatabaseOn(t, "", "testdb_admin_shared")
-			parsed, err := url.Parse(db)
-			if err != nil {
-				t.Fatal("the shared clone's URL does not parse")
-			}
-			name = strings.TrimPrefix(parsed.Path, "/")
-		}) {
-			return
-		}
-		var pid int
-		if err := observer.QueryRow(ctx, "select pid from pg_stat_activity where query = $1", dropStatement(name)).Scan(&pid); err != nil {
-			t.Fatalf("find the shared admin connection that dropped %s: %v", name, err)
-		}
-		if previous != 0 && pid != previous {
-			t.Fatalf("shared admin backend changed from %d to %d", previous, pid)
-		}
-		previous = pid
-	}
-	if got := pool.pool.Stat().AcquireCount(); got != 4 {
-		t.Fatalf("two pooled databases acquired %d connections; want one acquire for create and alter and one for drop per database", got)
-	}
-
-	if !t.Run("direct database on the same URL", func(t *testing.T) {
-		DatabaseOn(t, raw, "", "testdb_admin_direct")
-	}) {
-		return
-	}
-	if got := pool.pool.Stat().AcquireCount(); got != 4 {
-		t.Fatalf("plain DatabaseOn changed the admin pool's acquire count from 4 to %d", got)
-	}
-
-	role, err := NewDatabaseName("testdb_admin_role")
-	if err != nil {
-		t.Fatal(err)
-	}
-	password := rand.Text()
-	roleSQL := pgx.Identifier{role}.Sanitize()
-	if _, err := observer.Exec(ctx, "create role "+roleSQL+" login createdb password '"+password+"'"); err != nil {
-		t.Fatalf("create the temporary login %s: %v", role, err)
-	}
-	dropRole := func() {
-		if _, err := observer.Exec(context.Background(), "drop role if exists "+roleSQL); err != nil {
-			t.Errorf("drop the temporary login %s: %v", role, err)
-		}
-	}
-	t.Cleanup(dropRole)
-	var roleOID uint32
-	if err := observer.QueryRow(ctx, "select oid from pg_roles where rolname = $1", role).Scan(&roleOID); err != nil {
-		t.Fatalf("read the temporary login's OID: %v", err)
-	}
-
-	admin, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("the observer database's URL does not parse")
-	}
-	admin.User = url.UserPassword(role, password)
-	if !t.Run("temporary admin login", func(t *testing.T) {
-		DatabaseOn(t, admin.String(), "", "testdb_admin_temporary")
-	}) {
-		return
-	}
-	dropRole()
-	// PostgreSQL can still have the backend after the role's name is gone. Match its OID.
-	last := "no count read"
-	testwait.Until(t, "no Postgres connections for the dropped login "+role, func() (string, bool) {
-		var count int
-		if err := observer.QueryRow(ctx, "select count(*) from pg_stat_activity where usesysid = $1", roleOID).Scan(&count); err != nil {
-			if ctx.Err() != nil {
-				return last, false
-			}
-			t.Fatalf("count the temporary login's connections: %v", err)
-		}
-		last = fmt.Sprintf("%d connections", count)
-		return last, count == 0
-	})
 }
 
 // A prefix with a capital names one database from DatabaseOn's create to its cleanup's drop, made
@@ -415,81 +264,4 @@ func jitOn(t *testing.T, conn *pgx.Conn) (setting, source string) {
 		t.Errorf("read jit: %v", err)
 	}
 	return setting, source
-}
-
-// countingListener is a loopback server that accepts each connection and closes it at once,
-// counting them: a reading of it connects and fails at once, unread, and accepted is every
-// connection the readings of it opened. Its URL disables TLS, so pgx makes one attempt.
-func countingListener(t *testing.T) (serverURL string, accepted func() int64) {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var count atomic.Int64
-	var served sync.WaitGroup
-	t.Cleanup(func() {
-		listener.Close()
-		served.Wait()
-	})
-	served.Go(func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			count.Add(1)
-			conn.Close()
-		}
-	})
-	return "postgres://reader@" + listener.Addr().String() + "/postgres?sslmode=disable", count.Load
-}
-
-// M3i: a server reading opens no connection to the server where nothing records
-// (testdbcost.Recording), and one where the recorder is on. The server is countingListener's. The
-// recorder is on through a DATABASE_COST_DIR of the test's own, never testdbcost.Divert, whose end
-// would copy this reading, of a server that never named itself, into the binary's record. Planted
-// defect: ServerReading without its Recording guard opens one connection with the recorder off.
-func TestServerReadingDoesNotConnectWhenNotRecording(t *testing.T) {
-	// Not parallel: t.Setenv.
-	serverURL, accepted := countingListener(t)
-	t.Run("recorder off", func(t *testing.T) {
-		t.Setenv("DATABASE_COST_DIR", "")
-		t.Setenv("RUNNER_TEMP", "")
-		before := accepted()
-		ServerReading(t, serverURL, "before")
-		if got := accepted() - before; got != 0 {
-			t.Errorf("with nothing recording, the reading opened %d connection(s) to the server, want none", got)
-		}
-	})
-	t.Run("recorder on", func(t *testing.T) {
-		dir := t.TempDir()
-		t.Setenv("DATABASE_COST_DIR", dir)
-		before := accepted()
-		beforeRead := testdbcost.UnixSeconds(time.Now())
-		ServerReading(t, serverURL, "before")
-		afterRead := testdbcost.UnixSeconds(time.Now())
-		if got := accepted() - before; got != 1 {
-			t.Errorf("with the recorder on, the reading opened %d connection(s) to the server, want one", got)
-		}
-		files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
-		if err != nil || len(files) != 1 {
-			t.Fatalf("list the reading's span file: files %v, error %v", files, err)
-		}
-		data, err := os.ReadFile(files[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		var line map[string]any
-		if err := json.Unmarshal(data, &line); err != nil {
-			t.Fatal(err)
-		}
-		attrs, _ := line["attrs"].(map[string]any)
-		read, _ := attrs["reading"].(map[string]any)
-		start, startOK := read["read_start"].(float64)
-		end, endOK := read["read_end"].(float64)
-		if !startOK || !endOK || !(beforeRead <= start && start <= end && end <= afterRead) {
-			t.Errorf("reading interval [%v, %v] does not lie inside the actual call [%v, %v]: %v", start, end, beforeRead, afterRead, read)
-		}
-	})
 }

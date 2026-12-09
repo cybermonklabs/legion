@@ -15,7 +15,7 @@ func TestTheCopyPolicyReachesThePool(t *testing.T) {
 	ctx := context.Background()
 	bounded, cancel := BoundAfterAcquire(ctx, time.Minute, time.Second)
 	defer cancel()
-	check := func(t *testing.T, config *pgxpool.Config, copied bool) {
+	check := func(t *testing.T, config *pgxpool.Config) {
 		t.Helper()
 		if config.ShouldPing == nil {
 			t.Fatal("the daemon store's explicit ShouldPing is nil")
@@ -33,64 +33,39 @@ func TestTheCopyPolicyReachesThePool(t *testing.T) {
 			{"bounded at the idle threshold", bounded, time.Second, false},
 			{"bounded past the idle threshold", bounded, time.Second + time.Nanosecond, false},
 		} {
-			want := copied || acquire.ordinary
+			want := acquire.ordinary
 			if got := config.ShouldPing(acquire.ctx, pgxpool.ShouldPingParams{IdleDuration: acquire.idle}); got != want {
 				t.Errorf("%s ShouldPing = %t, want %t", acquire.name, got, want)
 			}
 		}
 	}
-	rows := []struct {
-		name      string
-		configure func(*pgxpool.Config)
-		ordinary  bool
-	}{
-		{name: "copy policy", configure: testdb.PingEveryAcquireForTest},
-		{name: "nil policy"},
-		{name: "ordinary opener", ordinary: true},
-	}
-	t.Run("PoolConfigConfiguredForTest", func(t *testing.T) {
+	t.Run("PoolConfig", func(t *testing.T) {
 		const dsn = "postgres://copy_policy@127.0.0.1:1/postgres?sslmode=disable"
-		for _, row := range rows {
-			t.Run(row.name, func(t *testing.T) {
-				var config *pgxpool.Config
-				var err error
-				if row.ordinary {
-					config, err = PoolConfig(dsn)
-				} else {
-					config, err = PoolConfigConfiguredForTest(dsn, row.configure)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				pool, err := pgxpool.NewWithConfig(ctx, config)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer pool.Close()
-				check(t, pool.Config(), row.configure != nil)
-			})
-		}
+		t.Run("ordinary opener", func(t *testing.T) {
+			config, err := PoolConfig(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool, err := pgxpool.NewWithConfig(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			check(t, pool.Config())
+		})
 	})
-	t.Run("OpenConfiguredForTest", func(t *testing.T) {
+	t.Run("Open", func(t *testing.T) {
 		dsn := testdb.Database(t, "legion_store_copy_policy")
-		for _, row := range rows {
-			t.Run(row.name, func(t *testing.T) {
-				var database *Store
-				var err error
-				if row.ordinary {
-					database, err = Open(ctx, dsn)
-				} else {
-					database, err = OpenConfiguredForTest(ctx, dsn, row.configure)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer database.Pool().Close()
-				check(t, database.Pool().Config(), row.configure != nil)
-				if err := database.Pool().Ping(bounded); err != nil {
-					t.Fatalf("bounded acquire: %v", err)
-				}
-			})
-		}
+		t.Run("ordinary opener", func(t *testing.T) {
+			database, err := Open(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Pool().Close()
+			check(t, database.Pool().Config())
+			if err := database.Pool().Ping(bounded); err != nil {
+				t.Fatalf("bounded acquire: %v", err)
+			}
+		})
 	})
 }

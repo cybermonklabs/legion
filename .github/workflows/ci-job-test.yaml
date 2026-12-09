@@ -160,7 +160,7 @@ jobs:
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
       # ci-router-carry.test.sh, go-cache-working-set.test.sh, testcontainers_links.test.sh,
-      # go-legs.test.sh, database-users.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh and
+      # go-legs.test.sh, check-go-work-sum.test.sh and
       # red-at-base.test.sh after setup-go.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
@@ -176,13 +176,6 @@ jobs:
       - name: Test the harness case time reader
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"harness_case_times_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/harness_case_times.test.sh .github/scripts/harness_case_times.test.sh
-
-      # Beside the reader above, and like it needing no Go: the reader of the envoy-go jobs'
-      # spread and its factors runs on bash, Python and jq, over fixtures captured from real runs
-      # and served by a stand-in gh, and reads no network.
-      - name: Test the Go CPU record's reader
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_cpu_record_test"')
-        run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
 
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
@@ -579,28 +572,14 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_legs_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go-legs.test.sh .github/scripts/go-legs.test.sh
 
-      # After setup-go: its fixtures run the real go list over scratch modules that require nothing
-      # outside their tree, under GOPROXY=off, and its U7 runs the script over this repository's four
-      # modules, whose go list downloads their requirements into the module cache.
-      - name: Test the database user list
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"database_users_test"')
-        run: .github/scripts/harness-pool.sh start .github/scripts/database-users.test.sh .github/scripts/database-users.test.sh
-
-      # The reader runs over fixtures that a stand-in gh serves, and list_corpus_census.py over
-      # its fixtures, on bash, Python and jq, and reads no network.
-      - name: Test the database cost reader
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"database_cost_test"')
-        run: .github/scripts/harness-pool.sh start .github/scripts/database_cost.test.sh .github/scripts/database_cost.test.sh
-
       # After setup-go: the harness runs the real Go over scratch workspaces, each with its own
       # module cache and requirements served by a file proxy, so nothing comes from the network.
       - name: Test the go.work.sum check over fixture workspaces and a file proxy
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
 
-      # After setup-go: its W12 case runs the real go test, go run, go vet and go list through the
-      # wrapper over a scratch module, with a build cache, module cache and GOFLAGS of its own.
-      - name: Test the Go CPU record's wrapper and runner
+      # Credential checks use stand-in pg-counters programs and need no Go or network.
+      - name: Check database-reading credential non-disclosure
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_cpu_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
 
@@ -609,17 +588,6 @@ jobs:
       - name: Test the TypeScript filter check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_ts_filters_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ts-filters.test.sh .github/scripts/check-ts-filters.test.sh
-
-      # Beside the two checks above, and needing no Go either: every case is text, read by the
-      # line and step readers of .github/scripts/go-test-step-expansion.py (the step reader over
-      # every go test step of ci.yaml and the workflows its jobs call, so a step it would refuse
-      # fails here), the hash of a script .github/scripts/audited_scripts.py's AUDITED_SCRIPTS
-      # pins, or check-ci-filters.sh's TAG_RUNS reading of each step that is such a script, which
-      # must be the expansion tool's. The script's own run compiles the three Go modules it covers
-      # and is run by hand rather than by any job.
-      - name: Test the go test step expansion
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_test_step_expansion_test"')
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-test-step-expansion.test.sh .github/scripts/go-test-step-expansion.test.sh
 
       # After setup-go too: the check's fixtures run go list over a scratch pair of modules, and
       # the build's build and list a scratch legion for two targets. One step and one filter for

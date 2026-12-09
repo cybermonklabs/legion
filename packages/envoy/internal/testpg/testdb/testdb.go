@@ -447,9 +447,7 @@ func OpenAdminPool(adminURL string) (*AdminPool, error) {
 
 // OpenAdminPoolConfiguredForTest is OpenAdminPool with configure's change to the configuration it
 // builds, made after its own settings and before the pool opens, and so before its first acquire;
-// with a nil configure it is OpenAdminPool. A harness gives it its own settings and the copy policy
-// of a set-and-unset copy (PingEveryAcquireForTest), so the admin pool pings on every acquire in
-// both copies alike.
+// with a nil configure it is OpenAdminPool. A harness gives it its own connection settings.
 func OpenAdminPoolConfiguredForTest(adminURL string, configure func(*pgxpool.Config)) (*AdminPool, error) {
 	server, err := url.Parse(adminURL)
 	if err != nil {
@@ -481,20 +479,6 @@ func OpenAdminPoolConfiguredForTest(adminURL string, configure func(*pgxpool.Con
 		return nil, err
 	}
 	return &AdminPool{url: adminURL, pool: pool}, nil
-}
-
-// PingEveryAcquireForTest is the change both copies of a set-and-unset scenario
-// (packages/envoy/testdbcost/setunset) make to the configuration of each pool they open for the
-// helpers the scenario compares, before the pool opens (OpenAdminPoolConfiguredForTest,
-// testpool.NewPoolConfiguredForTest): a ShouldPing that answers true, so the pool pings each
-// connection it hands out on every acquire, a connection just made included. A pool with no
-// ShouldPing pings a connection only where it sat idle more than a second (pgxpool/pool.go at pgx
-// v5.13.0), so whether an acquire sends a ping (`-- ping`) turns on how long its connection waited,
-// which each copy's timing decides. With every acquire pinging, the pings follow the acquires, in
-// both copies alike, and the comparison still reads each one. Every pool outside the copies keeps
-// its own policy: nil stays nil.
-func PingEveryAcquireForTest(config *pgxpool.Config) {
-	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return true }
 }
 
 type adminConnectEndKey struct{}

@@ -23,39 +23,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/migrationid"
 	"github.com/sjawhar/envoy/testdbcost"
-	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
-
-type storeTestHarness struct {
-	pools     func(*pgxpool.Config)
-	policySet bool
-	started   bool
-}
-
-var storeTests storeTestHarness
-
-func (h *storeTestHarness) setCopyPolicy(configure func(*pgxpool.Config)) error {
-	if h.started {
-		return errors.New("store tests: set the copy policy before the harness starts")
-	}
-	if h.policySet {
-		return errors.New("store tests: set the copy policy only once")
-	}
-	h.pools, h.policySet = configure, true
-	return nil
-}
-
-func (h *storeTestHarness) run(run func() int) int {
-	h.started = true
-	return run()
-}
 
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
@@ -79,7 +53,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
-	store, err := OpenConfiguredForTest(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"), storeTests.pools)
+	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -1326,11 +1300,6 @@ type templateLadder struct {
 	// applying, when it is not nil, runs on the building test's goroutine just before a build
 	// applies each migration: a test's hook to hold a build open. The package's ladder has none.
 	applying func(t *testing.T, migration pgmigrate.Migration)
-	// lockingClock, when it is not nil, is the Clock of the lock discipline each build's store
-	// migrates under (Store.locking), set before the ladder's first ask. The set-and-unset
-	// scenario gives the package's ladder a clocktest.Fake that nothing moves, so no build's lock
-	// watch dials in its copies (setunset_test.go); every other ladder builds on the real clock.
-	lockingClock clock.Clock
 
 	// mu guards the fields below and nothing else.
 	mu sync.Mutex
@@ -1458,7 +1427,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		t.Fatalf("%s: %v", statement, err)
 	}
 	ctx := context.Background()
-	database, err := OpenConfiguredForTest(ctx, databaseOn(admin, rung.name), storeTests.pools)
+	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
 		create.End(err)
 		t.Fatalf("open template database %s: %v", rung.name, err)
@@ -1466,9 +1435,6 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
-	if l.lockingClock != nil {
-		database.locking.Clock = l.lockingClock
-	}
 	migrate := testdbcost.Start(t, "migrate", "store.templateLadder", testdbcost.DB(rung.name))
 	applyAbove(t, database, l.migrations(t), from, rung.version, func(migration pgmigrate.Migration) {
 		if l.applying != nil {
@@ -1519,7 +1485,7 @@ func (l *templateLadder) dropAll(admin url.URL) error {
 // openDatabaseCopy is a store on name, a copy of template (copyOfTemplate).
 func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store {
 	t.Helper()
-	store, err := OpenConfiguredForTest(context.Background(), copyOfTemplate(t, admin, name, template), storeTests.pools)
+	store, err := Open(context.Background(), copyOfTemplate(t, admin, name, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1600,12 +1566,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	if setunset.InCopy() {
-		if err := storeTests.setCopyPolicy(PingEveryAcquireForTest); err != nil {
-			panic(err)
-		}
-	}
-	code := storeTests.run(m.Run)
+	code := m.Run()
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.

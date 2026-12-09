@@ -30,13 +30,12 @@ const firstVersionTheCensusReads = 20261201223437
 // Migrate of it would apply every embedded migration from that version on; when false, every
 // migration, as a clone of the package's migrated template holds it.
 // Each migration it applies by its own code is timed as the migration it is (testdbcost.Migration).
-// Each store takes the package's copy policy before its pool opens (testpg.CopyPolicy).
 func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	if !main {
 		dsn := testpg.Clone(t, "legion_merge_history")
-		st, err := store.OpenConfiguredForTest(ctx, dsn, testpg.CopyPolicy())
+		st, err := store.Open(ctx, dsn)
 		if err != nil {
 			t.Fatalf("open the store: %v", err)
 		}
@@ -44,7 +43,7 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 		return dsn, st
 	}
 	dsn := testdb.Database(t, "legion_merge_history")
-	st, err := store.OpenConfiguredForTest(ctx, dsn, testpg.CopyPolicy())
+	st, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

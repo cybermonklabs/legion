@@ -115,16 +115,8 @@ const DSNSetting = "DATABASE_URL"
 // since Dispatch logs it. The pool keeps pgxpool's own policy for a ping on acquire, ShouldPing
 // nil, under which pgxpool pings a connection only where it sat idle more than a second
 // (pgxpool/pool.go at pgx v5.13.0), and Open pings the database once more itself (Pool.Ping)
-// before it returns. Only a test sets another policy: on a pool it opens from Pool.Config, or on
-// this one before it opens (OpenConfiguredForTest).
+// before it returns. A test can set another policy on a pool it opens from Pool.Config.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	return open(ctx, databaseURL, nil)
-}
-
-// open is Open, with configure, where it is not nil, run on the configuration Open builds for the
-// shared pool before the pool opens, and so before its first acquire, the one of Open's own ping
-// included (OpenConfiguredForTest). Open passes nil.
-func open(ctx context.Context, databaseURL string, configure func(*pgxpool.Config)) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -143,9 +135,6 @@ func open(ctx context.Context, databaseURL string, configure func(*pgxpool.Confi
 	}
 	config.MaxConns = sharedPoolSize
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
-	if configure != nil {
-		configure(config)
-	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

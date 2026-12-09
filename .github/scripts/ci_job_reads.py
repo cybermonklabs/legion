@@ -1868,14 +1868,6 @@ BACKEND_COUNT_TESTS = {
 }
 
 
-# The counter's own test, which envoy-go-skips runs beside the unit legs: its controls run the
-# counter on the packages below, each narrowed to its planted and expected tests.
-DATABASE_SKIPS_TEST_STEP = "Test the database skip counter"
-DATABASE_SKIPS_TEST = "packages/envoy/scripts/database-skips.test.sh"
-DATABASE_SKIPS_TEST_PKGS = ["./internal/cipher/api/", "./cmd/cipherd/", "./internal/holdrecord/", "./internal/dispatch/api/",
-                            "./internal/fold/"]
-
-
 def hold_database_skips_packages():
     """Refuse a database-skips.sh whose default table is not DATABASE_SKIPS_PKGS, or whose
     DEFAULT_EXCEPT is not DATABASE_SKIPS_PATTERN. The unit step counts that table's skips less

@@ -3174,10 +3174,10 @@ def step_go_lines(document: dict, job: dict, step: dict) -> list:
     run: that start a `go test`, or, for a run: that is an AUDITED_SCRIPTS script, those lines of
     audited_scripts.reading_of's reading of it. reading_of is the one function that says whether a run:
     is such a script and what it runs, and go-test-step-expansion.py's audited_step calls it for
-    the same step, so the two read it alike (go-test-step-expansion.test.sh holds them to that over
-    every step of this head). So a step that hands its go tests to a script (envoy-infra-go's
-    natslive step runs packages/envoy/infra/scripts/natslive.sh) is read as the commands a person
-    read out of it, whose SHA-256 the expansion harness checks. No script is read here: what a
+    the same step, so the two read it alike. A step that hands its go tests to a script
+    (envoy-infra-go's natslive step runs packages/envoy/infra/scripts/natslive.sh) is read as
+    the commands a person read out of it, pinned by that script's SHA-256. No script is read
+    here: what a
     script runs depends on its control flow, which a line-by-line reading cannot see. Raises
     audited_scripts.Unreadable for a run: that names such a script in a form no entry reads."""
     # An events filename is not a reference to an audited script, even if it shares its name.

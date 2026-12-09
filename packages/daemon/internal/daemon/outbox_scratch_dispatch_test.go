@@ -598,31 +598,20 @@ type scratchDispatch struct {
 	command *exec.Cmd
 	exited  chan error
 	output  *syncBuffer
-	// readyObserved reports whether a start's wait saw GET /api/v1 answer 200.
-	// It stays true across stops and restarts.
-	readyObserved bool
-	// ready is when the recorded first start's wait saw that 200.
-	// It remains zero when that start has no active span.
-	ready time.Time
-	// fatalf is how start fails the test: t.Fatalf, which newScratchDispatch sets. A test of a start
-	// that fails sets its own, which must end the goroutine that runs start as t.Fatalf does
-	// (runtime.Goexit), since start goes on past a fatalf that returns
-	// (TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone).
-	fatalf func(format string, args ...any)
 	// github is the GitHub the server's App calls, empty for a server with no App
 	// (scratchDispatchOptions.github).
 	github string
 }
 
 // newScratchDispatch configures a server on the caller's database before its first start, so a
-// template build can migrate its empty database and a test of start can set fatalf first.
+// template build can migrate its empty database.
 // The caller owns the home directory and registers the server's stop before starting it.
 func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
 	t.Helper()
 	return &scratchDispatch{
 		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
 		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		token: scratchAgentToken, home: home, fatalf: t.Fatalf,
+		token: scratchAgentToken, home: home,
 	}
 }
 
@@ -676,8 +665,6 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 // the test that follows the launch. The child links no testdbcost, so its migrations record no
 // spans themselves; the dedicated key counts this span as scratch boot time, not ordinary
 // migration time. A restart records no second span.
-// Each successful wait sets readyObserved, which stays true across stops.
-// Only a wait with an active span captures its readiness time in ready.
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
@@ -702,10 +689,10 @@ func (d *scratchDispatch) start() {
 	// else the option allows.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
-		d.fatalf("let scratch Dispatch's socket listen past its closed connections: %v", err)
+		t.Fatalf("let scratch Dispatch's socket listen past its closed connections: %v", err)
 	}
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
-		d.fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
+		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
 	}
 	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
 	command := exec.Command(d.binary)
@@ -756,7 +743,7 @@ func (d *scratchDispatch) start() {
 		database, err := url.Parse(d.database)
 		if err != nil {
 			// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-			d.fatalf("scratch Dispatch's database URL does not parse")
+			t.Fatalf("scratch Dispatch's database URL does not parse")
 		}
 		span = testdbcost.Start(t, "migrate", "daemon scratch dispatch",
 			testdbcost.DB(strings.TrimPrefix(database.Path, "/")), testdbcost.String("process", "child"))
@@ -765,7 +752,7 @@ func (d *scratchDispatch) start() {
 	err := command.Start()
 	if err != nil {
 		span.End(err)
-		d.fatalf("start scratch Dispatch: %v", err)
+		t.Fatalf("start scratch Dispatch: %v", err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
@@ -775,7 +762,7 @@ func (d *scratchDispatch) start() {
 		case err := <-exited:
 			d.command = nil
 			span.End(errors.New("scratch Dispatch exited before it was ready"))
-			d.fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
+			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
 		// The wait names this start's process by its own output, a buffer each start makes anew:
@@ -786,17 +773,13 @@ func (d *scratchDispatch) start() {
 		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				d.readyObserved = true
-				if span != nil {
-					d.ready = time.Now()
-				}
 				return true
 			}
 		}
 		return false
 	}) {
 		span.End(errors.New("scratch Dispatch did not become ready"))
-		d.fatalf("scratch Dispatch did not become ready:\n%s", output.String())
+		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
 	span.End(nil)
 }

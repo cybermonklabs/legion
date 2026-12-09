@@ -32,11 +32,10 @@ var _ Store = NewStore()
 // The tests that apply part of the migration set by hand and count what Migrate then applies
 // need one. The record has no in-memory implementation — its transaction and locking semantics
 // are PostgreSQL's — so without LEGION_TEST_PG_DSN there is nothing to run against and the test
-// is skipped (testdb.Database). Its pool takes the package's copy policy before it opens
-// (testpg.CopyPolicy).
+// is skipped (testdb.Database).
 func emptyStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.OpenConfiguredForTest(context.Background(), testdb.Database(t, "legion_record_test"), testpg.CopyPolicy())
+	st, err := store.Open(context.Background(), testdb.Database(t, "legion_record_test"))
 	if err != nil {
 		t.Fatalf("open the test database: %v", err)
 	}

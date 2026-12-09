@@ -56,7 +56,7 @@ type proxy struct {
 // the order the client sent it (session), or the record of a session the server refused after
 // authentication (recordRefusal), toward which refusal holds what the proxy keeps until the
 // connection ends; and, apart from them, what the proxy observed of how the connection went
-// (diagnostic), which Run logs and no comparison reads.
+// (diagnostic), serialized by diagnosticLines separately from the recorded statements.
 type connection struct {
 	mu         sync.Mutex
 	records    []string

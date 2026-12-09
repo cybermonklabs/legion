@@ -81,13 +81,11 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost"
-	"github.com/sjawhar/envoy/testdbcost/setunset"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -97,23 +95,11 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 type harness struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
 	// only Run drops the binary's own templates and waits for the per-test drops.
-	main bool
-	// pools is the change runPackage makes, before makeEagerly and the tests and so before once,
-	// to the configuration of each pool this package opens, before the pool opens: the admin pool
-	// (openAdmin), each clone's store (clone), and the store this package's own migrates
-	// (migrateWithThisTreeOn, migrateWith) and a Filled's Fill write through (throughStore), whose
-	// configuration the Fill's pools copy (fillThroughStore). An OpenFrom caller's migrate opens
-	// its own connections, which keep the policy the caller gives them. In a copy of the test
-	// binary that setunset.Run started, in either mode (setunset.InCopy), it is
-	// store.PingEveryAcquireForTest, so those pools ping on every acquire in both copies alike; in
-	// every other run it is nil, and each keeps pgxpool's own policy (ShouldPing nil). Nothing
-	// changes it after runPackage.
-	pools     func(*pgxpool.Config)
-	policySet bool
-	once      sync.Once
-	err       error
-	server    url.URL
-	admin     *pgxpool.Pool
+	main   bool
+	once   sync.Once
+	err    error
+	server url.URL
+	admin  *pgxpool.Pool
 
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
@@ -124,23 +110,6 @@ type harness struct {
 }
 
 var shared harness
-
-// SetCopyPolicy fixes the pool configuration change before Run initializes the harness.
-// It refuses a second call, including after a nil policy, or a call after initialization.
-func SetCopyPolicy(configure func(*pgxpool.Config)) error {
-	return shared.setCopyPolicy(configure)
-}
-
-func (h *harness) setCopyPolicy(configure func(*pgxpool.Config)) error {
-	if h.main || h.admin != nil {
-		return errors.New("storetest: set the copy policy before the harness starts")
-	}
-	if h.policySet {
-		return errors.New("storetest: set the copy policy only once")
-	}
-	h.pools, h.policySet = configure, true
-	return nil
-}
 
 // openKey is the key of Open's template in templates: the server's template of this tree's
 // migrations (serverTemplate), which this tree's runner migrates where no process has made it yet
@@ -161,19 +130,9 @@ func Open(t testing.TB) *store.Store {
 // embedded set (store.Migrations), and then runs each of templateSteps on it, in order: a build of
 // Open's template (migrateOver). It closes its pool before it returns, so the build is left with
 // no connection. Both are timed as one migrate span of the build's, in which each migration the
-// runner applies is a store run of its own. The runner's timers run on the real clock
-// (migrateWithThisTreeOn).
-func migrateWithThisTree(databaseURL string) error { return migrateWithThisTreeOn(databaseURL, nil) }
-
-// migrateWithThisTreeOn is migrateWithThisTree with the runner's timers on c
-// (store.SetLockingClockForTest), the real clock where c is nil. The set-and-unset scenario gives
-// it a clocktest.Fake that nothing moves, so the runner's lock watch never dials in its copies
-// (setunset_test.go).
-func migrateWithThisTreeOn(databaseURL string, c clock.Clock) error {
+// runner applies is a store run of its own.
+func migrateWithThisTree(databaseURL string) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) (err error) {
-		if c != nil {
-			store.SetLockingClockForTest(database, c)
-		}
 		span := testdbcost.Start(nil, "migrate", "storetest.migrateWithThisTree")
 		if span != nil {
 			span.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
@@ -197,7 +156,7 @@ func migrateWith(databaseURL string, set fs.FS) error {
 }
 
 // migrateOver migrates database with this tree's runner over set (store.Store.MigrateSet), and
-// then runs each of templateSteps on it, in order: the build of migrateWithThisTreeOn, over the
+// then runs each of templateSteps on it, in order: the build of migrateWithThisTree, over the
 // embedded set, and of migrateWith, over the set it is given.
 func migrateOver(ctx context.Context, database *store.Store, set fs.FS) error {
 	if err := database.MigrateSet(ctx, set); err != nil {
@@ -211,14 +170,13 @@ func migrateOver(ctx context.Context, database *store.Store, set fs.FS) error {
 	return nil
 }
 
-// throughStore runs write on a store opened on the database databaseURL names, with shared.pools'
-// change to its pool's configuration (store.OpenConfiguredForTest, which is store.Open where that
-// change is nil), and closes the store's pool before it returns, so write leaves the database with
-// no connection of the store's: a template's migrate (migrateWithThisTreeOn, migrateWith), and a
-// Filled's Fill, which runs on a second store opened beside this one (fillThroughStore).
+// throughStore runs write on a store opened on the database databaseURL names, and closes the
+// store's pool before it returns, so write leaves the database with no connection of the store's:
+// a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
+// second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
-	database, err := store.OpenConfiguredForTest(ctx, databaseURL, shared.pools)
+	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
@@ -231,11 +189,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // connection those pools closed, of each connection fill took out of them and closed, and of the
 // connection store.Open pinged on. Each of those backends has ended on the server by the time it
 // returns, unless the wait for it gave up, so noSessionLeftOpen's first look lists none of them and
-// takes any session it lists for one fill left open. Postgres ends a backend a moment after its
-// client's Terminate, and later where the session has temporary tables to drop, so a check that
-// polled the template until those backends were gone took a number of looks the server's speed
-// decided, and a Fill could send other statements with testdbcost's recorder set than unset
-// (packages/envoy/testdbcost/setunset).
+// takes any session it lists for one fill left open.
 //
 // Each of those connections, once it has written its Terminate, reads its socket until the server
 // closes it, which a backend does only once pg_stat_activity no longer lists it (endingWriter,
@@ -251,10 +205,9 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // noSessionLeftOpen to wait out the test binary's entire deadline.
 //
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). throughStore opens its
-// store for a Fill as for a migrate, with shared.pools' change alone and without the record or the
-// writer, and that store's first connection is made and pinged as it opens, so the store fill is
-// given is a second pool opened from the configuration of throughStore's, shared.pools' change
-// included, with the record and the writer added. The pools the given store opens on demand
+// store for a Fill as for a migrate, without the record or the writer, and that store's first
+// connection is made and pinged as it opens. The store fill is given is a second pool opened from
+// throughStore's configuration, with the record and the writer added. The pools the given store opens on demand
 // (store.Pool.Rooms and the rest) copy its configuration, record and writer included, as does a
 // pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
 // connections are in no record. throughStore's own pool holds only the connection store.Open
@@ -271,8 +224,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // pool copied from it keeps too. pgxpool's own count would not do: it counts a connection given
 // back closed, busy or inside a transaction as acquired while it destroys it on a goroutine of its
 // own, after Release has returned, so a fill whose statement was cancelled, which closes that
-// statement's connection, failed though it had given every connection back
-// (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
+// statement's connection, failed though it had given every connection back. A
 // connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
 // and never released: it stays in the count, which split reads as closed once fill has closed it,
 // and the record takes its backend, since no pool closes it.
@@ -436,16 +388,6 @@ type endingWriter struct {
 	socket net.Conn
 	reader io.Reader
 	closed *closedConnections
-	// wait shortens the bound in the stand-in-server test; zero keeps fillCloseBound.
-	wait time.Duration
-}
-
-// closeWait is always positive and never exceeds the default close bound.
-func (w endingWriter) closeWait() time.Duration {
-	if w.wait > 0 && w.wait < fillCloseBound {
-		return w.wait
-	}
-	return fillCloseBound
 }
 
 // Write implements io.Writer.
@@ -453,7 +395,7 @@ func (w endingWriter) Write(p []byte) (int, error) {
 	if !bytes.Equal(p, terminateMessage) {
 		return w.socket.Write(p)
 	}
-	end := time.Now().Add(w.closeWait())
+	end := time.Now().Add(fillCloseBound)
 	if giveUp, bounded := testwait.MainGiveUpAt(); bounded {
 		if wall := testwait.WallTime(giveUp); wall.Before(end) {
 			end = wall
@@ -469,7 +411,7 @@ func (w endingWriter) Write(p []byte) (int, error) {
 	}
 	if err != nil {
 		err = fmt.Errorf("wait for connection %s -> %s to end after Terminate (close bound %s): %w",
-			w.socket.LocalAddr(), w.socket.RemoteAddr(), w.closeWait(), err)
+			w.socket.LocalAddr(), w.socket.RemoteAddr(), fillCloseBound, err)
 		if w.closed != nil {
 			w.closed.failed(err)
 		}
@@ -485,9 +427,7 @@ func (w endingWriter) Write(p []byte) (int, error) {
 // among them socket_close, which leaves the socket open until the process has exited, so that a
 // client that waits for the close knows the backend is gone (ipc.c's shmem_exit and
 // proc_exit_prepare, backend_status.c and pqcomm.c at PostgreSQL 18). So once the read has met the
-// end of the stream, pg_stat_activity no longer lists the backend. setunset's proxy closes its
-// client's side once the server's has ended (setunset/proxy.go, handle), so the same holds through
-// it.
+// end of the stream, pg_stat_activity no longer lists the backend.
 //
 // end is at most fillCloseBound after the Terminate write began, regardless of -timeout, and
 // earlier where testwait's give-up comes first. A read deadline makes the bound hold even if the
@@ -643,8 +583,8 @@ func serverFromEnv() (raw string, set bool, err error) {
 // clone returns a store on a new database cloned from template, dropped after t ends, and logs
 // `storetest: <database> cloned from <template> in <d>` through t, which go test prints under -v
 // or -json, or where t failed: which test of a process opened a database first, and what one
-// clone cost. The store's pool takes shared.pools' change (store.OpenConfiguredForTest). It closes
-// before the drop runs (closeThroughTheSharedWait), and the drop, which runs after it, ends the
+// clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
+// drop, which runs after it, ends the
 // connections still held (dropDatabase's forced drop). The create and the turn of JIT off are
 // timed as one create span of t's (createTestDatabase).
 //
@@ -663,7 +603,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
-	database, err := store.OpenConfiguredForTest(context.Background(), url, shared.pools)
+	database, err := store.Open(context.Background(), url)
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
@@ -1251,7 +1191,7 @@ func adminExec(t testing.TB, statement string, timing *cloneTiming, span *testdb
 // (openAdmin). That one bound ends the wait whatever it waits for: the pool's semaphore, while
 // drops or other statements hold all four of its connections (MaxConns); a new connection's
 // connect, where the pool has none idle; and pgxpool's ping of a connection idle more than a
-// second, or of every connection it hands out in a set-and-unset copy (shared.pools). So past the
+// second. So past the
 // connect end the wait for a busy pool and that ping get one second, and a new connection's
 // connect has a second of its own. A drop holds a connection for up to
 // testdb.NoDeadlineConnectTimeout while the server holds its login, so a statement whose wait had
@@ -1436,18 +1376,11 @@ func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, fill
 // for one whose first maker failed does under Main. It makes nothing where Run makes nothing.
 func RunEager(run func() int, filled ...Filled) int { return runPackage(run, filled) }
 
-// runPackage is what Run and RunEager do: first the change each pool of this package takes
-// (shared.pools), fixed before anything opens one; before run, where a test could ask for a
-// database (eagerServer), the step makeEagerly takes; then run; then the drops of the binary's own
-// templates beside its databases', the wait for all of them under the teardown's bound, and the
-// listing of the server's templates.
+// runPackage is what Run and RunEager do: before run, where a test could ask for a database
+// (eagerServer), the step makeEagerly takes; then run; then the drops of the binary's own templates
+// beside its databases', the wait for all of them under the teardown's bound, and the listing of
+// the server's templates.
 func runPackage(run func() int, filled []Filled) int {
-	if setunset.InCopy() {
-		if err := SetCopyPolicy(store.PingEveryAcquireForTest); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-	}
 	shared.main = true
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, filled)
@@ -1582,12 +1515,9 @@ func awaitDrops(started, bound time.Time) bool {
 
 // WaitForDrops waits until every drop storetest started so far has ended, its statement answered
 // and its connection back in the admin pool, and fails t when one is still running after
-// testdb.TeardownGrace (awaitDrops names each such drop). A test whose next step must not share
-// the admin pool with a drop an earlier step started calls it between the two: a set-and-unset
-// scenario (packages/envoy/testdbcost/setunset) compares which connection each statement ran on,
-// and a drop still handing its connection back lets the next statement take either one. It is for
-// a test that runs while no other test of its binary starts a drop, as a scenario does in its
-// copy of the binary: Wait on the drops' sync.WaitGroup must not overlap a first Add.
+// testdb.TeardownGrace (awaitDrops names each such drop). It is for a test that runs while no
+// other test of its binary starts a drop: Wait on the drops' sync.WaitGroup must not overlap a
+// first Add.
 func WaitForDrops(t testing.TB) {
 	t.Helper()
 	if !awaitDrops(time.Now(), time.Now().Add(testdb.TeardownGrace)) {
@@ -1735,9 +1665,7 @@ func dropThenForce(name, statement, what string, span *testdbcost.Span) (failure
 // ends at its bound, testdb.TeardownGrace past -timeout from the tests' start, before cmd/go's
 // kill (testdb.TeardownGrace says when that comes), and names each drop still in flight, so a
 // database such a drop leaves on the server is named. Without bounded (no deadline) raw's bound
-// stands, pgxpool's two minutes where raw names none. The pool takes shared.pools' change before
-// it opens: pgxpool's own policy for a ping on acquire, but every acquire's ping in a set-and-unset
-// copy.
+// stands, pgxpool's two minutes where raw names none. The pool keeps pgxpool's own ping policy.
 func openAdmin(raw string, end time.Time, bounded bool) error {
 	server, err := url.Parse(raw)
 	if err != nil {
@@ -1769,9 +1697,6 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 				connection.ConnectTimeout = testdb.TimeoutUntil(end)
 				return nil
 			}
-		}
-		if shared.pools != nil {
-			shared.pools(config)
 		}
 	})
 	if err != nil {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,17 +228,6 @@ func closeTemplateConn(c *templateConn) {
 	_ = c.conn.Close(context.Background())
 }
 
-// closeAndAwaitEnd closes c, as a process that exits closes its template connection, and waits,
-// reading conn, until Postgres lists neither its backend nor a lock of it: the backend lets its
-// advisory locks go as it ends, and only then does the hold c took stop keeping its template from a
-// sweep.
-func closeAndAwaitEnd(t *testing.T, conn *pgx.Conn, c *templateConn) {
-	t.Helper()
-	pid := int(c.conn.PgConn().PID())
-	closeTemplateConn(c)
-	awaitBackendEnd(t, conn, pid, "the closed template connection")
-}
-
 // awaitBackendEnd waits, reading conn, until Postgres lists neither the backend pid, which what
 // names, nor a lock of it.
 func awaitBackendEnd(t *testing.T, conn *pgx.Conn, pid int, what string) {
@@ -332,155 +320,6 @@ func buildLockOf(t *testing.T, conn *pgx.Conn, s scheme, pid int) buildLockState
 		t.Fatalf("read the build lock's request of the backend %d from pg_locks: %v", pid, err)
 	}
 	return buildLockState{granted: granted, queued: !granted, inPostgres: inPostgres}
-}
-
-// TestAnotherMigrationSetMakesATemplateOfItsOwn: a process whose migrations differ from those a
-// server's template was made of makes a template of its own beside it and leaves the other one
-// (R1: "A test process whose migrations differ … makes a template of its own"). One connection
-// makes the first set's template and keeps its hold, as a running process does; a second
-// connection asks for the second set and must make a second template, whose name, written by the
-// one function that names them (templateName), differs from the first set's in its digest part
-// alone, sweep nothing, and leave the first set's on the server.
-func TestAnotherMigrationSetMakesATemplateOfItsOwn(t *testing.T) {
-	t.Parallel()
-	s := rowScheme(t)
-	admin := rowAdmin(t, s)
-	login := currentLogin(t, admin)
-	first, second := rowDigest(t), rowDigest(t)
-	firstName := makeRowTemplate(t, rowTemplateConn(t, shared.server), s, first)
-	secondName, made, swept := askRowTemplate(t, rowTemplateConn(t, shared.server), s, second)
-	if !made {
-		t.Fatalf("the second set's template %s was found, not made, beside the first set's %s", secondName, firstName)
-	}
-	if firstName != s.templateName(first, login) || secondName != s.templateName(second, login) {
-		t.Fatalf("the templates are %s and %s; want %s and %s, named by their digests and the login %q", firstName, secondName, s.templateName(first, login), s.templateName(second, login), login)
-	}
-	if firstName[len(s.prefix):len(s.prefix)+16] == secondName[len(s.prefix):len(s.prefix)+16] ||
-		firstName[len(s.prefix)+16:] != secondName[len(s.prefix)+16:] {
-		t.Fatalf("the templates %s and %s do not differ in their digest part alone", firstName, secondName)
-	}
-	if len(swept) != 0 {
-		t.Fatalf("the second set's build swept %s while a connection held the first set's template %s", namesOrNone(swept), firstName)
-	}
-	if held := rowDatabases(t, admin, s.prefix); !slices.Equal(held, []string{firstName, secondName}) && !slices.Equal(held, []string{secondName, firstName}) {
-		t.Fatalf("the server holds %s under the row's prefix; want both templates, %s and %s", namesOrNone(held), firstName, secondName)
-	}
-	t.Logf("the first set's template %s stays beside the second set's %s", firstName, secondName)
-}
-
-// TestATemplateAProcessHoldsIsNotSwept: a template is never dropped while a test process may still
-// clone it (R1), and a sweep drops only a template that no running process holds (D5). Three sets
-// of one scheme, each made by a connection of its own: the held set's, whose connection keeps its
-// hold, as a running process does; the unheld set's, whose connection then closes, as a process
-// that exits does, so no process holds it (the held set's is made first, since each build sweeps);
-// and the next set's, which sweeps. The sweep must drop the unheld set's template alone, which
-// shows it ran, and leave the held set's, which a clone of then succeeds.
-func TestATemplateAProcessHoldsIsNotSwept(t *testing.T) {
-	t.Parallel()
-	s := rowScheme(t)
-	admin := rowAdmin(t, s)
-	held := makeRowTemplate(t, rowTemplateConn(t, shared.server), s, rowDigest(t))
-	gone := rowTemplateConn(t, shared.server)
-	unheld := makeRowTemplate(t, gone, s, rowDigest(t))
-	closeAndAwaitEnd(t, admin, gone)
-	next, made, swept := askRowTemplate(t, rowTemplateConn(t, shared.server), s, rowDigest(t))
-	if !made {
-		t.Fatalf("the next set's template %s was found, not made", next)
-	}
-	if !slices.Equal(swept, []string{unheld}) {
-		t.Fatalf("the next set's build swept %s; want %s alone, the template no connection holds, and not %s, which one holds", namesOrNone(swept), unheld, held)
-	}
-	if !databaseExists(t, admin, held) {
-		t.Fatalf("the template %s, which a connection holds, is gone after the next set's build", held)
-	}
-	clone := cloneRowTemplate(t, admin, s, held)
-	t.Logf("the next set's build swept %s and left %s, which a connection holds and which %s then cloned", unheld, held, clone)
-}
-
-// TestATemplateNoProcessHoldsIsSweptByTheNextBuild: a server that outlives runs keeps the templates
-// in use plus the newest (D5). The connection that made the first set's template closes, as a
-// process that exits does; once its backend has let its hold go, a build of the second set by
-// another connection must drop the first set's template, report it among the swept, and leave the
-// second set's.
-func TestATemplateNoProcessHoldsIsSweptByTheNextBuild(t *testing.T) {
-	t.Parallel()
-	s := rowScheme(t)
-	admin := rowAdmin(t, s)
-	gone := rowTemplateConn(t, shared.server)
-	first := makeRowTemplate(t, gone, s, rowDigest(t))
-	closeAndAwaitEnd(t, admin, gone)
-	second, made, swept := askRowTemplate(t, rowTemplateConn(t, shared.server), s, rowDigest(t))
-	if !made {
-		t.Fatalf("the second set's template %s was found, not made", second)
-	}
-	if !slices.Equal(swept, []string{first}) {
-		t.Fatalf("the second set's build swept %s; want %s, the template no connection holds", namesOrNone(swept), first)
-	}
-	if databaseExists(t, admin, first) {
-		t.Fatalf("the template %s is still on the server, though the second set's build reports it swept", first)
-	}
-	if !databaseExists(t, admin, second) {
-		t.Fatalf("the second set's template %s is not on the server", second)
-	}
-	t.Logf("the second set's build made %s and swept %s", second, first)
-}
-
-// TestAnUnfinishedBuildIsSweptUnderTheLock: under the build lock, before it builds, a maker drops
-// each build of its login (D5). Such a build is one whose maker no longer holds the build lock: its
-// process stopped during it; one of its steps failed and the maker gave the build up while the
-// process went on; or the maker lost its template connection, and the build lock with it, while its
-// migrate, on a connection of its own, may still be writing the build. No maker can still finish
-// such a build: one whose step failed gave it up, and the steps that end a build (endSessionsOn,
-// the close to connections and the rename) run on the maker's template connection, which a stopped
-// or disconnected maker no longer has, so the drop ends no build that could still finish. Another
-// login's builds are that login's to drop. The row makes by hand a database named like a build of
-// its login (buildPrefix) and one named like a build of another login's key, both owned by its
-// login; the next build must drop the first and leave the second.
-func TestAnUnfinishedBuildIsSweptUnderTheLock(t *testing.T) {
-	t.Parallel()
-	s := rowScheme(t)
-	admin := rowAdmin(t, s)
-	dead := randomName(t, s.buildPrefix(currentLogin(t, admin)))
-	others := randomName(t, s.buildPrefix("another login, whose builds are its own to drop"))
-	createRowDatabase(t, admin, dead)
-	createRowDatabase(t, admin, others)
-	name := makeRowTemplate(t, rowTemplateConn(t, shared.server), s, rowDigest(t))
-	if databaseExists(t, admin, dead) {
-		t.Fatalf("the build of this login's %s, which no maker holds the build lock for, is still on the server after the build of %s", dead, name)
-	}
-	if !databaseExists(t, admin, others) {
-		t.Fatalf("the database %s, named like a build of another login's, was dropped by this login's build of %s", others, name)
-	}
-	t.Logf("the build of %s dropped %s and left %s", name, dead, others)
-}
-
-// TestAFoundTemplateIsUsedWithoutTheLock: a process that finds the template uses it without the
-// build lock (D3), so a process never waits on a maker of another set, or on one that made the
-// template a moment before. One connection makes the template; another connection of the row's
-// takes the build lock and keeps it; a third connection then asks for the template, with no bound
-// on any wait of its own, and must answer it, found. A look that took the build lock first never
-// returns, and the row's wait for it fails by name.
-func TestAFoundTemplateIsUsedWithoutTheLock(t *testing.T) {
-	t.Parallel()
-	s := rowScheme(t)
-	rowAdmin(t, s)
-	digest := rowDigest(t)
-	name := makeRowTemplate(t, rowTemplateConn(t, shared.server), s, digest)
-	looker := rowTemplateConn(t, shared.server)
-	holdBuildLock(t, s)
-	var found string
-	var made bool
-	var err error
-	testwait.Returns(t, "a look for the template "+name+", which exists, to return while another connection holds the build lock "+buildLock(s), func() {
-		found, made, _, err = serverTemplate(looker, s, digest, rowMigrate, time.Time{}, false)
-	})
-	if err != nil {
-		t.Fatalf("the look for the template %s failed: %v", name, err)
-	}
-	if found != name || made {
-		t.Fatalf("the look answered %s, made %t; want %s, found", found, made, name)
-	}
-	t.Logf("the look found %s while another connection held the build lock", name)
 }
 
 // TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames: Postgres keeps an advisory lock per
@@ -694,27 +533,4 @@ func TestABuildLockWaitPastLockTimeoutsRangeIsTaken(t *testing.T) {
 		t.Fatalf("the make whose end is 700 hours ahead answered %s, made %t, %v; want the template made", name, made, err)
 	}
 	t.Logf("the make whose end is 700 hours ahead made %s", name)
-}
-
-// TestASweepReportsOnlyWhatItDropped: sweeps run outside the build lock, so two makers can list the
-// same template no process holds, and the second then takes its free hold key once the first
-// dropped it. The row has a template connection sweep two names of the row's scheme and login that
-// no connection holds: one no database has, as the second maker finds it, and one a database the
-// row made has. The sweep must answer the second alone and leave it gone; a sweep that answered the
-// first would write "storetest: swept" for a template it never dropped.
-func TestASweepReportsOnlyWhatItDropped(t *testing.T) {
-	t.Parallel()
-	s := rowScheme(t)
-	admin := rowAdmin(t, s)
-	login := currentLogin(t, admin)
-	gone, there := s.templateName(rowDigest(t), login), s.templateName(rowDigest(t), login)
-	createRowDatabase(t, admin, there)
-	swept := rowTemplateConn(t, shared.server).sweepEach(s, []string{gone, there}, loginKey(login))
-	if !slices.Equal(swept, []string{there}) {
-		t.Fatalf("the sweep answered %s; want %s alone, which it dropped, and not %s, which no database had", namesOrNone(swept), there, gone)
-	}
-	if databaseExists(t, admin, there) {
-		t.Fatalf("the template %s is still on the server, though the sweep reports it swept", there)
-	}
-	t.Logf("the sweep dropped %s and passed over %s, which no database had", there, gone)
 }

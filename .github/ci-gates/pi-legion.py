@@ -14,7 +14,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                'go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api',
                "`label-texts.sh build`, which rig.sh batch-scored runs in a build pod's scored Job (scored-job.sh), "
                f"and in {at('pi-legion', 'Test pi-legion')} for each of the two labels of the one batch of "
-               "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice`; label-texts.test.ts runs this line with a planted go",
+               "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice`",
                DAEMON, ["./internal/workflow", "./internal/daemon", "./internal/api"], mode="test"),
     # The kept-notice row runs a child owner's whole run through rig.sh: its one batch builds the
     # Envoy listener and runs the connections program, and each of its two runs starts its own

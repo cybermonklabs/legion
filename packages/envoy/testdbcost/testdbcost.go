@@ -89,9 +89,6 @@ func Int(key string, value int) Attr { return Attr{Key: key, Value: value} }
 // Int64 is a whole-number attribute too wide for an int on some machine: a byte count, a version.
 func Int64(key string, value int64) Attr { return Attr{Key: key, Value: value} }
 
-// Float64 is a fractional attribute.
-func Float64(key string, value float64) Attr { return Attr{Key: key, Value: value} }
-
 // DB names the database a span works on, the random name its helper made.
 func DB(name string) Attr { return String("db", name) }
 
@@ -219,10 +216,7 @@ func Migration(t testing.TB, database string, version int64, name string, fn fun
 // helpers record reads them there apart from the binary's other lines; a t.Setenv of
 // DATABASE_COST_DIR alone would take out of the record every line the binary wrote while the test
 // ran: the create and migrate of a shared template the test was the first of its binary to need, a
-// template a helper built inside it, a background drop that ended meanwhile. storetest's
-// TestTheHarnessRecordsASpanForEachDatabaseItMakes, the daemon store's
-// TestTheStoreTestHelpersRecordASpanForTheirDatabaseWork and testdb's
-// TestTheHelpersRecordASpanForEachDatabaseTheyMakeAndDrop divert so.
+// template a helper built inside it, a background drop that ended meanwhile.
 //
 // The copy runs once t's DATABASE_COST_DIR is restored, holding the lock this process's appends
 // take, so no line of the process falls inside it, and appends each file whole, in its order. With

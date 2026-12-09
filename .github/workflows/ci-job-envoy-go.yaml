@@ -552,15 +552,15 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The skip counter's own test, the store-form count and the two vets, beside the legs.
+  # The store-form count, two vets and route adopter, beside the legs.
   envoy-go-skips:
     name: envoy-go (skip counter)
     runs-on: ubuntu-24.04-arm
     # Each step's limit must leave its go test's -timeout room to fire before the runner cancels
     # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
-    # starts at once, so its -timeout bounds the step), the skip counter's test's own
-    # timeout-minutes of 15, the two vets' minutes, the route adopter's own 5 after install-jj's
-    # seconds, the CPU record's 3, the service readings' 2 and the round-trip probe's 7 (5+2), so 45.
+    # starts at once, so its -timeout bounds the step), the two vets' minutes, the route adopter's
+    # own 5 after install-jj's seconds, the CPU record's 3, the service readings' 2 and the
+    # round-trip probe's 7 (5+2), within the existing 45-minute bound.
     timeout-minutes: 45
     services:
       postgres:
@@ -645,11 +645,6 @@ jobs:
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-backend-count-counts
       - name: Count the store-form rows on each backend
         run: packages/envoy/scripts/backend-count.sh ./cmd/cipher/ ./internal/cipher/api/ -- TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource TestSettingsNameTheGoogleExchangeAudienceOnEitherStore
-      # The counter's test checks its skip and failure reports against narrowed runs.
-      # why: .github/ci-notes/ci-job-envoy-go.md#what-the-database-skip-counter-tests
-      - name: Test the database skip counter
-        timeout-minutes: 15
-        run: packages/envoy/scripts/database-skips.test.sh
       # agentloop's live proof makes a real model call, so it sits behind a build tag and CI
       # never runs it. Vetting it keeps it compiling as the package changes.
       - name: Vet agentloop's live proof (no model call)

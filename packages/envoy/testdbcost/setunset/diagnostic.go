@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"testing"
 )
 
 // The startup codes the diagnostic names beside sslRequestCode and gssEncRequestCode: a
@@ -42,8 +41,8 @@ const (
 // StartupComplete says a whole non-probe startup packet was read, not that the server accepted it.
 // RecordCount is final only where HandlerComplete is true. FrontendFinished says session.finish
 // ran, which it does after a truncated frame too; UnfinishedCopy and PendingUnexecutedBinds are
-// what it found. logProxyDiagnostics fills SessionState, TrafficClass and CompletionState from the
-// rest as it logs them.
+// what it found. diagnosticLines fills SessionState, TrafficClass and CompletionState from the
+// rest when it serializes them.
 type connectionDiagnostic struct {
 	ID                     int
 	ClientPort             int
@@ -341,16 +340,6 @@ func diagnosticTypeCounts(counts *[256]uint64) map[string]uint64 {
 		}
 	}
 	return result
-}
-
-// logProxyDiagnostics logs, for each connection p accepted and in its order, its line of
-// diagnosticLines. It logs every connection, those that sent no statement among them, and changes
-// nothing the comparison reads.
-func logProxyDiagnostics(t *testing.T, mode string, proxyID int, p *proxy) {
-	t.Helper()
-	for _, line := range diagnosticLines(mode, proxyID, p) {
-		t.Log(line)
-	}
 }
 
 // diagnosticLines is, for each connection p accepted and in its order, one line

@@ -23,10 +23,6 @@ type Template struct {
 	prefix    string
 	migrate   func(context.Context, string) error
 	dropSlots chan struct{}
-	// pools is the change SetCopyPolicy gave each pool of the template's (prepare's admin pool)
-	// and its caller's, made before each opens; policySet whether SetCopyPolicy was called.
-	pools     func(*pgxpool.Config)
-	policySet bool
 
 	once     sync.Once
 	err      error
@@ -161,9 +157,6 @@ func (s *Template) prepare(dsn string) (err error) {
 	config, err := templateAdminConfig(dsn)
 	if err != nil {
 		return err
-	}
-	if s.pools != nil {
-		s.pools(config)
 	}
 	ctx := context.Background()
 	admin, err := pgxpool.NewWithConfig(ctx, config)
