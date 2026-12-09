@@ -1137,6 +1137,381 @@ const cases: {
     source:
       'import {statusLabel} from "../project/board-model"; export const Head = ({status, query}) => <span>{statusLabel(status) === query ? "match" : "other"}</span>;',
   },
+  {
+    name: "an array-held formatter that is no status word function is no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; export function Head({status}) { const labels = [plainLabel]; return <span>{labels[0](status)}</span>; }',
+  },
+  {
+    name: "a comma-wrapped formatter whose last operand is no status word function is no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span>{(Date.now(), statusLabel, plainLabel)(status)}</span>;',
+  },
+  {
+    name: "an unrelated formatter callback in a private span is no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; export const Head = ({statuses}) => <span>{statuses.map(plainLabel)}</span>;',
+  },
+  {
+    name: "status words in an intrinsic element's spread title are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span {...{title: statusLabel(status)}} />;',
+  },
+  {
+    name: "a status member's useCallback of statusLabel handed to MultiSelect is no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {useCallback} from "react"; import {MultiSelect} from "../../components/MultiSelect"; import {statusLabel} from "../project/board-model"; export function Pick({statuses}) { const labelOf = useCallback(statusLabel, []); return <MultiSelect optionLabel={labelOf} options={statuses}/>; }',
+  },
+  ...[
+    [
+      "a direct useCallback of statusLabel",
+      'import {useCallback} from "react"; export const Head = ({status}) => <span>{useCallback(statusLabel, [])(status)}</span>;',
+    ],
+    [
+      "a bound useCallback of statusLabel",
+      'import {useCallback} from "react"; export function Head({status}) { const label = useCallback(statusLabel, []); return <span>{label(status)}</span>; }',
+    ],
+    [
+      "an imported formatter's shorthand property",
+      "export function Head({status}) { const fns = {statusLabel}; return <span>{fns.statusLabel(status)}</span>; }",
+    ],
+    [
+      "an array's literal spread",
+      "export const Head = ({status}) => <span>{[...[statusLabel]][0](status)}</span>;",
+    ],
+    [
+      "an array spread of a bound literal",
+      "export function Head({status}) { const source = [statusLabel]; const fns = [...source]; return <span>{fns[0](status)}</span>; }",
+    ],
+    [
+      "an object's literal spread",
+      "export const Head = ({status}) => <span>{({...{label: statusLabel}}).label(status)}</span>;",
+    ],
+    [
+      "an object spread of a bound shorthand",
+      "export function Head({status}) { const source = {statusLabel}; const fns = {...source}; return <span>{fns.statusLabel(status)}</span>; }",
+    ],
+    [
+      "a formatter callback selected from a spread object",
+      "export const Head = ({statuses}) => <span>{statuses.map(({...{statusLabel}}).statusLabel)}</span>;",
+    ],
+    [
+      "a literal selection from a mixed array",
+      'import {plainLabel} from "../shared/labels"; export const Head = ({status}) => <span>{[statusLabel, plainLabel][0](status)}</span>;',
+    ],
+    [
+      "a literal selection after an array spread",
+      'import {plainLabel} from "../shared/labels"; export const Head = ({status}) => <span>{[...[plainLabel], statusLabel][1](status)}</span>;',
+    ],
+    [
+      "a nested field of a mixed literal container",
+      'import {plainLabel} from "../shared/labels"; export const Head = ({status}) => <span>{({fns: [plainLabel, statusLabel]}).fns[1](status)}</span>;',
+    ],
+    [
+      "a dynamic selection from a mixed array",
+      'import {plainLabel} from "../shared/labels"; export const Head = ({status, index}) => <span>{[statusLabel, plainLabel][index](status)}</span>;',
+    ],
+    [
+      "a dynamic selection from a mixed object",
+      'import {plainLabel} from "../shared/labels"; export const Head = ({status, key}) => <span>{({status: statusLabel, plain: plainLabel})[key](status)}</span>;',
+    ],
+    [
+      "a conditional formatter reference",
+      'import {plainLabel} from "../shared/labels"; export const Head = ({status, useStatus}) => <span>{(useStatus ? statusLabel : plainLabel)(status)}</span>;',
+    ],
+    [
+      "a logical formatter reference",
+      'import {plainLabel} from "../shared/labels"; export const Head = ({status}) => <span>{(statusLabel ?? plainLabel)(status)}</span>;',
+    ],
+    [
+      "an intrinsic children attribute",
+      "export const Head = ({status}) => <span children={statusLabel(status)} />;",
+    ],
+  ].map(([form, source]) => ({
+    name: `status words reach private span through ${form} fail`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {statusLabel} from "../project/board-model"; ${source}`,
+    hits: ["outside-the-set status"],
+  })),
+  ...[
+    [
+      "a literal selection of the plain formatter from a mixed array",
+      "export const Head = ({status}) => <span>{[statusLabel, plainLabel][1](status)}</span>;",
+    ],
+    [
+      "a string-index selection of the plain formatter from a mixed array",
+      'export const Head = ({status}) => <span>{[statusLabel, plainLabel]["1"](status)}</span>;',
+    ],
+    [
+      "a literal selection of the plain formatter from a mixed object",
+      "export const Head = ({status}) => <span>{({status: statusLabel, plain: plainLabel}).plain(status)}</span>;",
+    ],
+    [
+      "a bound mixed object's plain field",
+      "export function Head({status}) { const fns = {status: statusLabel, plain: plainLabel}; return <span>{fns.plain(status)}</span>; }",
+    ],
+    [
+      "a nested mixed container's plain formatter",
+      "export const Head = ({status}) => <span>{({fns: [statusLabel, plainLabel]}).fns[1](status)}</span>;",
+    ],
+    [
+      "a plain formatter after a literal array spread",
+      "export const Head = ({status}) => <span>{[...[statusLabel], plainLabel][1](status)}</span>;",
+    ],
+    [
+      "a plain formatter selected from a bound array spread",
+      "export function Head({status}) { const source = [statusLabel, plainLabel]; const fns = [...source]; return <span>{fns[1](status)}</span>; }",
+    ],
+    [
+      "a plain formatter selected from a literal object spread",
+      "export const Head = ({status}) => <span>{({...{status: statusLabel, plain: plainLabel}}).plain(status)}</span>;",
+    ],
+    [
+      "a plain formatter selected from a bound object spread",
+      "export function Head({status}) { const source = {status: statusLabel, plain: plainLabel}; const fns = {...source}; return <span>{fns.plain(status)}</span>; }",
+    ],
+    [
+      "a literal property overriding a spread formatter",
+      "export function Head({status}) { const fns = {...{label: statusLabel}, label: plainLabel}; return <span>{fns.label(status)}</span>; }",
+    ],
+    [
+      "a spread property overriding a literal formatter",
+      "export const Head = ({status}) => <span>{({label: statusLabel, ...{label: plainLabel}}).label(status)}</span>;",
+    ],
+    [
+      "an unrelated field written beside a selected plain formatter",
+      "export function Head({status}) { const fns = {plain: plainLabel}; fns.other = statusLabel; return <span>{fns.plain(status)}</span>; }",
+    ],
+    [
+      "a shadowing shorthand formatter",
+      "export function Head({status, statusLabel}) { const fns = {statusLabel}; return <span>{fns.statusLabel(status)}</span>; }",
+    ],
+    [
+      "a shadowing formatter in literal spreads",
+      "export function Head({status, statusLabel}) { const fns = {...{statusLabel}}; return <span>{[...[fns.statusLabel]][0](status)}</span>; }",
+    ],
+    [
+      "a direct useCallback of an unrelated formatter",
+      'import {useCallback} from "react"; export const Head = ({status}) => <span>{useCallback(plainLabel, [])(status)}</span>;',
+    ],
+    [
+      "a direct useCallback of a shadowing formatter",
+      'import {useCallback} from "react"; export function Head({status, statusLabel}) { return <span>{useCallback(statusLabel, [])(status)}</span>; }',
+    ],
+    [
+      "a plain formatter callback selected from a mixed array",
+      "export const Head = ({statuses}) => <span>{statuses.map([statusLabel, plainLabel][1])}</span>;",
+    ],
+  ].map(([form, source]) => ({
+    name: `${form} is no status word hit`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; ${source}`,
+  })),
+  {
+    name: "status words in a native option's spread children are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Pick = ({status}) => <select><option {...{children: statusLabel(status)}} /></select>;',
+  },
+  {
+    name: "status words in spread children inside the canonical mark are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <StatusPill><span {...{children: statusLabel(status)}} /></StatusPill>;',
+  },
+  {
+    name: "a wrapped literal selector keeps the plain formatter's array position",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span>{[statusLabel, plainLabel][(1 as const)](status)}</span>;',
+  },
+  {
+    name: "a wrapped literal selector keeps the plain formatter's object field",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span>{({status: statusLabel, plain: plainLabel})[("plain" as const)](status)}</span>;',
+  },
+  {
+    name: "status words reach private span through an assigned formatter field fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const fns = {label: plainLabel}; fns.label = statusLabel; return <span>{fns.label(status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status words reach private span through Object.assign of a formatter field fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const fns = {label: plainLabel}; Object.assign(fns, {label: statusLabel}); return <span>{fns.label(status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  ...[
+    [
+      "an array pattern over a literal spread",
+      "export function Head({status}) { const [label] = [...[statusLabel]]; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "an object pattern over a named literal",
+      "export function Head({status}) { const fns = {label: statusLabel}; const {label} = fns; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "an array pattern over a named literal spread",
+      "export function Head({status}) { const source = [plainLabel, statusLabel]; const [, label] = [...source]; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "an object pattern over a named literal spread",
+      "export function Head({status}) { const source = {label: statusLabel, plain: plainLabel}; const fns = {...source}; const {label} = fns; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "a nested pattern through local literal aliases",
+      "export function Head({status}) { const source = {nested: [plainLabel, statusLabel]}; const alias = source; const {nested: [, label]} = alias; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "a field-read alias before an array pattern",
+      "export function Head({status}) { const source = {nested: [statusLabel, plainLabel]}; const fns = source.nested; const [label] = fns; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "useCallback of a destructured formatter",
+      'import {useCallback} from "react"; export function Head({status}) { const [label] = [...[statusLabel]]; const fn = useCallback(label, []); return <span>{fn(status)}</span>; }',
+    ],
+    [
+      "a destructured formatter callback",
+      "export function Head({statuses}) { const fns = {label: statusLabel}; const {label} = fns; return <span>{statuses.map(label)}</span>; }",
+    ],
+    [
+      "a nested pattern through a self-referencing literal",
+      "export function Head({status}) { const fns = {label: statusLabel}; fns.self = fns; const {self: {label}} = fns; return <span>{label(status)}</span>; }",
+    ],
+  ].map(([form, source]) => ({
+    name: `status words reach private span through ${form} fail`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; ${source}`,
+    hits: ["outside-the-set status"],
+  })),
+  ...[
+    [
+      "an array pattern's plain formatter from a mixed literal spread",
+      "export function Head({status}) { const [label] = [...[plainLabel, statusLabel]]; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "an array pattern's plain formatter from a named mixed spread",
+      "export function Head({status}) { const source = [statusLabel, plainLabel]; const [, label] = [...source]; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "an object pattern's plain formatter from a named mixed literal",
+      "export function Head({status}) { const fns = {status: statusLabel, label: plainLabel}; const {label} = fns; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "an object pattern's plain override of a spread formatter",
+      "export function Head({status}) { const source = {label: statusLabel}; const fns = {...source, label: plainLabel}; const {label} = fns; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "a nested pattern's plain formatter through literal aliases",
+      "export function Head({status}) { const source = {nested: [statusLabel, plainLabel]}; const alias = source; const {nested: [, label]} = alias; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "a field-read alias's destructured plain formatter",
+      "export function Head({status}) { const source = {nested: [statusLabel, plainLabel]}; const fns = source.nested; const [, label] = fns; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "a shadowing formatter destructured from a literal spread",
+      "export function Head({status, statusLabel}) { const [label] = [...[statusLabel]]; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "a nested pattern's plain formatter through a self-reference",
+      "export function Head({status}) { const fns = {status: statusLabel, label: plainLabel}; fns.self = fns; const {self: {label}} = fns; return <span>{label(status)}</span>; }",
+    ],
+    [
+      "a named mixed object's destructured primitive",
+      'export function Head({status}) { const source = {plain: "literal", words: statusLabel(status)}; const {plain} = source; return <span>{plain}</span>; }',
+    ],
+    [
+      "a named object's destructured plain formatter beside an unrelated write",
+      "export function Head({status}) { const fns = {label: plainLabel}; fns.other = statusLabel; const {label} = fns; return <span>{label(status)}</span>; }",
+    ],
+  ].map(([form, source]) => ({
+    name: `${form} is no status word hit`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; ${source}`,
+  })),
+  {
+    name: "a deeper formatter write does not replace a destructured object's plain field",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const base = {sub: {plain: plainLabel}}; base.sub.words = statusLabel; const {sub} = base; return <span>{sub.plain(status)}</span>; }',
+  },
+  {
+    name: "status words reach private span through a destructured object's written formatter fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const base = {sub: {plain: plainLabel}}; base.sub.words = statusLabel; const {sub} = base; return <span>{sub.words(status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status words reach private span through an array rest formatter fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [, ...others] = [plainLabel, statusLabel]; return <span>{others[0](status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "an array rest spread preserves a plain nested formatter field",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [, ...others] = [null, {plain: plainLabel, words: statusLabel}]; const fns = [...others]; return <span>{fns[0].plain(status)}</span>; }',
+  },
+  {
+    name: "status words reach private span through a self-referencing formatter field fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const fns = {label: statusLabel}; fns.self = fns; return <span>{fns.self.label(status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "a self-referencing object's plain formatter field is no status word hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const fns = {plain: plainLabel, words: statusLabel}; fns.self = fns; return <span>{fns.self.plain(status)}</span>; }',
+  },
+  {
+    name: "status words reach private span through a dynamic member selector fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export const Head = ({status, props}) => <span>{[statusLabel, plainLabel][props.i](status)}</span>;',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status words reach private span through a computed formatter property fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status, key}) { const fns = {[key]: statusLabel}; return <span>{fns.label(status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "an array rest selection preserves a plain nested formatter field",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [, ...others] = [{plain: plainLabel, words: statusLabel}, {plain: plainLabel, words: statusLabel}]; return <span>{others[0].plain(status)}</span>; }',
+  },
+  {
+    name: "status words reach private span through two self-referencing field reads fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const fns = {label: statusLabel}; fns.self = fns; return <span>{fns.self.self.label(status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status words reach private span through an array rest spread formatter fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [, ...others] = [plainLabel, statusLabel]; const fns = [...others]; return <span>{fns[0](status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
 ];
 for (const row of cases)
   test(

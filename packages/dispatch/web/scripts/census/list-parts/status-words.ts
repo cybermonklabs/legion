@@ -2,7 +2,16 @@
 import ts from "typescript";
 import { type ModuleIdentity, named } from "./module-identity";
 import type { FaultSink } from "./reporting";
-import { fieldOf, intrinsic, normal, opening, primitive, reference, returned } from "./syntax";
+import {
+  fieldOf,
+  intrinsic,
+  normal,
+  opening,
+  primitive,
+  reference,
+  returned,
+  unwrapped,
+} from "./syntax";
 import type { Part, Signal } from "./table";
 import type { ValueAnalysis } from "./value-analysis";
 
@@ -23,12 +32,14 @@ export interface StatusWordRules {
  *  children hold it, which draws it as text unless it is an <option>, whose words its native
  *  control draws, or at a component's prop, which draws it unless the prop is `key`, `aria-*` or
  *  `data-*` or the climb passed a function, which the component calls (a callback such as
- *  `optionLabel`). An intrinsic element draws only the `__html` of its `dangerouslySetInnerHTML`,
- *  set as an attribute or by a spread of an object written in place, even after a function:
- *  through the property `__html`, or, where the climb passes no property on the way, as the
- *  whole payload, of which only the field `__html` is judged (`field`). A tag, any other
- *  intrinsic attribute or property, a comparison or other `verdict` whose result is drawn in
- *  place of the words, and any other statement draw nothing. */
+ *  `optionLabel`). An intrinsic element other than an <option> draws its `children` prop as its
+ *  text, where the climb passed no property inside that prop and no function. Of its other
+ *  attributes and properties it draws only the `__html` of `dangerouslySetInnerHTML`, even after
+ *  a function: through the property `__html`, or, where the climb passes no property on the way,
+ *  as the whole payload, of which only the field `__html` is judged (`field`). Either prop is set
+ *  as an attribute or by a spread of an object written in place. A tag, any other intrinsic
+ *  attribute or property, a comparison or other `verdict` whose result is drawn in place of the
+ *  words, and any other statement draw nothing. */
 function drawnIn(
   node: ts.Node
 ):
@@ -53,6 +64,10 @@ function drawnIn(
         // A spread written in place sets the attribute its outermost property names.
         const name = ts.isJsxAttribute(parent) ? parent.name.getText() : fields[fields.length - 1];
         const inner = ts.isJsxAttribute(parent) ? fields : fields.slice(0, -1);
+        if (name === "children")
+          return inner.length === 0 && !called && tag !== "option"
+            ? { element, place: `<${tag}>` }
+            : undefined;
         if (name !== "dangerouslySetInnerHTML") return undefined;
         const place = `<${tag} dangerouslySetInnerHTML>`;
         if (inner.length === 0) return { element, place, field: "__html" };
@@ -114,6 +129,13 @@ function verdict(node: ts.Node): boolean {
   );
 }
 
+/** The operators whose result is one of their operands: `??`, `||` and `&&`. */
+const choiceOperators = new Set([
+  ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.AmpersandAmpersandToken,
+]);
+
 export function statusWordRules({
   parts,
   memberParts,
@@ -122,23 +144,24 @@ export function statusWordRules({
   values,
   add,
 }: StatusWordContext): StatusWordRules {
-  const { bound, callees, functionsOf, handed, payload, reactName, resultCalls } = values;
+  const { bound, callees, functionsOf, handed, payload, reactName, resultCalls, selected } = values;
   /** What a drawn node carries of `words` (`Carried`). A value carries the words where it is a
-   *  call of one of them, a call of a function this rule follows (`callees`), which carries what
-   *  that function returns, or a local name bound to a value that carries them (`bound`), and
-   *  where they are written anywhere inside it outside blocks, JSX, functions and verdicts: JSX's
-   *  own words are judged where that JSX draws them, a function carries nothing until it is
-   *  called, as React's `useCallback` of one does not call it, and a comparison, `in`,
-   *  `instanceof`, `!`, `typeof`, `void` or `delete` cannot return its input words (`verdict`).
-   *  What a function returns is read once; a function met again while it is being read returns
-   *  nothing more there, and only the head of such a cycle keeps what it read. Where the words
-   *  may reach the value through a call this rule does not read, the value carries that call as
-   *  an unread transfer: a call it does not follow handed a function whose returns carry the
-   *  words; for a local name, a call of a function that comes from the same call result as its
-   *  value (`resultCalls`) whose arguments carry them; and, for the drawn local name itself where
-   *  its values are not all primitive literals, a call its value is handed to (`handed`) whose
-   *  other arguments carry them. A drawn name that is a whole `dangerouslySetInnerHTML` payload
-   *  is judged by its `field` alone (`payload`). */
+   *  call whose callee evaluates to one of them (`wordFunction`), a call of a function this rule
+   *  follows (`callees`), which carries what that function returns, or a local name bound to a
+   *  value that carries them (`bound`), and where they are written anywhere inside it outside
+   *  blocks, JSX, functions and verdicts: JSX's own words are judged where that JSX draws them,
+   *  a function carries nothing until it is called, as React's `useCallback` of one does not
+   *  call it, and a comparison, `in`, `instanceof`, `!`, `typeof`, `void` or `delete` cannot
+   *  return its input words (`verdict`). What a function returns is read once; a function met
+   *  again while it is being read returns nothing more there, and only the head of such a cycle
+   *  keeps what it read. Where the words may reach the value through a call this rule does not
+   *  read, the value carries that call as an unread transfer: a call it does not follow handed
+   *  one of the words' functions, or a function whose returns carry the words; for a local
+   *  name, a call of a function that comes from the same call result as its value
+   *  (`resultCalls`) whose arguments carry them; and, for the drawn local name itself where its
+   *  values are not all primitive literals, a call its value is handed to (`handed`) whose other
+   *  arguments carry them. A drawn name that is a whole `dangerouslySetInnerHTML` payload is
+   *  judged by its `field` alone (`payload`). */
   const carrier = (words: Signal[]): ((node: ts.Node, field?: string) => Carried) => {
     const returnsMemo = new Map<ts.Node, Carried>();
     // The functions whose returns are being read, outermost first, and the shallowest of them
@@ -165,23 +188,60 @@ export function statusWordRules({
       } else cut = Math.min(outer, cut);
       return found;
     };
+    /** Whether an expression evaluates to one of the words' functions. The finite grammar follows
+     *  lexical origins, wrappers, the last comma operand, conditional and logical choices,
+     *  React's useCallback and local bound values. Field reads reuse `selected`, preserving
+     *  literal selectors through local aliases, patterns and literal spreads. Array rest positions
+     *  are conservative; later field keys remain selected. `seen` ends cycles of local bindings. */
+    const wordFunction = (expression: ts.Node, seen: Set<ts.Node>): boolean => {
+      const inner = unwrapped(expression);
+      if (seen.has(inner)) return false;
+      seen.add(inner);
+      const binding = origin(inner);
+      let found: boolean;
+      if (binding !== undefined && named(words, binding)) found = true;
+      else if (
+        ts.isBinaryExpression(inner) &&
+        inner.operatorToken.kind === ts.SyntaxKind.CommaToken
+      )
+        found = wordFunction(inner.right, seen);
+      else if (ts.isBinaryExpression(inner) && choiceOperators.has(inner.operatorToken.kind))
+        found = wordFunction(inner.left, seen) || wordFunction(inner.right, seen);
+      else if (ts.isConditionalExpression(inner))
+        found = wordFunction(inner.whenTrue, seen) || wordFunction(inner.whenFalse, seen);
+      else if (ts.isCallExpression(inner) && reactName(inner) === "useCallback")
+        found = inner.arguments[0] !== undefined && wordFunction(inner.arguments[0], seen);
+      else if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner))
+        found = selected(inner.expression, [fieldOf(inner)]).some((value) =>
+          wordFunction(value, seen)
+        );
+      else if (ts.isIdentifier(inner))
+        found = bound(inner).some((value) => wordFunction(value, seen));
+      else found = false;
+      seen.delete(inner);
+      return found;
+    };
     const spokenMemo = new Map<ts.CallExpression, boolean>();
+    // Whether a call's callee evaluates to one of the words' functions, read once per call.
     const spoken = (call: ts.CallExpression): boolean => {
       const saved = spokenMemo.get(call);
       if (saved !== undefined) return saved;
-      const binding = origin(call.expression);
-      const found = binding !== undefined && named(words, binding);
+      const found = wordFunction(call.expression, new Set());
       spokenMemo.set(call, found);
       return found;
     };
-    // What an argument carries where the call's use of it is not read: a function it evaluates
-    // to whose returns carry the words may be run by the call, an unread transfer through it.
+    // What an argument carries where the call's use of it is not read: one of the words'
+    // functions, or a function it evaluates to whose returns carry the words, may be run by the
+    // call, an unread transfer through it.
     const argumentCarries = (
       argument: ts.Expression,
       call: ts.CallExpression,
       seen: Set<ts.Node>
     ): Carried =>
-      functionsOf(argument).some((fn) => returns(fn) !== undefined) ? call : carry(argument, seen);
+      wordFunction(argument, new Set()) ||
+      functionsOf(argument).some((fn) => returns(fn) !== undefined)
+        ? call
+        : carry(argument, seen);
     // Whether a call hands the words in any argument but `except`.
     const handsWords = (
       call: ts.CallExpression,

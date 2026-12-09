@@ -131,7 +131,11 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       return specifier ? { module: moduleOf(input, specifier), name: "*" } : undefined;
     }
     if (!ts.isIdentifier(input)) return undefined;
-    const declaration = checker.getSymbolAtLocation(input)?.declarations?.[0];
+    const symbol =
+      ts.isShorthandPropertyAssignment(input.parent) && input.parent.name === input
+        ? checker.getShorthandAssignmentValueSymbol(input.parent)
+        : checker.getSymbolAtLocation(input);
+    const declaration = symbol?.declarations?.[0];
     if (!declaration) return undefined;
     if (ts.isImportSpecifier(declaration)) {
       const statement = declaration.parent.parent.parent;

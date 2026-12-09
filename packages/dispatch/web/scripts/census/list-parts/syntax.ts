@@ -83,7 +83,11 @@ function literal(node: ts.Node | undefined): string {
 function fieldOf(node: ts.Node): string | undefined {
   if (ts.isIdentifier(node)) return node.text;
   if (ts.isPropertyAccessExpression(node)) return node.name.text;
-  const key = ts.isElementAccessExpression(node) ? node.argumentExpression : node;
+  const key = ts.isElementAccessExpression(node)
+    ? unwrapped(node.argumentExpression)
+    : ts.isComputedPropertyName(node)
+      ? unwrapped(node.expression)
+      : node;
   return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
 }
 /** The function a value is written as: an arrow or a function expression. */
