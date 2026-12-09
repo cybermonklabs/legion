@@ -3470,8 +3470,9 @@ there for ever. The suite's Bazel target declares what it builds and reads, so a
 of it starts this job.
 
 The count-filters HTTP driver (`packages/envoy/scripts/count-filters/run.ts`) runs in this same
-job, as two targets of its unit in packages/envoy/scripts/BUILD.bazel: `count_filters_typecheck`
-compiles the driver's own TypeScript program, and `count_filters` runs the driver.
+job, as two targets of its unit, `count_filters_typecheck` and `count_filters`
+(packages/envoy/scripts/BUILD.bazel): the first compiles the driver's own TypeScript program, and
+the second runs the driver.
 It starts the shared Dispatch launcher with cookie identity and dev sign-in, runs the driver
 against that isolated server and database, propagates its exit status, and stops the stack even
 when the driver fails.
