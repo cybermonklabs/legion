@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -41,6 +42,7 @@ func TestAFullRoleLaneLogsOneErrorWhenItFillsAndOneWhenItHasRoom(t *testing.T) {
 		return errors.New("nats: connection closed")
 	})
 	forwarder := newRoleForwarderLimited(cfg, limit)
+	cleanupRoleForwarder(t, forwarder)
 	cfg.roleForwards = forwarder
 	handler := coreNATSDeliveryHandler(cfg)
 	items := make([]contracts.Envelope, limit+1)
@@ -107,12 +109,23 @@ func fullLaneReportsFullBeforeRoom(t *testing.T) {
 			},
 		}
 		forwarder := newRoleForwarderLimited(cfg, 4)
+		cleanupRoleForwarder(t, forwarder)
+		t.Cleanup(func() {
+			for len(forwarder.slots) > 0 {
+				forwarder.release()
+			}
+		})
 		for range 4 {
 			if !forwarder.acquire() {
 				t.Fatal("the unstopped lane refused an empty slot")
 			}
 		}
 		fullDone, released := make(chan struct{}), make(chan struct{})
+		resumeClock := sync.OnceFunc(func() { close(resume) })
+		t.Cleanup(func() {
+			resumeClock()
+			testwait.Receive(t, "the full transition to join during cleanup", fullDone)
+		})
 		go func() {
 			defer close(fullDone)
 			forwarder.laneFull()
@@ -123,11 +136,15 @@ func fullLaneReportsFullBeforeRoom(t *testing.T) {
 			forwarder.release()
 			forwarder.release()
 		}()
+		t.Cleanup(func() {
+			resumeClock()
+			testwait.Receive(t, "the slot releases to join during cleanup", released)
+		})
 		synctest.Wait()
 		if output := logs.String(); len(linesIn(output, roleLaneFullLine, nil)) != 0 || len(linesIn(output, roleLaneRoomLine, nil)) != 0 {
 			t.Errorf("slots_released_during_the_full_clock_read: neither transition may log before the paused clock resumes:\n%s", output)
 		}
-		close(resume)
+		resumeClock()
 		testwait.Receive(t, "the full transition's line", fullDone)
 		testwait.Receive(t, "the releases and the room transition's line", released)
 		forwarder.release()
@@ -152,6 +169,12 @@ func fullLaneImmediatelyReportsRoom(t *testing.T) {
 		logs := &cmdtest.LockedBuffer{}
 		cfg := listenerDeliveryHandlerConfig{logger: logging.NewWithWriter("test", logs), now: time.Now}
 		f := newRoleForwarderLimited(cfg, 4)
+		cleanupRoleForwarder(t, f)
+		t.Cleanup(func() {
+			for len(f.slots) > 0 {
+				f.release()
+			}
+		})
 		for range 4 {
 			if !f.acquire() {
 				t.Fatal("slots_freed_before_the_full_transition: reserve four slots")

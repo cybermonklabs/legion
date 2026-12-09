@@ -34,7 +34,6 @@ func TestRoleLaneQueueKeepsItsProductionByteBound(t *testing.T) {
 			met := metrics.New()
 			entered, release := make(chan struct{}), make(chan struct{})
 			let := sync.OnceFunc(func() { close(release) })
-			t.Cleanup(let)
 			var once sync.Once
 			forwards := newRoleForwarderLimited(harness.config, 1)
 			cleanupRoleForwarder(t, forwards)
@@ -55,6 +54,8 @@ func TestRoleLaneQueueKeepsItsProductionByteBound(t *testing.T) {
 				t.Fatalf("%s: startRoleLane: %v", name, err)
 			}
 			t.Cleanup(lane.client.Close)
+			cleanupRoleForwarder(t, forwards)
+			t.Cleanup(let)
 			if lane.stopWatch != nil {
 				t.Cleanup(lane.stopWatch)
 			}

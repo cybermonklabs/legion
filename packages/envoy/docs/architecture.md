@@ -1182,6 +1182,12 @@ Otherwise the lane publishes the copy's withdrawal mark, as the claim names anot
 A later forward to that holder, once it is back, meets the withdrawn frame, finds the mark and forwards past it (`noRecordWithdrawal`), and the holder's relay does not send the withdrawn frame.
 A claim that still names that holder leaves the copy neither withdrawn nor counted delivered, and the message held, pinned to it.
 At shutdown the lane stops its forwarder, begins its role-lane drain (`BeginRoleLaneDrain`), waits only for the local `CountReady` barrier (without waiting on blocked native locks, PONG, credential callbacks or `CleanupDone`), reports `stop_untaken` once per shared drain handle, and only then releases parked held messages to keep while keeping handler-side keeps alive until `keepBy`.
+Normal completion requires the native sources and bind reservations to finish, intake to settle every buffered delivery, and the owned FIFO and running callback to finish.
+Ending the native subscriptions alone does not stop intake while its channel still holds messages.
+The share timer can cut independently of those graceful-completion predicates.
+At the cut, intake settles its already-received message before the lane fills every vacant channel slot with private markers and publishes one stable untaken count.
+The filled channel stays open and full until every possible native sender ends.
+Post-cut native slow-consumer callbacks change neither the lane's incident count nor its gauge or loss log.
 Each held message's end then runs under one deadline inside the drain's 2 s wait for them, so it ends with its own line before the main connection drains and the process exits.
 A message pinned to its holder makes its forward once more first, if its hold bound has not passed, in what is left less the keep's share (half of it, at most the keep's 2 s window, `reforwardShare`), and is kept in the rest only when that forward's copy was withdrawn; a forward once more whose outcome is unknown, one refused past its hold bound, and one the deadline leaves less than 100 ms for (`roleStopForwardMin`), make no keep, since a keep would hand the role's next holder a second copy, and the message ends under the stop rule as `stop_unknown`.
 Every other held message is kept.

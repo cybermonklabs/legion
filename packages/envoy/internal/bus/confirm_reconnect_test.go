@@ -321,11 +321,11 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()
 		client := &Client{Conn: answeringServer(t, "", ack)}
-		deadline := time.Now().Add(window)
 		pending, err := client.StartRequestStoredTo(context.Background(), "notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window)
 		if err != nil {
 			t.Fatalf("the forward was refused outright: %v", err)
 		}
+		deadline, _ := pending.window.Deadline()
 		got, err := pending.Wait()
 		return got, time.Now().Before(deadline), err
 	}

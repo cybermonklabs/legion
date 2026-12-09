@@ -6,7 +6,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -44,6 +43,7 @@ func newForwardStartRig(t *testing.T) *forwardStartRig {
 	}
 	t.Cleanup(client.Close)
 	watch := testnats.Connect(t, uri)
+	t.Cleanup(watch.Close)
 	watcher, err := watch.SubscribeSync("notifications.agent.native-startup")
 	if err != nil {
 		t.Fatal(err)
@@ -116,19 +116,11 @@ func (r *forwardStartRig) startTo(id, subject string) (<-chan forwardStartAnswer
 	return answer, cancel
 }
 
-// The observer's deadline guards a missing return, not the duration of a native call.
-// The native call stays held until the assertion has taken the caller's result.
+// The native call stays held until the shared bounded wait takes the caller's
+// result; a scheduling delay of its own does not decide the row.
 func startupAnswer(t *testing.T, row string, answers <-chan forwardStartAnswer) forwardStartAnswer {
 	t.Helper()
-	observer, stop := context.WithTimeout(testwait.Context(t), time.Second)
-	defer stop()
-	select {
-	case answer := <-answers:
-		return answer
-	case <-observer.Done():
-		t.Fatalf("%s: caller did not return before native release", row)
-		return forwardStartAnswer{}
-	}
+	return testwait.Receive(t, row+": caller did not return before native release", answers)
 }
 
 func (r *forwardStartRig) joined(row string, count int64) {

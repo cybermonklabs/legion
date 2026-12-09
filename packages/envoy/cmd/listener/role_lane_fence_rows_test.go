@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The role lane's stale-resolution fence (roles.ForwardFenceAge) and its held messages meet in
@@ -48,7 +50,6 @@ func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
 	let := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(let)
 	var forwards atomic.Int32
 	cfg := r.harness.config
 	cfg.now = clock.now
@@ -60,6 +61,7 @@ func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
 		return real(ctx, subject, item, msgID, timeout, bound)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
+	t.Cleanup(let)
 	handler := coreNATSDeliveryHandler(cfg)
 	first, firstMsg := laneMessage(t, r.role, "fence-stale-first")
 	queued, queuedMsg := laneMessage(t, r.role, "fence-stale-queued")

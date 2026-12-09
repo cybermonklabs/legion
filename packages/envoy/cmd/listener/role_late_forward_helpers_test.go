@@ -203,6 +203,36 @@ func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, 
 	return back
 }
 
+// crashDrain reads standIn's frames until none arrives for quiet. The late-forward rows of these
+// files read with it; no row of the crash rig's own files does since they read up to a marker
+// (crashRig.throughHandover), so it stands here beside its callers.
+func crashDrain(standIn *sessionStandIn, quiet time.Duration) []relayedFrame {
+	var got []relayedFrame
+	for {
+		select {
+		case frame := <-standIn.frames:
+			got = append(got, frame)
+		case <-time.After(quiet):
+			return got
+		}
+	}
+}
+
+// heardOnce waits for standIn to receive eventID's frame of message, then for quiet, and fails
+// t unless it received message exactly once, under eventID.
+func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID string) {
+	t.Helper()
+	got := framesOf(crashAwaitEvents(t, standIn, []string{eventID}, nil, who), message)
+	got = append(got, framesOf(crashDrain(standIn, 2*time.Second), message)...)
+	if len(got) != 1 || got[0].item.EventID != eventID {
+		events := make([]string, len(got))
+		for i, frame := range got {
+			events[i] = frame.item.EventID
+		}
+		t.Fatalf("%s received the message under %v, want exactly once, under %s", who, events, eventID)
+	}
+}
+
 // framesOf selects deliveries of the message under test.
 func framesOf(got []relayedFrame, message string) []relayedFrame {
 	var of []relayedFrame
@@ -214,9 +244,9 @@ func framesOf(got []relayedFrame, message string) []relayedFrame {
 	return of
 }
 
-// heardOnce reads the real consumer's acknowledgement-floor and marker barrier.
+// heardOnceThroughHandover reads the real consumer's acknowledgement-floor and marker barrier.
 // It counts all relay deliveries through the handover, not a quiet interval.
-func heardOnce(t *testing.T, rig *crashRig, standIn *sessionStandIn, sessionID, role, who, message, eventID string) {
+func heardOnceThroughHandover(t *testing.T, rig *crashRig, standIn *sessionStandIn, sessionID, role, who, message, eventID string) {
 	t.Helper()
 	got := framesOf(rig.throughHandover(standIn, sessionID, role), message)
 	if len(got) != 1 || got[0].item.EventID != eventID {

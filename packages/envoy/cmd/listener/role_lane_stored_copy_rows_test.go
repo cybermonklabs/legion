@@ -74,7 +74,7 @@ func TestAWithdrawalMarkPastTheScanBoundStillReachesTheReturningHolderOnce(t *te
 	}
 
 	back := comeBack(t, rig, a, role, message, frame.seq, true)
-	heardOnce(t, rig, back, a, role, a+", back with the role", message, item.EventID)
+	heardOnceThroughHandover(t, rig, back, a, role, a+", back with the role", message, item.EventID)
 	if past := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); past != 1 {
 		t.Fatalf("%s's subject holds %d forwards past the withdrawn frame, want 1:\n%s", a, past, rig.harness.logs.String())
 	}
@@ -187,7 +187,7 @@ func TestAHolderThatClaimsBackBeforeItsRelayMeetsItsWithdrawnFrameReceivesTheMes
 	rig.claim(rig.mux, a, role)
 	letRelayRead()
 	awaitAcked(t, rig.consumers, a, frame.seq)
-	heardOnce(t, rig, back, a, role, a+", back with the role", message, item.EventID)
+	heardOnceThroughHandover(t, rig, back, a, role, a+", back with the role", message, item.EventID)
 	if past := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); past != 1 {
 		t.Fatalf("%s's subject holds %d forwards past the withdrawn frame, want 1:\n%s", a, past, rig.harness.logs.String())
 	}
@@ -240,7 +240,7 @@ func TestAMessageWhoseForwardOnceMoreAtTheStopIsUnknownIsNotKept(t *testing.T) {
 	if got := lost.Load(); got != 2 {
 		t.Fatalf("the lane made %d forwards of the message, want 2: the first and its forward once more at the stop", got)
 	}
-	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
+	heardOnceThroughHandover(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	requireOneCopyOn(t, rig, a, item.EventID, false, "the forward to "+a)
 	if copies := keptCopiesOf(t, rig, role, item.EventID); copies != 1 {
 		t.Fatalf("the kept lane holds %d copies of %s, want the take-over's alone:\n%s", copies, item.EventID, rig.harness.logs.String())
@@ -282,7 +282,7 @@ func TestALaterRefusalOfAMessageWhoseEarlierForwardMayBeStoredSendsNoDeliveryFai
 	forwarder.keepHeldNow()
 	forwarder.settled(t)
 
-	heardOnce(t, rig, holder, a, role, "the role's holder "+a, message, item.EventID)
+	heardOnceThroughHandover(t, rig, holder, a, role, "the role's holder "+a, message, item.EventID)
 	if got := forwards.Load(); got != 2 {
 		t.Fatalf("the lane made %d forwards, want 2: the first and its forward once more at the stop", got)
 	}
@@ -343,7 +343,7 @@ func TestADuplicateWhoseWithdrawalReadFailsStaysWithItsHolderWhenTheRoleMoves(t 
 	if code := claimedB.Load(); code != http.StatusOK {
 		t.Fatalf("%s's claim of %s answered %d, want 200", b, role, code)
 	}
-	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
+	heardOnceThroughHandover(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	requireOneCopyOn(t, rig, b, item.EventID, true, "the walk's copy for "+b)
 	if got := forwards.Load(); got != 2 {
 		t.Fatalf("the lane made %d forwards of the message, want 2: both to %s:\n%s", got, a, rig.harness.logs.String())
@@ -594,6 +594,7 @@ func TestAMessagePinnedToAHolderWithNoRecordHoldsItsSlotUntilTheRecordIsBack(t *
 		return nil
 	})
 	forwarder := newRoleForwarderLimited(cfg, 1)
+	cleanupRoleForwarder(t, forwarder)
 	cfg.roleForwards = forwarder
 	handler := coreNATSDeliveryHandler(cfg)
 	first, firstMsg := laneMessage(t, r.role, "pinned-no-record-slot-first")

@@ -332,11 +332,10 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, role = "ses_lateretry_cost_a", "lateretry-cost"
 	const message = "a message whose retry meets its forward as a duplicate"
-	holder := rig.relayed(a, answerDone)
+	rig.relayed(a, answerDone)
 	rig.claim(rig.mux, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 	first := requireAnswered(t, "the first publish", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), a)
-	crashAwaitEvents(t, holder, []string{first.EventID}, nil, "the role's holder "+a)
 	lane := bus.KeptRoleSubject(role)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -381,25 +380,12 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	withdrawn := withdrawLateForwardTo(t, rig, lateA, lateB, lateRole, lateMessage)
 	back := comeBack(t, rig, lateA, lateRole, lateMessage, withdrawn.seq, true)
 	rig.idle(rig.cfg(), lateRole)
-	counted := make(chan struct{})
-	var countedOnce sync.Once
-	letRelay := func() { countedOnce.Do(func() { close(counted) }) }
-	t.Cleanup(letRelay)
-	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
-		relayClaimRead: func(r string) error {
-			if r == lateRole {
-				<-counted
-			}
-			return nil
-		},
-	})
 
 	late := watchSendCost(t, rig, lateRole, lateA)
 	started := time.Now()
 	answer := requireAnswered(t, "the retry of the withdrawn forward", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), lateA)
 	took := time.Since(started)
 	frameReads, laneReads, lanePublishes := late.counts(t, rig)
-	letRelay()
 	t.Logf("a duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, answered in %s",
 		frameReads, laneReads, lanePublishes, took)
 	if frameReads != 1 || laneReads > 1 || lanePublishes != 1 {

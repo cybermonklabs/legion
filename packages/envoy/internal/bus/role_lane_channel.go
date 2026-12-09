@@ -61,6 +61,7 @@ type roleQueueSettings struct {
 	refused         func(*nats.Msg, string)
 	// These scheduling seams are nil in production and never run under mu.
 	afterReceive, beforeTake, beforeLeave, beforeNativeBind func()
+	afterDrainDecision                                      func(sourcesDone bool)
 }
 
 // WithRoleLaneCallbacks transfers pending ownership around the entire callback,
@@ -345,7 +346,7 @@ func (q *roleDelivery) awaitCut(timer clock.Timer) {
 	for {
 		q.mu.Lock()
 		sourcesDone := q.nativeFinished && q.bindings == 0 && len(q.sources) == 0
-		if sourcesDone && !q.intakeEnding {
+		if sourcesDone && len(q.incoming) == 0 && !q.intakeEnding {
 			q.intakeEnding = true
 			close(q.intakeStop)
 			if !q.receiving {
@@ -356,6 +357,11 @@ func (q *roleDelivery) awaitCut(timer clock.Timer) {
 		q.mu.Unlock()
 		if done {
 			q.cut(nil)
+		}
+		if hook := q.settings.afterDrainDecision; hook != nil {
+			hook(sourcesDone)
+		}
+		if done {
 			return
 		}
 		select {

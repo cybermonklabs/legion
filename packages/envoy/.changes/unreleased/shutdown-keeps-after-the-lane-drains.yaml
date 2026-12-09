@@ -25,11 +25,14 @@ body: |-
   counted `stop_untaken` by the drain's memoized count (excluding worker-owned running callbacks),
   with one ERROR line, while `envoy_role_lane_queue_refused_total` counts owned-queue refusals
   separately and `envoy_role_lane_slow_consumers` freezes at the cut.
+  Normal native-drain completion continues intake until buffered accepted messages reach the
+  handler; only an empty intake, FIFO and idle callback permit a successful early end.
   Every forward start and 10158 resend checks its by-value 71-hour hold bound immediately before
-  native start; `roleForwardEnded` excludes earlier possibly-stored provenance on its capture-read
-  branch; ambiguous withdrawal errors keep frame-level recovery ownership (`frameUnsettled`) so a
-  returning holder receives the message once past the mark; and full/room slot-limit transitions
-  serialize so `full` always precedes `room`.
+  native start, and a withdrawal-mark read that ends past that bound leaves the message pinned and
+  held at it, not resolved again and kept; `roleForwardEnded` excludes earlier possibly-stored
+  provenance on its capture-read branch; ambiguous withdrawal errors keep frame-level recovery
+  ownership (`frameUnsettled`) so a returning holder receives the message once past the mark; and
+  full/room slot-limit transitions serialize so `full` always precedes `room`.
   A role message whose forward's acknowledgement was lost is forwarded again to the same holder
   under the same id, so the stream stores it once even when the role moves meanwhile; whether that
   holder's session still stands is read from the session bucket's leader. A held message logs one

@@ -55,8 +55,8 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			}
 			subscriber := testnats.Connect(t, uri)
 			t.Cleanup(subscriber.Close)
-			received, err := subscriber.SubscribeSync(tc.topic)
-			if err != nil {
+			received := make(chan *nats.Msg, 4)
+			if _, err := subscriber.Subscribe(tc.topic, func(msg *nats.Msg) { received <- msg }); err != nil {
 				t.Fatalf("subscribe: %v", err)
 			}
 			if err := subscriber.Flush(); err != nil {
@@ -92,8 +92,18 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				if err := client.Conn.Flush(); err != nil {
 					t.Fatalf("flush the publisher's connection: %v", err)
 				}
-				if message, err := received.NextMsg(500 * time.Millisecond); err == nil {
+				if err := subscriber.FlushWithContext(testwait.Context(t)); err != nil {
+					t.Fatalf("flush the subscriber behind the refused publish: %v", err)
+				}
+				handled := make(chan struct{})
+				if err := subscriber.Barrier(func() { close(handled) }); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Receive(t, "all deliveries preceding the subscriber's PONG to complete", handled)
+				select {
+				case message := <-received:
 					t.Fatalf("the subscriber received %s from a publish under %s, whose caller was told it failed: %v", string(message.Data), ended.name, publishErr)
+				default:
 				}
 				if !errors.Is(publishErr, ended.err) {
 					t.Fatalf("publish under %s = %v, want an error naming %v", ended.name, publishErr, ended.err)
@@ -112,9 +122,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			if err := client.PublishWithin(live, envelope); err != nil {
 				t.Fatalf("publish under a live context: %v", err)
 			}
-			if _, err := received.NextMsgWithContext(live); err != nil {
-				t.Fatalf("the subscriber received nothing from the live publish: %v", err)
-			}
+			testwait.Receive(t, "the subscriber to receive the live publish", received)
 			if !tc.core {
 				if _, err := client.JS().GetLastMsg(Stream, tc.topic); err != nil {
 					t.Fatalf("the stream did not retain the live publish on %s: %v", tc.topic, err)
@@ -296,16 +304,10 @@ func TestACancelAfterThePublishCutsOnlyAForwardsFlush(t *testing.T) {
 		testwait.Receive(t, "the forward's flush worker to join", answer)
 	})
 	go func() { answer <- publishThenCancel(client.publishForwardConfirmed) }()
-	observer, stop := context.WithTimeout(testwait.Context(t), time.Second)
-	defer stop()
-	select {
-	case err := <-answer:
-		// Leave the answer for cleanup, which also joins a broken, uncancelled flush.
-		answer <- err
-		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotSent) {
-			t.Fatalf("forward-cancel: a forward whose caller cancelled after its publish = %v, want the cancel's error, not ErrNotSent", err)
-		}
-	case <-observer.Done():
-		t.Fatal("forward-cancel: the cancellation did not end the forward's flush while replies stayed frozen")
+	err = testwait.Receive(t, "forward-cancel: the cancellation to end the forward's flush while replies stay frozen", answer)
+	// Leave the answer for cleanup, which also joins a broken, uncancelled flush.
+	answer <- err
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotSent) {
+		t.Fatalf("forward-cancel: a forward whose caller cancelled after its publish = %v, want the cancel's error, not ErrNotSent", err)
 	}
 }

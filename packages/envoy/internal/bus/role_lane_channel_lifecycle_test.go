@@ -98,18 +98,27 @@ func roleChannelRejectsLateBind(t *testing.T) {
 	slot.binding = make(chan struct{})
 	r.client.subscriptionsMu.Unlock()
 	conn := r.client.Connection()
+	sub, err := bind(registration, conn, r.client.js)
+	if err != nil {
+		_ = r.client.endBind(slot, sub, err, false)
+		t.Fatalf("%s: native bind before the cut: %v", prefix, err)
+	}
+	finish := sync.OnceValue(func() error { return r.client.endBind(slot, sub, nil, false) })
+	t.Cleanup(func() { _ = finish() })
+	// Bind succeeded. Hold native cleanup only after that success, so the cut
+	// races installation in endBind rather than an earlier failure in bind.
 	let := hold.HoldWriteLockUnfrozen(t, conn)
 	t.Cleanup(let)
-	bound := make(chan error, 1)
-	go func() {
-		sub, err := bind(registration, conn, r.client.js)
-		bound <- r.client.endBind(slot, sub, err, false)
-	}()
-	// The reservation is already owned; the native operation waits behind nc.mu.
 	d := r.begin(t, prefix)
 	r.cut(t, prefix, d)
-	let()
-	if err := testwait.Receive(t, prefix+": late bind completion", bound); !errors.Is(err, errStopped) {
+	err = finish()
+	r.client.subscriptionsMu.Lock()
+	installed := slot.active == sub
+	r.client.subscriptionsMu.Unlock()
+	if installed {
+		t.Fatal(prefix + ": endBind installed the actual late native slot after the cut")
+	}
+	if !errors.Is(err, errStopped) {
 		t.Fatalf("%s: late bind=%v, want errStopped", prefix, err)
 	}
 	if n, _ := d.Untaken(); n != 0 {
@@ -121,6 +130,7 @@ func roleChannelRejectsLateBind(t *testing.T) {
 		t.Fatalf("%s: late bind started a handler with %q", prefix, msg)
 	default:
 	}
+	let()
 }
 
 func roleChannelKeepsNativeDropsSeparate(t *testing.T) {
@@ -175,6 +185,11 @@ func roleChannelKeepsNativeDropsSeparate(t *testing.T) {
 	}
 	d := r.begin(t, prefix)
 	r.clock.Set(r.start.Add(7 * time.Second))
+	testwait.Eventually(t, prefix+": worker admission to freeze before the held intake is released", func() bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return q.frozen
+	})
 	let()
 	testwait.Receive(t, prefix+": final handoff before counting", d.CountReady)
 	if n, _ := d.Untaken(); n != 65 {

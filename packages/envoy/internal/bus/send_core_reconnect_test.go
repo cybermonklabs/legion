@@ -393,10 +393,33 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	let := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(let)
 	handled := make(chan string, 2)
+	entered := make(chan struct{})
+	enter := sync.OnceFunc(func() { close(entered) })
 	handler := func(msg *nats.Msg) {
+		enter()
 		<-release
 		handled <- msg.Subject
 	}
+	type decision struct {
+		sub   *nats.Subscription
+		next  <-chan struct{}
+		ended bool
+	}
+	reports := make(chan decision)
+	stopReports := make(chan struct{})
+	stopObserving := sync.OnceFunc(func() { close(stopReports) })
+	client.drainDecision = func(sub *nats.Subscription, next <-chan struct{}, ended bool) {
+		select {
+		case reports <- decision{sub, next, ended}:
+		case <-stopReports:
+		case <-holdEnds.Done():
+		}
+	}
+	t.Cleanup(func() {
+		stopObserving()
+		let()
+		unhold()
+	})
 
 	start := conn.Stats().Reconnects
 	sub, _, err := client.sendCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler}, conn, client.js, start)
@@ -411,13 +434,27 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	if !errors.Is(err, errSendSuperseded) || sub != nil {
 		t.Fatalf("sendCore answered error %v, subscription %v; want errSendSuperseded and no subscription, the drain this test needs", err, sub)
 	}
+	testwait.Receive(t, "the first handler to enter and remain held before the reconnect callback runs", entered)
 	unhold()
 	testwait.Receive(t, "the reconnect's callback to run, without which the test proves nothing", callbackRan)
-	// The watch wakes at the event the callback reported; this gives it the time to act on it
-	// before the handler is let go. A watch slower than this could let a cut drain pass here,
-	// never fail one that is kept.
-	time.Sleep(200 * time.Millisecond)
+	current := client.ConnectionChanged()
+	var observed decision
+	for {
+		observed = testwait.Receive(t, "the drain watch's completed decision for the current reconnect event", reports)
+		if observed.ended || observed.next == current {
+			break
+		}
+	}
+	completed := make(chan struct{})
+	complete := sync.OnceFunc(func() { close(completed) })
+	// The first handler is still held, so even a cut watch cannot finish the
+	// delivery goroutine before this native completion callback is installed.
+	observed.sub.SetClosedHandler(func(string) { complete() })
 	let()
+	testwait.Receive(t, "the attempt's native delivery goroutine to finish", completed)
+	if got := len(handled); got != 2 {
+		t.Fatalf("LN4: completed attempt handed the handler %d messages, want exactly two", got)
+	}
 	for _, which := range []string{"first", "second"} {
 		if got := testwait.Receive(t, "the "+which+" of the 2 messages the new server delivered to the attempt to reach the handler (a drain the late callback of the reconnect it began after ended hands it none)", handled); got != topic {
 			t.Fatalf("the handler was handed %s, want %s", got, topic)

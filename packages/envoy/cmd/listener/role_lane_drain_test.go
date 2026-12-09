@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ func laneOnHarness(t *testing.T, harness listenerDeliveryHarness, handler natsgo
 		t.Fatalf("open the role lane: %v", err)
 	}
 	t.Cleanup(client.Close)
+	cleanupRoleForwarder(t, forwards)
 	return roleLane{client: client, forwards: forwards, stopWatch: func() {}}
 }
 
@@ -50,6 +52,7 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 		return fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
 	})
 	forwarder := newRoleForwarderLimited(cfg, limit)
+	cleanupRoleForwarder(t, forwarder)
 	cfg.roleForwards = forwarder
 	lane := laneOnHarness(t, harness, coreNATSDeliveryHandler(cfg), forwarder)
 	publisher := testnats.Connect(t, harness.client.Conn.ConnectedUrl())
@@ -111,11 +114,10 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 	}
 }
 
-// A drain that runs out with role messages still in the lane's subscription logs at ERROR how many
-// its handler had not finished, the one it is on included (nats.go's Subscription.Pending): the
-// close drops each one it had not taken, and the lane held the only copy. That line is the stop
-// rule's end of messages nothing names: the delivery outcome counter counts stop_untaken by the
-// same number, and no exception is published, since none could name a message.
+// A drain that runs out logs at ERROR how many accepted role messages no handler
+// took. The running callback owns its message and is excluded. The delivery
+// outcome counter adds the same stop_untaken count, with no exception because
+// these messages have no decoded identity.
 func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 	// Not parallel: the immediate-keep rows exercise the existing wall-clock stop deadline.
 	t.Run("a running handler whose keep succeeds after the drain is not counted untaken", activeHandlerKeepIsNotUntaken)
@@ -126,12 +128,15 @@ func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 	t.Run("stopped redelivery keeps despite a canceled attempt context", stoppedRedeliveryKeepsWithLiveHandlerContext)
 	harness := newListenerDeliveryHarness(t)
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
+	let := sync.OnceFunc(func() { close(release) })
 	var taken atomic.Int32
+	forwarder := newRoleForwarderLimited(harness.config, 1)
+	cleanupRoleForwarder(t, forwarder)
 	lane := laneOnHarness(t, harness, func(*natsgo.Msg) {
 		taken.Add(1)
 		<-release
-	}, newRoleForwarderLimited(harness.config, 1))
+	}, forwarder)
+	t.Cleanup(let)
 	publisher := testnats.Connect(t, harness.client.Conn.ConnectedUrl())
 	t.Cleanup(publisher.Close)
 	probe := exceptionProbe(t, harness.client)
@@ -177,6 +182,7 @@ func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
 		return fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
 	})
 	forwarder := newRoleForwarderLimited(cfg, 1)
+	cleanupRoleForwarder(t, forwarder)
 	cfg.roleForwards = forwarder
 	handler := coreNATSDeliveryHandler(cfg)
 	item, msg := laneMessage(t, role, "parked-until-drained")

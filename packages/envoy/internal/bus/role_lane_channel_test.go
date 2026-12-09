@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -32,18 +33,62 @@ func TestDrainCountsOnlyTheMessagesNoHandlerTook(t *testing.T) {
 			t.Fatalf("C-DONE: U=%d measured=%t, want a measured zero", n, measured)
 		}
 	})
+	t.Run("R5/buffered-native-input-drains", func(t *testing.T) {
+		const prefix = "R5/buffered-native-input-drains"
+		held, release := make(chan struct{}), make(chan struct{})
+		let := sync.OnceFunc(func() { close(release) })
+		var once sync.Once
+		r := newRoleChannelRig(t, roleQueueSettings{afterReceive: func() {
+			once.Do(func() { close(held); <-release })
+		}}, nil)
+		t.Cleanup(let)
+		r.send(t, 4)
+		testwait.Receive(t, prefix+": intake holding its first real native delivery", held)
+		q := r.client.roleQueue.Load()
+		if got := len(q.incoming); got != 3 {
+			t.Fatalf("%s: buffered native deliveries=%d, want three behind the intake handoff", prefix, got)
+		}
+		d := r.begin(t, prefix)
+		testwait.Eventually(t, prefix+": native drain completion with no source or bind left", func() bool {
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			return q.nativeFinished && q.bindings == 0 && len(q.sources) == 0
+		})
+		let()
+		testwait.Receive(t, prefix+": intake retirement after settling accepted input", q.intakeStopped)
+		if got := q.received.Load(); got != 4 {
+			t.Fatalf("%s: intake stranded buffered native messages: received %d, want four", prefix, got)
+		}
+		for i := range 4 {
+			if got := testwait.Receive(t, prefix+": FIFO handler delivery", r.taken); got != fmt.Sprint(i) {
+				t.Fatalf("%s: delivery %d=%q, want FIFO", prefix, i, got)
+			}
+		}
+		testwait.Receive(t, prefix+": normal completion before fake deadline expiry", d.CountReady)
+		if n, measured := d.Untaken(); n != 0 || !measured || d.Err() != nil {
+			t.Fatalf("%s: normal completion U=%d measured=%t err=%v, want measured zero without a deadline", prefix, n, measured, d.Err())
+		}
+	})
 	for _, name := range []string{"C-EARLY", "C-BLOCKED", "C-RETURNED"} {
 		t.Run(name, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			let := sync.OnceFunc(func() { close(release) })
 			t.Cleanup(let)
 			settings := roleQueueSettings{}
+			decision := make(chan struct{})
+			var observed sync.Once
+			settings.afterDrainDecision = func(sourcesDone bool) {
+				if sourcesDone {
+					observed.Do(func() { close(decision) })
+				}
+			}
 			handler := func(*nats.Msg) { close(entered); <-release }
 			if name == "C-RETURNED" {
 				handler = func(*nats.Msg) {}
 				settings.beforeLeave = func() { close(entered); <-release }
 			}
 			r := newRoleChannelRig(t, settings, handler)
+			t.Cleanup(let)
 			messages := 4
 			if name == "C-RETURNED" {
 				messages = 1
@@ -51,12 +96,16 @@ func TestDrainCountsOnlyTheMessagesNoHandlerTook(t *testing.T) {
 			r.send(t, messages)
 			testwait.Receive(t, name+": the callback ownership boundary", entered)
 			d := r.begin(t, name)
+			testwait.Receive(t, name+": native completion and the owned-work drain decision", decision)
 			select {
 			case <-d.CountReady:
 				t.Fatal(name + ": native drain completion bypassed owned callback or FIFO work")
 			default:
 			}
 			r.cut(t, name, d)
+			if !errors.Is(d.Err(), context.DeadlineExceeded) {
+				t.Fatalf("%s: native completion bypassed owned work's original share deadline: %v", name, d.Err())
+			}
 			if n, measured := d.Untaken(); !measured || n != messages-1 {
 				t.Fatalf("%s: U=%d measured=%t, want %d excluding the worker-owned message", name, n, measured, messages-1)
 			}
@@ -242,9 +291,45 @@ func TestDrainCountsOnlyTheMessagesNoHandlerTook(t *testing.T) {
 		if count, _, err := sub.Pending(); err != nil || count != 3 {
 			t.Fatalf("C-CORE: native Pending=%d %v, want the callback plus two queued", count, err)
 		}
+		r.send(t, 1)
+		if got := testwait.Receive(t, "C-CORE: role delivery beside the held ordinary callback", r.taken); got != "0" {
+			t.Fatalf("C-CORE: role handler got %q, want its own delivery", got)
+		}
+		owner, err := ConnectOwningStream([]string{r.publisher.ConnectedUrl()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(owner.Close)
+		consumers, err := ConnectSessionConsumers([]string{r.publisher.ConnectedUrl()}, 0, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(consumers.Close)
+		consumers.ackWait = pastTheDeadline(t)
+		const session = "ses_owned_channel_core"
+		subject := contracts.LegacyAgentSubject(session)
+		if _, err := consumers.Ensure(testwait.Context(t), session, []string{subject}, 0); err != nil {
+			t.Fatal(err)
+		}
+		pull := pullSession(t, consumers, session)
+		sequence := publishStored(t, owner, subject, "session payload beside the role lane")
+		message := next(t, pull)
+		if message.StreamSeq != sequence || message.Subject != subject || string(message.Data) != "session payload beside the role lane" {
+			t.Fatalf("C-CORE: session consumer delivered %+v, want its stored payload at %d", message, sequence)
+		}
+		if err := message.Ack(); err != nil {
+			t.Fatal(err)
+		}
+		marker := requireMarkerNext(t, owner, pull, subject)
+		if err := marker.Ack(); err != nil {
+			t.Fatal(err)
+		}
+		waitForAckFloor(t, consumers, session, marker.StreamSeq)
+		requireDeliveredOnce(t, consumers, session, 2)
+		if info := consumerInfo(t, consumers, session); info.NumAckPending != 0 {
+			t.Fatalf("C-CORE: session consumer retained %d acknowledged deliveries", info.NumAckPending)
+		}
 		let()
-		// The real durable-consumer isolation assertions use the existing session fixture.
-		t.Run("session_consumer", TestASessionConsumerFiltersOnBothFormsOfEachTopic)
 	})
 }
 
@@ -331,11 +416,15 @@ func roleChannelNativeLockCut(t *testing.T, prefix string) {
 	testwait.Receive(t, prefix+": first callback entry", entered)
 	conn := r.client.Connection()
 	callbackDone := make(chan struct{}, 64)
+	releaseCallback := make(chan struct{})
+	letCallback := sync.OnceFunc(func() { close(releaseCallback) })
+	t.Cleanup(letCallback)
 	callback := conn.Opts.AsyncErrorCB
 	conn.SetErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
 		callback(nc, sub, err)
 		if errors.Is(err, nats.ErrSlowConsumer) {
 			callbackDone <- struct{}{}
+			<-releaseCallback
 		}
 	})
 	r.client.subscriptionsMu.Lock()
@@ -353,6 +442,10 @@ func roleChannelNativeLockCut(t *testing.T, prefix string) {
 		t.Fatal(prefix + ": native cleanup completed while its lock was held")
 	default:
 	}
+	q := r.client.roleQueue.Load()
+	if got := len(q.incoming); got != 64 {
+		t.Fatalf("%s: terminal barrier retained %d channel slots, want 64", prefix, got)
+	}
 	before := r.client.SlowConsumers()
 	beforeLogs := len(logs.recordsWithMsg(t, "envoy nats async error"))
 	if err := r.publisher.Publish(contracts.RoleTopicPrefix+"owned-limits", []byte("after-cut")); err != nil {
@@ -361,24 +454,31 @@ func roleChannelNativeLockCut(t *testing.T, prefix string) {
 	if err := r.publisher.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
+	// nats.go increments Dropped under the subscription lock, then takes
+	// nc.mu before queuing its slow-consumer callback. Observe the drop while
+	// the handle is still valid and the native lock still excludes cleanup.
+	testwait.Until(t, prefix+": real post-cut native drop before native release", func() (int, bool) {
+		dropped, err := sub.Dropped()
+		if err != nil {
+			t.Fatalf("%s: read the still-valid native drop count: %v", prefix, err)
+		}
+		return dropped, dropped >= 1
+	})
+	letNative()
 	testwait.Receive(t, prefix+": actual native slow-consumer callback completion", callbackDone)
-	if dropped, err := sub.Dropped(); err != nil || dropped < 1 {
-		t.Fatalf("%s: real post-cut native drop=%d %v", prefix, dropped, err)
-	}
 	if n, _ := d.Untaken(); n != 3 {
 		t.Fatalf("%s: post-cut arrival changed U to %d", prefix, n)
 	}
 	if got := r.client.SlowConsumers(); got != before {
 		t.Fatalf("%s: post-cut callback changed incident count from %d to %d", prefix, before, got)
 	}
+	letCallback()
+	letHandler()
+	testwait.Receive(t, prefix+": native cleanup after release", d.CleanupDone)
+	if !r.client.CloseAndWait() {
+		t.Fatal(prefix + ": callback writer did not finish before the close-settlement bound")
+	}
 	if got := len(logs.recordsWithMsg(t, "envoy nats async error")); got != beforeLogs {
 		t.Fatalf("%s: post-cut callback emitted a false ERROR: %d to %d", prefix, beforeLogs, got)
 	}
-	q := r.client.roleQueue.Load()
-	if got := len(q.incoming); got != 64 {
-		t.Fatalf("%s: terminal barrier retained %d channel slots, want 64", prefix, got)
-	}
-	letNative()
-	letHandler()
-	testwait.Receive(t, prefix+": native cleanup after release", d.CleanupDone)
 }

@@ -25,11 +25,10 @@ import (
 // exceptions, and the delivery outcome counter, which the process's last line carries
 // (shutdownListener), since the stop counts its ends once /metrics no longer serves.
 //
-// The Legion daemon's notice consumer (packages/daemon/internal/daemon/notice_exceptions.go) is
-// in another Go module, under internal/, which this package cannot import, so no row runs it
-// beside the listener. Each row reads every exception the listener published as that consumer
-// reads one instead (readExceptionAsTheDaemonDoes), and a row whose stop publishes none asserts
-// that no exception at all was published, which no consumer can read as malformed.
+// The full-stream row compares its real exception with captured wire fields and
+// types. The daemon's separate notice-consumer test reads those captured bytes
+// through rehold; no process row copies that decoder. The unknown-outcome rows
+// require no exception publication, so there is nothing for a consumer to read.
 
 // stopRowMessages is how many role messages each row has the listener hold at the stop.
 const stopRowMessages = 12

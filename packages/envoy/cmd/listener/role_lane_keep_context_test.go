@@ -53,6 +53,7 @@ func handlerKeepEndsAtKeepBy(t *testing.T) {
 				cfg.clock = app
 			}
 			f := newRoleForwarderLimited(cfg, 1)
+			cleanupRoleForwarder(t, f)
 			cfg.roleForwards = f
 			probe := exceptionProbe(t, harness.client)
 			held := roleHeld{since: app.Now()}
@@ -60,16 +61,19 @@ func handlerKeepEndsAtKeepBy(t *testing.T) {
 				held.since = app.Now().Add(-roleHoldBound)
 			}
 			var handler func()
+			releaseBlocker := func() {}
 			switch site {
 			case "enqueue_failed_acquire":
 				if !f.acquire() {
 					t.Fatal(prefix + ": reserve blocker")
 				}
+				releaseBlocker = sync.OnceFunc(f.release)
 				handler = func() { f.enqueue(roleForward{item: item, sessionID: "ses_keep_enqueue", held: held}) }
 			case "hold_failed_acquire":
 				if !f.acquire() {
 					t.Fatal(prefix + ": reserve blocker")
 				}
+				releaseBlocker = sync.OnceFunc(f.release)
 				handler = func() { f.hold(item, "", held, notSentForward) }
 			case "publish_hold_bound":
 				handler = func() { f.enqueue(roleForward{item: item, sessionID: "ses_keep_bound", held: held}) }
@@ -87,7 +91,9 @@ func handlerKeepEndsAtKeepBy(t *testing.T) {
 				handler = func() { deliverRoleMessage(f.stopCtx, cfg, item, roleHeld{}) }
 			}
 			lane := laneOnHarness(t, harness, func(_ *nats.Msg) { handler() }, f)
+			t.Cleanup(releaseBlocker)
 			publisher := testnats.Connect(t, proxy.url)
+			t.Cleanup(publisher.Close)
 			if err := publisher.Publish(item.Topic, msg.Data); err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +104,8 @@ func handlerKeepEndsAtKeepBy(t *testing.T) {
 			case "enqueue_failed_acquire", "hold_failed_acquire":
 				waitFor(t, prefix+": actual failed-acquire branch", func() bool { return len(linesIn(harness.logs.String(), roleLaneFullLine, nil)) == 1 })
 				f.stopHolding()
-				f.release()
+				testwait.Receive(t, prefix+": failed acquire reached its real keep before capacity is released", began)
+				releaseBlocker()
 			case "delayed_retry_bound":
 				app.AwaitArmedAt(t, prefix+": held retry timer", app.Now().Add(roleHoldFirst))
 				app.Set(held.since.Add(roleHoldBound + time.Nanosecond))
@@ -110,7 +117,7 @@ func handlerKeepEndsAtKeepBy(t *testing.T) {
 				default:
 				}
 			}
-			if site != "parked_shutdown" && site != "stopped_first_delivery" {
+			if site != "enqueue_failed_acquire" && site != "hold_failed_acquire" && site != "parked_shutdown" && site != "stopped_first_delivery" {
 				testwait.Receive(t, prefix+": real keep attempt whose answer is withheld", began)
 			}
 			f.stopHolding()

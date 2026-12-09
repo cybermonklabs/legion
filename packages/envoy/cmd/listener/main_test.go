@@ -4717,7 +4717,7 @@ func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) list
 
 // cleanupRoleForwarder stops holding, releases parked settlement, and joins owned
 // work before the enclosing rig closes, including on a failed test path.
-func cleanupRoleForwarder(t *testing.T, f *roleForwarder) {
+func cleanupRoleForwarder(t testing.TB, f *roleForwarder) {
 	t.Helper()
 	t.Cleanup(func() {
 		f.stopHolding()

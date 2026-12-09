@@ -58,6 +58,14 @@ func (c *Client) closeFailedStart() {
 	c.closeSettled(c.Connection(), c.Close)
 }
 
+// CloseAndWait closes the client and waits for its connection callbacks, their
+// queued log writes and recovery work through the existing close-settlement
+// bound. It returns false if that bound ends first, with the mechanism's WARN,
+// so a caller cannot mistake an unfinished log writer for completed callbacks.
+func (c *Client) CloseAndWait() bool {
+	return c.closeSettled(c.Connection(), c.Close)
+}
+
 // closeSettled closes nc, a connection of a start that failed, by running closeIt, and returns once
 // what the close set off has run, or once its bound has passed: nats.go's disconnect and close
 // callbacks for nc, which run onClosed and hand the disconnect's and the close's lines to the
@@ -77,7 +85,7 @@ func (c *Client) closeFailedStart() {
 // a line of that close's teardown can then follow the caller's next line. So the order it gives is
 // the order of a close whose callbacks run and whose lines are written within the bound, not of one
 // whose callback or write hangs.
-func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
+func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) bool {
 	var watch *closeWatch
 	if nc != nil {
 		watch = &closeWatch{conn: nc, handled: make(chan struct{})}
@@ -103,7 +111,7 @@ func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 		case <-bound.C:
 			slog.Warn("envoy nats a failed start's connection close was not handled in time; the start goes on",
 				slog.String("name", c.name), slog.Duration("bound", limit))
-			return
+			return false
 		}
 	}
 	// Every eventWork goroutine was started before the close was handled: onClosed starts its
@@ -118,7 +126,7 @@ func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 	case <-bound.C:
 		slog.Warn("envoy nats a failed start's recovery did not end in time; the start goes on",
 			slog.String("name", c.name), slog.Duration("bound", limit))
-		return
+		return false
 	}
 	// The close's handling recorded written before it closed handled (closeHandled), so it is read
 	// here once handled is closed.
@@ -128,6 +136,8 @@ func (c *Client) closeSettled(nc *nats.Conn, closeIt func()) {
 		case <-bound.C:
 			slog.Warn("envoy nats a failed start's connection lines were not written in time; the start goes on",
 				slog.String("name", c.name), slog.Duration("bound", limit))
+			return false
 		}
 	}
+	return true
 }

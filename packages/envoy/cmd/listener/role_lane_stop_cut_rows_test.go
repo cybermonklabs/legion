@@ -638,7 +638,7 @@ func TestARoleForwardOverTheBusEndsAtItsContextsCancel(t *testing.T) {
 	}
 
 	control := listenerTestEnvelope(contracts.RoleTopicPrefix+"cut-role-forward", "uncut-role-forward")
-	wait, err = forward(context.Background(), subject, control, bus.ForwardMsgID(control.DedupeKey, subject), 300*time.Millisecond)
+	wait, err = forward(context.Background(), subject, control, bus.ForwardMsgID(control.DedupeKey, subject), 300*time.Millisecond, holdBound{})
 	if err != nil {
 		t.Fatalf("start the forward, control: %v", err)
 	}

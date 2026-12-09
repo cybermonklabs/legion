@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -255,6 +254,7 @@ func inProcessResendCrossesTheHoldBound(t *testing.T) {
 	}
 	r.now.Set(r.bound().Add(roleHoldFirst))
 	server := testnats.Connect(t, uri)
+	t.Cleanup(server.Close)
 	if err := server.Publish(reply, []byte(`{"error":{"code":409,"err_code":10158,"description":"duplicate message id is in process"}}`)); err != nil {
 		t.Fatalf("answer the forward as still in process: %v", err)
 	}
@@ -476,7 +476,6 @@ func activeHandlerKeepIsNotUntaken(t *testing.T) {
 	keeping, resume := make(chan struct{}), make(chan struct{})
 	var keepOnce, resumeOnce sync.Once
 	letKeep := func() { resumeOnce.Do(func() { close(resume) }) }
-	t.Cleanup(letKeep)
 	publish := cfg.keepPublish
 	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
 		if subject == bus.KeptRoleSubject(role) {
@@ -491,7 +490,9 @@ func activeHandlerKeepIsNotUntaken(t *testing.T) {
 	first := newEnvelope("agent", contracts.RoleTopicPrefix+role, "the keep running when the drain ends")
 	handler, handled := returnedFor(coreNATSDeliveryHandler(cfg), first.EventID)
 	lane := laneOnHarness(t, harness, handler, cfg.roleForwards)
+	t.Cleanup(letKeep)
 	publisher := testnats.Connect(t, harness.client.Conn.ConnectedUrl())
+	t.Cleanup(publisher.Close)
 	probe := exceptionProbe(t, harness.client)
 	if err := publisher.Publish(first.Topic, marshalListenerEnvelope(t, first)); err != nil {
 		t.Fatalf("publish the message its handler keeps: %v", err)

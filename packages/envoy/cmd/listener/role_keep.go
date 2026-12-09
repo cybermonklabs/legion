@@ -1653,12 +1653,15 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 // returns errLateFrameKeyConflict so the walk can end this copy. Other errors - a read that
 // failed, or one that ran out its bound before it found the frame's mark or the lane's end - leave
 // it for a later walk, which goes on from where that read stopped. attempt carries the held
-// message's resolution and pin; a kept walk leaves them zero. A new forward past a mark must still
+// message's resolution and pin; a kept walk leaves them zero. Past the held message's hold bound
+// the resolution fence is not judged: the forward goes on to the bound's check at its native start
+// (startRoleForward), whose refusal leaves the message pinned and held at its bound, never
+// resolved again or kept beside a forward that may be stored. A new forward past a mark must still
 // meet the resolution fence. A pinned retry settles the same forward even past it, since its
 // outcome may be unknown. Every store meets the first forward's late-copy judgement
-// (judgeStoredCopy). A stale new resolution or a withdrawn late store returns storedWithdrawn,
-// so the role lane resolves its holder again. ctx bounds every read and forward: the walk's
-// window, or the role lane's stop context.
+// (judgeStoredCopy). A stale new resolution or a withdrawn late store returns storedWithdrawn, so
+// the role lane resolves its holder again. ctx bounds every read and forward: the walk's window,
+// or the role lane's stop context.
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, attempt roleForward, forward contracts.Envelope, msgID string, seq uint64, bound holdBound) (storedVerdict, error) {
 	subject := contracts.LegacyAgentSubject(attempt.sessionID)
 	for {
@@ -1673,7 +1676,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if err != nil || !withdrawn {
 			return storedDelivered, err
 		}
-		if attempt.held.pinned == "" && roles.ResolutionTooOld(attempt.resolvedAt, cfg.now()) {
+		if attempt.held.pinned == "" && !bound.passed() && roles.ResolutionTooOld(attempt.resolvedAt, cfg.now()) {
 			return storedWithdrawn, nil
 		}
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)

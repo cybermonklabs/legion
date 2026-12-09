@@ -290,10 +290,10 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // between the two observations. nats.go exposes no error counter to tell that from no change. Both
 // connections that publish on core subjects carry subscriptions: Dispatch's carries its JetStream
 // reply inboxes and the webhook sweeper's KV watch, and the listener's carries its notification
-// stream consumer and the reply inboxes of its role forwards. The role-lane subscription whose
-// handler forwards runs on a connection of its own under limits far above any backlog its handler
-// can build (ConnectRoleLane), so it reports a slow consumer only under a flood no measured load
-// comes near; every other subscription keeps nats.go's defaults (500,000 messages, 64 MiB per
+// stream consumer and the reply inboxes of its role forwards. The role-lane subscription uses a
+// dedicated connection with its own bounded receive channel and FIFO (ConnectRoleLane), so its
+// channel-full incidents do not overwrite either publisher connection's last error. The other
+// subscriptions keep nats.go's defaults (500,000 messages, 64 MiB per
 // subscription), at which one that falls far enough behind to report a slow consumer, twice around
 // one publish, is rare. So it is accepted.
 func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, before connState) error {

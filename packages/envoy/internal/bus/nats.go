@@ -690,6 +690,10 @@ type Client struct {
 	// session of the connection than the one the send began in.
 	beforeCoreSendFlush func()
 	afterCoreSendFlush  func()
+	// drainDecision observes watchDrain after its actual keep/cut decision and
+	// any unsubscribe. A same-package test installs it before starting the send;
+	// it is nil in production and never selects the watch's outcome.
+	drainDecision func(*nats.Subscription, <-chan struct{}, bool)
 	// signalledRecordRead, when not nil, runs after each read of the record of refused publishes
 	// that a refusal's signal woke in a send waiting on it (refusedByRecord), with what that read
 	// found: the refusal it took, or nil when the refusal was another send's. refusedByRecord holds
@@ -2171,22 +2175,29 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 	step := time.NewTicker(drainWatchStep)
 	defer step.Stop()
 	for {
+		ended := false
 		select {
 		case <-changed:
 			changed = c.ConnectionChanged()
-			if conn.Status() == nats.CONNECTED && reconnectsOf(conn) == reconnects {
+			keep := conn.Status() == nats.CONNECTED && reconnectsOf(conn) == reconnects
+			if !keep {
+				if active.IsValid() {
+					// A drain or close that won this race already ended the handle.
+					_ = active.Unsubscribe()
+				}
+				ended = true
+			}
+		case <-step.C:
+			if active.IsValid() {
 				continue
 			}
-			if active.IsValid() {
-				// Its error would be the handle's own end -- the drain ended between the read and
-				// here, or the connection closed under it -- which is all this watch waits for.
-				_ = active.Unsubscribe()
-			}
+			ended = true
+		}
+		if observe := c.drainDecision; observe != nil {
+			observe(active, changed, ended)
+		}
+		if ended {
 			return
-		case <-step.C:
-			if !active.IsValid() {
-				return
-			}
 		}
 	}
 }
