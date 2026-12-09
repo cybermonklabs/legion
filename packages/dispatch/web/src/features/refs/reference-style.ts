@@ -8,7 +8,8 @@ import type { DispatchReferenceRoute } from "./routes";
 export type ReferenceStyle = "compact" | "full";
 export const ReferenceStyleContext = createContext<ReferenceStyle>("compact");
 
-/** The unbroken prefix and wrapping name of a full issue-owned reference. */
+/** The unbroken prefix and wrapping name of a full issue-owned reference. Comments and messages,
+ *  including their blocks, keep the canonical citation, edit and deletion rendering instead. */
 export function fullReferenceParts(
   route: DispatchReferenceRoute,
   title: string | undefined
@@ -19,9 +20,8 @@ export function fullReferenceParts(
       readonly name: string;
     }
   | undefined {
-  if (!("key" in route)) return undefined;
+  if (!("key" in route) || route.kind === "comment" || route.kind === "message") return undefined;
   const document = route.kind === "spec" || route.kind === "artifact";
-  const item = route.kind === "ask" || route.kind === "comment" || route.kind === "message";
   if (title === undefined && route.kind !== "spec") return undefined;
   const prefix = `${route.key} · `;
   const name =
@@ -30,5 +30,5 @@ export function fullReferenceParts(
       : title?.startsWith(prefix)
         ? title.slice(prefix.length)
         : (title ?? "spec");
-  return { join: document || item ? " · " : " ", key: route.key, name };
+  return { join: document || route.kind === "ask" ? " · " : " ", key: route.key, name };
 }

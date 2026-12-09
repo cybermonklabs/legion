@@ -46,6 +46,7 @@ The same frame surrounds the missing-thread and failed-read messages.
 These states have an empty head band and use the record's normal content inset.
 When the list refreshes a complete opened thread, the record shows its new replies instead of an older cached address lookup.
 It sends no extra record read.
+Threads keeps comment and message citations, including their authors, edit marks and deletion notices.
 Short Threads states do not reserve the outline composer's viewport-height floor, so the phone's Issue properties follow the content.
 Conversation, documents and other views keep that floor, including an outline drawn in place of Threads for a node address.
 
@@ -66,6 +67,7 @@ This correction runs only on opening, not during later reader scrolls.
 Back restores the list's saved position while the page header takes its restored height.
 A Pager step keeps browser scroll anchoring off until the new first row is placed.
 A failed or empty step releases that hold, and Retry takes a new hold for the page it requests.
+A reader action or a change across the phone breakpoint also ends the hold.
 An addressed reply keeps keyboard focus while the split's record column brings it into view without moving the surrounding page.
 Filter's lists expand inside its panel without a nested frame, above the fields that follow.
 View opens on its trigger's right edge and scrolls choices that exceed the available height.

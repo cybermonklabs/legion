@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { AskRead, AskThreadPage } from "@legion/contracts";
+import type { Actor, AskRead, AskThreadPage } from "@legion/contracts";
 import { render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -200,3 +200,46 @@ for (const style of [undefined, "full"] as const) {
     }
   });
 }
+
+// A published citation carries no edit mark: the row adds it from the page's edited set.
+// Keep the issue's full title and status available so the full-reference branch can run.
+test("RowText full references draw a comment by its citation and its edit mark, beside an issue by its title", async () => {
+  const comment = `${REFERENCE}/comment/3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f`;
+  const alice: Actor = { id: "alice", kind: "user" };
+  const published = {
+    ...publishedNames(
+      new Map([
+        [REFERENCE, TITLE],
+        [comment, "Measured again on Tuesday."],
+      ]),
+      { cited: new Map([[comment, { author: alice }]]), edited: new Set([comment]) }
+    ),
+    statuses: new Map([[REFERENCE, "in_progress"]]),
+  };
+  // The comment's own read, which the row makes only until the page's names arrive.
+  const read = spyOn(api, "getComment").mockImplementation(() => new Promise(() => {}));
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={clientWithSummary()}>
+        <Publisher published={published} />
+        <NoTooltips>
+          <RowText
+            markdown={`Read ${comment} beside ${REFERENCE}.`}
+            referenceStyle="full"
+            tabStops
+          />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    expect(await view.findByRole("link", { name: `${KEY} ${TITLE}` })).toBeTruthy();
+    const link = () => view.container.querySelector(`a[data-row-reference="${comment}"]`);
+    await waitFor(() => expect(link()?.textContent).toBe(`${KEY} · comment by alice · edited`));
+    expect(link()?.querySelector("svg"), "a status mark before the citation").toBeNull();
+    expect(link()).not.toHaveAttribute("aria-label");
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});

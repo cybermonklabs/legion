@@ -23,6 +23,7 @@ import { targetNaming } from "../issue-page/target-naming";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
+import { type ReferenceStyle, ReferenceStyleContext } from "./reference-style";
 import { askQuery, blockQuery } from "./reference-target";
 import type { TextSource } from "./text-references";
 
@@ -318,12 +319,19 @@ function freshClient(): QueryClient {
 }
 
 /** `markdown` drawn by the body renderer, as a comment, a message or a document's body is: the
- *  text of the record `source`, where it names one. */
-function body(markdown: string, client: QueryClient = freshClient(), source?: TextSource) {
+ *  text of the record `source`, where it names one. Threads selects full references. */
+function body(
+  markdown: string,
+  client: QueryClient = freshClient(),
+  source?: TextSource,
+  style: ReferenceStyle = "compact"
+) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <MarkdownBody markdown={markdown} source={source} />
+        <ReferenceStyleContext.Provider value={style}>
+          <MarkdownBody markdown={markdown} source={source} />
+        </ReferenceStyleContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -494,6 +502,47 @@ test("a deleted comment reads as its citation and its deleted line, all in the d
     await waitFor(() => expect(linkTo(view.container, address)?.textContent).toBe(whole));
     const italic = linkTo(view.container, address)?.querySelector("[data-post-deleted]");
     expect(italic?.textContent).toBe(whole);
+    expect(italic?.classList.contains("italic")).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Full references change issue titles, not post identity. Keep the default citation cases above
+// and exercise the full style separately, with the owning issue's status available.
+test("in full references an issue reads by its title, and a comment, a message or a block of either by its citation and marks", async () => {
+  const edited = `dispatch://CORE-1/comment/${EDITED_ID}`;
+  const deleted = `dispatch://CORE-1/comment/${DELETED_ID}`;
+  const removed = "CORE-1 · comment by alice · Deleted by bob";
+  const cited = [
+    [COMMENT, "CORE-1 · comment by alice"],
+    [MESSAGE, "CORE-1 · message by Release planner"],
+    [`${COMMENT}#b-b2`, "CORE-1 · block of a comment by alice"],
+    [`${MESSAGE}#b-b1`, "CORE-1 · block of a message by Release planner"],
+    [edited, "CORE-1 · comment by alice · edited"],
+    [deleted, removed],
+  ] as const;
+  const addresses = cited.map(([address]) => address).join(" and ");
+  const view = body(`See dispatch://CORE-1 and ${addresses}.`, freshClient(), undefined, "full");
+  try {
+    // The issue's full name waits on its summary, which is also the read that would put the
+    // issue's status mark on a post. So each post below is read with that summary in hand.
+    await waitFor(() => {
+      expect(linkTo(view.container, "dispatch://CORE-1")?.getAttribute("aria-label")).toBe(
+        "CORE-1 Replay the mirror"
+      );
+      for (const [address, citation] of cited) {
+        expect(linkTo(view.container, address)?.textContent).toBe(citation);
+      }
+    });
+    for (const [address] of cited) {
+      expect(
+        linkTo(view.container, address)?.querySelector("svg[data-status-glyph]"),
+        `${address}: an issue's status mark`
+      ).toBeNull();
+    }
+    const italic = linkTo(view.container, deleted)?.querySelector("[data-post-deleted]");
+    expect(italic?.textContent).toBe(removed);
     expect(italic?.classList.contains("italic")).toBe(true);
   } finally {
     view.unmount();
