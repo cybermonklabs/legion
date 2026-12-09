@@ -15,11 +15,12 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// requireDatabaseInCI skips a test that records outside CI with no database, and fails it in CI,
-// where a skip would count as a pass.
+// requireDatabaseInCI uses storetest's direct or indirect database setting. It
+// skips a missing database locally and fails in CI, where a skip would hide it.
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		testdb.SkipOutsideCI(t, "set %s to run this test", storetest.DatabaseURLEnv)
+	from := os.Getenv(storetest.DatabaseURLFromEnv)
+	if (from == "" || os.Getenv(from) == "") && os.Getenv(storetest.DatabaseURLEnv) == "" {
+		testdb.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", storetest.DatabaseURLEnv, storetest.DatabaseURLFromEnv)
 	}
 }
