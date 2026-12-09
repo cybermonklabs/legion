@@ -67,10 +67,11 @@ func heartbeatDay(t *testing.T) (int, int) {
 		if err := known.RecordWithin(t.Context(), record); err != nil {
 			t.Fatalf("heartbeat %d: %v", beat, err)
 		}
-		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the watcher to deliver the deletes of the replaced chunks", func() bool {
+		testwait.Until(t, "the watcher to deliver the deletes of the replaced chunks", func() (int, bool) {
 			known.mu.RLock()
 			defer known.mu.RUnlock()
-			return len(known.markers.Due(clock.Now())) >= chunks
+			due := len(known.markers.Due(clock.Now()))
+			return due, due >= chunks
 		})
 		clock.set(clock.Now().Add(kvchunk.MarkerGrace))
 		purged, err := known.purgeChunkMarkers(t.Context())
@@ -658,7 +659,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitClosed(t, gate.reached, "the manifest to reach Apply")
+	testwait.Receive(t, "the manifest to reach Apply", gate.reached)
 	if !known.watch().Following() {
 		t.Fatal("the stalled copy no longer reports Following")
 	}

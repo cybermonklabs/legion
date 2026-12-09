@@ -178,11 +178,11 @@ func TestDroppedBucketLookupsKeepTheirReconnectName(t *testing.T) {
 					if _, err := silent.Subscribe("$JS.API.STREAM.INFO.KV_"+bus.KnownSessionBucket, func(*nats.Msg) { requests <- struct{}{} }); err != nil {
 						t.Fatal(err)
 					}
-					if err := silent.FlushWithContext(testwait.Context(t)); err != nil {
+					if err := silent.FlushWithContext(testnats.Context(t)); err != nil {
 						t.Fatal(err)
 					}
 					hold := testnats.StartHandshakeHold(t, uri)
-					conn, err := nats.Connect(hold.URL(), nats.Name(t.Name()), nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
+					conn, err := nats.Connect(hold.URL(), nats.Name(t.Name()), nats.Timeout(testwait.UntilGiveUp(t)/2), nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -237,7 +237,7 @@ func TestDroppedBucketLookupsKeepTheirReconnectName(t *testing.T) {
 
 	t.Run("the start WARN during a held handshake", func(t *testing.T) {
 		hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-		conn, err := nats.Connect(hold.URL(), nats.Name(t.Name()), nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
+		conn, err := nats.Connect(hold.URL(), nats.Name(t.Name()), nats.Timeout(testwait.UntilGiveUp(t)/2), nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
 		if err != nil {
 			t.Fatal(err)
 		}

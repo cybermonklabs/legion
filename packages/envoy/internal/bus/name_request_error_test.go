@@ -24,7 +24,10 @@ func TestNameRequestErrorPreservesItsRequestError(t *testing.T) {
 	closed := testnats.Connect(t, uri)
 	closed.Close()
 
-	draining := testnats.Connect(t, uri)
+	draining, err := testnats.ConnectSeed(t, uri, "", nats.DrainTimeout(testwait.UntilGiveUp(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(draining.Close)
 	entered, released := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
@@ -35,7 +38,7 @@ func TestNameRequestErrorPreservesItsRequestError(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := draining.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := draining.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	if err := draining.Publish("name-request-error.drain", nil); err != nil {
