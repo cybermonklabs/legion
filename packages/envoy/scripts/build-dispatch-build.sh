@@ -18,14 +18,16 @@
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
 # --web-only builds only the web app (web/) and COMMIT, without go, the server binary, the CLI
-# bundle, or the server floor-release check. --repo <git-dir> reads --commit from that repository
-# (for example, a shallow single-commit scratch fetch) instead of this checkout.
+# bundle, or the server floor-release check. --repo <git-dir> requires --web-only and reads
+# --commit from that repository instead of this checkout, bypassing the ancestor-of-HEAD check.
+# A shallow scratch repository must fetch the requested commit before this script runs.
 # --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
 # `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
 # builds the current branch the same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
-# or hold a complete build of the same commit, which the script then leaves as it is. --resolve
-# builds nothing: it makes the same refusals and prints the full sha it would build, so a caller
-# can key a cache of <dir> by it before the build (CI's dispatch-two-builds job).
+# or hold a complete build of the same commit in the requested mode, which the script leaves as it
+# is. A full build can supply --web-only, but web-only output cannot supply a full build. --resolve
+# builds nothing: it makes the same full-build refusals and prints the full sha it would build,
+# so a caller can key a cache of <dir> by it before the build (CI's dispatch-two-builds job).
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
@@ -35,9 +37,9 @@
 #   pmdoc/testdata/corpus/            the commit's document corpus
 #   pmdoc/schema/blocks.json          the commit's block manifest (its schema version)
 #   text/testdata/                    the commit's reference-form fixtures
-#   COMMIT                            the full sha, written last: a directory with it is complete
+#   COMMIT                            the full sha, written last for the requested build mode
 #
-# The refusals: a commit that is not an ancestor of HEAD, and a commit older than the release
+# Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
 # legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
 # release carries migration 0117, from which two builds share one database, and migration
 # 20261111210103, after which a project must name a default assignee, which an older build does not
@@ -47,7 +49,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> [--web-only] [--repo <git-dir>] | --previous-release) (--out <dir> | --resolve)\n' "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>\n' "$0" "$0" >&2
   exit 2
 }
 
@@ -102,6 +104,7 @@ done
 [[ -n "$commit" && -z "$previous_release" || -z "$commit" && -n "$previous_release" ]] || usage
 [[ -z "$previous_release" || -z "$repo" ]] || usage
 [[ -z "$resolve" || -z "$web_only" ]] || usage
+[[ -z "$repo" || -n "$web_only" ]] || usage
 
 required=(git)
 if [[ -z "$resolve" ]]; then
@@ -111,6 +114,7 @@ fi
 for command in "${required[@]}"; do
   command -v "$command" >/dev/null || fail "the command $command is necessary. Install it and run this script again."
 done
+
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
 readonly release_floor=legion-envoy-v30.11.0
@@ -150,7 +154,12 @@ fi
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 readonly out
-if [[ -f "$out/COMMIT" && "$(<"$out/COMMIT")" == "$sha" ]]; then
+if [[ -f "$out/COMMIT" && "$(<"$out/COMMIT")" == "$sha" &&
+  -f "$out/web/index.html" && -d "$out/web/assets" ]] &&
+  { [[ -n "$web_only" ]] ||
+    [[ -x "$out/envoy-dispatch" && -f "$out/dispatch.js" &&
+      -d "$out/pmdoc/testdata/corpus" && -f "$out/pmdoc/schema/blocks.json" &&
+      -d "$out/text/testdata" ]]; }; then
   note "$out already holds the build of $sha. It stays as it is."
   exit 0
 fi
@@ -191,6 +200,7 @@ if [[ -z "$web_only" ]]; then
   cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
   cp -R -- "$dispatch_dir/text/testdata" "$out/text/testdata"
 fi
+
 # The archive was only where the parts were built, and bun's install fills most of it. Every part
 # above is a copy out of it, so it goes before COMMIT marks the directory complete, and a cache of
 # <dir> carries the parts alone.
