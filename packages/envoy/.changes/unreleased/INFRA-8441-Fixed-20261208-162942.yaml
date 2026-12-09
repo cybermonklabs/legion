@@ -3,6 +3,8 @@ body: |-
   On Linux, NATS test servers started through `natsd` or `loopbackhost` use a claimed loopback
   address. Scripts that restart a server keep its original address, port and store.
   Other platforms keep the 127.0.0.1 fallback.
+  The script that captures listener response fixtures reads the complete client address that
+  `natsd` names in its startup log.
   Claims reclaim empty, partial and malformed records left by stopped or failed writers.
   A failed write removes its new record before the error returns.
   File locking builds only on Linux.
