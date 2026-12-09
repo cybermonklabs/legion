@@ -126,9 +126,9 @@ import { signIn } from "./users";
  * otherwise shows the edit beside the body, the record standing byte for byte as the older page
  * wrote it, so that page finds it again once the tab is rolled back to it. A save this tree's
  * page kept, held to the ETag its editor read, the previous build's page reloaded in the same tab
- * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and,
- * where that page keeps a kept request's headers, this tree's page reloaded after that sends it
- * held to that ETag again.
+ * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and
+ * this tree's page reloaded after that sends it held to that ETag again. That row runs only where
+ * the previous build's page keeps a kept request's headers.
  *
  * Each seed call names the process it runs on (`process` in e2e/api.ts, which pins its sign-in
  * there too), so the build that wrote a row and the build that reads it back are both known.
@@ -1639,7 +1639,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
       `${builds.b}'s page sent nothing of the save before its Retry`
     ).toEqual([]);
 
-    // That build keeps no request headers, so its Retry sends the kept PUT with no If-Match, and
+    // That build's client knows no If-Match, so its Retry sends the kept PUT without one, and
     // this tree's server refuses it.
     const retried = answerTo(page, "PUT", bodyPath);
     await retry.click();
