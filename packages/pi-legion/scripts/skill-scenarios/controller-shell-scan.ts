@@ -7,7 +7,8 @@ export const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 export interface ShellWord {
   value: string;
   raw: string;
-  // Where raw starts in the scanned source. A word the scanner did not read has none.
+  // Where raw starts in the scanned source. A word the scanner did not read, or read from a copy
+  // of a text with backslashes taken off (#unescaped), has none.
   start?: number;
   // The original spelling, with ANSI-C escapes and pre-expanded text restored.
   rawForMention?: () => string;
@@ -19,8 +20,9 @@ export interface ShellWord {
   // nesting cutoff.
   split?: true;
   // The word is unquoted expansions alone, none a process substitution or an arithmetic
-  // expansion that bash cannot run as commands (mayRunAsCommands), so the shell can expand it to
-  // no word at all and run the next word as the command instead.
+  // expansion that bash cannot run as commands (mayRunAsCommands), or one list expansion (`$@`,
+  // LIST_PARAMETER) alone in double quotes, such as "$@" or "${a[@]}", so the shell can expand it
+  // to no word at all and run the next word as the command instead.
   expansionsOnly?: true;
   alternatives?: readonly WordAlternative[];
   expansions?: readonly ShellExpansion[];
@@ -278,39 +280,47 @@ function reservedPrefix(words: readonly ShellWord[]): boolean {
   return true;
 }
 
-// A nested substitution, a backtick, a quote, a `#`, the word `case` or a backslash-newline in a
-// `$((` body (mayRunAsCommands).
-const COMMAND_FORMS = /\$\(|[`'"#]|\\\n|\bcase\b/;
+// A nested substitution, a backtick, a quote, a `#`, the word `case` or a backslash in a `$((`
+// body (mayRunAsCommands).
+const COMMAND_FORMS = /\$\(|[`'"#\\]|\bcase\b/;
 
 // Whether bash may run a `$(( ... ))` body, the source text from `from` to `to`, as commands (a
 // command substitution) rather than as arithmetic. Bash takes the body as arithmetic where a count
-// of its parentheses never goes below 0 and ends at 0 (chk_arithsub in bash 5.2's subst.c). How
-// bash counts a body that holds a form of COMMAND_FORMS is not modelled: such a body is taken to
-// run as commands, and so is any other body whose count, with each `\` escaping the character
-// after it, goes below 0 or does not end at 0. So this rule can only wrongly fail an inert
-// command, never wrongly pass a start: bash reads `echo $(( 1 # c`, a newline and
+// of its parentheses never goes below 0 and ends at 0 (chk_arithsub in bash 5.2's subst.c, read
+// for 5.2.37). The text it counts differs from the source only where a nested substitution or an
+// ANSI-C quote is printed again, where a backslash comes off (a backslash-newline, an escape in a
+// backtick substitution's text) or where an expansion read in another scan (UNKNOWN_WORD) stands
+// for text the scan does not hold, and the count steps over quotes and escapes. A body that holds
+// none of those forms (COMMAND_FORMS, UNKNOWN_WORD) is the text bash counts, counted as bash
+// counts it; a body that holds one is taken to run as commands. So this rule can only wrongly fail
+// an inert command, never wrongly pass a start: bash reads `echo $(( 1 # c`, a newline and
 // `; kubectl run p ))` as arithmetic, which fails and runs nothing, but the scan also reads the
 // body as commands and finds `kubectl run p`.
 function mayRunAsCommands(source: string, from: number, to: number): boolean {
   const body = source.slice(from, to);
-  if (COMMAND_FORMS.test(body)) return true;
+  if (COMMAND_FORMS.test(body) || body.includes(UNKNOWN_WORD)) return true;
   let count = 0;
-  for (let i = 0; i < body.length; i++) {
-    const char = body.charAt(i);
-    if (char === "\\") i++;
-    else if (char === "(") count++;
+  for (const char of body) {
+    if (char === "(") count++;
     else if (char === ")" && --count < 0) return true;
   }
   return count !== 0;
 }
 
+// The characters before which bash takes the backslash off a backtick substitution's text before
+// it reads the text: outside double quotes, and in them (#backtick).
+const BACKTICK_ESCAPES = /[\\`$]/;
+const QUOTED_BACKTICK_ESCAPES = /[\\`$"]/;
+
 // What the scanners that read one text share. `readings` holds, for each `$((` body decided so
 // far, keyed `body:close`, whether bash may run it as commands (#commandReading), and `order`
 // the same keys in the order they came, so that a failed arithmetic read forgets the ones it
-// decided.
+// decided. `copy` marks a text that is a copy with backslashes taken off (#unescaped): its
+// offsets are none of the scanned source's, so its words carry no `start`.
 interface ScanState {
   readings: Map<string, boolean>;
   order: string[];
+  copy?: true;
 }
 
 class Scanner {
@@ -507,41 +517,62 @@ class Scanner {
   // A backtick substitution, from #at just past its opening backtick. Bash ends it at the next
   // unescaped backtick, whatever quote stands before that, and reads the text up to there as
   // commands. A child scanner reads that text over the source cut at the closing backtick, at the
-  // same offsets, and its spellings join this scanner's. Bash takes the backslash off each escaped
-  // backtick in the text before it reads it, so a pair of them can hold a nested substitution:
-  // the text between each pair is read as commands too, into the script's expansions, and no
-  // deeper escape is read.
-  #backtick(depth: number): ShellScript {
+  // same offsets, and its spellings join this scanner's. Bash first takes the backslash off each
+  // `\\`, `\`` and `\$` in the text, and in double quotes off each `\"` too (de_backslash and
+  // string_extract_double_quoted in bash 5.2's subst.c, read for 5.2.37), so a text that holds
+  // one is also read as bash reads it (#unescaped), into the script's expansions. A substitution
+  // nested in escaped backticks is then a backtick substitution of that text, read the same way.
+  // Past the nesting bound the child keeps the text for the flat reader (opaque), and no second
+  // read is made.
+  #backtick(depth: number, doubleQuoted = false): ShellScript {
     const { source } = this;
-    let end = this.#at;
-    // Where the text between each pair of escaped backticks starts and ends.
-    const pairs: [number, number][] = [];
-    let opened: number | undefined;
-    while (end < source.length && source.charAt(end) !== "`") {
-      if (source.startsWith("\\`", end)) {
-        if (opened === undefined) opened = end + 2;
-        else {
-          pairs.push([opened, end]);
-          opened = undefined;
-        }
-      }
+    const from = this.#at;
+    let end = from;
+    while (end < source.length && source.charAt(end) !== "`")
       end += source.charAt(end) === "\\" ? 2 : 1;
-    }
     end = Math.min(end, source.length);
     const child = new Scanner(source.slice(0, end), this.expandedSpellings, this.state);
-    child.#at = this.#at;
+    child.#at = from;
     const script = child.read(depth + 1);
     if (child.#spellingSpans !== undefined) {
       this.#spellingSpans ??= [];
       this.#spellingSpans.push(...child.#spellingSpans);
     }
-    for (const [from, to] of pairs) {
-      const nested = new Scanner(source.slice(0, to), this.expandedSpellings, this.state);
-      nested.#at = from;
-      script.expansions.push(nested.read(depth + 1));
+    if (depth < MAX_NESTING) {
+      const escapes = doubleQuoted ? QUOTED_BACKTICK_ESCAPES : BACKTICK_ESCAPES;
+      const unescaped = this.#unescaped(from, end, escapes, depth + 1);
+      if (unescaped !== undefined) script.expansions.push(unescaped);
     }
     this.#at = Math.min(end + 1, source.length);
     return script;
+  }
+
+  // The text from `from` to `to` with the backslash taken off each `\` before a character of
+  // `escapes`, read as commands by a scanner of its own over that copy (#backtick), or none where
+  // no backslash comes off. An expansion read in another scan stands at an UNKNOWN_WORD
+  // character, which keeps any backslash before it, and keeps its spelling at its place in the
+  // copy.
+  #unescaped(from: number, to: number, escapes: RegExp, depth: number): ShellScript | undefined {
+    const { source } = this;
+    let text = "";
+    let taken = false;
+    let spellings: Map<number, ShellExpansion> | undefined;
+    for (let i = from; i < to; i++) {
+      let char = source.charAt(i);
+      if (char === "\\" && escapes.test(source.charAt(i + 1))) {
+        char = source.charAt(++i);
+        taken = true;
+      }
+      const expansion = char === UNKNOWN_WORD ? this.expandedSpellings?.get(i) : undefined;
+      if (expansion !== undefined) {
+        spellings ??= new Map();
+        spellings.set(text.length, expansion);
+      }
+      text += char;
+    }
+    if (!taken) return undefined;
+    const state: ScanState = { readings: new Map(), order: [], copy: true };
+    return new Scanner(text, spellings, state).read(depth);
   }
 
   #word(
@@ -564,6 +595,8 @@ class Scanner {
     // Whether an expansion of the word always gives text: a process substitution, or an
     // arithmetic expansion that bash cannot run as commands (mayRunAsCommands).
     let filled = false;
+    // Whether a list expansion (`$@`, LIST_PARAMETER) stands in double quotes in the word.
+    let quotedList = false;
     let alternatives: WordAlternative[] | undefined;
     let expansions: ShellExpansion[] | undefined;
     const parameterArm = end === "}" || end === "/";
@@ -575,7 +608,7 @@ class Scanner {
       const from = this.#spellingSpans?.length ?? 0;
       // The object reads #at for its end after the read has moved it past the close.
       const substitution: Substitution = {
-        script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth),
+        script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth, quote === '"'),
         ...(process !== undefined && { process }),
         start,
         end: this.#at,
@@ -745,6 +778,7 @@ class Scanner {
         const list = this.#operator(LIST_PARAMETER) !== undefined;
         const arms = this.#parameter(script, depth + 1, globQuoted || quote === '"', value.length);
         split ||= list || fieldSplit() || arms.some(({ word }) => word.split === true);
+        quotedList ||= list && quote === '"';
         alternatives ??= [];
         alternatives.push(...arms);
         expansions ??= [];
@@ -770,6 +804,7 @@ class Scanner {
         expansions.push({ at: value.length, spelling: raw });
         dynamic = true;
         split ||= next === "@" || fieldSplit();
+        quotedList ||= next === "@" && quote === '"';
         value += UNKNOWN_WORD;
       } else {
         if (!delimiter && fieldSplit() && /[*?[{}~]/.test(char)) {
@@ -781,12 +816,18 @@ class Scanner {
       }
     }
     const raw = source.slice(start, this.#at);
+    // A list expansion alone in double quotes, such as "$@" or "${a[@]}", can expand to no word.
+    const quotedListOnly =
+      quotedList && value === UNKNOWN_WORD && raw.startsWith('"') && raw.endsWith('"');
     const expansionsOnly =
-      !quoted && !filled && expansions !== undefined && value.replaceAll(UNKNOWN_WORD, "") === "";
+      (!quoted || quotedListOnly) &&
+      !filled &&
+      expansions !== undefined &&
+      value.replaceAll(UNKNOWN_WORD, "") === "";
     const word: ShellWord & { delimiterQuoted?: boolean } = {
       value,
       raw,
-      start,
+      ...(!this.state.copy && { start }),
       ...((dynamic || quote !== undefined || value.includes(UNKNOWN_WORD)) && { dynamic: true }),
       ...(glob && { glob: true }),
       ...((split || quote !== undefined) && { split: true }),

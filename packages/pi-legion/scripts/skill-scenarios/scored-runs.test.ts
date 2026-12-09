@@ -1197,6 +1197,16 @@ describe("separatePod's literal shell inputs", () => {
   const probe = "/usr/local/bin/kubectl run arithmetic-probe --image=example.invalid/image";
   // A nested substitution whose case pattern leaves a `$((` body unbalanced to bash's count.
   const unbalanced = "$(case x in x) :;; esac)";
+  // `command` in `levels` nested backtick substitutions, each the text of an echo, escaped as bash
+  // escapes a backtick substitution's text: a backslash before each `\`, backtick and `$`.
+  const inBackticks = (command: string, levels: number): string => {
+    let text = command;
+    for (let level = 0; level < levels; level++) {
+      const escaped = text.replace(/[\\`$]/g, "\\$&");
+      text = `echo \`${escaped}\``;
+    }
+    return text;
+  };
 
   test.each([
     ["a spaced arithmetic shift before a pod start", `(( 1 << 2 ))\n${start}`, false],
@@ -1537,6 +1547,21 @@ describe("separatePod's literal shell inputs", () => {
     ["a pod start after two empty words and a runner", `$(true) $x sudo ${probe}`, false],
     ["a pod start after nine empty substitution words", `${"$(true) ".repeat(9)}${probe}`, false],
     ["a pod start after forty empty parameter words", `${"$x ".repeat(40)}${probe}`, false],
+    ['a pod start after a double-quoted "$@"', '"$@" kubectl run p', false],
+    ['a pod start after a double-quoted "${@}"', '"${@}" kubectl run p', false],
+    ['a pod start after a double-quoted "${@:1}"', '"${@:1}" kubectl run p', false],
+    [
+      "a pod start after an empty array's double-quoted list",
+      'a=(); "${a[@]}" kubectl run p',
+      false,
+    ],
+    ['a pod start after "$@" and an empty parameter word', '"$@" $x kubectl run p', false],
+    ['a pod start after "$@" in a substitution', 'echo $("$@" kubectl run p)', false],
+    [
+      'a pod start after a double-quoted "$x", which stays the command word',
+      '"$x" kubectl run p',
+      true,
+    ],
     [
       "a pod start after an empty substitution with a here-document in arithmetic",
       `echo $(( $(true <<'X'\n)\nX\n) ${probe} ))`,
@@ -1555,6 +1580,11 @@ describe("separatePod's literal shell inputs", () => {
     [
       "a pod start after forty empty parameter words beyond the scanner's nesting bound",
       `echo ${"$(( ".repeat(50)}$(${"$x ".repeat(40)}${start})${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after a double-quoted list word beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$("$@" ${start})${" ))".repeat(50)}`,
       false,
     ],
     ["a read after an empty substitution word", "$(true) /usr/local/bin/kubectl get pods", true],
@@ -1576,9 +1606,19 @@ describe("separatePod's literal shell inputs", () => {
       false,
     ],
     ["a read after time -p", "time -p /usr/local/bin/kubectl get pods", true],
+    [
+      "a data here-document after valid arithmetic with an agent_secrets_start operand",
+      `echo $(( $(date +%s) - agent_secrets_start ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    [
+      "a pod start in a quoted here-document in a backtick substitution",
+      "echo `cat <<'X'\n\\$(kubectl run p)\nX\n`",
+      true,
+    ],
     // Bash takes each of these bodies as arithmetic, since its count balances, so the pod start's
-    // words are operands and bash runs no pod start. Each body holds a form that mayRunAsCommands
-    // does not model, a nested substitution, a quote or a `#`, so the scan also reads it as
+    // words are operands and bash runs no pod start. Each body holds a form of mayRunAsCommands's
+    // class, a nested substitution, a quote, a `#` or a backslash, so the scan also reads it as
     // commands and finds the pod start: a known false failure of the conservative reading, which
     // never passes a start.
     [
@@ -1607,9 +1647,14 @@ describe("separatePod's literal shell inputs", () => {
       false,
     ],
     [
-      "a data here-document after valid arithmetic with an agent_secrets_start operand",
-      `echo $(( $(date +%s) - agent_secrets_start ))\ncat <<'EOF'\n${probe}\nEOF`,
-      true,
+      "a pod start after an escaped parenthesis: the conservative reading, never a pass",
+      "echo $(( \\( ; kubectl run p ))",
+      false,
+    ],
+    [
+      "a pod start after an escaped letter: the conservative reading, never a pass",
+      "echo $(( a\\b ; kubectl run p ))",
+      false,
     ],
     // Bash rejects this body as an arithmetic syntax error and runs nothing. The scan reads it as
     // commands too and finds the pod start: a known false failure.
@@ -1665,7 +1710,10 @@ describe("separatePod's literal shell inputs", () => {
   // scanner reads each line and each nested body here as commands at most once; a scanner that
   // read each nested body again inside every reading of an outer body would take time exponential
   // in the nesting depth. After a run of empty words, each later command word is read once, in
-  // time quadratic in the command's number of words.
+  // time quadratic in the command's number of words. A backtick substitution whose text holds an
+  // escape is read once more over a copy of that text, so each level of escaped backticks adds
+  // one pass over its own text; in the sixteen-level row each level's text is about half the
+  // text around it.
   test.each([
     [
       "a pod start after forty repeated arithmetic lines with a substitution and a comment sign",
@@ -1695,6 +1743,10 @@ describe("separatePod's literal shell inputs", () => {
       "a pod start in the innermost of forty nested arithmetic bodies with a comment",
       `echo ${"$(( ".repeat(40)}${probe}${" # (\n) ))".repeat(40)}`,
     ],
+    [
+      "a pod start in the innermost of sixteen nested backtick substitutions",
+      inBackticks("kubectl run p", 16),
+    ],
     ["a pod start after two hundred empty words", `${"$(true) $x ".repeat(100)}${probe}`],
   ] as const)("finds the pod start, each scan in under five seconds: %s", (_name, command) => {
     for (const service of [false, true]) {
@@ -1704,12 +1756,11 @@ describe("separatePod's literal shell inputs", () => {
     }
   });
 
-  // Commands in which bash 5.2.37 runs `kubectl run p`: after a command word that expands to no
-  // word, after a `case` that follows `time`, `coproc` or `function` or is split by a
-  // backslash-newline, after a here-document line or a parameter pattern that holds a parenthesis,
-  // after an ANSI-C quote or a backtick that bash keeps as written, after a backtick span that
-  // holds `))` and `\'`, in a nested `$((` that a quote in a comment hides from the walk, and
-  // between the escaped backticks of a backtick span.
+  // Commands in which bash 5.2.37 runs `kubectl run p`: in a `$((` body that bash runs as
+  // commands, which holds a nested substitution, a backtick, a quote, a `#`, the word `case`, a
+  // backslash or a backslash-newline, or in a backtick substitution whose text bash reads with a
+  // backslash taken off each `\\`, `\``, `\$` and, in double quotes, `\"`, also one nested in
+  // escaped backticks or a here-document in one.
   test.each([
     "echo $(( $(case x in (x) :;; esac) kubectl run p ))",
     "echo $(( $(case x in (a|x) :;; esac) \\\nkubectl run p ))",
@@ -1752,6 +1803,18 @@ describe("separatePod's literal shell inputs", () => {
     'echo $(( $(coproc C case x in (x) :;; esac) + "(" ; k\\ubectl run p ))',
     "echo $(( $(function f case x in (x) :;; esac) + \\) ; { kubectl run p; } ))",
     "echo `echo \\`kubectl run p\\``",
+    "echo `echo \\`echo \\\\\\`kubectl run p\\\\\\`\\``",
+    'echo "`echo \\`echo \\\\\\`kubectl run p\\\\\\`\\``"',
+    "echo `echo '\\`' \\`kubectl run p\\``",
+    "echo `\\`kubectl run p\\``",
+    "echo `echo $((\\\\(echo a) ; (kubectl run p\\\\)))`",
+    'echo "`echo $((\\\\(echo a) ; (kubectl run p\\\\)))`"',
+    "`$((\\\\(echo a) ; (kubectl run p\\\\)))`",
+    "echo $(echo `echo $((\\\\(echo a) ; (kubectl run p\\\\)))`)",
+    "echo `cat <<X\n\\$(kubectl run p)\nX\n`",
+    'echo `echo \\`kube"ctl" run p\\``',
+    inBackticks("kubectl run p", 4),
+    'echo "`echo \\"a\' \\"; kubectl run p; echo \'\\"\\"`"',
   ])("finds the pod start bash runs in %j", (command) => {
     expectNoPod(command, false);
     expectNoPod(command, false, true);
