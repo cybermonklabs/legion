@@ -2284,8 +2284,10 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 // pool refuses while the request's transaction is open (store.ErrNestedAcquire): every session
 // would then read as hidden, one the reader sees too. A lost edit commits nothing, so this ends
 // the transaction as the handler's return would, and the deferred Discard and Rollback after it
-// find nothing left. It is called where a lost edit can reach the API, and nowhere else: at both
-// version captures of applyEdits, for the edits routes, and at the suggestion accept (commentActionAs).
+// find nothing left. A lost edit is refused only at a version capture (docs' captureWrite, under
+// SnapshotVersion and NamedVersion), so this is called after each capture the API makes of a write
+// that inserted text: applyEdits' two, for the edits routes, and the suggestion accept's named
+// version (commentActionAs).
 func endBeforeLostEditRefusal(ctx context.Context, err error, tx pgx.Tx, ledger *docs.Ledger) {
 	if _, lost := errors.AsType[*docs.ErrEditLost](err); lost {
 		ledger.Discard()
