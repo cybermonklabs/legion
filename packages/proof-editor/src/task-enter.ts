@@ -1,6 +1,6 @@
 import { schemaCtx } from "@milkdown/core";
 import { chainCommands } from "@milkdown/kit/prose/commands";
-import type { Node, NodeType } from "@milkdown/kit/prose/model";
+import type { Node, NodeType, ResolvedPos } from "@milkdown/kit/prose/model";
 import type { Command } from "@milkdown/kit/prose/state";
 import { $shortcut } from "@milkdown/kit/utils";
 import { splitListItem } from "@milkdown/prose/schema-list";
@@ -18,12 +18,20 @@ function holdsNothing(item: Node): boolean {
   return item.childCount === 1 && item.firstChild?.content.size === 0;
 }
 
+/** The list item of `itemType` that holds the block `$pos` stands in, or undefined where the
+ *  block stands in no such item. */
+function itemAround($pos: ResolvedPos, itemType: NodeType): Node | undefined {
+  if ($pos.depth < 2) return undefined;
+  const item = $pos.node(-1);
+  return item.type === itemType ? item : undefined;
+}
+
 /**
- * Splits a checked task item as the commonmark preset's `NextListItem` does, with
- * `splitListItem`, and unchecks one of the two items in the same transaction, so one undo step
- * of either undo manager takes back both. `splitListItem` copies the item's attributes into the
- * item it makes, `checked` among them, so on its own the next item of a checked task came
- * checked, with words its writer never checked.
+ * Splits a checked task item as the commonmark preset's `NextListItem` does, with `split`, the
+ * `splitListItem` of `itemType`, and unchecks one of the two items in the same transaction, so
+ * one undo step of either undo manager takes back both. `splitListItem` copies the item's
+ * attributes into the item it makes, `checked` among them, so on its own the next item of a
+ * checked task came checked, with words its writer never checked.
  *
  * The box stays with the item's words. The new item, after the caret, gets the empty box, unless
  * the split left the item before the caret with an empty paragraph alone and the new item holds
@@ -36,13 +44,11 @@ function holdsNothing(item: Node): boolean {
  * does not split: there it lifts the item out of a nested list, or declines itself, and
  * `liftEmptyTask` takes the lift of an empty task.
  */
-function splitCheckedTask(itemType: NodeType): Command {
-  const split = splitListItem(itemType);
+function splitCheckedTask(itemType: NodeType, split: Command): Command {
   return (state, dispatch, view) => {
     const { $from } = state.selection;
-    if ($from.depth < 2) return false;
-    const item = $from.node(-1);
-    if (item.type !== itemType || item.attrs.checked !== true) return false;
+    const item = itemAround($from, itemType);
+    if (item === undefined || item.attrs.checked !== true) return false;
     if ($from.parent.content.size === 0 && $from.indexAfter(-1) === item.childCount) return false;
     const pos = $from.before(-1);
     return split(
@@ -66,25 +72,22 @@ function splitCheckedTask(itemType: NodeType): Command {
 
 /**
  * Lifts an empty task item that ends a nested list out one level as the commonmark preset's
- * `NextListItem` does, with `splitListItem`, and gives the item the lift makes an unchecked box in
- * the same transaction, so one undo step of either undo manager takes back both. The lift does
- * not move the item: it deletes it and makes a new one with `createAndFill`, which holds no
- * `checked`, so on its own the lifted task came out a plain item, where Shift-Tab, which moves the
- * item itself, keeps it a task. The box is unchecked whether the emptied task was checked or not,
- * as the box of each new item Enter makes after a task is.
+ * `NextListItem` does, with `split`, the `splitListItem` of `itemType`, and gives the item the
+ * lift makes an unchecked box in the same transaction, so one undo step of either undo manager
+ * takes back both. The lift does not move the item: it deletes it and makes a new one with
+ * `createAndFill`, which holds no `checked`, so on its own the lifted task came out a plain item,
+ * where Shift-Tab, which moves the item itself, keeps it a task. The box is unchecked whether the
+ * emptied task was checked or not, as the box of each new item Enter makes after a task is.
  *
  * It declines, leaving Enter to the preset's binding, in any item but a task, whose lift makes the
  * plain item it was, and in a task that holds anything but its one empty paragraph. It declines
  * where `splitListItem` lifts nothing too: in an item whose list stands in no other item, or one
  * that does not end its list.
  */
-function liftEmptyTask(itemType: NodeType): Command {
-  const split = splitListItem(itemType);
+function liftEmptyTask(itemType: NodeType, split: Command): Command {
   return (state, dispatch, view) => {
-    const { $from } = state.selection;
-    if ($from.depth < 2) return false;
-    const item = $from.node(-1);
-    if (item.type !== itemType || typeof item.attrs.checked !== "boolean") return false;
+    const item = itemAround(state.selection.$from, itemType);
+    if (item === undefined || typeof item.attrs.checked !== "boolean") return false;
     if (!holdsNothing(item)) return false;
     return split(
       state,
@@ -92,7 +95,7 @@ function liftEmptyTask(itemType: NodeType): Command {
         ((tr) => {
           // The lift puts the caret in the empty paragraph of the item it makes.
           const { $from: $made } = tr.selection;
-          if ($made.depth >= 2 && $made.node(-1).type === itemType) {
+          if (itemAround($made, itemType) !== undefined) {
             tr.setNodeAttribute($made.before(-1), "checked", false);
           }
           dispatch(tr);
@@ -103,17 +106,19 @@ function liftEmptyTask(itemType: NodeType): Command {
 }
 
 /**
- * Enter in a task item: `splitCheckedTask`, then `liftEmptyTask`, in the editor's keymap ahead of
- * the preset's own binding. Milkdown builds every keymap into one ProseMirror plugin, which it
- * puts after the ProseMirror plugins of each Milkdown plugin the editor uses, and after its input
- * rules plugin, whose `handleKeyDown` runs the input rules on Enter. A binding there keeps that
- * order, where a `handleKeyDown` of a plugin the editor uses would take Enter before those input
- * rules. And every path that offers a key to the `handleKeyDown` props reaches it: a desktop
- * keydown, and the Android and iOS paths `./caret-before-enter.ts` names.
+ * Enter in a task item: `splitCheckedTask`, then `liftEmptyTask`, both with one `splitListItem`,
+ * in the editor's keymap ahead of the preset's own binding. Milkdown builds every keymap into one
+ * ProseMirror plugin, which it puts after the ProseMirror plugins of each Milkdown plugin the
+ * editor uses, and after its input rules plugin, whose `handleKeyDown` runs the input rules on
+ * Enter. A binding there keeps that order, where a `handleKeyDown` of a plugin the editor uses
+ * would take Enter before those input rules. And every path that offers a key to the
+ * `handleKeyDown` props reaches it: a desktop keydown, and the Android and iOS paths
+ * `./caret-before-enter.ts` names.
  */
 export const taskEnterKeymap = $shortcut((ctx) => {
   const itemType = ctx.get(schemaCtx).nodes.list_item;
-  const command = chainCommands(splitCheckedTask(itemType), liftEmptyTask(itemType));
+  const split = splitListItem(itemType);
+  const command = chainCommands(splitCheckedTask(itemType, split), liftEmptyTask(itemType, split));
   return {
     Enter: { key: "Enter", onRun: () => command, priority: AHEAD_OF_THE_PRESETS_ENTER },
   };

@@ -26,13 +26,19 @@ function itemsOf(doc: Node): Item[] {
   return items;
 }
 
+/** Where the text node that reads `words` starts. */
+function textStart(view: EditorView, words: string): number {
+  let start = -1;
+  view.state.doc.descendants((node, pos) => {
+    if (node.isText && node.text === words) start = pos;
+  });
+  expect(start).toBeGreaterThan(-1);
+  return start;
+}
+
 /** Puts the caret `offset` characters into the text node that reads `words`. */
 function placeIn(view: EditorView, words: string, offset: number): void {
-  let caret = -1;
-  view.state.doc.descendants((node, pos) => {
-    if (node.isText && node.text === words) caret = pos + offset;
-  });
-  expect(caret).toBeGreaterThan(-1);
+  const caret = textStart(view, words) + offset;
   view.dom.focus();
   placeCaret(view, caret);
 }
@@ -40,11 +46,7 @@ function placeIn(view: EditorView, words: string, offset: number): void {
 /** Deletes the text node that reads `words`, outside both undo histories so that a row's first
  *  Undo takes back its own key alone, and puts the caret in the paragraph it emptied. */
 function emptyAndPlaceIn(view: EditorView, words: string): void {
-  let start = -1;
-  view.state.doc.descendants((node, pos) => {
-    if (node.isText && node.text === words) start = pos;
-  });
-  expect(start).toBeGreaterThan(-1);
+  const start = textStart(view, words);
   view.dispatch(view.state.tr.delete(start, start + words.length).setMeta("addToHistory", false));
   view.dom.focus();
   placeCaret(view, start);
