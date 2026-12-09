@@ -2,12 +2,9 @@
 # waiting-line block of `legion state` prints, copied here verbatim: the block of the guide's own
 # sample, and the sentence naming the two lines that block takes instead - the one it prints while
 # nothing waits, and the one for a daemon that served this caller no sentence at all. cmd/legion's
-# TestTheShippedWordsNameTheWaitingLineBlock renders all four lines and finds them here. The
-# header carries none of the four itself, on purpose, so that no line can be found in the words
-# about the copy rather than in the guide's own.
-#
-# TestTheShippedWordsNameTheWaitingLineBlock builds each line from the state the guide
-# describes and finds it in this copy. It does not read the guide.
+# TestTheShippedWordsNameTheWaitingLineBlock renders all four lines and finds them in this copy
+# without reading the guide. The header carries none of the four itself, on purpose, so that no
+# line can be found in the words about the copy rather than in the guide's own.
 #
 # This file holds both passages rather than extending awaiting_summary_extract.txt, which
 # quotes the same sample. Update both copies when the sample changes.

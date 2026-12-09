@@ -173,9 +173,7 @@ func reclaimExtractLists(t *testing.T) (deleted, exempt map[string]bool) {
 			t.Fatalf("%s:%d: %q stands under neither %q nor %q, so which of the two lists it is on "+
 				"cannot be read", reclaimExtract, i+1, line, reclaimDeleteList, reclaimExemptList)
 		}
-		// TreeRoot itself is a path a list may name: it covers no rendered directory
-		// (namesPathOrAncestor stops short of it), but a delete list naming it swallows every
-		// exemption, which is a reading the lists must be held to.
+		// TreeRoot itself is accepted by the parser (namesPathOrAncestor stops short of it).
 		if !strings.HasPrefix(line, TreeRoot+"/") && line != TreeRoot {
 			t.Fatalf("%s:%d: %q is no path under %s, where this layout mounts the issue's volume: the "+
 				"lists are the paths the remedy names and nothing else", reclaimExtract, i+1, line, TreeRoot)

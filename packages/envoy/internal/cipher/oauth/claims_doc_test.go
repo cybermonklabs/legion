@@ -326,13 +326,8 @@ func issuedClaims(t *testing.T) []string {
 // per line, with the blank lines and the `#` header passed over. A name the file carries twice is
 // returned twice, so the caller's slices.Equal fails on it rather than a set hiding it.
 //
-// The parse is a split and a filter because the extract is written to be parsed that way. It knows
-// nothing of the guide's bullets, its backticks or its em dash — reading that shape is
-// internal/textcheck's job, on the guide itself — so no reader of the guide's own shape is shared
-// between the two halves of this check, which is the parser that could agree with itself while
-// both drift. The reading of the extract itself is the same few lines in both halves
-// (internal/textcheck's extractLines): a copy rather than a shared package, since the two live in
-// different packages of this module and sharing nine lines would cost a package of its own.
+// The parse is a split and a filter because the extract is written to be parsed that way. It reads
+// the extract alone, not the guide's Markdown bullets.
 func extractedClaims(t *testing.T) []string {
 	t.Helper()
 	// Read it and fail when it cannot be read: a skip here would be an absence that reads exactly
