@@ -1088,6 +1088,12 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "a plain object-literal method beside a status field passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = { other: statusLabel(status), text(): string { return "plain"; } }; return <span>{box.text()}</span>; }',
+  },
+  {
     name: "status transfer through a method of a nested object field fails",
     file: "features/consumer/Consumer.tsx",
     source:
