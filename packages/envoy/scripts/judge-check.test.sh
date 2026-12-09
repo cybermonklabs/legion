@@ -25,10 +25,9 @@
 #       counts a run with one property failing as failed;
 #   (i) log_records returns the complete JSON lines of its named message alone, omits malformed
 #       lines and answers one empty array for a missing log;
-#   (j) k10's control tree (k10_control_tree), made from this module's own load.go, differs from it
-#       by the policy loader's read of the judge tag alone, and k10's control (k10_tag_control)
-#       builds its broker in that copy. For a tree with no such read to take out, or one whose read
-#       the edit does not match, the control reports UNKNOWN and builds nothing;
+#   (j) k10's control tree disables this module's single tier-eligibility read in policy.go,
+#       preserves the original source, and builds inside its disposable copy. A missing,
+#       duplicate or unmatched read reports UNKNOWN and builds nothing;
 #   (k) page_of and post_decision send every signed scope_digest from the page.
 #       The stand-in refuses a missing digest with 403 PAGE_TOKEN_INVALID;
 #   (l) k10's assertion for its withheld case (k10_withheld_handed_over) passes the outcome the
@@ -268,40 +267,37 @@ check "judge-check.sh's report fails a run with one property of two failing" \
   test "$(judge_report 0 1)" = "1:check test: failed (1 of 2)"
 check "judge-check.sh's report passes a run whose every property passed" \
   test "$(judge_report 0 0)" = "0:check test: passed"
-# --- (j) k10's control: the tree k10_control_tree makes and the guard k10_tag_control keeps, on three
-# fixture modules. One holds this module's own internal/cipher/policy/load.go, so a change to the
-# loader's read of the judge tag that the control's edit no longer matches fails here, and not in
-# a run of k10 by hand. One holds a load.go with no read of the tag, and one a load.go whose read
-# the edit does not match. The stand-in go records the directory it was started in and how often
-# that tree's load.go reads the tag, and fails the build, so no case goes on to start a broker. ---
+# --- (j) The current policy source and missing, duplicate and unmatched eligibility seams.
+# The stand-in go records its directory and whether the copy still admits judge tier, then
+# fails the build so none of these shell-driver cases can start a broker. ---
 for function in k10_control_tree k10_tag_control; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
   [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
   eval "$definition"
 done
-own_load="$script_dir/../internal/cipher/policy/load.go"
+own_policy="$script_dir/../internal/cipher/policy/policy.go"
 mkdir -p "$work/tagged-module/internal/cipher/policy" "$work/untagged-module/internal/cipher/policy" \
-  "$work/unmatched-module/internal/cipher/policy" "$work/control-bin"
-cp "$own_load" "$work/tagged-module/internal/cipher/policy/load.go"
-printf 'package policy\n' >"$work/untagged-module/internal/cipher/policy/load.go"
-printf 'package policy\n\nvar judge = ls.Tags[TagJudge]\n' >"$work/unmatched-module/internal/cipher/policy/load.go"
+  "$work/unmatched-module/internal/cipher/policy" "$work/duplicate-module/internal/cipher/policy" "$work/control-bin"
+cp "$own_policy" "$work/tagged-module/internal/cipher/policy/policy.go"
+printf 'package policy\n' >"$work/untagged-module/internal/cipher/policy/policy.go"
+printf 'package policy\n\nvar judge = secret.Tier != TierJudge\n' >"$work/unmatched-module/internal/cipher/policy/policy.go"
+cat "$own_policy" "$own_policy" >"$work/duplicate-module/internal/cipher/policy/policy.go"
 cat >"$work/control-bin/go" <<EOF
 #!/usr/bin/env bash
-printf '%s %s\n' "\$PWD" "\$(grep -c 'Tags\[TagJudge\]' internal/cipher/policy/load.go)" >"$work/control-go-ran"
+printf '%s %s\n' "\$PWD" "\$(grep -c 'secret\.Tier != TierJudge' internal/cipher/policy/policy.go)" >"$work/control-go-ran"
 exit 1
 EOF
 chmod +x "$work/control-bin/go"
 tree_status=0
 ENVOY_DIR="$work/tagged-module" k10_control_tree "$work/tagged-tree" || tree_status=$?
-removed="$(diff "$own_load" "$work/tagged-tree/internal/cipher/policy/load.go" | grep '^<' || true)"
-added="$(diff "$own_load" "$work/tagged-tree/internal/cipher/policy/load.go" | grep -c '^>' || true)"
-takes_out_the_read_alone() {
-  [[ "$tree_status" == 0 && "$(grep -c '' <<<"$removed")" == 5 && "$removed" == *"Tags[TagJudge]"* && "$added" == 0 ]] &&
-    cmp -s "$own_load" "$work/tagged-module/internal/cipher/policy/load.go"
+disables_the_read_and_preserves_source() {
+  [[ "$tree_status" == 0 ]] &&
+    ! grep -q 'secret\.Tier != TierJudge' "$work/tagged-tree/internal/cipher/policy/policy.go" &&
+    grep -q 'if !served || secret.Tier != "" {' "$work/tagged-tree/internal/cipher/policy/policy.go" &&
+    cmp -s "$own_policy" "$work/tagged-module/internal/cipher/policy/policy.go"
 }
-check "k10's control tree takes the loader's read of the judge tag out of this module's load.go, five lines and nothing else, and leaves the source as it was" \
-  takes_out_the_read_alone
-takes_out_the_read_alone || printf 'k10_control_tree answered %s; the copy lost:\n%s\nand gained %s line(s)\n' "$tree_status" "$removed" "$added"
+check "k10's control disables judge-tier eligibility in policy.go and leaves its source unchanged" \
+  disables_the_read_and_preserves_source
 control_run() { # <module>: the control lines k10_tag_control wrote, after a run of it on module
   rm -f "$work/control-go-ran" "$work/control-said"
   rm -rf "$work/control-work"
@@ -317,15 +313,19 @@ control_run() { # <module>: the control lines k10_tag_control wrote, after a run
 }
 said="$(control_run "$work/untagged-module")"
 # shellcheck disable=SC2016 # the bash -c text is expanded by the inner shell, from its arguments
-check "k10's control reports UNKNOWN, naming the loader's read of the judge tag, and builds nothing, for a tree with no such read to take out" \
-  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"Tags[TagJudge]"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
+check "k10's control reports UNKNOWN, naming the tier eligibility read, and builds nothing when it is absent" \
+  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"secret.Tier != TierJudge"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
 said="$(control_run "$work/unmatched-module")"
 # shellcheck disable=SC2016 # the bash -c text is expanded by the inner shell, from its arguments
-check "k10's control reports UNKNOWN, naming the control's pattern, and builds nothing, for a tree whose read of the judge tag the edit does not match" \
+check "k10's control reports UNKNOWN, naming the control's pattern, and builds nothing for an unmatched eligibility read" \
   bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"no longer matches the control"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
+said="$(control_run "$work/duplicate-module")"
+# shellcheck disable=SC2016 # expanded by the inner shell from its arguments
+check "k10's control reports UNKNOWN and builds nothing for duplicate tier eligibility reads" \
+  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"exactly once"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
 said="$(control_run "$work/tagged-module")"
 built_in="$(cat "$work/control-go-ran" 2>/dev/null || true)"
-check "k10's control builds its broker in its own copy of the tree, whose load.go reads no judge tag" \
+check "k10's control builds inside its own copy whose policy.go no longer admits judge tier" \
   test "$built_in" = "$work/control-work/k10-control-src 0"
 [[ "$built_in" == "$work/control-work/k10-control-src 0" ]] || printf 'the stand-in go ran as [%s]; the control said: %s\n' "$built_in" "$said"
 
@@ -455,7 +455,8 @@ withheld_case() { # <field=value>...: k10_withheld_handed_over's answer for the 
     # shellcheck disable=SC2034 # k10_withheld_handed_over, eval'd above, reads it
     declare -A K10=(
       [withheld_deciding]=true [withheld_asked]=0 [withheld_failed]=withheld [withheld_rows]=1
-      [withheld_verdict]="handed to the person" [withheld_state]=pending [withheld_decisions]=0
+      [withheld_verdict]="deny" [withheld_state]=pending [withheld_decisions]=0
+      [withheld_handovers]=1
       [withheld_listed]=yes [withheld_page]="https://broker.example/approve/0123" [withheld_detail]=""
     )
     for field in "$@"; do K10[withheld_${field%%=*}]="${field#*=}"; done
@@ -463,15 +464,17 @@ withheld_case() { # <field=value>...: k10_withheld_handed_over's answer for the 
   )
 }
 withheld_case_refused() { ! withheld_case "$@"; }
-check "k10's withheld step passes the broker's outcome: the request held for the judge, the model not asked, one request.judged row handing it to its person, no approval or denial written, and the request pending on its approver's list with its approve_url" \
+check "k10's withheld step passes an unasked diagnostic refusal with one keyed audit, exactly one handover, no committed denial and the pending person's card" \
   withheld_case
 check "k10's withheld step fails the withheld request denied with the judge's final words" \
-  withheld_case_refused state=denied decisions=2 verdict=refused listed=no page= \
+  withheld_case_refused state=denied decisions=2 verdict=deny listed=no page= \
   "detail=the model judge refused this request: AIRLOCK_JUDGED_TOKEN is withheld from this session. This request will not be granted. Tell whoever gave you this work."
 check "k10's withheld step fails a withheld request the run never handed to its person: no row, and on nobody's list" \
   withheld_case_refused rows=0 verdict= listed=no page=
 check "k10's withheld step fails a withheld request the model was asked about, as with the checks before the model turned off" \
   withheld_case_refused asked=1
+check "k10's withheld step fails duplicate handover audit rows" \
+  withheld_case_refused handovers=2
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"

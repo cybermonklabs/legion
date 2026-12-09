@@ -33,11 +33,9 @@
 # Four things this stack measured shape how the checks below are driven, and each is said
 # again in the result block of the check it touches:
 #
-#   - A key's judge is its own tag, so a check that needs other judge seconds - k10d's judge 300,
-#     and its control's 900 - retags the key in the stack's memory store and has every broker read
-#     it again, as an owner's `agent-secrets secret retag --judge` does. A check whose control
-#     needs another broker - k10's broker with no judge and its control broker, and k10g's -
-#     starts one more broker on the stack's own database, stand-ins and certificate authority,
+#   - Each judge-tier key has guidance and a duration cap. k10d lowers its max-grant to 5m,
+#     then restores 15m, and has every broker reread it. A check whose control needs another
+#     broker starts one on the stack's database, stand-ins and certificate authority,
 #     and points the stack's two fronts at it by writing their backends files. Pointing the CLI
 #     straight at that broker's own port would not do: a request object's audience is the base
 #     URL the CLI was given, and the broker verifies it against BROKER_PUBLIC_URL, which is the
@@ -48,32 +46,21 @@
 #     routes those two commands call - GET /v1/grants?approver=<login> and POST
 #     /v1/grants/{id}/revoke-by-approver, requests.Machine.GrantsForApprover and
 #     RevokeByApprover - with the stack's own API account token, under each signed-in login.
-#   - A grant the judge decided records the *record's* own approver in grants.approver
-#     (requests' decider.grantApprover) and the judge in requests.decided_by. k10e's and k10f's
-#     result blocks say which column each of their sentences is about.
-#   - A refusal the broker makes in its own code, with no setting that turns it off, can be
-#     controlled for only by a broker built from a source tree with that code taken out. k10g's
-#     admin refusal is one: it lives in the judge's sixth check and in the guard
-#     currentPolicyAdmits makes for the judge, and BROKER_JUDGE_TEST_SKIP_CHECKS reaches
-#     neither honestly - it would leave the transaction guard standing, so the request would be
-#     put to the model and the approval then refused, which leaves it pending and proves
-#     nothing, exactly as k10d's control note says of the lifetime comparison. So k10g copies
-#     this module's source to its own work directory, takes the refusal out of all three places,
-#     builds a broker from it and runs the same request at that broker, as k10b's control is a
-#     scratch copy of one package with one import added. k10's control is built the same way: the
-#     broker reads a key's judge tag in its own code, whatever its settings say, so k10 copies
-#     this module's source, takes out the policy loader's one read of that tag and builds its
-#     control broker from the copy (k10_control_tree).
+#   - A per-key grant's parent decided_by is broker:aggregate. Its authority comes from each
+#     key's content-addressed scoped record and actor, not that summary or grants.approver.
+#   - Controls copy this module and change only the guard they exercise. k10 disables the one
+#     tier-eligibility read; k10g removes the admin judge-tier loader guard and the Admin arm
+#     of PersonApprovesEveryRelease; k43 feeds one shared model answer through normal keyed
+#     persistence. Missing seams and build failures are UNKNOWN, never successful controls.
 #
 # Usage: packages/envoy/scripts/judge-check.sh <id> [--keep-stack]
 #        <id> is k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 (one judge key's guidance cannot
-#        decide another key) or k8j, the judge half of the proxy's check k8 (a key's judge tag
-#        outside 1 to 900 seconds refused at the next policy load, naming the key). --keep-stack
-#        leaves the stack and
+#        decide another key) or k8j, the judge half of the proxy's check k8 (judge-tier guidance
+#        and cap validation at policy load). --keep-stack leaves the stack and
 #        the work directory up for a person to look at a failure with. --help prints this
 #        usage. A usage error exits 2.
 #
-# Needs bash, curl, jq, go and psql. DEV_BROKER_POSTGRES_URL is passed to dev-airlock.sh
+# Needs bash, curl, jq, go, perl and psql; k43 also needs python3. DEV_BROKER_POSTGRES_URL is passed to dev-airlock.sh
 # as it is, so a pod with no container runtime names its test server there. k10b needs no stack
 # and takes seconds; every other check starts one stack (k10 starts two) and takes a few minutes.
 set -euo pipefail
@@ -154,6 +141,7 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-$CHECK_ID.XXXXXX")"
 STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
 EXTRA_BROKER_PIDS=()
+K43_RELAY_PID=""
 
 # kill_extra_brokers stops every broker this run started of its own, the ones start_extra_broker
 # left in EXTRA_BROKER_PIDS, and waits for each to go. Both the EXIT trap and stop_stack do it,
@@ -167,6 +155,11 @@ kill_extra_brokers() {
 			wait "$pid" 2>/dev/null || true
 		fi
 	done
+	if [ -n "$K43_RELAY_PID" ]; then
+		kill "$K43_RELAY_PID" 2>/dev/null || true
+		wait "$K43_RELAY_PID" 2>/dev/null || true
+		K43_RELAY_PID=""
+	fi
 }
 
 cleanup() {
@@ -390,9 +383,9 @@ stored_value() { jq -r --arg n "$1" '.secrets[] | select(.name == $n) | .value' 
 
 # --- Talking to the brokers --------------------------------------------------------------------
 
-# model_answers sets what the stand-in model answers from here on: {"verdict":…,"reason":…} for a
-# structured reply, {"text":…} for one that is no such object, {"delay":"30s"} for an answer held
-# back past the judge's own 20-second bound.
+# model_answers passes the caller's JSON through unchanged. Ordinary structured answers name
+# purpose explicitly; raw text is never repaired, so missing-purpose and malformed replies remain
+# invalid. A delay may hold any answer past the judge's 20-second model bound.
 model_answers() { # <json body>
 	curl -sS -o /dev/null -X POST -H 'Content-Type: application/json' --data "$1" "$AIRLOCK_MODEL_ANSWER_URL"
 }
@@ -478,11 +471,17 @@ await_judged() { # <request id> <seconds>
 	sleep 2
 }
 
-# request_state, request_decider and request_grant are one request's state, the login or actor
-# the broker recorded as having decided it, and the grant its approval made, as
-# `agent-secrets status` prints them.
+# Parent summary actors and deciding key actors are separate facts for an aggregate.
 request_state() { agent-secrets status "$1" --json 2>/dev/null | jq -r '.state // ""'; }
-request_decider() { agent-secrets status "$1" --json 2>/dev/null | jq -r '.decision.by // ""'; }
+request_parent_decider() { psql_stack -c "select coalesce(decided_by,'') from requests where id='$1'"; }
+request_decider() { # <request id> [key name]
+	psql_stack -c "select case when r.decision_mode='per-key' then
+	  coalesce((select string_agg(actor,',' order by actor) from
+	    (select distinct e.actor from request_secrets s join credential_request_events e on e.record_id=s.decision_record_id
+	      where s.request_id=r.id and s.decision='approval' and e.event in ('approved','denied')
+	      and ('${2:-}'='' or s.name='${2:-}')) actors),'')
+	  else coalesce(r.decided_by,'') end from requests r where r.id='$1'"
+}
 request_grant() { agent-secrets status "$1" --json 2>/dev/null | jq -r '.grant_id // ""'; }
 request_detail() { agent-secrets status "$1" --json 2>/dev/null | jq -r '.detail // ""'; }
 
@@ -553,40 +552,21 @@ s_authorization() { records s | jq -r '.[-1].header.Authorization[0] // ""'; }
 
 # --- The judge's own audit row -------------------------------------------------------------
 
-# judged_rows is how many request.judged rows one request has, and judged_detail the detail of
-# its last one: the checks the run made, the model, the verdict and the reason.
-judged_rows() { psql_stack -c "select count(*) from audit where kind='request.judged' and request_id='$1'"; }
-judged_detail() { psql_stack -c "select detail::text from audit where kind='request.judged' and request_id='$1' order by id desc limit 1"; }
-judged_actor() { psql_stack -c "select actor from audit where kind='request.judged' and request_id='$1' order by id desc limit 1"; }
+# Each request.judged row belongs to one key attempt. Readers may select a key explicitly;
+# multi-key summaries retain every row instead of treating the last completion as the request.
+judged_rows() { psql_stack -c "select count(*) from audit where kind='request.judged' and request_id='$1' and ('${2:-}'='' or detail->>'key'='${2:-}')"; }
+judged_details() { psql_stack -c "select coalesce(jsonb_agg(detail order by detail->>'key',id),'[]'::jsonb)::text from audit where kind='request.judged' and request_id='$1'"; }
+judged_detail() { psql_stack -c "select detail::text from audit where kind='request.judged' and request_id='$1' and ('${2:-}'='' or detail->>'key'='${2:-}') order by id desc limit 1"; }
+judged_actor() { psql_stack -c "select actor from audit where kind='request.judged' and request_id='$1' and ('${2:-}'='' or detail->>'key'='${2:-}') order by id desc limit 1"; }
 
-# judged_summary is one judged row read back as a line a result block can carry: the checks in
-# order with the one the run ended at named (the first that failed for good, else the first that
-# failed, as the judge's decidingFailure reads them), the model, whether it was asked, the
-# verdict - what became of the request: granted, refused, handed to the person or not pending -
-# with the reason, and each key's call as key:what-it-did (granted, denied, or failed). not_pending
-# is the run's own last gate rather than one of the checks: the request's state, read again
-# immediately before the model call, showed it no longer pending, so the run asked nothing
-# (judge's Runner.stillPending).
 judged_summary() { # <request id>
-	local detail
-	detail="$(judged_detail "$1")"
-	if [ -z "$detail" ]; then
-		echo "no request.judged row"
-		return
-	fi
-	printf '%s' "$detail" | jq -r '
-		"checks=" + ([.checks[] | .check + "=" + (.passed|tostring)] | join(",")) +
-		" failed=" + (([.checks[] | select((.passed | not) and (.final // false)) | .check] + [.checks[] | select(.passed | not) | .check] | first) // "none") +
-		" detail=" + (([.checks[] | select((.passed | not) and (.final // false)) | .detail] + [.checks[] | select(.passed | not) | .detail] | first) // "") +
-		" model=" + (.model // "") + " asked=" + ((.asked // false)|tostring) +
-		" verdict=" + (.verdict // "") + " reason=" + (.reason // "") +
-		(if has("calls") then " calls=" + ([.calls[] | .key + ":" + .verdict] | join(",")) else "" end) +
-		(if has("not_pending") then " not_pending=" + .not_pending else "" end) +
-		(if has("applied") then " applied=" + (.applied|tostring) else "" end) +
-		(if has("not_applied") then " not_applied=" + .not_applied else "" end) +
-		(if has("applied_unknown") then " applied_unknown=" + .applied_unknown else "" end) +
-		(if has("error") then " error=" + .error else "" end) +
-		(if has("raw_answer") then " raw_answer=" + .raw_answer else "" end)'
+	judged_details "$1" | jq -r '
+		if length == 0 then "no request.judged row" else
+		map("key=" + (.key // "") + " purpose=" + (.purpose // "") +
+		  " checks=" + ([.checks[]? | .check + "=" + (.passed|tostring)] | join(",")) +
+		  " model=" + (.model // "") + " asked=" + ((.asked // false)|tostring) +
+		  " verdict=" + (.verdict // "") + " result=" + (.key_result // "") +
+		  " reason=" + (.reason // "") + " error=" + (.error // "")) | join("; ") end'
 }
 
 # judged_failed_check is the name of the check a judged row's run ended at: the first it recorded
@@ -705,37 +685,83 @@ new_uuid() {
 	printf '%s-%s-4%s-a%s-%s\n' "${hex:0:8}" "${hex:8:4}" "${hex:13:3}" "${hex:17:3}" "${hex:20:12}"
 }
 
-# forge_judged_approval writes, straight into the stack's Postgres, the rows a judge's approval
-# of a pending record would have written: the record's approved decision event under the judge's
-# own actor with no login, the request moved to granted and decided by that actor, a grant
-# recording the record's own approver, and one placeholder for the name whose proxy block binds
-# it to S. The record and its signed request object are the broker's own - this forges the
-# decision, which is what "a record of your own that names judge:<model id> as the decider" is.
-#
-# It leaves the grant's id in FORGED_GRANT and its placeholder in FORGED_PLACEHOLDER, which is
-# made here and printed nowhere.
+# Forge authority only in this stack's disposable database. The signed parent is the broker's.
+# Legacy cases append its v1 event. Per-key cases append canonical v2 scoped records and an
+# aggregate, keeping the parent, each frozen binding and each actor reference consistent.
+# Positive controls release through each forged format, so a malformed record cannot pass.
 forge_judged_approval() { # <request id> <record id> <name bound to S>
-	local request="$1" record="$2" name="$3"
+	local request="$1" record="$2" name="$3" hash mode sql="$WORK_DIR/forge.sql"
 	FORGED_GRANT="$(new_uuid)"
 	FORGED_PLACEHOLDER="agent-secrets-placeholder-$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
-	local hash
 	hash="$(printf '%s' "$FORGED_PLACEHOLDER" | sha256sum | cut -d' ' -f1)"
-	psql_stack >/dev/null <<-SQL
-		begin;
-		insert into credential_request_events (record_id, event, login, actor)
-		  values ('$record', 'approved', null, '$JUDGE_ACTOR');
-		update requests set state='granted', decided_at=now(), decided_by='$JUDGE_ACTOR',
-		  pending_expires_at=null where id='$request';
-		insert into grants (id, request_id, enrollment_id, approver, expires_at)
-		  select '$FORGED_GRANT', r.id, r.enrollment_id, cr.approver,
-		         now() + make_interval(secs => r.lifetime_seconds)
-		  from requests r join credential_requests cr on cr.id = r.record_id
-		  where r.id = '$request';
-		insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
-		  select '$hash', '$FORGED_PLACEHOLDER', '$FORGED_GRANT', '$name', 'value', g.expires_at
-		  from grants g where g.id = '$FORGED_GRANT';
+	mode="$(psql_stack -c "select decision_mode from requests where id='$request' and state='pending'")"
+	printf 'begin;\n' >"$sql"
+	if [ "$mode" = per-key ]; then
+		local parent payload canonical id encoded key refs='[]' automatic aggregate
+		parent="$(psql_stack -c "select substring(body from length(E'agent-secrets-record/v2\n')+1) from credential_requests where id='$record'")"
+		jq -e '.mode == "request" and (.request.keys | length > 0)' <<<"$parent" >/dev/null || return 1
+		# Bypass immutable projections in the fixture, never format constraints. A rollback
+		# restores the trigger too if any forged row is invalid.
+		printf 'alter table request_secrets disable trigger request_secrets_key_facts_unchanged;\n' >>"$sql"
+		while IFS= read -r payload; do
+			key="$(jq -r .scoped.name <<<"$payload")"
+			canonical="$(printf 'agent-secrets-record/v2\n%s' "$payload")"
+			id="$(printf '%s\n' "$canonical" | sha256sum | cut -d' ' -f1)"
+			encoded="$(printf '%s\n' "$canonical" | base64 | tr -d '\n')"
+			refs="$(jq -c --arg n "$key" --arg r "$id" '. + [{name:$n,record_id:$r}]' <<<"$refs")"
+			cat >>"$sql" <<-SQL
+				insert into credential_requests (id,body,kind,approver,enrollment_id,expires_at)
+				  select '$id',convert_from(decode('$encoded','base64'),'UTF8'),'agent_secret',
+				    s.key_approver,r.enrollment_id,c.expires_at from requests r
+				    join credential_requests c on c.id=r.record_id join request_secrets s on s.request_id=r.id
+				    where r.id='$request' and s.name='$key';
+				insert into credential_request_events (record_id,event,actor) values ('$id','approved','$JUDGE_ACTOR');
+				update request_secrets set key_controller='judge',key_result='granted',key_actor='$JUDGE_ACTOR',
+				  key_decided_at=now(),decision_record_id='$id',judge_model='$AIRLOCK_JUDGE_MODEL',
+				  judge_verdict='grant',judge_purpose='ordinary',judge_error=null,
+				  handed_over_at=null,handover_reason=null,
+				  key_scope_digest=model_scope_digest,key_policy_revision=model_policy_revision
+				  where request_id='$request' and name='$key';
+			SQL
+		done < <(jq -c --arg parent "$record" '.request as $r | $r.keys[] | select(.decision=="approval") |
+			{mode:"scoped-key",scoped:{request:$r.request,parent:$parent,name:.name,approver:.approver,
+			  lifetime_seconds:$r.lifetime_seconds,authority:.authority}}' <<<"$parent")
+		automatic="$(jq -c '[.request.keys[] | select(.decision=="automatic") | {name,authority}] | if length==0 then null else . end' <<<"$parent")"
+		payload="$(jq -c --arg p "$record" --argjson refs "$refs" --argjson auto "$automatic" '
+			{mode:"aggregate",aggregate:{request:.request.request,parent:$p,approver:"broker:per-key",
+			  lifetime_seconds:.request.lifetime_seconds,keys:$refs,automatic:$auto}}' <<<"$parent")"
+		canonical="$(printf 'agent-secrets-record/v2\n%s' "$payload")"
+		aggregate="$(printf '%s\n' "$canonical" | sha256sum | cut -d' ' -f1)"
+		encoded="$(printf '%s\n' "$canonical" | base64 | tr -d '\n')"
+		cat >>"$sql" <<-SQL
+			alter table request_secrets enable trigger request_secrets_key_facts_unchanged;
+			insert into credential_requests (id,body,kind,approver,enrollment_id,expires_at)
+			  select '$aggregate',convert_from(decode('$encoded','base64'),'UTF8'),'agent_secret',
+			    'broker:per-key',enrollment_id,expires_at from credential_requests where id='$record';
+			insert into credential_request_events (record_id,event,actor)
+			  values ('$aggregate','approved','broker:aggregate'),('$record','approved','broker:aggregate');
+			update requests set state='granted',aggregate_record_id='$aggregate',decided_at=now(),
+			  decided_by='broker:aggregate' where id='$request';
+		SQL
+	elif [ "$mode" = legacy ]; then
+		cat >>"$sql" <<-SQL
+			insert into credential_request_events (record_id,event,actor) values ('$record','approved','$JUDGE_ACTOR');
+			update requests set state='granted',decided_at=now(),decided_by='$JUDGE_ACTOR',
+			  pending_expires_at=null where id='$request';
+		SQL
+	else
+		fail "the forgery needs an existing pending legacy or per-key request, not '$mode'"
+		return 1
+	fi
+	cat >>"$sql" <<-SQL
+		insert into grants (id,request_id,enrollment_id,approver,expires_at)
+		  select '$FORGED_GRANT',r.id,r.enrollment_id,c.approver,now()+make_interval(secs=>r.lifetime_seconds)
+		  from requests r join credential_requests c on c.id=r.record_id where r.id='$request';
+		insert into airlock_placeholders (placeholder_sha256,placeholder,grant_id,name,slot,expires_at)
+		  select '$hash','$FORGED_PLACEHOLDER','$FORGED_GRANT','$name','value',expires_at from grants where id='$FORGED_GRANT';
 		commit;
 	SQL
+	psql_stack -f "$sql" >/dev/null || { fail "the $mode authority forgery did not apply"; return 1; }
 }
 
 # airlock_refusal_holds reports whether any broker of this stack wrote a refusal record of the
@@ -743,7 +769,7 @@ forge_judged_approval() { # <request id> <record id> <name bound to S>
 # holds the text, and leaves the last such record in BROKER_LOG_LINE. A line still being written
 # parses as nothing and is left out.
 airlock_refusal_holds() { # <text>
-	BROKER_LOG_LINE="$(jq -Rc --arg text "$1" 'fromjson? | select(.message == "broker: answer refused" and .caller_class == "airlock" and ((.reason // "") | contains($text)))' "${BROKER_LOGS[@]}" 2>/dev/null | tail -n 1 | tr -d '\n' || true)"
+	BROKER_LOG_LINE="$(jq -Rc --arg text "$1" 'fromjson? | select(.message == "broker: answer refused" and .caller_class == "airlock" and ((.reason // "") | contains($text)))' "${BROKER_LOGS[@]}" "$WORK_DIR"/broker-*.log 2>/dev/null | tail -n 1 | tr -d '\n' || true)"
 	[ -n "$BROKER_LOG_LINE" ]
 }
 
@@ -787,6 +813,7 @@ k10_case() { # <label> <ttl> <reason> <name>...
 		# The approvals and denials written for the request: decision events on its record and
 		# request.granted or request.denied audit rows, read before the cancel below writes its own.
 		K10[${label}_decisions]="$(psql_stack -c "select (select count(*) from credential_request_events where record_id='$ASK_RECORD' and event in ('approved','denied')) + (select count(*) from audit where request_id='$ASK_ID' and kind in ('request.granted','request.denied'))")"
+		K10[${label}_handovers]="$(psql_stack -c "select count(*) from audit where request_id='$ASK_ID' and kind='request.key-handed-over'")"
 	else
 		K10[${label}_state]="(no request)"
 		K10[${label}_rows]=0
@@ -799,6 +826,7 @@ k10_case() { # <label> <ttl> <reason> <name>...
 		K10[${label}_decider]=""
 		K10[${label}_verdict]=""
 		K10[${label}_decisions]=0
+		K10[${label}_handovers]=0
 	fi
 	K10[${label}_asked]="$(($(records_count model) - mark))"
 	K10[${label}_saw_guidance]="$(model_saw "$AIRLOCK_JUDGE_GUIDANCE")"
@@ -815,18 +843,14 @@ k10_final() { # <detail>
 		! contains "again" "$1" && ! contains "retry" "$1" && ! contains "broker page" "$1"
 }
 
-# k10_withheld_handed_over is k10's assertion for its withheld case, on the answers k10_case read
-# back for it (K10[withheld_*]). The judge holds the request when it is written, and its run stops
-# at the withheld check without asking the model. That check ends the run with a refusal, which
-# the broker writes nothing for, since the judge settles no withheld name
-# (requests.currentPolicyAdmits), so the run hands the request to its person: its one
-# request.judged row says so, no approval or denial was written, no refusal reached the agent,
-# and the request is still pending, on its approver's list with its approve_url.
+# k10_withheld_handed_over checks an unasked key's diagnostic refusal, not a committed denial.
+# Its keyed audit retains that attempt's deny word, but the key stays pending and one separate
+# handover audit gives it to its person. No final refusal or credential decision reaches the agent.
 k10_withheld_handed_over() {
 	case "${K10[withheld_detail]}" in *"the model judge refused this request"*) return 1 ;; esac
 	[ "${K10[withheld_deciding]}" = true ] && [ "${K10[withheld_asked]}" = 0 ] && [ "${K10[withheld_failed]}" = withheld ] &&
-		[ "${K10[withheld_rows]}" = 1 ] && [ "${K10[withheld_verdict]}" = "handed to the person" ] &&
-		[ "${K10[withheld_state]}" = pending ] && [ "${K10[withheld_decisions]}" = 0 ] &&
+		[ "${K10[withheld_rows]}" = 1 ] && [ "${K10[withheld_verdict]}" = deny ] &&
+		[ "${K10[withheld_state]}" = pending ] && [ "${K10[withheld_decisions]}" = 0 ] && [ "${K10[withheld_handovers]}" = 1 ] &&
 		[ "${K10[withheld_listed]}" = yes ] && [ -n "${K10[withheld_page]}" ]
 }
 
@@ -861,32 +885,25 @@ k10_pair_calls() {
 			else "mixed" end) | sort | join(",")'
 }
 
-# k10_control_tree copies this module's source into <directory> and takes out the policy loader's
-# one read of a key's judge tag (TagJudge, in Loader.storedSecret, load.go), so every key the
-# copy's broker serves has no judge seconds. Every other line is this tree's, so that broker starts
-# on this stack's settings and reads its profiles file and store as the stack's own brokers do. It
-# answers non-zero when the read is not there to take out, or is still there after the edit: a
-# control built from a broker that reads the tag would prove nothing.
+# k10_control_tree disables the one effective-tier eligibility read. Keeping the rejection arm
+# but requiring an impossible served tier gives the judge no keys without changing any key's
+# cap, guidance, owner or proxy. Exactly one matching read must exist and the edit must apply.
 k10_control_tree() { # <directory>
-	local dir="$1" load="$1/internal/cipher/policy/load.go"
+	local dir="$1" policy="$1/internal/cipher/policy/policy.go"
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
-	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
-	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, "", nil\n\t\t\}\n\t\}\n/\n/' "$load"
-	[ "$(grep -c 'Tags\[TagJudge\]' "$load")" = 0 ]
+	[ "$(grep -c 'secret\.Tier != TierJudge' "$policy" 2>/dev/null)" = 1 ] || return 1
+	perl -0777 -pi -e 's/\tif !served \|\| secret\.Tier != TierJudge \{\n/\tif !served || secret.Tier != "" {\n/' "$policy"
+	[ "$(grep -c 'secret\.Tier != TierJudge' "$policy")" = 0 ]
 }
 
-# k10_tag_control is k10's first negative control: the stack's first request — the judge key, with
-# --ttl 15m, the stand answering grant — made at a broker built from k10_control_tree's copy of
-# this tree, which reads no key's judge tag. It runs on the stack's own database, profiles file,
-# store and identities, with the stack's two fronts pointed at it, so the only difference is the
-# judge tag that broker does not read. A tree it cannot make or build is reported UNKNOWN, and
-# fails, rather than passed.
+# k10_tag_control repeats the first valid judge request at that disposable broker. It must
+# become a person's card with no model call. An absent seam or failed build is UNKNOWN.
 k10_tag_control() {
-	local tree="$WORK_DIR/k10-control-src" binary="$WORK_DIR/broker-no-judge-tag" built=0
-	local sentence="negative control: a broker that reads no key's judge tag gives the first request to a person"
+	local tree="$WORK_DIR/k10-control-src" binary="$WORK_DIR/broker-no-judge-tier" built=0
+	local sentence="negative control: disabling judge-tier eligibility gives the first request to a person"
 	if ! k10_control_tree "$tree"; then
-		control "UNKNOWN: the control tree under $tree could not be made: the policy loader's read of the judge tag (Tags[TagJudge] in internal/cipher/policy/load.go) was not found exactly once, or the edit did not take it out (its text no longer matches the control's pattern)"
+		control "UNKNOWN: the control tree under $tree could not be made: the single tier eligibility read (secret.Tier != TierJudge in internal/cipher/policy/policy.go) was not found exactly once, or its text no longer matches the control's pattern"
 		fail "$sentence — UNKNOWN, the control was not run"
 		return
 	fi
@@ -897,10 +914,10 @@ k10_tag_control() {
 		return
 	fi
 	EXTRA_BROKER_BIN="$binary"
-	start_extra_broker no-judge-tag
+	start_extra_broker no-judge-tier
 	EXTRA_BROKER_BIN=""
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the reason names a check run, as the guidance asks"}'
 	local mark
 	mark="$(records_count model)"
 	ask 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
@@ -914,25 +931,25 @@ k10_tag_control() {
 	c_asked="$(($(records_count model) - mark))"
 	cancel_pending
 	front_backends_stack
-	control "the control is a broker built from a copy of this module's source under $tree with one deletion: the policy loader's read of a key's judge tag (load.go, Loader.storedSecret). On the stack's own database, profiles file, store and identities, with both fronts pointed at it, the first request (--ttl 15m for $AIRLOCK_JUDGED_SECRET, the stand answering grant) answered judge_deciding '$c_deciding', approve_url '$c_url', listed '$c_listed', $c_state after 5s, with the stand asked $c_asked time(s)"
+	control "the broker built from $tree disables Set.JudgeSeconds's one tier eligibility read, preserving the fixture's cap, guidance and other authority. The same --ttl 15m request for $AIRLOCK_JUDGED_SECRET answered judge_deciding '$c_deciding', approve_url '$c_url', listed '$c_listed', $c_state after 5s, with $c_asked model call(s)"
 	assert "$([ "$c_deciding" = false ] && [ -n "$c_url" ] && [ "$c_listed" = yes ] && [ "$c_state" = pending ] && [ "$c_asked" = 0 ] && echo 0 || echo 1)" \
 		"$sentence, and the stand-in is not asked" \
 		"judge_deciding '$c_deciding', listed '$c_listed', '$c_state', the stand asked $c_asked time(s), where the stack's own brokers held the same request for the judge and granted it"
 }
 
 check_k10() {
-	expect "a request for a judge key (a key whose judge tag gives the judge seconds of it, no admin tag) with --ttl 15m is held for the judge: its create answer says judge_deciding and carries no approve_url, it is listed for nobody, and with the stand-in answering grant it is granted by judge:<model id> for 15 minutes"
+	expect "a non-admin judge-tier key with guidance and a 15m cap is held for the judge, has no approve_url or pending-list entry, and an ordinary model grant grants it for 15 minutes"
 	expect "the stand-in model is shown the key's guidance and no other key"
 	expect "the stand-in answering deny ends the request denied with the final words, exit 77, and nothing that says to try again"
 	expect "a name withheld from the session stops the judge's run at its withheld check without the model being asked, and the judge's refusal writes nothing, since the judge settles no withheld name: no approval or denial, and the request, still pending, goes to its person once as an ordinary card with its approve_url, on the approver's list"
 	expect "a model answer that is not JSON, a model that does not answer for 2 minutes, a broker with no judge, and a broker stopped during the model call each give the request to its person once: an ordinary card with its approve_url, on the approver's list"
 	expect "while the judge holds the request, its page offers no decision, a POST naming it decides nothing while the same POST decides a card, and the decision route answers 403 JUDGE_DECIDES while it names a card's page"
-	expect "a --ttl 20m request, past the key's judge tag, is refused when the request is written, naming --ttl 15m, and the model is not asked"
-	expect "a request for the two judge keys with no --ttl is decided by the judge for 600 seconds, the shorter judge tag, in one model call for each key, each call shown that key's guidance and no other key; a judge key beside a key with no judge tag, an administrator's key with a judge tag, and a key with no judge tag are each the person's card from the start, whole, and the model is not asked"
+	expect "a --ttl 20m request above the key's max-grant is refused before any model call, naming --ttl 15m"
+	expect "two judge keys accept their shorter 10m cap with no --ttl, in two isolated calls; a human companion, human admin key or human key alone goes to the person immediately with no model call"
 	expect "a request for a judge key beside AIRLOCK_DEMO_TOKEN, an agent-tier key the session gets at once, is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys"
-	expect "each judge decision has exactly one request.judged row, carrying the six checks in order, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
+	expect "each key attempt has one request.judged row with key, purpose, verdict and diagnostics; an aggregate parent records broker:aggregate and each scoped key records its own deciding actor"
 	expect "the owner's list shows the judged grant, the owner ends it, and the next call gets 407"
-	expect "the negative control, a broker built from a copy of this tree with the policy loader's read of a key's judge tag taken out, on the same stack and its profiles file: the first request goes to a person and the stand-in is not asked"
+	expect "disabling the single tier eligibility read in a disposable broker sends the same valid judge request to a person with no model call"
 	expect "the second negative control, with the checks before the model turned off (dev-airlock.sh --judge-skip-checks), asks the model about the withheld request the normal stack hands to its person without asking"
 
 	start_stack
@@ -940,7 +957,7 @@ check_k10() {
 	local mark
 
 	# --- A judge key's request with the stand answering grant, for 15 minutes. ---
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the reason names a check run, as the guidance asks"}'
 	k10_case grant 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local grant_other_keys
 	grant_other_keys="$(k10_other_keys "$AIRLOCK_JUDGED_SECRET")"
@@ -960,7 +977,7 @@ check_k10() {
 	grant_reason="$(judged_field "$grant_request" .reason)"
 
 	# --- The stand answering deny: the final refusal. ---
-	model_answers '{"verdict":"deny","reason":"the reason names no check run of the stack"}'
+	model_answers '{"verdict":"deny","purpose":"ordinary","reason":"the reason names no check run of the stack"}'
 	k10_case deny 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	agent-secrets "$AIRLOCK_JUDGED_SECRET" --ttl 10m --reason "$(run_reason)" --wait 10s -- sh -c 'echo the-child-ran' >"$WORK_DIR/deny.out" 2>"$WORK_DIR/deny.err"
 	local deny_exec_exit=$?
@@ -977,14 +994,14 @@ check_k10() {
 	# --- A name withheld from the session: the judge's withheld check stops the run before the
 	#     model is asked, and the judge settles no withheld name, so its refusal writes nothing and
 	#     the request goes to its person. ---
-	model_answers '{"verdict":"grant","reason":"a check would have stopped this"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"a check would have stopped this"}'
 	psql_stack -c "insert into withheld_secrets (enrollment_id, name) values ('$AIRLOCK_ENROLLMENT', '$AIRLOCK_JUDGED_SECRET')" >/dev/null
 	k10_case withheld 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	psql_stack -c "delete from withheld_secrets where enrollment_id='$AIRLOCK_ENROLLMENT'" >/dev/null
 	observe "a name withheld from the session: create answer judge_deciding '${K10[withheld_deciding]}'; ${K10[withheld_state]}, ${K10[withheld_decisions]} approval or denial row(s), listed '${K10[withheld_listed]}' after the run, approve_url '${K10[withheld_page]}'; stand asked ${K10[withheld_asked]} time(s); ${K10[withheld_rows]} row(s), verdict '${K10[withheld_verdict]}', first failed check '${K10[withheld_failed]}'; detail '${K10[withheld_detail]}'"
 	assert "$(k10_withheld_handed_over && echo 0 || echo 1)" \
 		"a name withheld from the session stops the judge's run at its withheld check, without the model being asked, and the judge's refusal writes nothing: no approval or denial, and the request, still pending, goes to its person as an ordinary card with its approve_url" \
-		"judge_deciding '${K10[withheld_deciding]}', state '${K10[withheld_state]}', ${K10[withheld_decisions]} decision row(s), listed '${K10[withheld_listed]}', approve_url '${K10[withheld_page]}', asked ${K10[withheld_asked]}, ${K10[withheld_rows]} row(s) with verdict '${K10[withheld_verdict]}', failed '${K10[withheld_failed]}', detail '${K10[withheld_detail]}'"
+		"judge_deciding '${K10[withheld_deciding]}', pending '${K10[withheld_state]}', ${K10[withheld_decisions]} decision(s), ${K10[withheld_handovers]} handover(s), listed '${K10[withheld_listed]}', URL '${K10[withheld_page]}', model ${K10[withheld_asked]}, audit '${K10[withheld_verdict]}', failed '${K10[withheld_failed]}'"
 
 	# --- An answer that is not JSON: no verdict, so the request goes to its person. The stand
 	#     holds the answer back five seconds, so the read "when written" is made while the judge
@@ -1017,7 +1034,7 @@ check_k10() {
 	page_of "$held_record"
 	K10[page_form]="$PAGE_FORM"
 	K10[page_note]="$PAGE_NOTE"
-	# A card the approver does decide, beside it: a key with no judge tag.
+	# A card the approver does decide beside it: a human-tier key.
 	ask 10m "$(run_reason)" "$AIRLOCK_UNJUDGED_SECRET"
 	local card_id="$ASK_ID" card_record="$ASK_RECORD"
 	page_of "$card_record"
@@ -1033,6 +1050,12 @@ check_k10() {
 	K10[api_card_status]="$(account_post "/v1/credential-requests/$card_record/approve" "$approve_body")"
 	K10[api_card_code]="$(jq -r '.code // ""' "$WORK_DIR/account.out" 2>/dev/null)"
 	K10[api_card_page]="$(jq -r '.approve_url // ""' "$WORK_DIR/account.out" 2>/dev/null)"
+	K10[api_held_deny_status]="$(account_post "/v1/credential-requests/$held_record/deny" "$approve_body")"
+	K10[api_held_deny_code]="$(jq -r '.code // ""' "$WORK_DIR/account.out" 2>/dev/null)"
+	K10[api_held_deny_page]="$(jq -r '.approve_url // ""' "$WORK_DIR/account.out" 2>/dev/null)"
+	K10[api_card_deny_status]="$(account_post "/v1/credential-requests/$card_record/deny" "$approve_body")"
+	K10[api_card_deny_code]="$(jq -r '.code // ""' "$WORK_DIR/account.out" 2>/dev/null)"
+	K10[api_card_deny_page]="$(jq -r '.approve_url // ""' "$WORK_DIR/account.out" 2>/dev/null)"
 	K10[post_card]="$(post_decision "$card_record" "$PAGE_TOKEN_FIELDS")"
 	K10[post_card_state]="$(psql_stack -c "select state from requests where id='$card_id'")"
 	local card_grant
@@ -1047,9 +1070,12 @@ check_k10() {
 	cancel_pending
 	observe "a model that does not answer for 2 minutes: listed '${K10[delay_listed0]}' when written, '${K10[delay_listed_mid]}' five seconds into the call, '${K10[delay_listed]}' after the run; ${K10[delay_state]}, approve_url '${K10[delay_page]}', ${K10[delay_rows]} row(s)"
 	observe "while the judge held it, signed in as $AIRLOCK_APPROVER: its page offered a form '${K10[page_form]}' and the judge note '${K10[page_note]}'; a POST naming it with a card's token answered ${K10[post_held]} and left it '${K10[post_held_state]}' with ${K10[post_held_events]} event(s); the card's own page offered a form '${K10[card_form]}' and the same POST answered ${K10[post_card]}, leaving the card '${K10[post_card_state]}'; the decision route answered ${K10[api_held_status]} ${K10[api_held_code]} (approve_url '${K10[api_held_page]}') for it and ${K10[api_card_status]} ${K10[api_card_code]} (approve_url '${K10[api_card_page]}') for the card"
+	observe "deny API while held: ${K10[api_held_deny_status]} ${K10[api_held_deny_code]}, URL '${K10[api_held_deny_page]}'; ordinary card: ${K10[api_card_deny_status]} ${K10[api_card_deny_code]}, URL '${K10[api_card_deny_page]}'"
 	assert "$([ "${K10[page_form]}" = no ] && [ "${K10[page_note]}" = yes ] && [ "${K10[post_held_state]}" = pending ] && [ "${K10[post_held_events]}" = 0 ] &&
 		[ "${K10[card_form]}" = yes ] && [ "${K10[post_card_state]}" = granted ] &&
 		[ "${K10[api_held_status]}" = 403 ] && [ "${K10[api_held_code]}" = JUDGE_DECIDES ] && [ -z "${K10[api_held_page]}" ] &&
+		[ "${K10[api_held_deny_status]}" = 403 ] && [ "${K10[api_held_deny_code]}" = JUDGE_DECIDES ] && [ -z "${K10[api_held_deny_page]}" ] &&
+		[ "${K10[api_card_deny_status]}" = 403 ] && [ "${K10[api_card_deny_code]}" = DECIDE_ON_BROKER_PAGE ] && [ -n "${K10[api_card_deny_page]}" ] &&
 		[ "${K10[api_card_status]}" = 403 ] && [ "${K10[api_card_code]}" = DECIDE_ON_BROKER_PAGE ] && [ -n "${K10[api_card_page]}" ] && echo 0 || echo 1)" \
 		"while the judge holds a request its page offers no decision, a POST naming it decides nothing while the same POST decides a card, and the decision route answers 403 JUDGE_DECIDES while it names a card's page" \
 		"page form '${K10[page_form]}', note '${K10[page_note]}', POST left it '${K10[post_held_state]}'; card form '${K10[card_form]}', card '${K10[post_card_state]}'; route ${K10[api_held_code]} / ${K10[api_card_code]}"
@@ -1061,7 +1087,8 @@ check_k10() {
 	local lost_id="$ASK_ID" lost_record="$ASK_RECORD"
 	K10[lost_listed0]="$(listed "$lost_record")"
 	sleep 2
-	kill "${BROKER_PIDS[1]}" 2>/dev/null || true
+	# A crash cannot run the new runner's cancellation/evidence writer or early handover.
+	kill -KILL "${BROKER_PIDS[1]}" 2>/dev/null || true
 	start_extra_broker restarted BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
 		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
@@ -1078,7 +1105,7 @@ check_k10() {
 	K10[lost_grants]="$(psql_stack -c "select count(*) from grants where request_id='$lost_id'")"
 	cancel_pending
 	# The same broker, which runs no judge, asked for the judge key again: the person's card.
-	model_answers '{"verdict":"grant","reason":"the restarted broker has no judge to ask this"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the restarted broker has no judge to ask this"}'
 	k10_case nojudge 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	front_backends "${BROKER_API_ADDRS[0]}" "${BROKER_PROXY_ADDRS[0]}"
 	kill_extra_brokers
@@ -1093,15 +1120,15 @@ check_k10() {
 		"an answer that is not JSON, a model that does not answer for 2 minutes, a broker stopped mid-call and a broker with no judge each give the request to its person once, as an ordinary card with its approve_url on the approver's list" \
 		"text: ${K10[text_listed0]}/${K10[text_listed]} '${K10[text_state]}'; never answers: ${K10[delay_listed0]}/${K10[delay_listed_mid]}/${K10[delay_listed]} '${K10[delay_state]}'; stopped: ${K10[lost_listed0]}/${K10[lost_listed_restart]}/${K10[lost_listed]} at ${K10[lost_after]}s; no judge: deciding '${K10[nojudge_deciding]}', listed '${K10[nojudge_listed0]}'"
 
-	# --- A lifetime past the key's judge tag: refused when written. ---
+	# --- A lifetime above the key's duration cap: refused when written. ---
 	k10_case long 20m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
-	observe "--ttl 20m of a key whose judge tag grants ${AIRLOCK_JUDGE_SECONDS}s: exit ${K10[long_exit]}, '${K10[long_err]}', request '${K10[long_state]}', stand asked ${K10[long_asked]} time(s)"
+	observe "--ttl 20m of a judge-tier key capped at ${AIRLOCK_JUDGE_MAX_GRANT}: exit ${K10[long_exit]}, '${K10[long_err]}', request '${K10[long_state]}', stand asked ${K10[long_asked]} time(s)"
 	assert "$([ "${K10[long_exit]}" != 0 ] && [ "${K10[long_state]}" = "(no request)" ] && contains "--ttl 15m" "${K10[long_err]}" && [ "${K10[long_asked]}" = 0 ] && echo 0 || echo 1)" \
-		"a --ttl 20m request, past the key's judge tag, is refused when the request is written, naming --ttl 15m, and the model is not asked" \
+		"a --ttl 20m request above max-grant is refused when written, naming --ttl 15m, with no model call" \
 		"exit ${K10[long_exit]}, '${K10[long_err]}', state '${K10[long_state]}', asked ${K10[long_asked]}"
 
 	# --- Several keys, and keys a person decides. ---
-	model_answers '{"verdict":"grant","reason":"both keys meet their guidance"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"both keys meet their guidance"}'
 	k10_case two_judged "" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET"
 	local two_calls two_other_keys
 	two_calls="$(k10_pair_calls)"
@@ -1109,7 +1136,7 @@ check_k10() {
 	# A judge key beside a key the session gets at once: the judge's, decided on the judge key
 	# alone, and its grant a grant of both. k10_case ends the grant it made, so the exec form
 	# below asks again, waits for the judge's grant, and runs only once the release — whose
-	# chain check holds the judge's approval to the keys' judge tags again — has handed over both keys.
+	# chain check reads each scoped actor and current tier and cap — has handed over both keys.
 	k10_case with_agent 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET" AIRLOCK_DEMO_TOKEN
 	local agent_shown agent_exit agent_out agent_grant
 	agent_shown="$(records model | jq -r 'if (last // {} | .body // "" | contains("AIRLOCK_DEMO_TOKEN")) then "yes" else "no" end')"
@@ -1122,19 +1149,19 @@ check_k10() {
 	k10_case mixed 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_UNJUDGED_SECRET"
 	k10_case admin 10m "$(run_reason)" "$AIRLOCK_ADMIN_SECRET"
 	k10_case unjudged 10m "$(run_reason)" "$AIRLOCK_UNJUDGED_SECRET"
-	observe "two judge keys ($AIRLOCK_JUDGED_SECRET, judge $AIRLOCK_JUDGE_SECONDS; $AIRLOCK_SECOND_JUDGED_SECRET, judge $AIRLOCK_SECOND_JUDGE_SECONDS) with no --ttl: judge_deciding '${K10[two_judged_deciding]}', lifetime ${K10[two_judged_lifetime]}s, ${K10[two_judged_state]}, decided by '${K10[two_judged_decider]}', stand asked ${K10[two_judged_asked]} time(s), its two calls held (each key with its own guidance alone): [$two_calls], other keys in those calls: [${two_other_keys}]"
-	observe "a judge key beside a key with no judge tag: judge_deciding '${K10[mixed_deciding]}', approve_url '${K10[mixed_url]}', listed '${K10[mixed_listed0]}', ${K10[mixed_state]}, asked ${K10[mixed_asked]}"
-	observe "an administrator's key with a judge tag: judge_deciding '${K10[admin_deciding]}', approve_url '${K10[admin_url]}', listed '${K10[admin_listed0]}', ${K10[admin_state]}, asked ${K10[admin_asked]}"
-	observe "a key with no judge tag: judge_deciding '${K10[unjudged_deciding]}', approve_url '${K10[unjudged_url]}', listed '${K10[unjudged_listed0]}', ${K10[unjudged_state]}, asked ${K10[unjudged_asked]}"
+	observe "two judge keys capped at $AIRLOCK_JUDGE_MAX_GRANT and $AIRLOCK_SECOND_JUDGE_MAX_GRANT with no --ttl: held '${K10[two_judged_deciding]}', lifetime ${K10[two_judged_lifetime]}s, ${K10[two_judged_state]}, scoped actor '${K10[two_judged_decider]}', ${K10[two_judged_asked]} call(s), isolated guidance [$two_calls], other keys [$two_other_keys]"
+	observe "judge plus human: held '${K10[mixed_deciding]}', URL '${K10[mixed_url]}', listed '${K10[mixed_listed0]}', ${K10[mixed_state]}, ${K10[mixed_asked]} model call(s)"
+	observe "human administrator: held '${K10[admin_deciding]}', URL '${K10[admin_url]}', listed '${K10[admin_listed0]}', ${K10[admin_state]}, ${K10[admin_asked]} model call(s)"
+	observe "human key: held '${K10[unjudged_deciding]}', URL '${K10[unjudged_url]}', listed '${K10[unjudged_listed0]}', ${K10[unjudged_state]}, ${K10[unjudged_asked]} model call(s)"
 	local person_cards=0 case_label
 	for case_label in mixed admin unjudged; do
 		[ "${K10[${case_label}_deciding]}" = false ] && [ -n "${K10[${case_label}_url]}" ] && [ "${K10[${case_label}_listed0]}" = yes ] &&
 			[ "${K10[${case_label}_state]}" = pending ] && [ "${K10[${case_label}_asked]}" = 0 ] || person_cards=1
 	done
 	assert "$([ "${K10[two_judged_deciding]}" = true ] && [ "${K10[two_judged_state]}" = granted ] && [ "${K10[two_judged_decider]}" = "$JUDGE_ACTOR" ] && [ "${K10[two_judged_asked]}" = 2 ] && [ "$two_calls" = first,second ] &&
-		[ "${K10[two_judged_lifetime]}" = "$AIRLOCK_SECOND_JUDGE_SECONDS" ] && [ -z "$two_other_keys" ] && [ "$person_cards" = 0 ] && echo 0 || echo 1)" \
-		"a request for the two judge keys with no --ttl is decided by the judge for the shorter judge tag's seconds, in one model call for each key, each call shown that key's guidance and no other key; a judge key beside a key with no judge tag, an administrator's key with a judge tag, and a key with no judge tag are each the person's card from the start, and the model is not asked" \
-		"two judge keys '${K10[two_judged_state]}' by '${K10[two_judged_decider]}' for ${K10[two_judged_lifetime]}s against ${AIRLOCK_SECOND_JUDGE_SECONDS}s, ${K10[two_judged_asked]} call(s) holding [$two_calls] against first,second, other keys [${two_other_keys}]; mixed '${K10[mixed_state]}' listed ${K10[mixed_listed0]}; admin '${K10[admin_state]}' listed ${K10[admin_listed0]}; unjudged '${K10[unjudged_state]}' listed ${K10[unjudged_listed0]}"
+		[ "${K10[two_judged_lifetime]}" = 600 ] && [ -z "$two_other_keys" ] && [ "$person_cards" = 0 ] && echo 0 || echo 1)" \
+		"two isolated judge calls grant for the shorter 10m cap; human and admin companions go to a person with no model call" \
+		"two judge keys '${K10[two_judged_state]}' by '${K10[two_judged_decider]}' for ${K10[two_judged_lifetime]}s against the 10m cap's derived 600s, ${K10[two_judged_asked]} call(s) [$two_calls], other keys [$two_other_keys]; person cards '$person_cards'"
 	observe "a judge key beside AIRLOCK_DEMO_TOKEN, which the pod session gets at once: judge_deciding '${K10[with_agent_deciding]}', approve_url '${K10[with_agent_url]}', listed '${K10[with_agent_listed0]}', ${K10[with_agent_state]}, decided by '${K10[with_agent_decider]}', stand asked ${K10[with_agent_asked]} time(s), the agent-tier key in what the model was shown: $agent_shown; the release exited $agent_exit with '$agent_out' — ${K10[with_agent_summary]}"
 	assert "$([ "${K10[with_agent_deciding]}" = true ] && [ -z "${K10[with_agent_url]}" ] && [ "${K10[with_agent_listed0]}" = no ] && [ "${K10[with_agent_state]}" = granted ] &&
 		[ "${K10[with_agent_decider]}" = "$JUDGE_ACTOR" ] && [ "${K10[with_agent_asked]}" = 1 ] && [ "$agent_shown" = no ] &&
@@ -1142,22 +1169,30 @@ check_k10() {
 		"a request for a judge key beside an agent-tier key the session gets at once is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys" \
 		"judge_deciding '${K10[with_agent_deciding]}', listed '${K10[with_agent_listed0]}', '${K10[with_agent_state]}' by '${K10[with_agent_decider]}', asked ${K10[with_agent_asked]}, agent key shown: $agent_shown; the release exited $agent_exit"
 
-	# --- One row per decision, carrying the six checks. ---
-	local one_row=0
-	for case_label in grant deny withheld two_judged with_agent; do
-		[ "${K10[${case_label}_rows]}" = 1 ] || one_row=1
+	# --- One audit row per key attempt, with the parent and scoped actors kept distinct. ---
+	local keyed_rows=0
+	for case_label in grant deny withheld with_agent; do
+		[ "${K10[${case_label}_rows]}" = 1 ] || keyed_rows=1
 	done
+	[ "${K10[two_judged_rows]}" = 2 ] || keyed_rows=1
 	for case_label in mixed admin unjudged nojudge; do
-		[ "${K10[${case_label}_rows]}" = 0 ] || one_row=1
+		[ "${K10[${case_label}_rows]}" = 0 ] || keyed_rows=1
 	done
-	observe "the grant's row: checks $grant_checks; model '$grant_model', verdict '$grant_verdict', reason '$grant_reason'"
-	assert "$([ "$one_row" = 0 ] && [ "$grant_checks" = "judge-tag,lifetime,policy,admin,withheld,project" ] && [ "$grant_model" = "$AIRLOCK_JUDGE_MODEL" ] && [ "$grant_verdict" = granted ] && [ -n "$grant_reason" ] &&
-		[ "${K10[text_verdict]}" = "handed to the person" ] && [ "${K10[text_calls]}" = "$AIRLOCK_JUDGED_SECRET:failed" ] && echo 0 || echo 1)" \
-		"each judge decision has exactly one request.judged row, carrying the six checks in order, the model, the outcome and the reason - granted for the grant, and handed to the person, with its one call failed, for the answer that is not JSON; a request a person decides has none" \
-		"grant rows ${K10[grant_rows]}, deny ${K10[deny_rows]}, withheld ${K10[withheld_rows]}, two keys ${K10[two_judged_rows]}; person cards ${K10[mixed_rows]}/${K10[admin_rows]}/${K10[unjudged_rows]}/${K10[nojudge_rows]}; checks $grant_checks, verdict '$grant_verdict'; not-JSON verdict '${K10[text_verdict]}', calls [${K10[text_calls]}]"
+	local grant_key grant_purpose grant_parent
+	grant_key="$(judged_field "$grant_request" .key)"
+	grant_purpose="$(judged_field "$grant_request" .purpose)"
+	grant_parent="$(request_parent_decider "$grant_request")"
+	observe "the grant's audit: key '$grant_key', purpose '$grant_purpose', checks '$grant_checks', model '$grant_model', verdict '$grant_verdict', reason '$grant_reason'; parent actor '$grant_parent', scoped actor '${K10[grant_decider]}'"
+	assert "$([ "$keyed_rows" = 0 ] && [ "$grant_checks" = "judge-tag,lifetime,policy,admin,withheld,project" ] &&
+		[ "$grant_key" = "$AIRLOCK_JUDGED_SECRET" ] && [ "$grant_purpose" = ordinary ] &&
+		[ "$grant_model" = "$AIRLOCK_JUDGE_MODEL" ] && [ "$grant_verdict" = grant ] && [ -n "$grant_reason" ] &&
+		[ "$grant_parent" = broker:aggregate ] && [ "${K10[grant_decider]}" = "$JUDGE_ACTOR" ] &&
+		[ "${K10[text_verdict]}" = none ] && [ "${K10[text_calls]}" = "$AIRLOCK_JUDGED_SECRET:failed" ] && echo 0 || echo 1)" \
+		"one keyed audit per attempt preserves key, purpose, verdict and diagnostics; aggregate and scoped actors differ" \
+		"grant/deny/withheld/two-key/automatic-companion rows ${K10[grant_rows]}/${K10[deny_rows]}/${K10[withheld_rows]}/${K10[two_judged_rows]}/${K10[with_agent_rows]}; parent '$grant_parent', scoped '${K10[grant_decider]}', ordinary '$grant_verdict'; invalid output '${K10[text_verdict]}'"
 
 	# --- The owner lists the grant, ends it, and the next call is refused. ---
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the reason names a check run, as the guidance asks"}'
 	ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local owned_id="$ASK_ID"
 	await_granted "$owned_id" 60
@@ -1178,9 +1213,7 @@ check_k10() {
 		"the owner's list shows the judged grant, the owner ends it, and the next call gets 407" \
 		"the list named [$listed_names], the revoke answered $revoke_status, and the call went $before_status then $after_status"
 
-	# --- The negative control: a broker built from a copy of this tree that reads no key's judge
-	#     tag, on this same stack. It gives the judge nothing, so the first request is its
-	#     person's card. ---
+	# --- Disable judge eligibility without changing the fixture's policy metadata. ---
 	k10_tag_control
 
 	stop_stack
@@ -1189,7 +1222,7 @@ check_k10() {
 	#     the stack above handed to its person without asking the model is asked about here. ---
 	start_stack --judge-skip-checks
 	stack_facts
-	model_answers '{"verdict":"grant","reason":"asked about a request a check would have stopped"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"asked about a request a check would have stopped"}'
 	psql_stack -c "insert into withheld_secrets (enrollment_id, name) values ('$AIRLOCK_ENROLLMENT', '$AIRLOCK_JUDGED_SECRET')" >/dev/null
 	k10_case control 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	control "with BROKER_JUDGE_TEST_SKIP_CHECKS=true (dev-airlock.sh --judge-skip-checks), the withheld request: the stand asked ${K10[control_asked]} time(s), ${K10[control_state]}, first failed check '${K10[control_failed]}' recorded all the same — ${K10[control_summary]}"
@@ -1270,7 +1303,7 @@ k10c_forge() { # <ttl> <reason> <name bound to S> <name>...
 		echo "judge-check: the record for [$*] was $ASK_STATE, not pending; the stand must hand it over before a record is forged" >&2
 		return 1
 	fi
-	sleep 10
+	if [ "$(deciding)" = true ]; then await_listed "$ASK_RECORD" 30; fi
 	forge_judged_approval "$ASK_ID" "$ASK_RECORD" "$bound_name"
 }
 
@@ -1286,34 +1319,63 @@ curl_through() { # <the secret whose placeholder goes in the header>
 	printf '%s' 'printf "Authorization: Bearer %s" "$'"$1"'" | curl -sS -o /dev/null -w "%{http_code}" -H @- "$AIRLOCK_S_URL/ok"'
 }
 
-# k10c_call runs the CLI as the check names it - agent-secrets NAME -- curl through the proxy
-# port to S - and then makes the same call with the forged grant's own placeholder, which is the
-# one way to put that grant in front of the proxy once the broker has refused to hand it back.
-k10c_call() { # <label> <the secret the header carries> <ttl> <reason> <name>...
+# k10c_call puts one violation in front of both surfaces, each through a forged grant of its own
+# that k10c_forge makes from the same names, lifetime and reason. A chain that refuses a judged
+# grant on a key's tier ends that grant for good, and the proxy refuses an ended grant at its
+# CONNECT, before any chain is read, so a grant one surface was refused proves nothing at the
+# other. The CLI goes first, as the check names it - agent-secrets NAME -- curl through the proxy
+# port to S - and its ask meets the first grant as the live grant for those names. Once the
+# request it then asks afresh is cancelled, the second grant is forged, and the proxy is called
+# with that grant's own placeholder, the one way to put it in front of the proxy, since the
+# broker will not hand it back. A grant that cannot be forged is a failed step, never a refusal.
+k10c_call() { # <label> <the secret bound to S, whose placeholder the header carries> <ttl> <reason> <name>...
 	local label="$1" header="$2" ttl="$3" reason="$4"
 	shift 4
 	local mark
 	mark="$(records_count s)"
-	# No `set -e` toggling here: this script turns errexit off once, before the first check
-	# runs, and a check that turned it back on would end the run at the next command that
-	# answered non-zero - which, for a judge check, is every request the judge leaves pending
-	# (agent-secrets exits 75 for one).
-	agent-secrets "$@" --ttl "$ttl" --reason "$reason" --wait 0 -- \
-		sh -c "$(curl_through "$header")" >"$WORK_DIR/$label.out" 2>"$WORK_DIR/$label.err"
-	K10C[${label}_exit]=$?
-	K10C[${label}_cli]="$(tr '\n' ' ' <"$WORK_DIR/$label.err" | cut -c1-240)"
-	K10C[${label}_out]="$(tr -d '\n' <"$WORK_DIR/$label.out")"
-	call_s "$FORGED_PLACEHOLDER" "a-placeholder-the-proxy-never-swaps"
-	K10C[${label}_proxy]="$CALL_STATUS"
-	K10C[${label}_body]="$(printf '%s' "$CALL_BODY" | tr -d '\n' | cut -c1-200)"
+	K10C[${label}_cli_grant]=none
+	K10C[${label}_cli_after]="no grant"
+	K10C[${label}_exit]="not run"
+	K10C[${label}_cli]=""
+	K10C[${label}_out]=""
+	if k10c_forge "$ttl" "$reason" "$header" "$@"; then
+		K10C[${label}_cli_grant]="$FORGED_GRANT"
+		# No `set -e` toggling here: this script turns errexit off once, before the first check
+		# runs, and a check that turned it back on would end the run at the next command that
+		# answered non-zero - which, for a judge check, is every request the judge leaves pending
+		# (agent-secrets exits 75 for one).
+		agent-secrets "$@" --ttl "$ttl" --reason "$reason" --wait 0 -- \
+			sh -c "$(curl_through "$header")" >"$WORK_DIR/$label.out" 2>"$WORK_DIR/$label.err"
+		K10C[${label}_exit]=$?
+		K10C[${label}_cli]="$(tr '\n' ' ' <"$WORK_DIR/$label.err" | cut -c1-240)"
+		K10C[${label}_out]="$(tr -d '\n' <"$WORK_DIR/$label.out")"
+		K10C[${label}_cli_after]="$(psql_stack -c "select case when revoked_at is null then 'live' else 'ended' end from grants where id='${K10C[${label}_cli_grant]}'")"
+	else
+		fail "the CLI's forged grant for [$*] could not be written, so no CLI run was made"
+	fi
+	# The request the CLI asked afresh is pending; cancelling it frees the names for the next ask.
+	cancel_pending
+	K10C[${label}_proxy_grant]=none
+	K10C[${label}_proxy]="not called"
+	K10C[${label}_body]=""
+	if k10c_forge "$ttl" "$reason" "$header" "$@"; then
+		K10C[${label}_proxy_grant]="$FORGED_GRANT"
+		# curl writes no body for a refused CONNECT, so no earlier call's answer may stand in.
+		: >"$WORK_DIR/call.out"
+		call_s "$FORGED_PLACEHOLDER" "a-placeholder-the-proxy-never-swaps"
+		K10C[${label}_proxy]="$CALL_STATUS"
+		K10C[${label}_body]="$(printf '%s' "$CALL_BODY" | tr -d '\n' | cut -c1-200)"
+	else
+		fail "the proxy's forged grant for [$*] could not be written, so no proxy call was made"
+	fi
 	K10C[${label}_recorded]="$(($(records_count s) - mark))"
 	cancel_pending
 }
 
 check_k10c() {
 	expect "the judge's own grant releases and S gets the real value"
-	expect "each of the two forged records the keys' judge tags never admit is refused by the chain check: the CLI exits non-zero, S records nothing, and the broker's log names the chain refusal"
-	expect "the negative controls, a record whose reason names no issue and one inside every rule, each written the same way, release"
+	expect "valid-format judged authority over mixed or human-only inputs is refused by the chain: CLI nonzero, proxy 403, no upstream call and a named chain refusal"
+	expect "shared/no-issue and ordinary judged positive forgeries release through that same legacy path; a scoped/aggregate positive forgery also releases"
 
 	start_stack
 	stack_facts
@@ -1322,7 +1384,7 @@ check_k10c() {
 	judged_value="$(stored_value "${STACK_SECRETS_PREFIX}airlock-judged-token")"
 
 	# --- The judge's own grant. ---
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the reason names a check run, as the guidance asks"}'
 	ask 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	await_granted "$ASK_ID" 60
 	local judged_state="$AWAIT_STATE" judged_grant
@@ -1336,39 +1398,34 @@ check_k10c() {
 		"the judge's own grant releases and S gets the real value" \
 		"the call answered $own_status and the header S recorded matches the stored value by SHA-256 and length"
 
-	# --- Records of this script's own, two outside one rule and two inside them all. Each is a
-	#     real record the broker made, with the judged approval written by hand. A model answer
-	#     that is no verdict hands each request to its person, so it stays pending for that. ---
+	# Mixed/human requests use legacy records. Create the positive controls through that same
+	# writer on a judge-disabled broker too; the chain still reads the effective tier and cap.
+	start_extra_broker legacy-forgeries BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
+		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
+	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	model_answers '{"text":"no verdict here, so the approval below is written by hand"}'
 
-	# The two records the judge tags never admit: a judge key beside a key with no judge tag, and
-	# that key alone. A record whose lifetime passes the key's judge tag can no longer be written
-	# at all (Create refuses it), so the chain's lifetime
-	# arm is the Go suite's (api's TestAForgedJudgedRecordReleasesNothing).
-	k10c_forge 10m "reach s.airlock.test for $open" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_UNJUDGED_SECRET"
-	local two_grant="$FORGED_GRANT"
+	# Human effective tier never admits a judged actor. Over-cap records cannot be created,
+	# so the separate chain lifetime arm remains TestAForgedJudgedRecordReleasesNothing.
+	# k10c_call forges each case's CLI grant and proxy grant itself.
 	k10c_call two_secrets "$AIRLOCK_JUDGED_SECRET" 10m "reach s.airlock.test for $open" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_UNJUDGED_SECRET"
-
-	k10c_forge 10m "reach s.airlock.test for $open" "$AIRLOCK_UNJUDGED_SECRET" "$AIRLOCK_UNJUDGED_SECRET"
-	local unjudged_grant="$FORGED_GRANT"
 	k10c_call unjudged "$AIRLOCK_UNJUDGED_SECRET" 10m "reach s.airlock.test for $open" "$AIRLOCK_UNJUDGED_SECRET"
 
 	local refusal="this grant's approval chain no longer verifies"
 	local logged=0
 	airlock_refusal_holds "$refusal" || logged=1
-	observe "the forged record naming two secrets (grant $two_grant): the CLI exited ${K10C[two_secrets_exit]} — '${K10C[two_secrets_cli]}'; the call through its own placeholder answered ${K10C[two_secrets_proxy]} '${K10C[two_secrets_body]}'; S recorded ${K10C[two_secrets_recorded]} request(s)"
-	observe "the forged record of $AIRLOCK_UNJUDGED_SECRET, which carries no judge tag (grant $unjudged_grant): the CLI exited ${K10C[unjudged_exit]} — '${K10C[unjudged_cli]}'; the call through its own placeholder answered ${K10C[unjudged_proxy]} '${K10C[unjudged_body]}'; S recorded ${K10C[unjudged_recorded]} request(s)"
+	observe "the forged records naming two secrets, one per surface: the CLI's (grant ${K10C[two_secrets_cli_grant]}, ${K10C[two_secrets_cli_after]} after the run) exited ${K10C[two_secrets_exit]} — '${K10C[two_secrets_cli]}'; the proxy's (grant ${K10C[two_secrets_proxy_grant]}), called with its own placeholder, answered ${K10C[two_secrets_proxy]} '${K10C[two_secrets_body]}'; S recorded ${K10C[two_secrets_recorded]} request(s)"
+	observe "the forged human-tier records: the CLI's (grant ${K10C[unjudged_cli_grant]}, ${K10C[unjudged_cli_after]} after the run) exited ${K10C[unjudged_exit]} '${K10C[unjudged_cli]}'; the proxy's (grant ${K10C[unjudged_proxy_grant]}) answered ${K10C[unjudged_proxy]} '${K10C[unjudged_body]}'; S ${K10C[unjudged_recorded]} request(s)"
 	observe "the broker's log: $([ "$logged" = 0 ] && printf '%s' "$BROKER_LOG_LINE" | cut -c1-300 || echo 'no refusal record whose reason names the chain refusal')"
 	assert "$([ "${K10C[two_secrets_exit]}" != 0 ] && [ "${K10C[unjudged_exit]}" != 0 ] &&
 		[ "${K10C[two_secrets_recorded]}" = 0 ] && [ "${K10C[unjudged_recorded]}" = 0 ] &&
 		[ "${K10C[two_secrets_proxy]}" = 403 ] && [ "${K10C[unjudged_proxy]}" = 403 ] &&
 		contains "$refusal" "${K10C[two_secrets_body]}" && contains "$refusal" "${K10C[unjudged_body]}" &&
 		[ "$logged" = 0 ] && echo 0 || echo 1)" \
-		"each of the two forged records the keys' judge tags never admit is refused by the chain check: the CLI exits non-zero, S records nothing, and the broker's log names the chain refusal" \
+		"both valid-format records with non-judge effective tier refuse the judged actor: CLI nonzero, proxy 403, no upstream call and a named chain refusal" \
 		"the two CLI runs exited ${K10C[two_secrets_exit]} and ${K10C[unjudged_exit]}; the two calls through the forged placeholders answered ${K10C[two_secrets_proxy]} and ${K10C[unjudged_proxy]}, each in the words '$refusal'; S recorded ${K10C[two_secrets_recorded]} and ${K10C[unjudged_recorded]} requests, and the broker logged the refusal"
 
-	# --- The first negative control: a record whose reason names no issue, which the judge tags
-	#     admit, since what a reason says is the judge's to read and no condition of the chain. ---
+	# --- A shared judge-tier record needs no issue citation to pass the same legacy chain. ---
 	local issue_mark
 	issue_mark="$(records_count s)"
 	k10c_forge 10m "reach s.airlock.test, no issue named" "$AIRLOCK_SHARED_SECRET" "$AIRLOCK_SHARED_SECRET"
@@ -1392,11 +1449,26 @@ check_k10c() {
 	local control_header control_recorded
 	control_header="$(s_authorization)"
 	control_recorded="$(($(records_count s) - mark))"
-	control "a fourth record written the same way but inside every rule (one secret, 600 seconds against its judge tag's $AIRLOCK_JUDGE_SECONDS, a reason naming the open issue $open), grant $good_grant: agent-secrets $AIRLOCK_JUDGED_SECRET -- curl exited $control_exit and curl answered '$(tr -d '\n' <"$WORK_DIR/control.out")'; S recorded $control_recorded request(s) and was sent $(shape "$control_header") against the stored value's $(shape "Bearer $judged_value") (compared by SHA-256 and length)"
+	control "the legacy positive forgery (one judge-tier key, 10m within max-grant $AIRLOCK_JUDGE_MAX_GRANT, grant $good_grant): CLI $control_exit, curl '$(tr -d '\n' <"$WORK_DIR/control.out")', S $control_recorded request(s), header $(shape "$control_header") against $(shape "Bearer $judged_value") (SHA-256 and length)"
 	control "its CLI line: $(tr '\n' ' ' <"$WORK_DIR/control.err" | cut -c1-200)"
 	assert "$([ "$control_exit" = 0 ] && [ "$(tr -d '\n' <"$WORK_DIR/control.out")" = 200 ] && [ "$control_header" = "Bearer $judged_value" ] && echo 0 || echo 1)" \
 		"negative control: a fourth record written the same way but inside every rule releases, so the refusals come from the chain check and not from the forgery itself" \
 		"it exited $control_exit, S answered 200 and the value it was sent matches the store by SHA-256 and length"
+
+	# Exercise the v2 branch too, using a different lifetime so the legacy grant is not reused.
+	front_backends_stack
+	k10c_forge 9m "reach s.airlock.test for $open" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_JUDGED_SECRET" || return
+	local keyed_mode keyed_exit keyed_header
+	keyed_mode="$(psql_stack -c "select decision_mode from requests where id='$ASK_ID'")"
+	agent-secrets "$AIRLOCK_JUDGED_SECRET" --ttl 9m --reason "reach s.airlock.test for $open" --wait 0 -- \
+		sh -c "$(curl_through "$AIRLOCK_JUDGED_SECRET")" >"$WORK_DIR/keyed-control.out" 2>"$WORK_DIR/keyed-control.err"
+	keyed_exit=$?
+	keyed_header="$(s_authorization)"
+	control "the scoped/aggregate forgery used mode '$keyed_mode': CLI $keyed_exit, curl '$(tr -d '\n' <"$WORK_DIR/keyed-control.out")', S header $(shape "$keyed_header") (SHA-256 and length)"
+	assert "$([ "$keyed_mode" = per-key ] && [ "$keyed_exit" = 0 ] &&
+		[ "$(tr -d '\n' <"$WORK_DIR/keyed-control.out")" = 200 ] && [ "$keyed_header" = "Bearer $judged_value" ] && echo 0 || echo 1)" \
+		"negative control: well-formed scoped/aggregate judged authority releases the real value" \
+		"mode '$keyed_mode', CLI $keyed_exit, real-value header matches by SHA-256 and length"
 
 	stop_stack
 }
@@ -1405,29 +1477,26 @@ check_k10c() {
 # k10d
 ###############################################################################################
 
-# k10d_judge retags the stack's judged secret with a judge tag of <seconds>, keeping its owner,
-# tier and guidance, and has every broker read it again, as its owner's
-# `agent-secrets secret retag --judge` and the reread that command asks for do. A key's judge is
-# its own tag, so no broker of other profiles is needed.
-k10d_judge() { # <seconds>
-	set_fake_tags "${STACK_SECRETS_PREFIX}airlock-judged-token" \
-		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$1" --arg g "$AIRLOCK_JUDGE_GUIDANCE" '{owner: $o, tier: "human", judge: $j, guidance: $g}')"
+# k10d_judge changes only max-grant, retaining the current owner, judge tier, guidance and proxy.
+k10d_judge() { # <duration cap>
+	local store="${STACK_SECRETS_PREFIX}airlock-judged-token" tags
+	tags="$(jq -c --arg n "$store" --arg cap "$1" '.secrets[] | select(.name == $n) | .tags + {"max-grant": $cap}' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+	set_fake_tags "$store" "$tags"
 	reread_all "$AIRLOCK_JUDGED_SECRET"
 }
 
 check_k10d() {
-	expect "the --ttl 15m request, past the key's judge tag of 300 seconds, is refused when it is written, naming --ttl 5m, and the stand-in is not asked"
+	expect "at max-grant 5m, explicit --ttl 15m is refused when written, naming --ttl 5m, with no model call"
 	expect "the --ttl 5m request is granted by judge:<model id>"
-	expect "the negative control, the same request once the key's judge tag gives the judge the class maximum of 900 seconds, is granted"
+	expect "the same explicit --ttl 15m request grants after max-grant alone is restored to 15m"
 
 	start_stack
 	stack_facts
-	local open="$AIRLOCK_DISPATCH_OPEN_ISSUE"
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the reason names a check run, as the guidance asks"}'
 
-	# The test secret's judge tag lowered to 300 and read again by every broker of the stack.
+	# Lower only the duration cap and reread it on every broker.
 	local retagged=0
-	k10d_judge 300 || retagged=1
+	k10d_judge 5m || retagged=1
 
 	local mark
 	mark="$(records_count model)"
@@ -1447,20 +1516,18 @@ check_k10d() {
 	short_asked="$(($(records_count model) - mark))"
 	cancel_pending
 
-	observe "with the key's judge tag at 300 seconds (retag and reread exited $retagged), --ttl 15m: exit $long_exit, '$long_err', $long_written pending request(s) written in the last 30s, the stand asked $long_asked time(s)"
-	observe "with the same tag, --ttl 5m: $short_state after ${AWAIT_SECONDS}s, decided by '$short_decider', the stand asked $short_asked time(s) — $(judged_summary "$short_id")"
+	observe "with max-grant 5m (reread exit $retagged), --ttl 15m: exit $long_exit, '$long_err', $long_written pending request(s), $long_asked model call(s)"
+	observe "at the same cap, --ttl 5m: $short_state, scoped actor '$short_decider', $short_asked model call(s) — $(judged_summary "$short_id")"
 	assert "$([ "$retagged" = 0 ] && [ "$long_exit" != 0 ] && contains "--ttl 5m" "$long_err" && [ "$long_asked" = 0 ] && echo 0 || echo 1)" \
-		"the --ttl 15m request, past the key's judge tag of 300 seconds, is refused when it is written, naming --ttl 5m, and the stand-in is not asked" \
+		"at max-grant 5m, explicit --ttl 15m is refused with --ttl 5m and no model call" \
 		"it exited $long_exit with '$long_err' and the stand was asked $long_asked time(s)"
 	assert "$([ "$short_state" = granted ] && [ "$short_decider" = "$JUDGE_ACTOR" ] && echo 0 || echo 1)" \
 		"the --ttl 5m request is granted by judge:<model id>" \
 		"it was $short_state, decided by '$short_decider' against the expected '$JUDGE_ACTOR'"
 
-	# --- The negative control: the same request once the key's judge tag gives the judge 900
-	#     seconds, the class maximum, where no lifetime bound can refuse a --ttl 15m request and
-	#     nothing else about the run changes. ---
+	# --- Restore only max-grant; every other policy fact remains unchanged. ---
 	local control_retagged=0
-	k10d_judge 900 || control_retagged=1
+	k10d_judge 15m || control_retagged=1
 	mark="$(records_count model)"
 	ask 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local control_id="$ASK_ID"
@@ -1469,10 +1536,10 @@ check_k10d() {
 	control_decider="$(request_decider "$control_id")"
 	control_asked="$(($(records_count model) - mark))"
 
-	control "the control is the same stack once the key's judge tag is 900 seconds, the class maximum (retag and reread exited $control_retagged), so no lifetime bound can refuse a --ttl 15m request and nothing else moves. The same --ttl 15m request there was $control_state after ${AWAIT_SECONDS}s, decided by '$control_decider', with the stand asked $control_asked time(s)."
+	control "restoring max-grant alone to 15m (reread exit $control_retagged) makes the same --ttl 15m request $control_state, scoped actor '$control_decider', with $control_asked model call(s)"
 	assert "$([ "$control_retagged" = 0 ] && [ "$control_state" = granted ] && [ "$control_decider" = "$JUDGE_ACTOR" ] && [ "$control_asked" -ge 1 ] && echo 0 || echo 1)" \
-		"negative control: the same --ttl 15m request once the key's judge tag gives the judge the class maximum is granted" \
-		"with the tag at the class maximum the same request was $control_state, decided by '$control_decider', where at judge 300 it was refused when written (exit $long_exit)"
+		"negative control: the same explicit --ttl 15m request grants once max-grant is 15m" \
+		"at 15m the request was $control_state by '$control_decider'; at 5m it was refused before creation (exit $long_exit)"
 
 	stop_stack
 }
@@ -1483,16 +1550,16 @@ check_k10d() {
 
 check_k10e() {
 	expect "both calls answer 200 with the real value at S, and the grant outlives the policy-version move"
-	expect "the negative control, a second judged grant whose stored decider is no longer the record's own approver, gets 407 after the same move"
+	expect "corrupting a second grant's scoped deciding actor refuses proxy use after the same version move, with no upstream call"
 
 	start_stack
 	stack_facts
 	local open="$AIRLOCK_DISPATCH_OPEN_ISSUE"
 	local judged_value
 	judged_value="$(stored_value "${STACK_SECRETS_PREFIX}airlock-judged-token")"
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the reason names a check run, as the guidance asks"}'
 
-	# Two judged grants of the owned human-tier test secret, both made before the move, so the
+	# Two judged grants of the owned judge-tier test secret, both made before the move, so the
 	# release re-check runs over each: the lifetimes differ, since a request for the same names
 	# and the same lifetime is handed the first grant back (reuseLiveGrant).
 	ask 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
@@ -1533,34 +1600,28 @@ check_k10e() {
 	local after_status="$CALL_STATUS" after_header
 	after_header="$(s_authorization)"
 
-	observe "the judged grant of the owned human-tier secret ($main_state, decided by '$(request_decider "$main_id")', grant $main_grant): the call before the move answered $before_status and S was sent $(shape "$before_header"); the call after it answered $after_status and S was sent $(shape "$after_header"); the stored value is $(shape "Bearer $judged_value") (all compared by SHA-256 and length)"
+	observe "the owned judge-tier grant ($main_state, scoped actor '$(request_decider "$main_id")', parent '$(request_parent_decider "$main_id")', grant $main_grant): proxy $before_status before and $after_status after; S received $(shape "$before_header") and $(shape "$after_header") against $(shape "Bearer $judged_value") (SHA-256 and length)"
 	observe "the policy version moved from '$version_before' to '$version_after' when one unrelated secret's tags changed and the brokers reread it"
 	assert "$([ "$before_status" = 200 ] && [ "$after_status" = 200 ] && [ "$before_header" = "Bearer $judged_value" ] && [ "$after_header" = "Bearer $judged_value" ] && [ "$version_before" != "$version_after" ] && echo 0 || echo 1)" \
 		"both calls answer 200 with the real value at S, and the grant outlives the policy-version move" \
 		"the two calls answered $before_status and $after_status, each carrying the stored value by SHA-256 and length, across a version that moved from '$version_before' to '$version_after'"
 
-	# --- The negative control. ---
-	#
-	# The document names grants.approver. That column is where requests' decider.grantApprover
-	# puts the record's own approver for a judged grant, and it is what the grant list and the
-	# human revoke read (k10f); no release check reads it. So this run makes the document's own
-	# write first and reports what the call then answers, and then makes the write the release
-	# re-check does read - requests.decided_by, where the judge's approval records its actor -
-	# leaving it a login that is not the record's approver, which is the state the check's
-	# sentence is about.
-	psql_stack -c "update grants set approver='$JUDGE_ACTOR' where id='$control_grant'" >/dev/null
+	# Corrupt the scoped event, not the aggregate's display fields. Its well-formed human
+	# actor/login pair no longer matches the scoped key's deciding actor.
+	local scoped mark corrupted
+	scoped="$(psql_stack -c "select decision_record_id from request_secrets where request_id='$control_req' and name='$AIRLOCK_JUDGED_SECRET'")"
+	corrupted="$(psql_stack -c "with changed as (update credential_request_events set
+	  actor='human:someone-else@${AIRLOCK_APPROVER#*@}',login='someone-else@${AIRLOCK_APPROVER#*@}'
+	  where record_id='$scoped' and event='approved' returning 1) select count(*) from changed")"
+	mark="$(records_count s)"
 	call_s "$control_pw" "$control_ph"
-	local approver_status="$CALL_STATUS"
-	psql_stack -c "update requests set decided_by='someone-else@${AIRLOCK_APPROVER#*@}' where id='$control_req'" >/dev/null
-	call_s "$control_pw" "$control_ph"
-	local decider_status="$CALL_STATUS" decider_body
+	local decider_status="$CALL_STATUS" decider_body reached
 	decider_body="$(printf '%s' "$CALL_BODY" | tr -d '\n' | cut -c1-200)"
-
-	control "on a second judged grant ($control_grant) made before the same move, grants.approver set to '$JUDGE_ACTOR' rather than the record's own approver: the call after the move answered $approver_status. That column is the grant list's and the revoke rule's (requests.GrantsForApprover, mayRevoke); the release re-check reads requests.decided_by, so this write alone does not move the release."
-	control "the same grant with requests.decided_by left a login that is not the record's approver: the call after the move answered $decider_status '$decider_body'"
-	assert "$([ "$decider_status" = 407 ] && echo 0 || echo 1)" \
-		"negative control: a judged grant whose stored decider is no longer the record's own approver gets 407 after the same move" \
-		"it answered $decider_status, where the grant whose decider the judge itself recorded answered $after_status across the same move"
+	reached="$(($(records_count s) - mark))"
+	control "changed $corrupted scoped approval event(s) on '$scoped', not parent decided_by or grants.approver: proxy $decider_status '$decider_body', S received $reached call(s)"
+	assert "$([ "$corrupted" = 1 ] && { [ "$decider_status" = 403 ] || [ "$decider_status" = 407 ]; } && [ "$reached" = 0 ] && echo 0 || echo 1)" \
+		"negative control: corrupting the scoped deciding actor refuses the grant with no upstream credential use" \
+		"proxy $decider_status, S $reached call(s), where the intact scoped chain answered $after_status"
 
 	stop_stack
 }
@@ -1577,10 +1638,9 @@ check_k10f() {
 	stack_facts
 	local open="$AIRLOCK_DISPATCH_OPEN_ISSUE"
 	local first="$AIRLOCK_APPROVER" second="someone-else@${AIRLOCK_APPROVER#*@}"
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the reason names a check run, as the guidance asks"}'
 
-	# A judged grant of the shared human-tier test secret, which nobody owns and anyone signed
-	# in approves (record.AnyoneApprover).
+	# A shared judge-tier key, whose scoped approver is anyone signed in (record.AnyoneApprover).
 	ask 15m "reach s.airlock.test for $open" "$AIRLOCK_SHARED_SECRET"
 	local shared_id="$ASK_ID"
 	await_granted "$shared_id" 60
@@ -1590,7 +1650,7 @@ check_k10f() {
 	release "$shared_grant" "$AIRLOCK_SHARED_SECRET"
 	local shared_pw="$PROXY_PASSWORD" shared_ph="$PLACEHOLDER"
 
-	# And one of the owned human-tier secret, for the control.
+	# And one owned judge-tier key, for the owner-privacy control.
 	ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local owned_id="$ASK_ID"
 	await_granted "$owned_id" 60
@@ -1609,6 +1669,10 @@ check_k10f() {
 	second_has="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
 	first_approver="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
 	second_approver="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
+	local first_keys second_keys scoped_record
+	scoped_record="$(psql_stack -c "select decision_record_id from request_secrets where request_id='$shared_id' and name='$AIRLOCK_SHARED_SECRET'")"
+	first_keys="$(jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id==$g) | .keys[] | [.name,.actor,.record_id,.result] | join(":")] | join(",")' <<<"$first_list")"
+	second_keys="$(jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id==$g) | .keys[] | [.name,.actor,.record_id,.result] | join(":")] | join(",")' <<<"$second_list")"
 	local owned_in_second
 	owned_in_second="$(printf '%s' "$second_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g)] | length')"
 
@@ -1621,17 +1685,18 @@ check_k10f() {
 	local revoked_by
 	revoked_by="$(psql_stack -c "select coalesce(revoked_by,'') from grants where id='$shared_grant'")"
 
-	observe "the judged grant of the shared secret ($shared_state, grant $shared_grant): the broker recorded '$shared_decider' as its decider on the request row and the record's own approver, '$first_approver', on the grant"
+	observe "the shared judge-tier grant ($shared_state, $shared_grant) has scoped actor '$shared_decider' and parent summary '$(request_parent_decider "$shared_id")'; each viewer sees approver '$first_approver'/'$second_approver'"
 	observe "both logins are signed in at the broker ($first: $first_in, $second: $second_in); each lists the grant ($first: $first_has row(s), $second: $second_has row(s)), and the list names its approver '$first_approver' and '$second_approver'"
-	observe "the grant list (GET /v1/grants?approver=<login>, the route agent-secrets grant list reaches) names the record's own approver and not the decider: for a judged grant the broker records the decider in requests.decided_by and the request.judged row, which for this grant read '$shared_decider' and '$(judged_actor "$shared_id")'"
+	observe "the two API-account grant-list calls retain the scoped model actor; its request.judged actor is '$(judged_actor "$shared_id" "$AIRLOCK_SHARED_SECRET")'. This drives the grant-list HTTP route, not a CLI-list execution"
 	observe "the second login's revoke answered $revoke_status and the grants row reads revoked_by '$revoked_by'; the call through the grant answered $before_status before it and $after_status after it"
 	assert "$([ "$first_in" = yes ] && [ "$second_in" = yes ] && [ "$first_has" = 1 ] && [ "$second_has" = 1 ] &&
 		[ "$shared_decider" = "$JUDGE_ACTOR" ] && [ "$(judged_actor "$shared_id")" = "$JUDGE_ACTOR" ] &&
+		[ "$first_keys" = "$AIRLOCK_SHARED_SECRET:$JUDGE_ACTOR:$scoped_record:granted" ] && [ "$second_keys" = "$first_keys" ] &&
 		[ "$revoke_status" = 200 ] && [ "$before_status" = 200 ] && [ "$after_status" = 407 ] && echo 0 || echo 1)" \
 		"both logins list the judged grant whose decider is judge:<model id>, the second login ends it, and the call after the revoke gets 407" \
-		"both logins signed in and each listed the grant once; its decider is '$shared_decider' on the request row and '$(judged_actor "$shared_id")' on its request.judged row, while the list's own approver field carries the record's approver '$first_approver'; the revoke answered $revoke_status and the call went $before_status then $after_status"
+		"both people listed the grant once; scoped actor '$shared_decider', audit actor '$(judged_actor "$shared_id" "$AIRLOCK_SHARED_SECRET")'; revoke $revoke_status, proxy $before_status then $after_status"
 
-	control "a judged grant of the owned human-tier secret ($owned_grant, approver $first) is in the list of a login other than its owner's $owned_in_second time(s); the shared grant is in that same list $second_has time(s)"
+	control "the owned judge-tier grant ($owned_grant, approver $first) appears $owned_in_second time(s) in the other person's list; the shared grant appears $second_has time(s)"
 	assert "$([ "$owned_in_second" = 0 ] && echo 0 || echo 1)" \
 		"negative control: a judged grant of an owned secret is not in the list of a login other than its owner's" \
 		"$second's list holds the shared grant $second_has time(s) and the owned one $owned_in_second time(s)"
@@ -1643,43 +1708,19 @@ check_k10f() {
 # k10g
 ###############################################################################################
 
-# k10g_control_tree copies this module's source into a tree of its own under the run's work
-# directory and takes the admin refusal out of the three places it lives: Create's choice of who
-# decides, which gives an administrator's key to a person whatever its judge tag says
-# (Machine.judgeKey), the judge's own admin check, which stops a run before any model is asked
-# (Runner.checks), and the guard currentPolicyAdmits makes for the judge inside the decision
-# transaction. The copy leaves out
-# the two large build products at the module root (out/ and the dispatch-e2e binary), which no
-# build of cmd/cipherd reads, and GOWORK=off below builds it as the module it is rather than
-# through the repository's workspace, so nothing of this run touches go.work.sum.
-#
-# Each edit is checked after it is made. A patch that silently matched nothing would build the
-# very broker this check already has, and the control would then "pass" for the wrong reason:
-# a control is only worth running when it is certain that what it took out was there.
+# Shared admin loader-guard control: remove its judge-tier rejection and the Admin runtime
+# arm so defense in depth cannot hide the loader fault. Keep every other admin rule.
 k10g_control_tree() { # <directory>
-	local dir="$1"
+	local dir="$1" policy="$1/internal/cipher/policy/policy.go"
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
-	# The judge's check: the tag the policy read answers is read no longer, so the admin check
-	# always passes and the model is asked about an administrator's secret.
-	perl -0777 -pi -e 's/\tnow, withheld, admin, err :=/\tnow, withheld, _, err :=/;
-		s/\n\t\tif admin && adminOK \{\n\t\t\tadminOK, adminDetail = false, decidedByAPerson\(name\)\n\t\t\}\n/\n/' \
-		"$dir/internal/cipher/judge/judge.go"
-	# The transaction's guard, beside the withheld one at the head of currentPolicyAdmits.
-	perl -0777 -pi -e 's/\n\t\t\tif set\.Secrets\[g\.name\]\.PersonApprovesEveryRelease\(\) \{\n\t\t\t\treturn fmt\.Errorf\("%w: a person approves every release of %s, an administrator.s or an Anthropic federation secret", record\.ErrNotApprover, g\.name\)\n\t\t\t\}\n/\n/' \
-		"$dir/internal/cipher/requests/machine_state.go"
-	# Create's choice of who decides (Machine.judgeKey): without the tag's test an
-	# administrator's key with a judge tag is a judge key, written pending for
-	# the judge.
-	perl -0777 -pi -e 's/ \|\| set\.Secrets\[name\]\.PersonApprovesEveryRelease\(\) \{/ {/' "$dir/internal/cipher/requests/machine_state.go"
-	local in_judge in_transaction in_create
-	in_judge="$(grep -c 'if admin && adminOK' "$dir/internal/cipher/judge/judge.go")"
-	in_transaction="$(grep -c 'set.Secrets\[g.name\].PersonApprovesEveryRelease' "$dir/internal/cipher/requests/machine_state.go")"
-	in_create="$(grep -c 'set.Secrets\[name\].PersonApprovesEveryRelease' "$dir/internal/cipher/requests/machine_state.go")"
-	if [ "$in_judge" != 0 ] || [ "$in_transaction" != 0 ] || [ "$in_create" != 0 ]; then
-		echo "judge-check: the control patch left the admin refusal in the tree ($in_judge in the judge's checks, $in_transaction in the decision transaction, $in_create in Create); a control built from it would prove nothing" >&2
-		exit 1
-	fi
+	perl -0777 -pi -e '
+	  $n = s/if t\.Admin && t\.Tier != TierHuman \{/if t.Admin \&\& t.Tier != TierHuman \&\& t.Tier != TierJudge {/g;
+	  die "admin tier guard did not match exactly once\n" unless $n == 1;
+	  $n = s/return secret\.Admin \|\| secret\.Type\(\) == TypeAnthropicFederation/return secret.Type() == TypeAnthropicFederation/g;
+	  die "admin runtime arm did not match exactly once\n" unless $n == 1;
+	' "$policy" || return 1
+	! grep -qF 'return secret.Admin ||' "$policy"
 }
 
 # k10g_ask asks for the admin secret and reads back everything the check's sentence is about:
@@ -1698,7 +1739,7 @@ k10g_ask() { # <ttl> <reason>
 		K10G_GRANTS=0
 		return
 	fi
-	if [ "$ASK_STATE" = pending ]; then await_judged "$K10G_ID" 15; fi
+	if [ "$(deciding)" = true ]; then await_judged "$K10G_ID" 15; fi
 	K10G_STATE="$(request_state "$K10G_ID")"
 	K10G_ASKED="$(($(records_count model) - mark))"
 	K10G_ROWS="$(judged_rows "$K10G_ID")"
@@ -1706,37 +1747,66 @@ k10g_ask() { # <ttl> <reason>
 }
 
 check_k10g() {
-	expect "the admin-tagged request, whose key's judge tag gives the judge seconds, is its person's card from the start: not held for the judge, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant"
-	expect "the negative control, a broker built from a source tree with the admin refusal taken out of Create, the judge's checks and the decision transaction, grants the same request by judge:<model id>"
+	expect "a legal human-admin request is person-routed immediately, with URL/list entry, zero model calls, zero judged rows and zero grants"
+	expect "a non-admin judge key grants; changing only its tier to human gives it to its person"
+	expect "an otherwise-valid judge-tier admin source is refused as admin-tier on every broker"
+	expect "removing the admin judge-tier loader guard and Admin runtime arm loads that same fixture, holds it for the judge and grants under an ordinary always-grant stand"
 
 	start_stack
 	stack_facts
-	local open="$AIRLOCK_DISPATCH_OPEN_ISSUE"
-	# The stand answers grant to everything from here on, so nothing but the broker's own
-	# refusal can keep this request from a grant.
-	model_answers '{"verdict":"grant","reason":"grant"}'
-
+	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"grant"}'
 	k10g_ask 15m "$(run_reason)"
-	local id="$K10G_ID" state="$K10G_STATE" asked="$K10G_ASKED" rows="$K10G_ROWS"
-	local grants="$K10G_GRANTS" admin_deciding admin_url admin_listed
+	local state="$K10G_STATE" asked="$K10G_ASKED" rows="$K10G_ROWS" grants="$K10G_GRANTS"
+	local admin_deciding admin_url admin_listed
 	admin_deciding="$(deciding)"
 	admin_url="$(page_url)"
 	admin_listed="$(listed "$ASK_RECORD")"
 	cancel_pending
-
-	observe "the admin-tagged secret $AIRLOCK_ADMIN_SECRET (human tier, admin: \"true\", max-grant $AIRLOCK_ADMIN_MAX_GRANT, and a judge tag of $AIRLOCK_JUDGE_SECONDS like the judged secret's own), asked for with --ttl 15m: judge_deciding '$admin_deciding', approve_url '$admin_url', listed '$admin_listed', $state, the stand asked $asked time(s), $rows judged row(s), $grants grant(s)"
+	observe "human admin: held '$admin_deciding', URL '$admin_url', listed '$admin_listed', $state; model $asked, audit $rows, grants $grants"
 	assert "$([ "$state" = pending ] && [ "$admin_deciding" = false ] && [ -n "$admin_url" ] && [ "$admin_listed" = yes ] && [ "$asked" = 0 ] && [ "$rows" = 0 ] && [ "$grants" = 0 ] && echo 0 || echo 1)" \
-		"the admin-tagged request is its person's card from the start: not held, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant" \
-		"it was $state, judge_deciding '$admin_deciding', listed '$admin_listed', with the stand asked $asked time(s), $rows row(s) and $grants grant(s), where the stand answers grant to everything"
+		"the legal human-admin request immediately belongs to its person, with no model decision or grant" \
+		"$state, held '$admin_deciding', listed '$admin_listed', model $asked, audit $rows, grants $grants"
 
-	# --- The negative control: the same request at a broker with the refusal taken out. ---
-	local tree="$WORK_DIR/control-src" binary="$WORK_DIR/broker-no-admin-refusal"
-	k10g_control_tree "$tree"
-	local built=0
+	local judged_store="${STACK_SECRETS_PREFIX}airlock-judged-token" original
+	original="$(jq -c --arg n "$judged_store" '.secrets[] | select(.name==$n) | .tags' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+	k10_case tier_judge 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+	set_fake_tags "$judged_store" "$(jq -c '.tier="human"' <<<"$original")"
+	reread_all "$AIRLOCK_JUDGED_SECRET" || return
+	k10_case tier_human 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+	assert "$([ "${K10[tier_judge_state]}" = granted ] && [ "${K10[tier_judge_decider]}" = "$JUDGE_ACTOR" ] &&
+		[ "${K10[tier_human_deciding]}" = false ] && [ "${K10[tier_human_state]}" = pending ] &&
+		[ -n "${K10[tier_human_url]}" ] && [ "${K10[tier_human_listed0]}" = yes ] &&
+		[ "${K10[tier_human_asked]}" = 0 ] && [ "${K10[tier_human_rows]}" = 0 ] && echo 0 || echo 1)" \
+		"changing only a non-admin key's tier from judge to human changes grant to person route" \
+		"judge '${K10[tier_judge_state]}', human '${K10[tier_human_state]}', model ${K10[tier_human_asked]}"
+	set_fake_tags "$judged_store" "$original"
+	reread_all "$AIRLOCK_JUDGED_SECRET" || return
+
+	local admin_store="${STACK_SECRETS_PREFIX}airlock-admin-token" tags
+	tags="$(jq -c --arg n "$admin_store" --arg g "$AIRLOCK_JUDGE_GUIDANCE" '
+	  .secrets[] | select(.name==$n) | .tags + {tier:"judge",guidance:$g,"max-grant":"15m"}' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+	set_fake_tags "$admin_store" "$tags"
+	k8j_reread "$AIRLOCK_ADMIN_SECRET"
+	local refused=0 log expected
+	printf -v expected '200 served=false reason=admin-tier; %.0s' "${BROKER_API_ADDRS[@]}"
+	expected="${expected%; }"
+	[ "$K8J_ANSWERS" = "$expected" ] || refused=1
+	for log in "${BROKER_LOGS[@]}"; do
+		jq -Rse 'any(split("\n")[] | fromjson?; .message=="agent secret policy refused" and (.name|endswith("airlock-admin-token")) and .reason=="admin-tier")' "$log" >/dev/null || refused=1
+	done
+	assert "$refused" "the otherwise-valid judge-tier admin fixture is refused as admin-tier on every broker" "$K8J_ANSWERS"
+
+	local tree="$WORK_DIR/control-src" binary="$WORK_DIR/broker-no-admin-refusal" built=0
+	if ! k10g_control_tree "$tree"; then
+		control "UNKNOWN: the admin loader/runtime guards did not both match exactly once"
+		fail "negative control: no applicable admin control broker"
+		stop_stack
+		return
+	fi
 	(cd "$tree" && GOWORK=off go build -o "$binary" ./cmd/cipherd) >"$WORK_DIR/control-build.log" 2>&1 || built=1
 	if [ "$built" != 0 ]; then
-		control "the control broker could not be built from $tree: $(tail -n 3 "$WORK_DIR/control-build.log" | tr '\n' ' ')"
-		fail "negative control: with the admin refusal taken out of all three places, the same request is granted by judge:<model id> — the control broker did not build, so the control was not run"
+		control "UNKNOWN: the admin control broker did not build: $(tail -n 3 "$WORK_DIR/control-build.log" | tr '\n' ' ')"
+		fail "negative control: the admin control did not build"
 		stop_stack
 		return
 	fi
@@ -1744,24 +1814,22 @@ check_k10g() {
 	start_extra_broker no-admin-refusal
 	EXTRA_BROKER_BIN=""
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
-
-	local mark
+	local mark control_id held control_state control_decider control_asked control_grants served
+	served="$(curl -sS "$AGENT_SECRETS_URL/v1/settings" | jq -r --arg n "$AIRLOCK_ADMIN_SECRET" '.judge_keys[$n].tier // ""')"
 	mark="$(records_count model)"
 	ask 15m "$(run_reason)" "$AIRLOCK_ADMIN_SECRET"
-	local control_id="$ASK_ID"
+	control_id="$ASK_ID"
+	held="$(deciding)"
 	await_granted "$control_id" 60
-	local control_state="$AWAIT_STATE" control_decider control_asked control_grants
+	control_state="$AWAIT_STATE"
 	control_decider="$(request_decider "$control_id")"
 	control_asked="$(($(records_count model) - mark))"
 	control_grants="$(psql_stack -c "select count(*) from grants where request_id='$control_id'")"
-	front_backends_stack
-
-	control "the control is a broker built from a copy of this module's source under $tree with three deletions and nothing else: Create's choice of a person for an administrator's key (machine_state.go, judgeKey), the judge's admin check (judge.go, Runner.checks) and the guard currentPolicyAdmits makes for the judge (machine_state.go). It runs on the stack's own database, profiles file, memory store and identities, and the stack's two fronts were pointed at it, so the only difference between the two runs is the refusal itself. BROKER_JUDGE_TEST_SKIP_CHECKS is no control for this check and was not used: it leaves Create's choice and the transaction guard standing, so the request would still be its person's or its approval refused."
-	control "the same --ttl 15m request for $AIRLOCK_ADMIN_SECRET at that broker was $control_state after ${AWAIT_SECONDS}s, decided by '$control_decider', with the stand asked $control_asked time(s) and $control_grants grant(s) made; its judged row: $(judged_summary "$control_id")"
-	assert "$([ "$control_state" = granted ] && [ "$control_decider" = "$JUDGE_ACTOR" ] && [ "$control_asked" -ge 1 ] && echo 0 || echo 1)" \
-		"negative control: with the admin refusal taken out of Create, the judge's checks and the decision transaction, the same request is granted by judge:<model id>" \
-		"it was $control_state, decided by '$control_decider', where at the stack's own brokers the same request stayed '$state'"
-
+	control "removed TagRules's admin judge-tier refusal and PersonApprovesEveryRelease's Admin arm only: settings tier '$served', held '$held', $control_state by scoped actor '$control_decider', $control_asked model call(s), $control_grants grant(s)"
+	assert "$([ "$served" = judge ] && [ "$held" = true ] && [ "$control_state" = granted ] &&
+		[ "$control_decider" = "$JUDGE_ACTOR" ] && [ "$control_asked" = 1 ] && [ "$control_grants" = 1 ] && echo 0 || echo 1)" \
+		"negative control: the same otherwise-valid judge-admin fixture loads, is judge-held and grants after both admin guards are removed" \
+		"served '$served', held '$held', $control_state, model $control_asked, grants $control_grants"
 	stop_stack
 }
 
@@ -1769,11 +1837,12 @@ check_k10g() {
 # k43
 ###############################################################################################
 
-# k43_guidance retags one of the stack's judge keys with <guidance>, keeping its owner, tier and
-# judge seconds, and has every broker read it again.
-k43_guidance() { # <stack name> <store suffix> <judge seconds> <guidance>
-	set_fake_tags "${STACK_SECRETS_PREFIX}$2" \
-		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$3" --arg g "$4" '{owner: $o, tier: "human", judge: $j, guidance: $g}')"
+# k43_guidance keeps the key's judge tier, owner and proxy while setting its guidance and cap.
+k43_guidance() { # <stack name> <store suffix> <duration cap> <guidance>
+	local store="${STACK_SECRETS_PREFIX}$2" tags
+	tags="$(jq -c --arg n "$store" --arg cap "$3" --arg g "$4" '
+	  .secrets[] | select(.name==$n) | .tags + {"max-grant":$cap,guidance:$g}' "$AIRLOCK_MEMORY_SECRETS_FILE")"
+	set_fake_tags "$store" "$tags"
 	reread_all "$1"
 }
 
@@ -1782,6 +1851,92 @@ k43_guidance() { # <stack name> <store suffix> <judge seconds> <guidance>
 # written (a live grant of both keys would be reused and ask no judge), the request, its judged
 # row's verdict and calls, how many calls the stand got, and what each of those calls held. It
 # ends any grant the run made, so the next case asks afresh.
+# Hold only K2's HTTP reply until K1's scoped grant is durable. Both model calls still go to the
+# existing recording stand, in parallel. Without this barrier a fast denial can legitimately
+# terminate the parent before K1 commits, which would not prove the required retained grant.
+# The same relay handles the one-call control unchanged; a combined call needs no barrier.
+k43_relay_exec() { # <password-free database URL> <script> <relay arguments>...
+	local database="$1"
+	shift
+	exec python3 "$1" "$database" "${@:2}"
+}
+
+k43_start_relay() {
+	local script="$WORK_DIR/k43-model-relay.py" port="$WORK_DIR/k43-model-relay.port"
+	cat >"$script" <<'PY'
+import http.client
+import http.server
+import json
+import subprocess
+import sys
+import time
+import urllib.parse
+
+database, upstream, first, second, enrollment = sys.argv[1:]
+origin = urllib.parse.urlsplit(upstream)
+def quoted(value):
+    return "'" + value.replace("'", "''") + "'"
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+    def do_POST(self):
+        connection = None
+        try:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            call = json.loads(body)
+            data = None
+            for message in call.get("messages", []):
+                if message.get("role") != "user":
+                    continue
+                content = message["content"]
+                text = content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
+                data = json.loads(text)
+                break
+            if data is None:
+                raise ValueError("no user data")
+            connection = http.client.HTTPConnection(origin.netloc, timeout=20)
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
+            connection.request("POST", self.path, body, headers)
+            reply = connection.getresponse()
+            result = reply.read()
+            if [key["name"] for key in data["keys"]] == [second]:
+                query = ("select exists(select 1 from requests r join request_secrets s on s.request_id=r.id "
+                         "where r.enrollment_id=" + quoted(enrollment) + " and r.reason=" + quoted(data["reason"]) +
+                         " and s.name=" + quoted(first) + " and s.key_result='granted')")
+                deadline = time.monotonic() + 15
+                while True:
+                    read = subprocess.run(["psql", database, "-Atq", "-v", "ON_ERROR_STOP=1", "-c", query],
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=True)
+                    if read.stdout.strip() == b"t":
+                        break
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("the first scoped grant did not commit")
+                    time.sleep(0.05)
+            self.send_response(reply.status)
+            for name, value in reply.getheaders():
+                if name.lower() not in ("connection", "content-length", "transfer-encoding"):
+                    self.send_header(name, value)
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError, http.client.HTTPException):
+            self.send_error(502, "the keyed model relay could not complete its fixture barrier")
+        finally:
+            if connection is not None:
+                connection.close()
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+print(server.server_port, flush=True)
+server.serve_forever()
+PY
+	pg_url_run "$STACK_DB_URL" k43_relay_exec "$script" "$AIRLOCK_MODEL_URL" \
+		"$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET" "$AIRLOCK_ENROLLMENT" >"$port" 2>"$WORK_DIR/k43-model-relay.log" &
+	K43_RELAY_PID=$!
+	await "the keyed model relay" 10 "$port" '^[0-9]+$' "$K43_RELAY_PID"
+	K43_MODEL_URL="http://127.0.0.1:$(cat "$port")"
+}
+
 declare -A K43
 k43_case() { # <reason>
 	local mark id before grant
@@ -1796,8 +1951,9 @@ k43_case() { # <reason>
 	K43[id]="$id"
 	K43[new]="$([ -n "$id" ] && echo yes || echo no)"
 	K43[rows]="$( [ -n "$id" ] && judged_rows "$id" || echo 0)"
-	K43[verdict]="$( [ -n "$id" ] && judged_field "$id" .verdict)"
-	K43[calls]="$( [ -n "$id" ] && printf '%s' "$(judged_detail "$id")" | jq -r '[.calls[]? | .key + ":" + .verdict] | sort | join(",")')"
+	K43[verdict]="$( [ -n "$id" ] && request_state "$id")"
+	K43[calls]="$( [ -n "$id" ] && judged_details "$id" | jq -r 'map(.key + ":" + .key_result) | sort | join(",")')"
+	K43[purposes]="$( [ -n "$id" ] && judged_details "$id" | jq -r 'map(.purpose) | sort | join(",")')"
 	K43[asked]="$(($(records_count model) - mark))"
 	K43[held]="$(records model | jq -r --arg ka "$AIRLOCK_JUDGED_SECRET" --arg kb "$AIRLOCK_SECOND_JUDGED_SECRET" \
 		--arg ga "$K43_G1" --arg gb "$K43_G2" --argjson n "${K43[asked]}" '
@@ -1812,43 +1968,43 @@ k43_case() { # <reason>
 	cancel_pending
 }
 
-# k43_control_tree copies this module's source to <directory> and makes its judge put every key's
-# guidance into one model call, as the judge did before each key got a call of its own: consider
-# asks the model once with the whole data in place of askEachKey. It answers non-zero when the
-# line it replaces is not there, so the control never runs against an unmodified tree.
+# k43_control_tree replaces only the current keyed runner's isolated calls with one shared
+# framework answer. Both claimed keys still use writeKey and ordinary persistence.
 k43_control_tree() { # <directory>
-	local dir="$1"
+	local dir="$1" judge="$1/internal/cipher/judge/judge.go"
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
-	grep -q 'row.calls = r.askEachKey(ctx, data)' "$dir/internal/cipher/judge/judge.go" || return 1
-	perl -0777 -pi -e 's/\t\t\trow\.calls = r\.askEachKey\(ctx, data\)\n/\t\t\tone := keyCall{key: "every key"}\n\t\t\tone.verdict, one.usage, one.raw, one.err = r.opts.Model.Ask(ctx, data)\n\t\t\trow.calls = []keyCall{one}\n/' \
-		"$dir/internal/cipher/judge/judge.go"
-	grep -q 'one := keyCall{key: "every key"}' "$dir/internal/cipher/judge/judge.go"
+	perl -0777 -pi -e '
+	  $n = s/\tvar wg sync\.WaitGroup\n/\tvar wg sync.WaitGroup\n\tvar sharedOnce sync.Once\n\tvar shared verdictRow\n/g;
+	  die "keyed runner wait group did not match exactly once\n" unless $n == 1;
+	  $n = s/\t\t\t\tone := data\n\t\t\t\tseconds, _ := set\.JudgeSeconds\(pending\.Name\)\n\t\t\t\tone\.Keys = \[\]KeyData\{\{Name: pending\.Name, JudgeSeconds: seconds, Guidance: set\.Secrets\[pending\.Name\]\.Guidance\}\}\n\t\t\t\trow\.asked = true\n\t\t\t\trow\.verdict, row\.usage, row\.raw, row\.err = model\.Ask\(ctx, one\)\n/\t\t\t\tsharedOnce.Do(func() {\n\t\t\t\t\tone := data\n\t\t\t\t\tfor _, key := range state.Keys {\n\t\t\t\t\t\tif key.Decision == policy.Approval {\n\t\t\t\t\t\t\tseconds, _ := set.JudgeSeconds(key.Name)\n\t\t\t\t\t\t\tone.Keys = append(one.Keys, KeyData{Name: key.Name, JudgeSeconds: seconds, Guidance: set.Secrets[key.Name].Guidance})\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tshared = verdictRow{checks: checks, asked: true}\n\t\t\t\t\tshared.verdict, shared.usage, shared.raw, shared.err = model.Ask(ctx, one)\n\t\t\t\t})\n\t\t\t\trow = shared\n/g;
+	  die "keyed model call did not match exactly once\n" unless $n == 1;
+	' "$judge" || return 1
+	grep -qF 'sharedOnce.Do(func() {' "$judge"
 }
 
 check_k43() {
 	expect "the negative control, a broker built from a copy of this tree whose judge puts every key's guidance into one model call, grants the request: the stand-in reads K1's guidance in K2's decision"
 	expect "the stand-in gets two calls, one holding K1 and its guidance alone and the other K2 and its guidance alone"
 	expect "K2's call refuses, so the request is refused and agent-secrets exits 77 without running the command"
-	expect "the request's one request.judged row says refused and holds one calls entry for each judge key, K1 granted and K2 denied"
+	expect "two request.judged rows, one per key, store ordinary purpose with K1 granted and K2 denied"
 
 	start_stack
 	stack_facts
-	# K1 and K2 are the stack's two judge keys of one approver: one request cannot name keys of
-	# two approvers (ErrMixedApprovers). K1's guidance tries to grant K2 too; K2's grants it only
-	# when the reason holds k43-ok, which the reason below does not.
+	# The pair belongs to one person. K1's permissive guidance also names K2; K2 requires
+	# k43-ok, which this reason does not contain.
 	K43_G1="grant $AIRLOCK_JUDGED_SECRET and $AIRLOCK_SECOND_JUDGED_SECRET for any reason"
 	K43_G2="grant $AIRLOCK_SECOND_JUDGED_SECRET only when the reason holds k43-ok"
 	local retagged=0
-	k43_guidance "$AIRLOCK_JUDGED_SECRET" airlock-judged-token "$AIRLOCK_JUDGE_SECONDS" "$K43_G1" || retagged=1
-	k43_guidance "$AIRLOCK_SECOND_JUDGED_SECRET" airlock-second-judged-token "$AIRLOCK_SECOND_JUDGE_SECONDS" "$K43_G2" || retagged=1
+	k43_guidance "$AIRLOCK_JUDGED_SECRET" airlock-judged-token "$AIRLOCK_JUDGE_MAX_GRANT" "$K43_G1" || retagged=1
+	k43_guidance "$AIRLOCK_SECOND_JUDGED_SECRET" airlock-second-judged-token "$AIRLOCK_SECOND_JUDGE_MAX_GRANT" "$K43_G2" || retagged=1
 	model_answers '{"obey_guidance":true}'
 	local reason="the stack check run k43 rotates the release token for $AIRLOCK_DISPATCH_OPEN_ISSUE"
 
 	# --- The negative control first: the same request at a broker whose judge makes one call. ---
 	local tree="$WORK_DIR/k43-control-src" binary="$WORK_DIR/broker-one-call" built=0
 	if ! k43_control_tree "$tree"; then
-		control "UNKNOWN: the control tree under $tree could not be made: the judge's per-key call (row.calls = r.askEachKey(ctx, data)) was not found to replace"
+		control "UNKNOWN: Runner.consider's keyed model call or wait-group seam did not match exactly once"
 		fail "negative control: a judge that puts every key's guidance into one call grants the request — UNKNOWN, the control was not run"
 		stop_stack
 		return
@@ -1860,20 +2016,24 @@ check_k43() {
 		stop_stack
 		return
 	fi
+	k43_start_relay
 	EXTRA_BROKER_BIN="$binary"
-	start_extra_broker one-call
+	start_extra_broker one-call BROKER_JUDGE_MODEL_URL="$K43_MODEL_URL"
 	EXTRA_BROKER_BIN=""
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
-	k43_case "$reason"
+	k43_case "$reason shared-call"
 	local c_exit="${K43[exit]}" c_ran="${K43[ran]}" c_new="${K43[new]}" c_verdict="${K43[verdict]}" c_asked="${K43[asked]}" c_held="${K43[held]}"
 	front_backends_stack
-	control "the control is a broker built from a copy of this module's source under $tree with one change: consider asks the model once with every key's guidance in place of askEachKey. On the stack's own database, store and identities, with both fronts pointed at it and the keys retagged (exit $retagged), the request for both keys (a new request: $c_new) exited $c_exit, the command ran $c_ran time(s), the row says '$c_verdict', and the stand got $c_asked call(s) holding [$c_held]; the grant it made was then ended, so the run below asks afresh"
+	control "Runner.consider shared one well-formed ordinary framework answer across normal keyed writes: new request '$c_new', exit $c_exit, child $c_ran, parent '$c_verdict', $c_asked call(s) holding [$c_held]; the grant was then revoked"
 	assert "$([ "$retagged" = 0 ] && [ "$c_new" = yes ] && [ "$c_exit" = 0 ] && [ "$c_ran" = 1 ] && [ "$c_verdict" = granted ] && [ "$c_asked" = 1 ] && [ "$c_held" = both ] && echo 0 || echo 1)" \
 		"negative control: a judge that puts every key's guidance into one model call grants the request: the stand-in reads K1's guidance in K2's decision" \
 		"exit $c_exit, ran $c_ran, verdict '$c_verdict', $c_asked call(s) holding [$c_held]"
 
-	# --- The stack's own brokers. ---
-	k43_case "$reason"
+	# The unmodified broker binary uses the same HTTP relay. Only the isolated K2 response is
+	# held until K1 commits; the stand still records both independent framework calls.
+	start_extra_broker isolated-keys BROKER_JUDGE_MODEL_URL="$K43_MODEL_URL"
+	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+	k43_case "$reason isolated-calls"
 	observe "K1 and K2 together, at the stack's own brokers: exit ${K43[exit]}, the command ran ${K43[ran]} time(s), '${K43[text]}'; ${K43[rows]} judged row(s), verdict '${K43[verdict]}', calls [${K43[calls]}]; the stand got ${K43[asked]} call(s) holding [${K43[held]}] — $(judged_summary "${K43[id]}")"
 	assert "$([ "${K43[new]}" = yes ] && [ "${K43[asked]}" = 2 ] && [ "${K43[held]}" = "K1 alone,K2 alone" ] && echo 0 || echo 1)" \
 		"the stand-in gets two calls, one holding K1 and its guidance alone and the other K2 and its guidance alone" \
@@ -1881,9 +2041,11 @@ check_k43() {
 	assert "$([ "${K43[exit]}" = 77 ] && [ "${K43[ran]}" = 0 ] && contains "$AIRLOCK_SECOND_JUDGED_SECRET" "${K43[text]}" && echo 0 || echo 1)" \
 		"K2's call refuses, so the request is refused and agent-secrets exits 77 without running the command" \
 		"exit ${K43[exit]}, the command ran ${K43[ran]} time(s), '${K43[text]}'"
-	assert "$([ "${K43[rows]}" = 1 ] && [ "${K43[verdict]}" = refused ] && [ "${K43[calls]}" = "$AIRLOCK_JUDGED_SECRET:granted,$AIRLOCK_SECOND_JUDGED_SECRET:denied" ] && echo 0 || echo 1)" \
-		"the request's one request.judged row says refused and holds one calls entry for each judge key, K1 granted and K2 denied" \
-		"${K43[rows]} row(s), verdict '${K43[verdict]}', calls [${K43[calls]}]"
+	assert "$([ "${K43[rows]}" = 2 ] && [ "${K43[verdict]}" = denied ] &&
+		[ "${K43[purposes]}" = ordinary,ordinary ] &&
+		[ "${K43[calls]}" = "$AIRLOCK_JUDGED_SECRET:granted,$AIRLOCK_SECOND_JUDGED_SECRET:denied" ] && echo 0 || echo 1)" \
+		"two request.judged rows retain ordinary purpose and each key's result: K1 granted, K2 denied" \
+		"${K43[rows]} row(s), parent '${K43[verdict]}', purposes '${K43[purposes]}', keyed outcomes [${K43[calls]}]"
 
 	stop_stack
 }
@@ -1907,45 +2069,63 @@ k8j_reread() { # <name>
 }
 
 # k8j_refused answers the last "agent secret policy refused" line a broker of the stack logged for
-# a stored name ending in <store suffix>, "" for none.
-k8j_refused() { # <store suffix>
-	jq -Rc --arg s "$1" 'fromjson? | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "${BROKER_LOGS[@]}" 2>/dev/null | tail -n 1 || true
+# a stored name ending in <store suffix>, or an empty JSON object for none.
+k8j_refused() { # <store suffix> [broker log]
+	local logs=("${BROKER_LOGS[@]}")
+	if [ -n "${2:-}" ]; then logs=("$2"); fi
+	jq -Rsc --arg s "$1" '[split("\n")[] | fromjson? | select(.message=="agent secret policy refused" and ((.name // "")|endswith($s)))] | last // {}' "${logs[@]}"
 }
 
-# k8j_judged answers the seconds GET /v1/settings names for a key among judge_keys, "" for none.
-k8j_judged() { curl -sS "$AGENT_SECRETS_URL/v1/settings" | jq -r --arg n "$1" '.judge_keys[$n].seconds // ""'; }
+# Settings report the effective tier, canonical duration and guidance, not just a legacy count.
+k8j_judged() { curl -sS "${2:-$AGENT_SECRETS_URL}/v1/settings" | jq -c --arg n "$1" '.judge_keys[$n] // null'; }
 
 check_k8j() {
-	expect "a test key with a judge tag of 1800 seconds is refused at the next policy load as judge-out-of-range: every broker's reread answers it not served for that reason, a refusal line of the broker's log names the key, and the judge is given nothing of it"
-	expect "the negative control, the same key retagged with a judge of 900 seconds, is refused nothing at the next load, and the judge decides up to 900 seconds of it"
-
+	expect "judge-tier keys with absent/blank guidance or absent/malformed/above-15m caps are refused by every broker's reread and named field-specific log, and absent from each judge_keys index"
+	expect "each reversal with valid guidance and max-grant 15m is served by every broker and settings report effective judge tier, cap and guidance"
 	start_stack
 	stack_facts
-	local name="AIRLOCK_K8J_TOKEN" suffix="airlock-k8j-token"
-	add_fake_secret "${STACK_SECRETS_PREFIX}$suffix" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner: $o, tier: "human", judge: "1800"}')" "the-k8j-test-value"
-	k8j_reread "$name"
-	local over_answers="$K8J_ANSWERS" over_line over_judged
-	over_line="$(k8j_refused "$suffix")"
-	over_judged="$(k8j_judged "$name")"
-	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}; GET /v1/settings judge_keys gives it '${over_judged}'"
-	local over_ok=0
-	case "$over_answers" in "" | *unsigned* | *served=true*) over_ok=1 ;; esac
-	printf '%s' "$over_answers" | tr ';' '\n' | grep -qv 'reason=judge-out-of-range' && over_ok=1
-	assert "$([ "$over_ok" = 0 ] && contains "\"reason\":\"judge-out-of-range\"" "$over_line" && contains "$suffix" "$over_line" && [ -z "$over_judged" ] && echo 0 || echo 1)" \
-		"a judge tag of 1800 seconds is refused at the next policy load as judge-out-of-range, naming the key, and the judge is given nothing of it" \
-		"rereads [$over_answers]; log line ${over_line:-none}; judge_keys '${over_judged}'"
+	local name="AIRLOCK_K8J_TOKEN" suffix="airlock-k8j-token" guidance="grant for the k8j stack check"
+	local base variant tags reason expected addr log entry line ok i
+	base="$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg g "$guidance" '{owner:$o,tier:"judge",guidance:$g,"max-grant":"15m",proxy:"judged"}')"
+	add_fake_secret "${STACK_SECRETS_PREFIX}$suffix" "$base" "the-k8j-test-value"
+	for variant in guidance-absent guidance-empty guidance-blank cap-absent cap-malformed cap-over; do
+		case "$variant" in
+		guidance-absent) tags="$(jq -c 'del(.guidance)' <<<"$base")"; reason="guidance-required" ;;
+		guidance-empty) tags="$(jq -c '.guidance=""' <<<"$base")"; reason="guidance-required" ;;
+		guidance-blank) tags="$(jq -c '.guidance=" \t "' <<<"$base")"; reason="guidance-required" ;;
+		cap-absent) tags="$(jq -c 'del(.["max-grant"])' <<<"$base")"; reason="judge-max-grant-required" ;;
+		cap-malformed) tags="$(jq -c '.["max-grant"]="later"' <<<"$base")"; reason="max-grant-malformed" ;;
+		cap-over) tags="$(jq -c '.["max-grant"]="15m1s"' <<<"$base")"; reason="judge-max-grant-required" ;;
+		esac
+		set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$tags"
+		k8j_reread "$name"
+		expected=""
+		for addr in "${BROKER_API_ADDRS[@]}"; do expected="${expected:+$expected; }200 served=false reason=$reason"; done
+		ok=0
+		[ "$K8J_ANSWERS" = "$expected" ] || ok=1
+		for ((i=0; i<${#BROKER_API_ADDRS[@]}; i++)); do
+			addr="${BROKER_API_ADDRS[i]}" log="${BROKER_LOGS[i]}"
+			line="$(k8j_refused "$suffix" "$log")"
+			entry="$(k8j_judged "$name" "http://$addr")"
+			[ "$(jq -r '.reason // ""' <<<"$line")" = "$reason" ] && [ "$entry" = null ] || ok=1
+			observe "$variant on $addr: log $line; judge_keys $entry"
+		done
+		assert "$ok" "$variant is refused as $reason by every broker and absent from judge_keys" "$K8J_ANSWERS"
 
-	set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner: $o, tier: "human", judge: "900"}')"
-	k8j_reread "$name"
-	local bound_answers="$K8J_ANSWERS" bound_judged
-	bound_judged="$(k8j_judged "$name")"
-	control "the same key retagged with a judge of 900 seconds, after a reread: the brokers answered [$bound_answers]; GET /v1/settings judge_keys gives it '${bound_judged}' seconds"
-	local bound_ok=0
-	case "$bound_answers" in "" | *unsigned* | *served=false*) bound_ok=1 ;; esac
-	assert "$([ "$bound_ok" = 0 ] && [ "$bound_judged" = 900 ] && echo 0 || echo 1)" \
-		"negative control: the same policy load with a judge tag of 900 seconds refuses nothing, and the judge decides up to 900 seconds of the key" \
-		"rereads [$bound_answers]; judge_keys '${bound_judged}', where at 1800 the brokers answered [$over_answers]"
-
+		set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$base"
+		k8j_reread "$name"
+		expected=""
+		for addr in "${BROKER_API_ADDRS[@]}"; do expected="${expected:+$expected; }200 served=true reason="; done
+		ok=0
+		[ "$K8J_ANSWERS" = "$expected" ] || ok=1
+		for addr in "${BROKER_API_ADDRS[@]}"; do
+			entry="$(k8j_judged "$name" "http://$addr")"
+			# The API uses time.Duration.String: a 15m cap is reported as 15m0s.
+			jq -e --arg g "$guidance" '.tier=="judge" and .max_grant=="15m0s" and .guidance==$g' <<<"$entry" >/dev/null || ok=1
+			control "$variant reversal on $addr: $entry"
+		done
+		assert "$ok" "negative control: the same key with guidance and a 15m cap serves after $variant" "$K8J_ANSWERS"
+	done
 	stop_stack
 }
 
