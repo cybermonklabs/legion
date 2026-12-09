@@ -22,7 +22,7 @@ import {
   holdsCard,
   messageBody,
   only,
-  promptWhenIdle,
+  padWhenIdle,
   recordFailure,
   roleOf,
   scopedSeen,
@@ -98,25 +98,36 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     only("cc", rows, runtime.id).filter((row) => row.line > floor);
   const seen = scopedSeen(journal, scope, signal);
   const cardOperation = "Envoy card to the Claude Code pane";
-  const cardMarker = `CONVERSATION-ORIGIN-PANE-CARD-${tag}`;
   let cardEvent = "";
   let cardText = "";
+  // The row the card became, as the pane took it, before the person's paste of the card.
+  let cardRow: TranscriptRow | undefined;
   await attempt(cardOperation, async () => {
-    cardEvent = await deliverEnvoy(rig, runtime, cardMarker, seen, signal);
-    const row = await seen("the pane card's row", (row) => holdsCard(row, cardEvent));
-    cardText = messageBody(row).join("\n");
+    cardEvent = await deliverEnvoy(
+      rig,
+      runtime,
+      `CONVERSATION-ORIGIN-PANE-CARD-${tag}`,
+      seen,
+      signal
+    );
+    cardRow = await seen(
+      "the pane card's row",
+      (row) => roleOf(row) === "user" && holdsCard(row, cardEvent)
+    );
+    cardText = messageBody(cardRow).join("\n");
   });
   const cases: Check[] = [
     {
+      // That row's native id alone (`claudeSource`) names the case's frame and row, as for a Codex
+      // card: no words are matched, since the person's paste of the card and the resumed session's
+      // start context hold them too.
       baseline: "missing",
       eventBody: claudeEnvoyBody,
       id: claudeSource,
       kind: "pane Envoy card",
-      marker: cardMarker,
       operation: cardOperation,
       role: "user",
-      select: (rows) =>
-        rows.find((row) => roleOf(row) === "user" && cardEvent !== "" && holdsCard(row, cardEvent)),
+      select: (rows) => rows.find((row) => row.line === cardRow?.line),
       source: envoySource,
       testId: user,
     },
@@ -180,7 +191,7 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   await attempt(paddingOperation, async () => {
     const count = AGENT_STREAM_LIMITS.historyMessages + 1;
     for (let index = 1; index <= count; index++) {
-      await promptWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
+      await padWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
     }
     const rows = await waitFor(
       "the native Claude Code padding command echoes",

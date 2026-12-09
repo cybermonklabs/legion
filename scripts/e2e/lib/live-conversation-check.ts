@@ -812,6 +812,29 @@ export function problems(observed: Result, expected: Baseline): string[] {
   return failures;
 }
 
+/**
+ * Whether "Load earlier turns" must still be pressed for `check`: the phase's journal holds its
+ * native witness (`selected`), and `assess` finds no row of the thread (`rows`, drawn from
+ * `frames`) that draws the case under `expected`. Dispatch draws its own copy of a stored Send
+ * whatever the session does, and `assess` can count that copy as the Send's row, so a Send is
+ * drawn only once a frame of it has come too (`Result.transport`): the session's own row of the
+ * Send comes as a frame, and the copy never does.
+ */
+export function stillUndrawn(
+  check: Check,
+  selected: Selected,
+  rows: Row[],
+  frames: Captured,
+  expected: Baseline,
+  modeIds: ReadonlySet<string>,
+  baseline: boolean,
+  olderWeb: boolean
+): boolean {
+  if (selected.row === undefined && selected.hook === undefined) return false;
+  const result = assess(check, selected, rows, frames, expected, modeIds, baseline, olderWeb);
+  return result.count === 0 || (check.dispatch !== undefined && !result.transport);
+}
+
 /** Every string in a wire value, decoded, so a guard reads words rather than JSON escapes. */
 function stringLeaves(value: unknown): string {
   if (typeof value === "string") return value;
@@ -1273,7 +1296,8 @@ export async function checkPhase({
   // of its words (`withheld`). Its heading alone does not count, as a newer row can share it.
   const absent = cases.map((): Baseline => "withheld");
   /** The opening replay without the rows, then presses of "Load earlier turns" until the thread
-   *  draws every row or reaches the conversation's start (`pages`). */
+   *  draws each case from its native row (`stillUndrawn`) or reaches the conversation's start
+   *  (`pages`). */
   const observeEarlier = async (transport: "frame" | "replay", limit: number) => {
     const earlier: Omit<EarlierTurns, "opening"> = { presses: 0, start: false };
     try {
@@ -1298,14 +1322,18 @@ export async function checkPhase({
           15000,
           view.signal
         );
-        const undrawn = cases.some((check, index) => {
-          const found = selected[index] ?? {};
-          const wants = expected[index] ?? "shown";
-          return (
-            (found.row !== undefined || found.hook !== undefined) &&
-            assess(check, found, rows, frames, wants, modeIds, baseline, olderWeb).count === 0
-          );
-        });
+        const undrawn = cases.some((check, index) =>
+          stillUndrawn(
+            check,
+            selected[index] ?? {},
+            rows,
+            frames,
+            expected[index] ?? "shown",
+            modeIds,
+            baseline,
+            olderWeb
+          )
+        );
         if (!undrawn) break;
         const more = await view.loadEarlier();
         if (more === undefined) break;

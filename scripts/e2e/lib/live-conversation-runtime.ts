@@ -259,6 +259,17 @@ export function transcript(path: string): Promise<TranscriptRow[]> {
 
 export class WaitTimeout extends Error {}
 
+/** A runtime's refusal or failure of an RPC command, with the code its answer gave beside it
+ *  (`session_busy` from a busy session), or "" where it gave none. */
+export class RpcRefused extends Error {
+  constructor(
+    message: string,
+    readonly code: string
+  ) {
+    super(message);
+  }
+}
+
 export type Budget = { signal: AbortSignal; remaining: () => number };
 
 export async function within<T>(
@@ -357,7 +368,7 @@ export function rpc(
       ) {
         const code = text(response.code);
         const status = /^[a-zA-Z0-9_-]{1,48}$/.test(code) ? code : "runtime refused";
-        throw new Error(`${kind} refused (${status})`);
+        throw new RpcRefused(`${kind} refused (${status})`, code);
       }
       return data;
     },

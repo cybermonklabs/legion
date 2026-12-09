@@ -10,6 +10,7 @@ A hook turn then takes an Envoy card and the person's typed header together, and
 Every case is checked live and after a reload.
 
 On the Claude Code pane, the listener delivers a card, which the pane's inbox claims and the view draws under its sender.
+The card's case is the row the pane wrote of it, found by its own `id:` line as the pane takes it, and is judged by that row's native id alone, as a Codex card is: the person's paste of the card and the resumed session's start context hold the card's words too.
 The person sends the card's whole text and each block above, and each must be the person's own row with its Dispatch tag and exact words.
 The pane is then restarted under the same id (SIGUSR1 to the stack), and every case is checked again in the opening replay and after a reload.
 

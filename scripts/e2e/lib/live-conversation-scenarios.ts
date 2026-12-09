@@ -36,6 +36,7 @@ import {
   piModePrompts,
   piRawMarker,
   type Rig,
+  RpcRefused,
   type Runtime,
   render,
   rpc as sendRpc,
@@ -464,6 +465,20 @@ export function holdsCard(row: TranscriptRow, eventId: string): boolean {
 export async function promptWhenIdle(runtime: Runtime, message: string, signal: AbortSignal) {
   await waitIdle(runtime, signal);
   await sendRpc(runtime, { message, type: "prompt" }, "prompt_result", signal);
+}
+
+/**
+ * `promptWhenIdle` for a padding command. A turn can start between the idle read and the prompt,
+ * and the runtime then refuses the prompt busy (`session_busy`) without taking it: the prompt
+ * waits for idle again and is sent once more, and a second refusal fails with its own words.
+ */
+export async function padWhenIdle(runtime: Runtime, message: string, signal: AbortSignal) {
+  try {
+    await promptWhenIdle(runtime, message, signal);
+  } catch (error) {
+    if (!(error instanceof RpcRefused) || error.code !== "session_busy") throw error;
+    await promptWhenIdle(runtime, message, signal);
+  }
 }
 
 /** A wait of up to 60000 ms, under `label`, for the first row of a read of `journal`, kept by

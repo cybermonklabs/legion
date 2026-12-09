@@ -412,8 +412,10 @@ The first native prompt must produce the real SessionStart record and exactly on
 
 - The real Claude Code pane takes an Envoy card and the pasted Dispatch blocks, then restarts under the same id.
   Its native `/effort` commands supply history padding without model calls.
+  Each command is sent once the pane has settled, and one the pane refuses busy (`session_busy`), as a turn began after it settled, is sent once more when the pane settles again; a second refusal fails the run.
 
 Every target is checked live and after reload, then again after it leaves the opening replay and the person presses the existing "Load earlier turns".
+The presses stop once the thread draws each target from its own native row (`stillUndrawn` in [`lib/live-conversation-check.ts`](../lib/live-conversation-check.ts)): a stored Send counts as drawn only once a frame of the session's row of it has come, since Dispatch draws its own copy of each Send whatever the session does.
 Codex padding comes from a native turn whose local Responses peer returns 205 distinct assistant messages.
 The driver counts the actual native assistant rows and requires all their drawable message identities on the real plugin stream before reopening the thread.
 It never appends a rollout row or publishes a history frame.
@@ -465,6 +467,7 @@ It also checks multiline DOM whitespace against exact raw frame words, and bound
 `A stored Send's restored dispatch:<id> row keeps only its own literal words and refuses another Send's identity` feeds the literal guard and the assessor a reloaded Send's row, keyed by its stored message, and the same words under another Send's key or `data-dispatch-turn`, under an undeclared key, beside an undeclared tag, in a frame claiming that key, and under the Send's own native id naming another stored message.
 `Load earlier turns bounds the pages by the replay's own rows and refuses a reordered history row` draws the native layout, the opening's stored Send copies above the replay's rows, and requires every paged case at its place, then refuses a case out of journal order and one drawn among the replay's rows.
 `Load earlier turns refuses a stored Send left above paged rows older than it` leaves a Send's copy, and then both, where the opening drew them, above the older paged case, then draws a Send above an older reply that no case checks, and requires each refusal, and one for a Send's row that no frame of its native row draws.
+`Load earlier turns presses again while only Dispatch's copy of a stored Send is drawn, and stops once the session's row of it is` draws the opening's copy of a Send, which the assessor counts as the Send's row, with no frame of the session's row of it, and requires another press, then draws that row from the page that holds it and requires none.
 `A legacy Oh My Pi Envoy card takes the style of the web under test, not of its plugin` requires an old plugin's card as an event row naming its sender on the head's web and as the person's row on an older one, and refuses each other style and another sender.
 `A head plugin's event on an older web is the person's row of its exact frame, every word of it` refuses that event's row with words missing, without its source heading, from a frame without that heading, and in the other web's style.
 `A person's input quoted by a separate event, which an older web draws as a person's row, is drawn once` counts the input's own row once beside that event, and still counts its own row drawn twice and a second native row of its words.

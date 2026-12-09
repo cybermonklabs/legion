@@ -11,6 +11,7 @@ import {
   misplacedAmongRows,
   problems,
   replayedRowIds,
+  stillUndrawn,
 } from "./live-conversation-check";
 import { type Fields, fields } from "./live-conversation-runtime";
 
@@ -547,6 +548,39 @@ test("Load earlier turns refuses a stored Send left above paged rows older than 
   expect(misplacedAmongRows([{ line: 20, index: 1, shown: 0 }], [sendA.id], untaken)).toEqual([
     { index: 1 },
   ]);
+});
+
+/**
+ * Whether the checker presses "Load earlier turns" again for `check`, whose native row the journal
+ * wrote at `line`, while the thread draws `drawn` from the frames `sent`.
+ */
+function pressesAgain(check: Check, line: number, sent: Fields[], drawn: Row[]) {
+  return stillUndrawn(
+    check,
+    { row: { line, type: "event_msg" } },
+    drawn,
+    {
+      messages: new Map(sent.map((value) => [String(fields(value.message).id), value])),
+      results: new Map(),
+    },
+    "shown",
+    new Set(),
+    false,
+    false
+  );
+}
+
+test("Load earlier turns presses again while only Dispatch's copy of a stored Send is drawn, and stops once the session's row of it is", () => {
+  const replayed = replayWires.map(({ frame }) => frame);
+  // The opening draws Send a's copy above the replay's rows, and the assessor counts that copy as
+  // the Send's row, but no frame of the session's row of it has come: its page is still unread.
+  const copy = inspect(sendCase, replayed, opening, { line: 20, type: "event_msg" });
+  expect(copy.count).toBe(1);
+  expect(copy.transport).toBe(false);
+  expect(pressesAgain(sendCase, 20, replayed, opening)).toBe(true);
+  // The page that holds the session's row of Send a is in, and the thread draws that row.
+  const paged = [older, p1, sendA, p2, sendB, p3, r1, sendC, r2];
+  expect(pressesAgain(sendCase, 20, historyFrames, paged)).toBe(false);
 });
 
 /**
