@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "event_ids": {
+      "items": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/WriteRecipient"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "known": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "known",
+    "items",
+    "event_ids"
+  ],
+  "type": "object"
+}
