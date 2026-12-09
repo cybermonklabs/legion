@@ -222,6 +222,7 @@ jobs:
           # shellcheck disable=SC2016 # ${VERSION} is Pulumi's placeholder, not a shell expansion
           pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'
         working-directory: packages/envoy/infra
+
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}

@@ -173,12 +173,12 @@ type Deps struct {
 	// is answered 503 then, never taken for a personal token.
 	OIDC ServiceTokenVerifier
 	// ActionsTokens verifies a CI job's own GitHub Actions OIDC token (actionsTokenActor): GitHub's
-	// issuer and keys, the audience cmd/dispatch's resultsAudience gives it (its
-	// DISPATCH_RESULTS_OIDC_AUDIENCE, else Dispatch's own URL), and the token's expiry. A
+	// issuer and keys, an audience cmd/dispatch's resultsAudiences gives it (the canonical server
+	// URL and currently served origins, never former origins), and the token's expiry. A
 	// JWT-shaped bearer whose iss names its issuer, on any request but a /api/v2 one, is sent to it
 	// before the service-token verifier (credentialOf), and one it accepts is a results-only
 	// credential that carries the run (model.Credential.Actions). Nil is the deployment with no
-	// audience, which names neither, where such a bearer is answered as it always was.
+	// canonical URL or served origin, where such a bearer is answered as it always was.
 	ActionsTokens *oidc.LazyVerifier
 	// BrokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme (brokerTokenActor); nil is a deployment with no broker, which has no such
@@ -1984,7 +1984,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
 // token's cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier
 // marks a credential as at most one of these three kinds (ciphertoken.shapeOf), and a GitHub
-// Actions token is results-only alone, so a credential is held to one of the three rules.
+// Actions token is results-only alone.
 //
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,

@@ -278,6 +278,8 @@ jobs:
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
       # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
       # scripts.
+      # The steps of .github/actions/dispatch-results run in internal/dispatch/api's
+      # TestTheResultsActionWritesTheChecksOfItsCheckRunsJob, in envoy-go-race-api, not here.
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test

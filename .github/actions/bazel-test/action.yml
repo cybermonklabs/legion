@@ -234,7 +234,7 @@ runs:
     # BEP file that names none has nothing to convert. The nearest go.mod supplies each
     # target's module path, and the target's package supplies the rest of its import path.
     - name: Keep each Go test target's test2json events
-      if: always() && inputs.list-only != 'true'
+      if: always() && inputs.list-only != 'true' && inputs.command == 'test'
       shell: bash
       env:
         OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}

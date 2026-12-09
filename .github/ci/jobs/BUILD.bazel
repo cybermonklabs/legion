@@ -69,6 +69,19 @@ filegroup(
     ],
 )
 
+# The results action builds spec-check and ci-report in the root Go workspace and runs the
+# dispatch command under Bun; setup-bun owns the tool install's files.
+filegroup(
+    name = "action_dispatch_results",
+    srcs = [
+        ":action_setup_bun",
+        "//:bun_install_inputs",
+        "//.github/actions/dispatch-results:all_files",
+        "//:go_work",
+        "//packages/envoy-client:dispatch_cli",
+    ],
+)
+
 filegroup(
     name = "action_dispatch_results",
     srcs = [

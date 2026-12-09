@@ -4,7 +4,7 @@
 # ci.yaml or a file only ci.yaml calls (12), the re-run term in every job's `if:` (13), the cache
 # key and path
 # pairs between the fill workflows and every restore (14), no merge-group workflow but ci.yaml
-# (15), the job shapes ci-ok's accounting reads (16), and the browser-binaries fill's texts (17).
+# (15), the job shapes ci-ok's accounting reads (16) and the browser-binaries fill's texts (17).
 #
 # Rule 17's cases are written for the table the rule holds itself. Each case builds a miniature
 # repository under a temporary directory, the router fixture() writes, and runs the real

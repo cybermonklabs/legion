@@ -236,8 +236,9 @@ export async function jobResultCommand(
  * again, and how long to wait first; undefined for every other failure. One answer says so:
  * Dispatch's check of the run's token, which answered before any handler ran (`tokenNotChecked`:
  * its 429 of a spent bucket, its 503 for a broker that answered nothing). The airlock proxy puts
- * that token into the write, and every CI write reaches Dispatch from a broker pod's address, so
- * the jobs that write at one time share one bucket. An answer of the write itself is never one: a
+ * that token into a broker-proxied write, so concurrent jobs using that proxy share the bucket
+ * of the broker pod's address. Jobs presenting their own GitHub Actions token post directly.
+ * An answer of the write itself is never one: a
  * refusal is final, and a write that may have stored is `writeOutcomeUnknown`'s.
  */
 function notNow(error: unknown): { readonly why: string; readonly waitMs: number } | undefined {

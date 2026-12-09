@@ -47,6 +47,8 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
+	// The workflow file the subtests that name the job by its check run read, and none writes.
+	workflow := legsWorkflow(t)
 
 	t.Run("each test that ran writes one result, at the commit git names, and no other check is called", func(t *testing.T) {
 		t.Parallel()
@@ -72,7 +74,6 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	t.Run("a check run's name and the workflow file its job ran pick the checks of its job", func(t *testing.T) {
 		t.Parallel()
 		dir, commit := checkout(t, probeSpec)
-		workflow := legsWorkflow(t)
 		stub := newStub(t)
 		got := runReporter(t, binary, dir, stub.env("store"), p.checkRunArgs(stub.path, "go-checks (leg 2)", workflow)...)
 		if got.code != 0 {
@@ -90,7 +91,6 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	t.Run("a check run of no job of the workflow file writes no result, says why and exits 0", func(t *testing.T) {
 		t.Parallel()
 		dir, commit := checkout(t, probeSpec)
-		workflow := legsWorkflow(t)
 		stub := newStub(t)
 		got := runReporter(t, binary, dir, stub.env("store"), p.checkRunArgs(stub.path, "lint (leg 2)", workflow)...)
 		want := fmt.Sprintf("ci-report: %s: the check run \"lint (leg 2)\" is a run of no job of this file: no job of the workflow file can make a check run named \"lint (leg 2)\"; so no check of %s at %s is its job's, and no result is written\n",
@@ -110,7 +110,6 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	t.Run("with the caller workflow file, the name after its job that calls ci.yaml picks the checks of its job", func(t *testing.T) {
 		t.Parallel()
 		dir, commit := checkout(t, probeSpec)
-		workflow := legsWorkflow(t)
 		stub := newStub(t)
 		got := runReporter(t, binary, dir, stub.env("store"), append(p.checkRunArgs(stub.path, "approval / go-checks (leg 2)", workflow), "--caller-workflow", callerWorkflow)...)
 		if got.code != 0 {
@@ -125,7 +124,6 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	t.Run("with the caller workflow file, a name that does not start with its job writes no result, says why and exits 0", func(t *testing.T) {
 		t.Parallel()
 		dir, commit := checkout(t, probeSpec)
-		workflow := legsWorkflow(t)
 		stub := newStub(t)
 		got := runReporter(t, binary, dir, stub.env("store"), append(p.checkRunArgs(stub.path, "go-checks (leg 2)", workflow), "--caller-workflow", callerWorkflow)...)
 		want := fmt.Sprintf("ci-report: %s: the check run \"go-checks (leg 2)\" is a run of no job of this file: \"go-checks (leg 2)\" does not start with \"approval\", the name of the caller workflow file's job that calls ./.github/workflows/ci.yaml, and \" / \"; so no check of %s at %s is its job's, and no result is written\n",
@@ -356,6 +354,7 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 	}
 	outcomes := filepath.Join(t.TempDir(), "outcomes.txt")
 	writeFile(t, outcomes, probeOutcomes)
+	workflow := legsWorkflow(t)
 
 	for _, row := range []struct {
 		name string
@@ -363,7 +362,7 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 	}{
 		{"for --job", func(cli string) []string { return outcomesArgs(p.args(cli), p.report, outcomes) }},
 		{"for the job of a check run", func(cli string) []string {
-			return outcomesArgs(p.checkRunArgs(cli, "go-checks (leg 2)", legsWorkflow(t)), p.report, outcomes)
+			return outcomesArgs(p.checkRunArgs(cli, "go-checks (leg 2)", workflow), p.report, outcomes)
 		}},
 	} {
 		t.Run("each listed check of the job gets the verdict of its step's outcome, "+row.name, func(t *testing.T) {
@@ -392,11 +391,14 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 			t.Fatalf("exit %d, want 1; stderr:\n%s", got.code, got.stderr)
 		}
 		expectCalls(t, stub, wantCalls(commit))
-		for _, l := range parseLines(t, got.stdout) {
-			if l.Exit != nil && (*l.Exit != 1 || l.Why != noPlaceholderLine) {
-				t.Errorf("the line of %s has exit %d and why %q, want exit 1 and the refusal %q", l.Check, *l.Exit, l.Why, noPlaceholderLine)
+		refusedLines := slices.Clone(wantLines)
+		for i := range refusedLines {
+			if refusedLines[i].Exit != nil {
+				refusedLines[i].Exit = new(1)
+				refusedLines[i].ResultID, refusedLines[i].Why = "", noPlaceholderLine
 			}
 		}
+		expectLines(t, got.stdout, refusedLines)
 	})
 
 	for _, row := range []struct{ name, content, want string }{

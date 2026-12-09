@@ -422,6 +422,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
     ],
 )
 
@@ -534,7 +535,6 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
     ],
 )
 
@@ -564,7 +564,6 @@ filegroup(
     ),
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -1139,6 +1138,15 @@ filegroup(
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/internal/testcheckout:all_files",
+        "//tools/models/cmd/models:all_files",
+        "//tools/models/internal/buildjob:all_files",
+        "//tools/models/internal/checker:all_files",
+        "//tools/models/internal/manifest:all_files",
+        "//tools/models/internal/modeltools:all_files",
+        "//tools/models/internal/report:all_files",
+        "//tools/models/internal/runner:all_files",
+        "//tools/models/internal/selection:all_files",
+        "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
@@ -1183,8 +1191,9 @@ exports_files(
     ],
 )
 
-# The tool list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose
-# install actions read it, fixturegit's pin of jj, and modelreplay's pins of Quint and its evaluator.
+# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
+# list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
+# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1193,5 +1202,6 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
     ],
 )

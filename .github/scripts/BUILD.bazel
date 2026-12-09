@@ -1139,17 +1139,15 @@ harness_test(
 # checks. It reads every workflow, every action file and every
 # non-test .github/scripts/*.sh (rule 6's helper_reachers search for scripts reaching gh-read.sh),
 # runs postgres-service-settings.sh --command for its rule 7 and ci-ok-classes.jq for its rule 16,
-# reads each spec file for rule 19 (m)'s program checks (ci_workflow_rules.py, program_checks),
 # and imports the modules beside it, each declared, so its copy of the runfiles holds every file
 # it reads; a workflow added later is in //:github_workflows' glob, an action in
-# //.github/actions:tree, a script in :all_files, and a spec file in //:dispatch_spec.
+# //.github/actions:tree, and a script in :all_files.
 harness_test(
     name = "check_workflow_files",
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
         "//:.github/ci-notes/README.md",
-        "//:dispatch_spec",
         "//.github/actions:tree",
     ],
 )
