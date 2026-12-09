@@ -628,10 +628,10 @@ export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
 
-/** Whether `error` is the page's own word that no build that answered offers what it asked
- *  (`notOfferedYetError`): no handler ran on that try, which says nothing of an earlier one that
- *  a newer build may have answered, and a read again would reach an older build as likely as not
- *  while the release rolls out. */
+/** Whether `error` says the requested route or paged format was unavailable on that try
+ *  (`notOfferedYetError`). This says nothing of an earlier try that a newer build may have
+ *  answered, and a read again would reach an older build as likely as not while the release
+ *  rolls out. */
 export function isNotOfferedYet(error: unknown): boolean {
   return (
     error instanceof ApiError &&
