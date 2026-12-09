@@ -428,7 +428,9 @@ describe("dispatch results: the state at each head", () => {
   // may stand at a head that holds no pass, or where a head's read did not answer. How many heads
   // read yes explains a no, not such an unknown, so the pass line says not known alone, as any
   // check's unknown with no reason does. The control: the same heads unknown for pass_and_fail, a
-  // reason the server names, count the heads.
+  // reason the server names, count the heads. Unknown for read_failed is a discovery of the
+  // check's heads that did not answer, so the line names that cause first and counts the heads
+  // Dispatch knows, one of which may be missing.
   test("counts the heads for an unknown only where the server names its reason", () => {
     const h31 = hex("1");
     const subjects = [{ basis: openHead(31, h31), answer: "no", reason: "no_result" }];
@@ -458,6 +460,9 @@ describe("dispatch results: the state at each head", () => {
     );
     expect(read({ answer: "unknown", reason: "pass_and_fail" })).toBe(
       "- c1 (before_merge). Compared with the heads of 1 open pull request. A pass stands: not known, as 0 of 1 heads read yes."
+    );
+    expect(read({ answer: "unknown", reason: "read_failed" })).toBe(
+      "- c1 (before_merge). Compared with the heads of 1 open pull request. A pass stands: not known, as a read Dispatch made did not answer, so a head may be missing; 0 of the 1 heads Dispatch knows read yes."
     );
   });
 

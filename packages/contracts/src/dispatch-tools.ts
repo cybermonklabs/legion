@@ -2916,7 +2916,9 @@ export const dispatchToolSpecs = [
       "A before_merge check with an open pull request prints `- <id> (before_merge). Compared " +
       "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
       "`yes, from <roles>`; `no, as <k> of <h> heads read yes`; `not known, as <k> of <h> heads " +
-      "read yes` where a pass and a fail count at one head; or `not known` alone where Dispatch " +
+      "read yes` where a pass and a fail count at one head; `not known, as a read Dispatch made " +
+      "did not answer, so a head may be missing; <k> of the <h> heads Dispatch knows read yes` " +
+      "where a read of the heads failed; or `not known` alone where Dispatch " +
       "gives no reason, such as a pass at a commit it could not place. A head is one commit, so " +
       "pull requests at one commit are one head, and <h> can be less than <n>. A pass stands " +
       "only where each head reads yes. One line for each head follows, `  - #<number> at " +

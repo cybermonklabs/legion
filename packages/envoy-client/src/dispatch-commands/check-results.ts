@@ -179,21 +179,20 @@ function checkWordsText(check: CheckBlock, result: CheckResult, asOf: string | u
     : `The check's words did not move after this result (${versions})`;
 }
 
-/** `<k> of <n> heads read yes` for the subjects of a check. A head is a commit of one repository,
- *  and its state belongs to that commit, so pull requests whose heads are one commit are one head
- *  however many of them there are, and one commit in two repositories is two heads: the basis
- *  names its repository where it is another than the issue's. A head reads yes where each subject
- *  at it does. A subject that names no commit is a head of its own, since nothing else can be said
- *  to be at it. */
-function headsReadYes(subjects: readonly PassStandsSubject[]): string {
+/** How many heads the subjects of a check name, and how many of them read yes. A head is a
+ *  commit of one repository, and its state belongs to that commit, so pull requests whose heads
+ *  are one commit are one head however many of them there are, and one commit in two repositories
+ *  is two heads: the basis names its repository where it is another than the issue's. A head reads
+ *  yes where each subject at it does. A subject that names no commit is a head of its own, since
+ *  nothing else can be said to be at it. */
+function headsCounted(subjects: readonly PassStandsSubject[]): { yes: number; heads: number } {
   const heads = new Map<string, boolean>();
   subjects.forEach((subject, index) => {
     const { commit, repo } = subject.basis;
     const head = commit === undefined ? `subject ${index}` : `${repo ?? ""} ${commit}`;
     heads.set(head, (heads.get(head) ?? true) && subject.answer === "yes");
   });
-  const yes = [...heads.values()].filter((reads) => reads).length;
-  return `${yes} of ${heads.size} heads read yes`;
+  return { heads: heads.size, yes: [...heads.values()].filter((reads) => reads).length };
 }
 
 /** Whether `check` is compared with a branch: an after_merge or default_branch check read with no
@@ -267,11 +266,13 @@ function branchPassStandsText(
 }
 
 /** Whether a pass of one check stands, and from which roles. A check with subjects, the heads a
- *  pass must stand at, says how many of the heads read yes where the answer is no, or not known
- *  for a reason the server names (`headsReadYes`); each subject's own line follows
- *  (`subjectLines`). An unknown the server gives no reason for, such as a pass held up only by a
- *  commit Dispatch could not place, is no matter of how many heads read yes, so it keeps the words
- *  any check's unknown gets. A check compared with a branch names the fact that decides it
+ *  pass must stand at, says how many of the heads read yes (`headsCounted`) where the answer is
+ *  no, or not known for a reason the server names; each subject's own line follows
+ *  (`subjectLines`). Not known for `read_failed` there is a discovery of the check's heads that
+ *  did not answer, which may have missed a head, so the words name that cause first and count the
+ *  heads Dispatch knows. An unknown the server gives no reason for, such as a pass held up only by
+ *  a commit Dispatch could not place, is no matter of how many heads read yes, so it keeps the
+ *  words any check's unknown gets. A check compared with a branch names the fact that decides it
  *  (`branchPassStandsText`). Any other answer that names the result that decided it, such as a
  *  branch check read at a commit you named, names that result, or the one Dispatch could not
  *  place, at its commit. A check whose answer names no `pass_stands` gets no such words at all
@@ -282,8 +283,12 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
   const subjects = pass.subjects ?? [];
   if (subjects.length > 0) {
     if (pass.answer === "yes") return yes;
-    const read = headsReadYes(subjects);
+    const counted = headsCounted(subjects);
+    const read = `${counted.yes} of ${counted.heads} heads read yes`;
     if (pass.answer === "no") return `A pass stands: no, as ${read}`;
+    if (pass.reason === "read_failed") {
+      return `A pass stands: not known, as a read Dispatch made did not answer, so a head may be missing; ${counted.yes} of the ${counted.heads} heads Dispatch knows read yes`;
+    }
     if ((pass.reason ?? "") !== "") return `A pass stands: not known, as ${read}`;
   }
   if (comparedWithBranch(check)) {
