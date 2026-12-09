@@ -554,18 +554,14 @@ func (e watchedEntry) Created() time.Time              { return time.Time{} }
 func (e watchedEntry) Delta() uint64                   { return 0 }
 func (e watchedEntry) Operation() jetstream.KeyValueOp { return e.op }
 
-// captureBucket and captureKeys are the bucket TestCaptureStreamInfoAnswers creates and the keys it
-// puts in it before it captures the two STREAM.INFO answers TestStoredKeysTakesThePageOfTheLeaderAlone
-// reads.
+// captureBucket and captureKeys are the bucket and keys in the captured STREAM.INFO answers
+// TestStoredKeysTakesThePageOfTheLeaderAlone reads.
 const captureBucket = "stored-keys-capture"
 
 var captureKeys = []string{"a", "b", "c"}
 
 // The leader rule of StoredKeys (current) read on what a real cluster answers: the two STREAM.INFO
-// answers in testdata, captured from a three-member cluster of the module's nats-server by
-// TestCaptureStreamInfoAnswers (kv_stored_keys_capture_test.go), run by hand with
-//
-//	go test -tags capture -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
+// answers in testdata, captured from a three-member cluster of the module's nats-server.
 //
 // The leader's answer, sent through another member, names its server the leader and lists the
 // other two as peers; it is taken. The answer of the member left running once the other two

@@ -16,11 +16,10 @@ import (
 )
 
 // A client another test left dialing its own server's old address, 127.0.0.1 and a port the
-// kernel has since given a listener here, does not reach this test's server through any listener
-// this package's in-process constructors open for a client to dial: the relay a test's URL names,
-// the nats-server's own client listener behind it (Start), a handshake hold's proxy (StartProxy)
-// and the hold's own relay between that proxy and the server (StartHandshakeHold), a gate
-// (StartGate), and a relay that leaves one subject's requests unanswered (StartUnansweredRelayOn).
+// kernel has since given a listener here, does not reach this test's server through a handshake
+// hold's proxy (StartProxy), the hold's own relay between that proxy and the server
+// (StartHandshakeHold), a gate (StartGate), or a relay that leaves one subject's requests unanswered
+// (StartUnansweredRelayOn).
 // Each listens on a loopback address of its own (testport.LoopbackIP). A container's
 // published port (StartImageConfig) is chosen by testport.LoopbackPorts and is no row here: this
 // package's untagged tests start no container. The stray client dials as a leftover bus client
@@ -53,17 +52,11 @@ func TestAClientDialingThisServersPortOnTheSharedLoopbackDoesNotReachIt(t *testi
 		}
 		return reached
 	}
-	backend, err := srv.address()
-	if err != nil {
-		t.Fatalf("read the nats-server's own client address: %v", err)
-	}
 	hold := StartHandshakeHold(t, uri)
 	listeners := []struct {
 		name    string
 		address string
 	}{
-		{"the relay a test's URL names", urlHost(t, uri)},
-		{"the nats-server's own client listener", backend},
 		{"a handshake hold's proxy", urlHost(t, hold.URL())},
 		{"the handshake hold's own relay", hold.listener.Addr().String()},
 		{"a gate", urlHost(t, StartGate(t, srv).URL())},

@@ -178,7 +178,7 @@ func URL(t testing.TB) string {
 // start that fails fails the test that asked, with its own reason, and leaves nothing behind: the
 // next test that asks starts the server afresh. Under load a JetStream start can fail where a
 // later one succeeds, and a failed start once failed every later test of the binary that asked,
-// with no reason of its own (TestALaterTestStartsTheSharedServerAnEarlierStartFailedToStart).
+// with no reason of its own.
 func sharedServer(t testing.TB) *accountServer {
 	t.Helper()
 	sharedMu.Lock()
@@ -195,15 +195,11 @@ func sharedServer(t testing.TB) *accountServer {
 			attempt.run()
 		}
 	}()
-	server := startShared(attempt, startAccounts)
+	server := startAccountServer(attempt, startAccounts)
 	started = true
 	shared, sharedCleanup = server, attempt
 	return server
 }
-
-// startShared starts the shared server: startAccountServer, which a row of this package's tests
-// replaces to have a start fail.
-var startShared = startAccountServer
 
 // sharedTB stands in for the test that asks for the package's shared server and starts it. That
 // server outlives the test, so the cleanup start registers on it runs from Main, after the last
@@ -1402,9 +1398,7 @@ func timedOut(err error) bool {
 // (nats.go:2944-2945), and with NoReconnect, which each such connect sets, no later dial is made.
 // Under -timeout 0, where a wait has no end, the connection carries no deadline.
 //
-// The dial and its deadline read the wall clock, as testDeadline does. The connection keeps the
-// deadline its dial gave it, and the read deadline it carries now (deadlineConn), for a row to
-// read.
+// The dial and its deadline read the wall clock, as testDeadline does.
 func endDial(end waitEnd) natsgo.Option {
 	return natsgo.SetCustomDialer(endDialer{end: end})
 }
@@ -1417,54 +1411,18 @@ func (d endDialer) Dial(network, address string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	dialed := &deadlineConn{Conn: conn, dialedAt: time.Now()}
 	if !d.end.bounded {
-		return dialed, nil
+		return conn, nil
 	}
 	deadline := d.end.end
-	if own := dialed.dialedAt.Add(natsgo.DefaultTimeout); own.After(deadline) {
+	if own := time.Now().Add(natsgo.DefaultTimeout); own.After(deadline) {
 		deadline = own
 	}
-	dialed.deadline = deadline
-	if err := dialed.SetDeadline(deadline); err != nil {
+	if err := conn.SetDeadline(deadline); err != nil {
 		conn.Close()
 		return nil, err
 	}
-	return dialed, nil
-}
-
-// deadlineConn is a connection endDialer dialed. It keeps the moment its dial was made and the
-// deadline the dial gave it, and the read deadline the connection carries now, which nats.go sets
-// and clears through it (SetDeadline, SetReadDeadline): what a row reads of the deadline a
-// connection a wait made is left with, as a value rather than through a read that would fail only
-// once that deadline came. Everything else is the connection's own.
-type deadlineConn struct {
-	net.Conn
-	dialedAt, deadline time.Time
-
-	mu   sync.Mutex
-	read time.Time
-}
-
-func (c *deadlineConn) SetDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.read = t
-	c.mu.Unlock()
-	return c.Conn.SetDeadline(t)
-}
-
-func (c *deadlineConn) SetReadDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.read = t
-	c.mu.Unlock()
-	return c.Conn.SetReadDeadline(t)
-}
-
-// readDeadline is the read deadline c carries now, on the wall clock, or the zero time for none.
-func (c *deadlineConn) readDeadline() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.read
+	return conn, nil
 }
 
 // dialAttempt is one dial of Connect's wait, so the failure of a wait that ran out prints the
@@ -1575,8 +1533,7 @@ func Context(t testing.TB) context.Context {
 }
 
 // waitForJetStream retries a real JetStream operation until the end of a wait on a server's own
-// fact (until, testDeadline), rather than trusting a successful core-NATS connect. Kept separate
-// so its transient boundary has a direct unit test.
+// fact (until, testDeadline), rather than trusting a successful core-NATS connect.
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
 	until(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {

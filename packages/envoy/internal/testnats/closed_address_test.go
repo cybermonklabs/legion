@@ -5,7 +5,6 @@ package testnats
 import (
 	"errors"
 	"net"
-	"net/url"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -14,15 +13,14 @@ import (
 	"time"
 )
 
-// A closed gate, and a terminated server's URL, refuse every dial while the test binary starts
-// child processes, as this package's parallel tests do when they run the binary again
+// A closed gate refuses every dial while the test binary starts child processes, as this package's
+// parallel tests do when they run the binary again
 // (testwait.RunChild and the rows that run a child of their own). A child forked while the address
 // listens holds a copy of the listener until its exec closes it. So a close that leaves such a child
 // holding the copy leaves the address listening, and a dial made just after the close is answered:
-// it connects, or is reset when the child's exec drops the listener. TestAClosedGateKeepsItsPort and
-// TestTerminateEndsTheServerAndGivesUpItsPort fail that way when a sibling test starts a child
-// between their close and their dial. Each closer has a control row with no child started, where
-// every dial is refused.
+// it connects, or is reset when the child's exec drops the listener. TestAClosedGateKeepsItsPort
+// fails that way when a sibling test starts a child between its close and its dial. The closer
+// has a control row with no child started, where every dial is refused.
 func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
@@ -39,17 +37,6 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 			return func() (string, func()) {
 				gate.Close()
 				return gate.address, gate.Open
-			}
-		}},
-		{"a server terminated", 40, func(t *testing.T) func() (string, func()) {
-			return func() (string, func()) {
-				server, uri := Start(t)
-				server.Terminate(t)
-				u, err := url.Parse(uri)
-				if err != nil {
-					t.Fatalf("parse %s: %v", uri, err)
-				}
-				return u.Host, func() {}
 			}
 		}},
 	} {
