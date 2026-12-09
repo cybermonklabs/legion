@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -37,15 +38,15 @@ import (
 // registration it can give no consumer is refused, since nothing else delivers to a session.
 const sessionDeliveryConsumer = "consumer"
 
-// The headers of a relay frame (packages/envoy/cmd/listener/session_relay.go); the replies to it
-// are bus.RelayReplyReceived and bus.RelayReplyDone.
+// The headers of a relay frame (listenerclient.Header*), by the names the loop sessions and the
+// tests read and write them under; listenerclient.ReadRelayFrame reads a frame, and
+// listenerclient.Reply sends its replies, bus.RelayReplyReceived and bus.RelayReplyDone.
 const (
-	relayHeaderSubject   = "Envoy-Subject"
-	relayHeaderStreamSeq = "Envoy-Stream-Seq"
-	relayHeaderDelivered = "Envoy-Delivered"
-	relayHeaderStoredAt  = "Envoy-Stored-At"
-	relayHeaderGap       = "Envoy-Gap"
-	relayHeaderStreamID  = "Envoy-Stream-Id"
+	relayHeaderSubject   = listenerclient.HeaderSubject
+	relayHeaderStreamSeq = listenerclient.HeaderStreamSeq
+	relayHeaderDelivered = listenerclient.HeaderDelivered
+	relayHeaderStoredAt  = listenerclient.HeaderStoredAt
+	relayHeaderStreamID  = listenerclient.HeaderStreamID
 )
 
 // relayFrameRec is one relay frame a session got, as relay-frames.csv lists it.
@@ -168,25 +169,22 @@ func (r *relaySessions) delivery(session int) *listenerwire.SubscribeDelivery {
 // undecodable frame or a reply error.
 func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject string, nonce int64) nats.MsgHandler {
 	return func(m *nats.Msg) {
-		if m.Header.Get(bus.ConnectionProbeHeader) == "1" {
-			if m.Reply != "" {
-				_ = m.Respond([]byte(bus.RelayReplyDone))
-			}
+		if listenerclient.IsConnectionProbe(m) {
+			_ = listenerclient.Reply(m, bus.RelayReplyDone)
 			return
 		}
 		now := time.Now().UnixNano()
-		r.reply(m, []byte(bus.RelayReplyReceived))
+		r.reply(m, bus.RelayReplyReceived)
 		r.frameCount.Add(1)
-		rec := relayFrameRec{Session: session, Subject: m.Header.Get(relayHeaderSubject), Recv: now}
-		rec.Seq, _ = strconv.ParseUint(m.Header.Get(relayHeaderStreamSeq), 10, 64)
-		rec.Delivered, _ = strconv.Atoi(m.Header.Get(relayHeaderDelivered))
-		if t, err := time.Parse(time.RFC3339Nano, m.Header.Get(relayHeaderStoredAt)); err == nil {
-			rec.StoredAt = t.UnixNano()
+		frame := listenerclient.ReadRelayFrame(m)
+		rec := relayFrameRec{Session: session, Subject: frame.Subject, Seq: frame.StreamSeq, Delivered: frame.Delivered, Recv: now}
+		if !frame.StoredAt.IsZero() {
+			rec.StoredAt = frame.StoredAt.UnixNano()
 		}
 		if rec.Delivered > 1 {
 			r.redelivered.Add(1)
 		}
-		if m.Header.Get(relayHeaderGap) == "true" {
+		if frame.Gap {
 			r.gaps.Add(1)
 		}
 		_, rec.Duplicate = r.seen[session][rec.Seq]
@@ -196,7 +194,7 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 			ID   int64  `json:"id"`
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(m.Data, &env) != nil || json.Unmarshal([]byte(env.Payload), &ev) != nil {
+		if json.Unmarshal(frame.Data, &env) != nil || json.Unmarshal([]byte(env.Payload), &ev) != nil {
 			r.undecodable.Add(1)
 		} else {
 			rec.EventID = ev.ID
@@ -214,22 +212,19 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 			if agent {
 				key = "agent." + key
 			}
-			ns.envelopes.offer(key, m.Data, nonce)
+			ns.envelopes.offer(key, frame.Data, nonce)
 			ns.receipts.add(receipt{EventID: ev.ID, Recv: now, Agent: agent, Published: rec.StoredAt})
 		}
-		rec.Done = r.reply(m, []byte(bus.RelayReplyDone))
+		rec.Done = r.reply(m, bus.RelayReplyDone)
 		r.frames.add(rec)
-		r.wrote(session, m.Header.Get(relayHeaderStreamID), rec.Seq)
+		r.wrote(session, frame.StreamID, rec.Seq)
 	}
 }
 
-// reply answers m with word and reports whether the answer went out.
-func (r *relaySessions) reply(m *nats.Msg, word []byte) bool {
-	if m.Reply == "" {
-		r.replyErrors.Add(1)
-		return false
-	}
-	if err := m.Respond(word); err != nil {
+// reply answers m with word (listenerclient.Reply) and reports whether the answer went out; one
+// that did not, for want of a reply subject or for a failed publish, is a reply error.
+func (r *relaySessions) reply(m *nats.Msg, word string) bool {
+	if err := listenerclient.Reply(m, word); err != nil {
 		r.replyErrors.Add(1)
 		return false
 	}
