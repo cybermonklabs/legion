@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/workflow/prfoldmodel/fold.qnt
++++ b/packages/daemon/internal/workflow/prfoldmodel/fold.qnt
+@@ -18,5 +18,5 @@
+   // The planted fault: each patch under faults/ sets this to one name, which changes one decision
+   // of the fold or of the protocol and never a monitor.
+-  pure val FAULT = ""
++  pure val FAULT = "first-per-login"
+ 
+   // GitHub's deletion of the branch (record.NoCommit).

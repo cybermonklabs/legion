@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/classify/decisions.go
++++ b/packages/daemon/internal/classify/decisions.go
+@@ -1105,5 +1105,5 @@
+ 	fence := mergeAttemptSets(pr.CheckRuns, stampedRuns(candidate))
+ 	outcome := concludedBy(fence, EffectiveOutcome(pr, candidate))
+-	pr.CheckRuns = fence
++	pr.CheckRuns = nil
+ 	if candidate.Head == pr.CheckedHead {
+ 		pr.Generation = candidate.Generation

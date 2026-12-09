@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A Quint model beside workflow states the pull request's complete push, head, reopen and CI
+  settlement fold, owner-read fences, review completion, gate handouts and admission. Its formal
+  model manifest entry supplies witnesses, named regressions and one planted fault per rule,
+  keeping the production history bounds at the continuous integration depth. The model README
+  maps the folded requirements, records the historical #6418 cases and names the replay and
+  external-connection boundaries. This adds no daemon runtime behavior.
+time: 2026-12-06T19:11:16Z
+custom:
+    Issue: INFRA-6266

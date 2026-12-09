@@ -249,6 +249,411 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "m-fold",
+      "kind": "quint",
+      "protocol": "Pull request pushes, heads, reopens and CI settlements; owner-read fences, review rounds and completion, gate handouts, admission and tree retirement.",
+      "owner": "INFRA-6266",
+      "dir": "packages/daemon/internal/workflow/prfoldmodel",
+      "code": [
+        "packages/daemon/internal/classify/run.go",
+        "packages/daemon/internal/classify/decisions.go",
+        "packages/daemon/internal/classify/settlement.go",
+        "packages/daemon/internal/classify/attempts.go",
+        "packages/daemon/internal/workflow/pullrequest.go",
+        "packages/daemon/internal/workflow/review.go",
+        "packages/daemon/internal/workflow/gate.go",
+        "packages/daemon/internal/workflow/awaiting_reconcile.go",
+        "packages/daemon/internal/workflow/awaiting_person.go",
+        "packages/daemon/internal/workflow/engine.go",
+        "packages/daemon/internal/workflow/base_push.go",
+        "packages/daemon/internal/workflow/wake.go",
+        "packages/daemon/internal/blockers/blockers.go",
+        "packages/daemon/internal/admit/admit.go",
+        "packages/daemon/internal/daemon/awaiting_catchup.go",
+        "packages/daemon/internal/daemon/pull_request_reads.go",
+        "packages/daemon/internal/daemon/review_reads.go",
+        "packages/daemon/internal/daemon/workflow.go",
+        "packages/daemon/internal/api/handoff.go",
+        "packages/daemon/internal/supervise/table.go",
+        "packages/daemon/internal/supervise/machine.go",
+        "packages/daemon/internal/record/record.go",
+        "packages/daemon/internal/record/store.go"
+      ],
+      "quint": { "main": "ci.qnt", "module": "prfold_ci", "tests": ["ci.qnt"] },
+      "properties": [
+        { "name": "theSettlementThatStandsIsThePushesFirstOne", "kind": "hold" },
+        { "name": "aReopenThatNamesNoHeadMovesNone", "kind": "hold" },
+        { "name": "anEarlySettlementIsAppliedAtItsHead", "kind": "hold" },
+        { "name": "aWebhookHeadIsNotUndone", "kind": "hold" },
+        { "name": "theMergeStateNamesItsReadAndHead", "kind": "hold" },
+        { "name": "theHistoriesKeepTheirBounds", "kind": "hold" },
+        { "name": "aDecidingReviewIsCountedAtCompletion", "kind": "hold" },
+        { "name": "aReviewIsJudgedOneWay", "kind": "hold" },
+        { "name": "aReviewActsOnce", "kind": "hold" },
+        { "name": "aStuckNoticeNamesTheReviewsSetAside", "kind": "hold" },
+        { "name": "aFailedReadKeepsTheCompletion", "kind": "hold" },
+        { "name": "aLateRequestForChangesEndsTheRound", "kind": "hold" },
+        { "name": "anUndecidedRoundIsReadAgain", "kind": "hold" },
+        { "name": "aLingeringMemberMovesNothing", "kind": "hold" },
+        { "name": "aMergeTheReadFindsIsRecorded", "kind": "hold" },
+        { "name": "anUnknownMergeabilityIsReadAgain", "kind": "hold" },
+        { "name": "anUnconfirmedEventMovesNothing", "kind": "hold" },
+        { "name": "theRecordShowsEachLoginsNewestReview", "kind": "hold" },
+        { "name": "aBasePushReadsTwiceInEveryConflictPhase", "kind": "hold" },
+        { "name": "aPushToAnIssueBranchIsABasePush", "kind": "hold" },
+        { "name": "anApprovalEndsTheRoundOnlyAfterTheCompletion", "kind": "hold" },
+        { "name": "aReviewDecidesOnlyItsRound", "kind": "hold" },
+        { "name": "aRateLimitedReadIsMadeAgain", "kind": "hold" },
+        { "name": "aCompletionAfterItsOwnReviewIsRecorded", "kind": "hold" },
+        { "name": "aMergedRoundWaitsForNoReview", "kind": "hold" },
+        { "name": "anUnmergeableNoticeWaitsForASecondRead", "kind": "hold" },
+        { "name": "aMoveToAcceptingTellsTheArchitect", "kind": "hold" },
+        { "name": "onlyAMergeIntoTheDefaultBranchCloses", "kind": "hold" },
+        { "name": "anAggregateOnlySettlementSaysSo", "kind": "hold" },
+        { "name": "noMergeAskWhileCIRuns", "kind": "hold" },
+        { "name": "aChangesRequestStartsTheArchitect", "kind": "hold" },
+        { "name": "anOffGateStaysOpenAtItsVersion", "kind": "hold" },
+        { "name": "anAnswerIsToldOnce", "kind": "hold" },
+        { "name": "aSupersededChangesRequestIsNotTold", "kind": "hold" },
+        { "name": "aRootWithDoneBlockersStarts", "kind": "hold" },
+        { "name": "aWaitIsLoggedOncePerChange", "kind": "hold" },
+        { "name": "aCatchUpRunsOnePass", "kind": "hold" },
+        { "name": "aMemberDispatchMovedLeavesItsTree", "kind": "hold" },
+        { "name": "aFactThatWritesNothingRunsNoPass", "kind": "hold" },
+        { "name": "aTreeWithALiveMemberIsNotRetired", "kind": "hold" },
+        { "name": "aSettlementArrivesAgainAfterARenumberedOne", "kind": "witness" },
+        { "name": "anEmptyHeadReopenKeepsTheHead", "kind": "witness" },
+        { "name": "anEarlySettlementWakesAtItsHead", "kind": "witness" },
+        { "name": "aFollowDropsAfterTheWebhook", "kind": "witness" },
+        { "name": "aMergeReadIsStamped", "kind": "witness" },
+        { "name": "aRunReachesItsBound", "kind": "witness" },
+        { "name": "aCompletionReadsTheMissingApproval", "kind": "witness" },
+        { "name": "aCompletionSelectsTheNewestDecision", "kind": "witness" },
+        { "name": "aReviewDeliveredTwoWaysActsOnce", "kind": "witness" },
+        { "name": "aStuckNoticeNamesRefusedReviews", "kind": "witness" },
+        { "name": "aFailedCompletionReadCompletes", "kind": "witness" },
+        { "name": "aLateChangesRequestRejects", "kind": "witness" },
+        { "name": "anUndecidedRoundGetsItsNextRead", "kind": "witness" },
+        { "name": "aLingeringCompletionIsRefused", "kind": "witness" },
+        { "name": "aReadyReadRecordsAMerge", "kind": "witness" },
+        { "name": "anUnknownHandoffClimbs", "kind": "witness" },
+        { "name": "aForgedReviewIsIgnored", "kind": "witness" },
+        { "name": "theListKeepsTwoLogins", "kind": "witness" },
+        { "name": "aRetroBasePushGetsBothReads", "kind": "witness" },
+        { "name": "anIssueBranchAsksItsStack", "kind": "witness" },
+        { "name": "anApprovalWaitsThenCompletes", "kind": "witness" },
+        { "name": "anOldEntryDecidesNothing", "kind": "witness" },
+        { "name": "aLimitedReadRunsAfterReset", "kind": "witness" },
+        { "name": "anOwnMoveKeepsItsCompletion", "kind": "witness" },
+        { "name": "aMergedUndecidedRoundEnds", "kind": "witness" },
+        { "name": "anUnmergeableHeadIsToldOnItsSecondRead", "kind": "witness" },
+        { "name": "aCleanReadTellsOfAccepting", "kind": "witness" },
+        { "name": "aNonDefaultMergeLeavesTheIssueOpen", "kind": "witness" },
+        { "name": "anAggregateOnlySettlementIsNamedFirst", "kind": "witness" },
+        { "name": "aRunningCIHoldsThenSettlesRed", "kind": "witness" },
+        { "name": "aPutOffAskReachesItsTwoHourBound", "kind": "witness" },
+        { "name": "aChangesRequestReachesAWaitingArchitect", "kind": "witness" },
+        { "name": "anOffOpeningSurvivesRegistration", "kind": "witness" },
+        { "name": "anAnswerResumesOneTurn", "kind": "witness" },
+        { "name": "aLaterApprovalSuppressesOldChanges", "kind": "witness" },
+        { "name": "aRootStartsBesideItsHeldChild", "kind": "witness" },
+        { "name": "aWaitIsLoggedAtItsChangesAndEnd", "kind": "witness" },
+        { "name": "aCatchUpEndsWithOnePass", "kind": "witness" },
+        { "name": "aClearedParentLeavesTheOldTree", "kind": "witness" },
+        { "name": "aNoopFactRunsNoPass", "kind": "witness" },
+        { "name": "aLiveMemberRefusesRetirement", "kind": "witness" },
+        { "name": "aRetireCommitsBeforeRelease", "kind": "witness" },
+        { "name": "aVersionHandbackTakesOneTurn", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "redundant-copy",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/redundant-copy.patch",
+          "violates": "theSettlementThatStandsIsThePushesFirstOne"
+        },
+        {
+          "name": "reopen-empty-moves",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/reopen-empty-moves.patch",
+          "violates": "aReopenThatNamesNoHeadMovesNone"
+        },
+        {
+          "name": "early-dropped",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/early-dropped.patch",
+          "violates": "anEarlySettlementIsAppliedAtItsHead"
+        },
+        {
+          "name": "early-unwoken",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/early-unwoken.patch",
+          "violates": "anEarlySettlementIsAppliedAtItsHead"
+        },
+        {
+          "name": "follow-unfenced",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/follow-unfenced.patch",
+          "violates": "aWebhookHeadIsNotUndone"
+        },
+        {
+          "name": "stamp-kept-over-move",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/stamp-kept-over-move.patch",
+          "violates": "theMergeStateNamesItsReadAndHead"
+        },
+        {
+          "name": "run-unbounded",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/run-unbounded.patch",
+          "violates": "theHistoriesKeepTheirBounds"
+        },
+        {
+          "name": "repeats-unbounded",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/repeats-unbounded.patch",
+          "violates": "theHistoriesKeepTheirBounds"
+        },
+        {
+          "name": "copies-unbounded",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/copies-unbounded.patch",
+          "violates": "theHistoriesKeepTheirBounds"
+        },
+        {
+          "name": "waiting-unbounded",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/waiting-unbounded.patch",
+          "violates": "theHistoriesKeepTheirBounds"
+        },
+        {
+          "name": "moves-unbounded",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/moves-unbounded.patch",
+          "violates": "theHistoriesKeepTheirBounds"
+        },
+        {
+          "name": "settled-unbounded",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/settled-unbounded.patch",
+          "violates": "theHistoriesKeepTheirBounds"
+        },
+        {
+          "name": "names-unbounded",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/names-unbounded.patch",
+          "violates": "theHistoriesKeepTheirBounds"
+        },
+        {
+          "name": "no-completion-read",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/no-completion-read.patch",
+          "violates": "aDecidingReviewIsCountedAtCompletion"
+        },
+        {
+          "name": "completion-reads-oldest",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/completion-reads-oldest.patch",
+          "violates": "aReviewIsJudgedOneWay"
+        },
+        {
+          "name": "list-ignores-order",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/list-ignores-order.patch",
+          "violates": "aReviewIsJudgedOneWay"
+        },
+        {
+          "name": "review-not-seen",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/review-not-seen.patch",
+          "violates": "aReviewActsOnce"
+        },
+        {
+          "name": "names-none",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/names-none.patch",
+          "violates": "aStuckNoticeNamesTheReviewsSetAside"
+        },
+        {
+          "name": "read-refuses",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/read-refuses.patch",
+          "violates": "aFailedReadKeepsTheCompletion"
+        },
+        {
+          "name": "late-cr-ignored",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/late-cr-ignored.patch",
+          "violates": "aLateRequestForChangesEndsTheRound"
+        },
+        {
+          "name": "no-reread",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/no-reread.patch",
+          "violates": "anUndecidedRoundIsReadAgain"
+        },
+        {
+          "name": "linger-moves",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/linger-moves.patch",
+          "violates": "aLingeringMemberMovesNothing"
+        },
+        {
+          "name": "read-merge-unrecorded",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/read-merge-unrecorded.patch",
+          "violates": "aMergeTheReadFindsIsRecorded"
+        },
+        {
+          "name": "no-ladder",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/no-ladder.patch",
+          "violates": "anUnknownMergeabilityIsReadAgain"
+        },
+        {
+          "name": "unconfirmed",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/unconfirmed.patch",
+          "violates": "anUnconfirmedEventMovesNothing"
+        },
+        {
+          "name": "first-per-login",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/first-per-login.patch",
+          "violates": "theRecordShowsEachLoginsNewestReview"
+        },
+        {
+          "name": "one-base-read",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/one-base-read.patch",
+          "violates": "aBasePushReadsTwiceInEveryConflictPhase"
+        },
+        {
+          "name": "conflict-regresses-phase",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/conflict-regresses-phase.patch",
+          "violates": "aBasePushReadsTwiceInEveryConflictPhase"
+        },
+        {
+          "name": "issue-branch-ignored",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/issue-branch-ignored.patch",
+          "violates": "aPushToAnIssueBranchIsABasePush"
+        },
+        {
+          "name": "approval-before-completion",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/approval-before-completion.patch",
+          "violates": "anApprovalEndsTheRoundOnlyAfterTheCompletion"
+        },
+        {
+          "name": "entry-ignored",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/entry-ignored.patch",
+          "violates": "aReviewDecidesOnlyItsRound"
+        },
+        {
+          "name": "rate-drop",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/rate-drop.patch",
+          "violates": "aRateLimitedReadIsMadeAgain"
+        },
+        {
+          "name": "own-move-refused",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/own-move-refused.patch",
+          "violates": "aCompletionAfterItsOwnReviewIsRecorded"
+        },
+        {
+          "name": "merged-waits",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/merged-waits.patch",
+          "violates": "aMergedRoundWaitsForNoReview"
+        },
+        {
+          "name": "first-read-tells",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/first-read-tells.patch",
+          "violates": "anUnmergeableNoticeWaitsForASecondRead"
+        },
+        {
+          "name": "accepting-untold",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/accepting-untold.patch",
+          "violates": "aMoveToAcceptingTellsTheArchitect"
+        },
+        {
+          "name": "any-base-closes",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/any-base-closes.patch",
+          "violates": "onlyAMergeIntoTheDefaultBranchCloses"
+        },
+        {
+          "name": "aggregate-unsaid",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/aggregate-unsaid.patch",
+          "violates": "anAggregateOnlySettlementSaysSo"
+        },
+        {
+          "name": "ask-while-ci-runs",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/ask-while-ci-runs.patch",
+          "violates": "noMergeAskWhileCIRuns"
+        },
+        {
+          "name": "changes-untold",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/changes-untold.patch",
+          "violates": "aChangesRequestStartsTheArchitect"
+        },
+        {
+          "name": "off-closes",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/off-closes.patch",
+          "violates": "anOffGateStaysOpenAtItsVersion"
+        },
+        {
+          "name": "resume-repeats",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/resume-repeats.patch",
+          "violates": "anAnswerIsToldOnce"
+        },
+        {
+          "name": "old-answer-resumes",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/old-answer-resumes.patch",
+          "violates": "anAnswerIsToldOnce"
+        },
+        {
+          "name": "superseded-told",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/superseded-told.patch",
+          "violates": "aSupersededChangesRequestIsNotTold"
+        },
+        {
+          "name": "blockers-skipped",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/blockers-skipped.patch",
+          "violates": "aRootWithDoneBlockersStarts"
+        },
+        {
+          "name": "log-every-pass",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/log-every-pass.patch",
+          "violates": "aWaitIsLoggedOncePerChange"
+        },
+        {
+          "name": "pass-per-catch-up-event",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/pass-per-catch-up-event.patch",
+          "violates": "aCatchUpRunsOnePass"
+        },
+        {
+          "name": "keeps-old-tree",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/keeps-old-tree.patch",
+          "violates": "aMemberDispatchMovedLeavesItsTree"
+        },
+        {
+          "name": "pass-every-fact",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/pass-every-fact.patch",
+          "violates": "aFactThatWritesNothingRunsNoPass"
+        },
+        {
+          "name": "retire-reads-root",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/retire-reads-root.patch",
+          "violates": "aTreeWithALiveMemberIsNotRetired"
+        },
+        {
+          "name": "release-before-retire",
+          "patch": "packages/daemon/internal/workflow/prfoldmodel/faults/release-before-retire.patch",
+          "violates": "aTreeWithALiveMemberIsNotRetired"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x626604", "samples": 1000, "steps": 34 },
+          "exhaustive": {
+            "workers": 1,
+            "heap": "2G",
+            "timeout": "60s",
+            "timeouts": { "hold": "150s", "transpile": "90s" }
+          }
+        },
+        "sim": { "limit": "5m" },
+        "deep": {
+          "simulate": {
+            "main": "deep.qnt",
+            "module": "prfold_deep",
+            "samples": 10000,
+            "steps": 70
+          },
+          "exhaustive": {
+            "main": "deep.qnt",
+            "module": "prfold_deep",
+            "workers": 1,
+            "heap": "4G",
+            "timeout": "120s",
+            "timeouts": { "transpile": "90s" }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }

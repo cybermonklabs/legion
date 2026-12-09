@@ -1,0 +1,1252 @@
+---
+type: requirement
+id: pull-request-fold-keeps-owner-and-event-order
+kind: property
+text:
+  - A pull request folds its pushes, heads, reopens and complete CI settlements without changing the result with delivery order.
+  - Owner reads cannot undo newer facts; reviews decide their own completed round, and gate answers and admission act once.
+---
+type: check
+id: fold-the-settlement-that-stands-is-the-pushes-first-one
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold theSettlementThatStandsIsThePushesFirstOne
+  job: formal-models
+claim: The settlement that stands is the pushes first one.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-reopen-that-names-no-head-moves-none
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aReopenThatNamesNoHeadMovesNone
+  job: formal-models
+claim: A reopen that names no head moves none.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-early-settlement-is-applied-at-its-head
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anEarlySettlementIsAppliedAtItsHead
+  job: formal-models
+claim: An early settlement is applied at its head.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-webhook-head-is-not-undone
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aWebhookHeadIsNotUndone
+  job: formal-models
+claim: A webhook head is not undone.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-the-merge-state-names-its-read-and-head
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold theMergeStateNamesItsReadAndHead
+  job: formal-models
+claim: The merge state names its read and head.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-the-histories-keep-their-bounds
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold theHistoriesKeepTheirBounds
+  job: formal-models
+claim: The histories keep their bounds.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-deciding-review-is-counted-at-completion
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aDecidingReviewIsCountedAtCompletion
+  job: formal-models
+claim: A deciding review is counted at completion.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-review-is-judged-one-way
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aReviewIsJudgedOneWay
+  job: formal-models
+claim: A review is judged one way.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-review-acts-once
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aReviewActsOnce
+  job: formal-models
+claim: A review acts once.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-stuck-notice-names-the-reviews-set-aside
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aStuckNoticeNamesTheReviewsSetAside
+  job: formal-models
+claim: A stuck notice names the reviews set aside.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-failed-read-keeps-the-completion
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aFailedReadKeepsTheCompletion
+  job: formal-models
+claim: A failed read keeps the completion.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-late-request-for-changes-ends-the-round
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aLateRequestForChangesEndsTheRound
+  job: formal-models
+claim: A late request for changes ends the round.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-undecided-round-is-read-again
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anUndecidedRoundIsReadAgain
+  job: formal-models
+claim: An undecided round is read again.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-lingering-member-moves-nothing
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aLingeringMemberMovesNothing
+  job: formal-models
+claim: A lingering member moves nothing.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-merge-the-read-finds-is-recorded
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aMergeTheReadFindsIsRecorded
+  job: formal-models
+claim: A merge the read finds is recorded.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-unknown-mergeability-is-read-again
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anUnknownMergeabilityIsReadAgain
+  job: formal-models
+claim: An unknown mergeability is read again.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-unconfirmed-event-moves-nothing
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anUnconfirmedEventMovesNothing
+  job: formal-models
+claim: An unconfirmed event moves nothing.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-the-record-shows-each-logins-newest-review
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold theRecordShowsEachLoginsNewestReview
+  job: formal-models
+claim: The record shows each logins newest review.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-base-push-reads-twice-in-every-conflict-phase
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aBasePushReadsTwiceInEveryConflictPhase
+  job: formal-models
+claim: A base push reads twice in every conflict phase.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-push-to-an-issue-branch-is-a-base-push
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aPushToAnIssueBranchIsABasePush
+  job: formal-models
+claim: A push to an issue branch is a base push.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-approval-ends-the-round-only-after-the-completion
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anApprovalEndsTheRoundOnlyAfterTheCompletion
+  job: formal-models
+claim: An approval ends the round only after the completion.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-review-decides-only-its-round
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aReviewDecidesOnlyItsRound
+  job: formal-models
+claim: A review decides only its round.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-rate-limited-read-is-made-again
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aRateLimitedReadIsMadeAgain
+  job: formal-models
+claim: A rate limited read is made again.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-completion-after-its-own-review-is-recorded
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aCompletionAfterItsOwnReviewIsRecorded
+  job: formal-models
+claim: A completion after its own review is recorded.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-merged-round-waits-for-no-review
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aMergedRoundWaitsForNoReview
+  job: formal-models
+claim: A merged round waits for no review.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-unmergeable-notice-waits-for-a-second-read
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anUnmergeableNoticeWaitsForASecondRead
+  job: formal-models
+claim: An unmergeable notice waits for a second read.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-move-to-accepting-tells-the-architect
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aMoveToAcceptingTellsTheArchitect
+  job: formal-models
+claim: A move to accepting tells the architect.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-only-a-merge-into-the-default-branch-closes
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold onlyAMergeIntoTheDefaultBranchCloses
+  job: formal-models
+claim: Only a merge into the default branch closes.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-aggregate-only-settlement-says-so
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anAggregateOnlySettlementSaysSo
+  job: formal-models
+claim: An aggregate only settlement says so.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-no-merge-ask-while-ci-runs
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold noMergeAskWhileCIRuns
+  job: formal-models
+claim: No merge ask while ci runs.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-changes-request-starts-the-architect
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aChangesRequestStartsTheArchitect
+  job: formal-models
+claim: A changes request starts the architect.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-off-gate-stays-open-at-its-version
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anOffGateStaysOpenAtItsVersion
+  job: formal-models
+claim: An off gate stays open at its version.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-an-answer-is-told-once
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anAnswerIsToldOnce
+  job: formal-models
+claim: An answer is told once.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-superseded-changes-request-is-not-told
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aSupersededChangesRequestIsNotTold
+  job: formal-models
+claim: A superseded changes request is not told.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-root-with-done-blockers-starts
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aRootWithDoneBlockersStarts
+  job: formal-models
+claim: A root with done blockers starts.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-wait-is-logged-once-per-change
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aWaitIsLoggedOncePerChange
+  job: formal-models
+claim: A wait is logged once per change.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-catch-up-runs-one-pass
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aCatchUpRunsOnePass
+  job: formal-models
+claim: A catch up runs one pass.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-member-dispatch-moved-leaves-its-tree
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aMemberDispatchMovedLeavesItsTree
+  job: formal-models
+claim: A member dispatch moved leaves its tree.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-fact-that-writes-nothing-runs-no-pass
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aFactThatWritesNothingRunsNoPass
+  job: formal-models
+claim: A fact that writes nothing runs no pass.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-a-tree-with-a-live-member-is-not-retired
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aTreeWithALiveMemberIsNotRetired
+  job: formal-models
+claim: A tree with a live member is not retired.
+procedure_text:
+  - Check the selected invariant through the repository model command at the continuous integration depth.
+failing_example:
+  - An enabled input breaks the selected rule.
+---
+type: check
+id: fold-witness-a-settlement-arrives-again-after-a-renumbered-one
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aSettlementArrivesAgainAfterARenumberedOne
+  job: formal-models
+claim: A settlement arrives again after a renumbered one.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-empty-head-reopen-keeps-the-head
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anEmptyHeadReopenKeepsTheHead
+  job: formal-models
+claim: An empty head reopen keeps the head.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-early-settlement-wakes-at-its-head
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anEarlySettlementWakesAtItsHead
+  job: formal-models
+claim: An early settlement wakes at its head.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-follow-drops-after-the-webhook
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aFollowDropsAfterTheWebhook
+  job: formal-models
+claim: A follow drops after the webhook.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-merge-read-is-stamped
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aMergeReadIsStamped
+  job: formal-models
+claim: A merge read is stamped.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-run-reaches-its-bound
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aRunReachesItsBound
+  job: formal-models
+claim: A run reaches its bound.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-completion-reads-the-missing-approval
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aCompletionReadsTheMissingApproval
+  job: formal-models
+claim: A completion reads the missing approval.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-completion-selects-the-newest-decision
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aCompletionSelectsTheNewestDecision
+  job: formal-models
+claim: A completion selects the newest decision.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-review-delivered-two-ways-acts-once
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aReviewDeliveredTwoWaysActsOnce
+  job: formal-models
+claim: A review delivered two ways acts once.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-stuck-notice-names-refused-reviews
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aStuckNoticeNamesRefusedReviews
+  job: formal-models
+claim: A stuck notice names refused reviews.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-failed-completion-read-completes
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aFailedCompletionReadCompletes
+  job: formal-models
+claim: A failed completion read completes.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-late-changes-request-rejects
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aLateChangesRequestRejects
+  job: formal-models
+claim: A late changes request rejects.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-undecided-round-gets-its-next-read
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anUndecidedRoundGetsItsNextRead
+  job: formal-models
+claim: An undecided round gets its next read.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-lingering-completion-is-refused
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aLingeringCompletionIsRefused
+  job: formal-models
+claim: A lingering completion is refused.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-ready-read-records-a-merge
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aReadyReadRecordsAMerge
+  job: formal-models
+claim: A ready read records a merge.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-unknown-handoff-climbs
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anUnknownHandoffClimbs
+  job: formal-models
+claim: An unknown handoff climbs.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-forged-review-is-ignored
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aForgedReviewIsIgnored
+  job: formal-models
+claim: A forged review is ignored.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-the-list-keeps-two-logins
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold theListKeepsTwoLogins
+  job: formal-models
+claim: The list keeps two logins.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-retro-base-push-gets-both-reads
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aRetroBasePushGetsBothReads
+  job: formal-models
+claim: A retro base push gets both reads.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-issue-branch-asks-its-stack
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anIssueBranchAsksItsStack
+  job: formal-models
+claim: An issue branch asks its stack.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-approval-waits-then-completes
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anApprovalWaitsThenCompletes
+  job: formal-models
+claim: An approval waits then completes.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-old-entry-decides-nothing
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anOldEntryDecidesNothing
+  job: formal-models
+claim: An old entry decides nothing.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-limited-read-runs-after-reset
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aLimitedReadRunsAfterReset
+  job: formal-models
+claim: A limited read runs after reset.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-own-move-keeps-its-completion
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anOwnMoveKeepsItsCompletion
+  job: formal-models
+claim: An own move keeps its completion.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-merged-undecided-round-ends
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aMergedUndecidedRoundEnds
+  job: formal-models
+claim: A merged undecided round ends.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-unmergeable-head-is-told-on-its-second-read
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anUnmergeableHeadIsToldOnItsSecondRead
+  job: formal-models
+claim: An unmergeable head is told on its second read.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-clean-read-tells-of-accepting
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aCleanReadTellsOfAccepting
+  job: formal-models
+claim: A clean read tells of accepting.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-non-default-merge-leaves-the-issue-open
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aNonDefaultMergeLeavesTheIssueOpen
+  job: formal-models
+claim: A non default merge leaves the issue open.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-aggregate-only-settlement-is-named-first
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anAggregateOnlySettlementIsNamedFirst
+  job: formal-models
+claim: An aggregate only settlement is named first.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-running-ci-holds-then-settles-red
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aRunningCIHoldsThenSettlesRed
+  job: formal-models
+claim: A running ci holds then settles red.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-put-off-ask-reaches-its-two-hour-bound
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aPutOffAskReachesItsTwoHourBound
+  job: formal-models
+claim: A put off ask reaches its two hour bound.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-changes-request-reaches-a-waiting-architect
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aChangesRequestReachesAWaitingArchitect
+  job: formal-models
+claim: A changes request reaches a waiting architect.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-off-opening-survives-registration
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anOffOpeningSurvivesRegistration
+  job: formal-models
+claim: An off opening survives registration.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-an-answer-resumes-one-turn
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold anAnswerResumesOneTurn
+  job: formal-models
+claim: An answer resumes one turn.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-later-approval-suppresses-old-changes
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aLaterApprovalSuppressesOldChanges
+  job: formal-models
+claim: A later approval suppresses old changes.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-root-starts-beside-its-held-child
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aRootStartsBesideItsHeldChild
+  job: formal-models
+claim: A root starts beside its held child.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-wait-is-logged-at-its-changes-and-end
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aWaitIsLoggedAtItsChangesAndEnd
+  job: formal-models
+claim: A wait is logged at its changes and end.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-catch-up-ends-with-one-pass
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aCatchUpEndsWithOnePass
+  job: formal-models
+claim: A catch up ends with one pass.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-cleared-parent-leaves-the-old-tree
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aClearedParentLeavesTheOldTree
+  job: formal-models
+claim: A cleared parent leaves the old tree.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-noop-fact-runs-no-pass
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aNoopFactRunsNoPass
+  job: formal-models
+claim: A noop fact runs no pass.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-live-member-refuses-retirement
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aLiveMemberRefusesRetirement
+  job: formal-models
+claim: A live member refuses retirement.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-retire-commits-before-release
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aRetireCommitsBeforeRelease
+  job: formal-models
+claim: A retire commits before release.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
+---
+type: check
+id: fold-witness-a-version-handback-takes-one-turn
+serves: pull-request-fold-keeps-owner-and-event-order
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-fold aVersionHandbackTakesOneTurn
+  job: formal-models
+claim: A version handback takes one turn.
+procedure_text:
+  - Reach the selected witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No execution reaches the named case.
