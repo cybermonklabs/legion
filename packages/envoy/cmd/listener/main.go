@@ -2514,8 +2514,9 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
 	// Stop background loops before draining NATS, the wake reports retrying off their callers'
 	// paths among them: each holds its goroutine for minutes otherwise, and a report published
-	// into a draining connection reaches nothing. Cancel handovers before joining them below, so
-	// their walks and pauses end while their clients are still open.
+	// into a draining connection reaches nothing. Close handover admission and cancel admitted
+	// handovers before joining them below. Every admitted handover is already counted and is
+	// joined even if its goroutine starts later, while its clients are still open.
 	if loops.stop != nil {
 		loops.stop()
 	}

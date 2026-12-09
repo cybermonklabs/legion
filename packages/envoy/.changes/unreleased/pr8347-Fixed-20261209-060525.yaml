@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   Listener shutdown cancels active kept, taken, and swept role handovers and joins them through `shutdown_wait.go`'s `inflight` tracker while preserving finished-work priority over simultaneous cancellation.
+  Shutdown closes handover admission and releases acquired per-role counts, guards, and sweep slots when a late start is rejected.
 time: 2026-12-09T06:05:25Z
 custom:
     Issue: pr8347

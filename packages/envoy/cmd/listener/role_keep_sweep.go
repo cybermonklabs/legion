@@ -159,8 +159,11 @@ func newKeptRoleSweep() *keptRoleSweep {
 // goroutine. Each of those gives its guard and its slot back at once.
 //
 // A lane with copies left is handed over in a goroutine of its own, under the guard and the slot
-// the sweep took. The handover reads the lane head again rather than taking this one, as each of
-// its passes opens by reading it (handOverKeptRole). Each handover runs within
+// the sweep took. A listener whose stop has closed handover admission (roleKeepGuards.end)
+// refuses that start: the pass gives the guard and the slot back and ends without advancing where
+// its next walk starts, since no later lane of this pass could start a handover either. The
+// handover reads the lane head again rather than taking this one, as each of its passes opens
+// by reading it (handOverKeptRole). Each handover runs within
 // roleKeepHandoverWindow on the listener's clock (cfg.clk(), handOverSweptLane). The goroutine
 // gives the role's guard back once the handover has ended, and only then reads for the role's
 // wake report, which it raises again when the handover found no live holder
@@ -215,7 +218,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			continue
 		}
 		// The sweep's context ends with its loop. Track its handover for the listener's join too.
-		cfg.roleKeepDrains.run(func(context.Context) {
+		admitted := cfg.roleKeepDrains.run(func(context.Context) {
 			from := handOverSweptLane(ctx, cfg, role, records, len(copies) != 0)
 			release()
 			if from != 0 {
@@ -223,6 +226,11 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			}
 			<-sweep.slots
 		})
+		if !admitted {
+			release()
+			<-sweep.slots
+			return
+		}
 	}
 	if walked && ctx.Err() == nil {
 		sweep.advance(cfg, walk, hold)
