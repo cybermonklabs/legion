@@ -1458,9 +1458,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// it: a detach's drain marks the pull heard as it hands over what nats.go still held,
 		// though the run had stopped serving. The pull answers how long ago on its own clock
 		// (bus.WithPullClock), and the relay subtracts that from its own clock's now, so no
-		// moment of one clock is compared with a moment of the other.
+		// moment of one clock is compared with a moment of the other. Reading the relay's
+		// clock first makes any gap between the reads an undercount, so neither a stall nor
+		// a detach's drain counts as serving. A run whose last hearing falls within that gap
+		// of relayRetryMax keeps its doubled wait once more.
+		now := m.clk().Now()
 		if ago, heard := pull.HeardServer(); heard {
-			run.heardAt = m.clk().Now().Add(-ago)
+			run.heardAt = now.Add(-ago)
 		}
 		if ctx.Err() == nil {
 			if endedByPull {
