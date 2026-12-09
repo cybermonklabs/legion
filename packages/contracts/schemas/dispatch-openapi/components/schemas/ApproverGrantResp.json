@@ -1,0 +1,85 @@
+{
+  "properties": {
+    "approver": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "decided_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "decision_mode": {
+      "type": "string"
+    },
+    "enrollment": {
+      "$ref": "#/components/schemas/RecordEnrollmentResp"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "grant_id": {
+      "type": "string"
+    },
+    "granted": {
+      "enum": [
+        "automatic",
+        "approval"
+      ],
+      "type": "string"
+    },
+    "keys": {
+      "items": {
+        "$ref": "#/components/schemas/KeyDecisionResp"
+      },
+      "type": "array"
+    },
+    "names": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "record_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "revoke_names": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "revoke_whole": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "grant_id",
+    "granted",
+    "record_id",
+    "enrollment",
+    "names",
+    "approver",
+    "decided_by",
+    "expires_at",
+    "created_at"
+  ],
+  "type": "object"
+}
