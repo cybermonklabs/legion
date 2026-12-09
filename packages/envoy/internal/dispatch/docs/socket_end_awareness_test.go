@@ -56,7 +56,7 @@ func TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd(t *testing.T) {
 	if len(revoked) != 1 || revoked[0].key.room != artifactID || revoked[0].page != alicePage {
 		t.Fatalf("the re-check revoked %+v; want exactly alice's admission of room %q presenting %+v", revoked, artifactID, alicePage)
 	}
-	// No fresh auth token follows the revoke: that would make BASE read-only too.
+	// No fresh auth token follows the revoke: the revoked admission would answer it read-only.
 	afterMark := "revokedawareness" + uuid.NewString()
 	afterState := fmt.Sprintf(`{"user":{"name":%q}}`, afterMark)
 	if err := alice.WriteMessage(gws.BinaryMessage, awarenessMessageOf(artifactID, awarenessStates(afterClient, 1, 1, afterState))); err != nil {

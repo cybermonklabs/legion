@@ -38,10 +38,10 @@ func (opaqueContext) Value(any) any { return nil }
 // through an opaque request context obey the same rule; without an end every byte goes through.
 func TestAnEndedSocketsConnectionLetsOutOnlyTheMessageGoingOutAndTheClose(t *testing.T) {
 	t.Parallel()
-	// A fresh capture, not historical bytes: the two connection Writes that the pinned gorilla's
-	// WriteMessage made for one room update to a revoked slow page at the merge base, recorded by
-	// the server socket's own recorder. The first holds the whole ten-byte header and the start of
-	// the payload, the second the rest. Nothing here is rebuilt with socketEnd's own encoder.
+	// The captured split of the pinned gorilla's WriteMessage for one room update to a revoked
+	// slow page: two connection Writes recorded by the server socket's own recorder. The first
+	// holds the whole ten-byte header and the start of the payload, the second the rest. Nothing
+	// here is rebuilt with socketEnd's own encoder.
 	first, err := os.ReadFile("testdata/socket-end-gorilla-first.bin")
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestAnEndedSocketsConnectionLetsOutOnlyTheMessageGoingOutAndTheClose(t *tes
 	upgrade := []byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n")
 	before := serverFrame(gws.BinaryMessage, []byte("a frame before the end"))
 	opening := serverFrame(gws.BinaryMessage, []byte("a non-final frame admitted before the end"))
-	opening[0] &^= 0x80
+	opening[0] &^= finalFrame
 	continuation := serverFrame(continuationFrame, []byte("a continuation decided after the end"))
 	update := serverFrame(gws.BinaryMessage, []byte("a room update after the end"))
 	ping := serverFrame(gws.PingMessage, nil)
@@ -121,12 +121,14 @@ func TestAnEndedSocketsConnectionLetsOutOnlyTheMessageGoingOutAndTheClose(t *tes
 				write(update[3:])
 				write(ping)
 				write(closing)
-				want := bytes.Join([][]byte{upgrade, before, row.admitted, closing}, nil)
+				var want []byte
 				if cause.end == nil {
 					parts := append([][]byte{upgrade, before}, row.before...)
 					parts = append(parts, row.after...)
 					parts = append(parts, continuation, update, ping, closing)
 					want = bytes.Join(parts, nil)
+				} else {
+					want = bytes.Join([][]byte{upgrade, before, row.admitted, closing}, nil)
 				}
 				if !bytes.Equal(wire.Bytes(), want) {
 					t.Fatalf("%s: the connection let out %d bytes, want %d: %s", row.assertion, wire.Len(), len(want), describeWire(wire.Bytes(), want))
