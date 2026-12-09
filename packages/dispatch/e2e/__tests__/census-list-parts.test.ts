@@ -943,6 +943,13 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "status words reach private span through spread children fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span {...{children: statusLabel(status)}} />;',
+    hits: ["outside-the-set status"],
+  },
+  {
     name: "status words handed to a call beside an object around a drawn object fail as an unread transfer",
     file: "features/consumer/Consumer.tsx",
     source:
