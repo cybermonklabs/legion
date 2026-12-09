@@ -528,8 +528,7 @@ jobs:
       - name: Install tmux
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
-      # The launcher uses the worker image's PostgreSQL 18 with pgvector and pg_textsearch.
-      # Build the latter from the same pinned commit before legion-testpg starts a cluster.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-postgresql-installer-avoids-the-llvm-dependency-chain
       - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         timeout-minutes: 5
@@ -554,16 +553,20 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector postgresql-server-dev-18 build-essential
+          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector libpq-dev build-essential
           source_dir=$(mktemp -d)
           trap 'rm -rf -- "$source_dir"' EXIT
           (
             cd "$source_dir"
+            apt-get download "postgresql-server-dev-18=$(dpkg-query -W -f='${Version}' postgresql-18)"
+            dpkg-deb --extract postgresql-server-dev-18_*.deb "$source_dir/headers"
             git init
             git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$textsearch_commit"
             git checkout --detach FETCH_HEAD
-            make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no
-            sudo make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install
+            make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+              includedir_server="$source_dir/headers/usr/include/postgresql/18/server"
+            sudo make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+              includedir_server="$source_dir/headers/usr/include/postgresql/18/server" install
           )
           bash packages/daemon/docker/legion-testpg check
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null

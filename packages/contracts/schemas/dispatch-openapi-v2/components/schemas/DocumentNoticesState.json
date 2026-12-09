@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "dropped": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "dropped"
+  ],
+  "type": "object"
+}

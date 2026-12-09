@@ -1021,6 +1021,20 @@ check "  naming the unit and why" \
 
 echo "case: finite runner matrices retain irrelevant runtime-selected leg axes and every setup call"
 matrix_root=$(repo unit-matrices)
+cat > "$matrix_root/.github/workflows/ci.yaml" <<'YAML'
+on: pull_request
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+  daemon-go:
+    needs: changes
+    uses: ./.github/workflows/ci-job-daemon-go.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+      job: daemon-go
+YAML
 cat > "$matrix_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
 on:
   workflow_call:
@@ -1028,20 +1042,23 @@ on:
       ci-ok-changes:
         type: string
         default: '{}'
+      job:
+        type: string
 jobs:
   daemon-go-legs:
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes).outputs.bazel_units)['daemon-go'].legs }}
+        config: [race]
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}
     env:
       BAZEL_UNIT: daemon-go/legs[3]
       BAZEL_TARGETS: //packages/daemon/...
     steps:
       - uses: ./.github/actions/setup-bazel
         with:
-          job: daemon-go
+          job: ${{ inputs.job }}
           restore-disk-cache: 'false'
       - uses: ./.github/actions/setup-bazel
         with:
@@ -1050,13 +1067,17 @@ jobs:
         with:
           job: daemon-go
           unit: legs
-          flags: --config=race
+          changes: ${{ inputs.ci-ok-changes }}
+          leg: ${{ matrix.leg }}
+          flags: --config=${{ matrix.config }}
 YAML
 matrix_units=$(cd "$matrix_root" && "$select_script" units)
 check "both finite runners remain in the inventory without selected-leg outputs" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.runs_on)' <<<"$matrix_units")" '["ubuntu-24.04","ubuntu-24.04-arm"]')"
 check "the unresolved leg axis remains symbolic rather than deleting either cache user" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.unresolved_matrix | has("leg"))' <<<"$matrix_units")" '[true,true]')"
+check "the runtime leg axis is not replaced by the fail-open branch's concrete legs" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map(.matrix | has("leg"))' <<<"$matrix_units")" '[false,false]')"
 check "each raw restore flag is kept per call, including the repository-only restore" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs[0].setup_bazel_calls' <<<"$matrix_units")" '[{"job":"daemon-go","restore_cache":true,"restore_disk_cache":false},{"job":"","restore_cache":false,"restore_disk_cache":true}]')"
 check "the concrete matrix and build configuration are kept on both runs" \

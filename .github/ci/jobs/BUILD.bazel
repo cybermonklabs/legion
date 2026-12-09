@@ -1,14 +1,13 @@
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "job_steps_test")
 
-# The files each job of ci.yaml reads through its own steps: one target a modelled job,
-# //.github/ci/jobs:<the job's id in ci.yaml>_steps, in the BAZEL_TARGETS of one of the job's
-# units, whose data are the local actions its steps use, the .github/scripts files its steps run,
-# each file a step's with: names, and the files those actions and scripts read in turn (a path an
-# action builds from $GITHUB_ACTION_PATH, a script from $script_dir, a Python module it imports).
-# When the tool reaches one, the job runs all its units whole, because its own steps changed. The
-# test (bazel/sh/job-steps.sh) checks each file: an action parses and names files that exist, a
-# shell script passes bash -n, a Python script compiles.
+# The step files of each selected caller in ci.yaml, including native fallbacks.
+# Modelled units name their caller's _steps target in BAZEL_TARGETS, so a step-input change
+# runs those units whole.
+# Native callers retain the same declarations without attaching prepared targets to execution.
+# Each data list holds local actions, scripts, their imported modules and their own file reads.
+# The test (bazel/sh/job-steps.sh) checks each file: an action parses and names files that exist,
+# a shell script passes bash -n, and a Python script compiles.
 #
 # The walk of .github/scripts/ci-bazel-jobs.test.sh's every-step-file-declared case holds each
 # list to the steps it reads, beside a few files the walk does not reach, each named with the step
@@ -429,6 +428,20 @@ job_steps_test(
     ],
 )
 
+# browser-image: .github/workflows/ci-image-build.yaml.
+job_steps_test(
+    name = "browser-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_crane",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:.github/workflows/ci-image-build.yaml",
+        "//.github/scripts:ci_images.py",
+        "//:github_pgvector_textsearch",
+    ],
+)
+
 # ci-filters: .github/workflows/ci-job-ci-filters.yaml.
 job_steps_test(
     name = "ci-filters_steps",
@@ -714,11 +727,14 @@ job_steps_test(
         ":action_setup_bazel",
         ":envoy_go_roundtrips_go_srcs",
         ":pg_connection_ceiling",
+        "//.github/actions:go-test-events-check/action.yml",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
+        "//.github/scripts:go_legs.py",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
+        "//:native_go_legs",
         "//packages/envoy:go.mod",
         # backend-count.sh counts a store for each non-test Go file of the registry, by its name
         # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
@@ -732,11 +748,11 @@ job_steps_test(
 
 # envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
-# reads the two committed documents from the checkout; its architecture-check and spec-check steps
-# judge the actions' default directories (.dispatch/architecture and .dispatch/spec); and its
-# spec-check guard step reads every regular file under .github/workflows, .github/actions,
-# .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not reach those
-# directories or OpenAPI documents, so they are named here.
+# reads the committed entries of the two documents from the checkout; its architecture-check and
+# spec-check steps judge the actions' default directories (.dispatch/architecture and
+# .dispatch/spec); and its spec-check guard step reads every regular file under .github/workflows,
+# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not
+# reach those directories or OpenAPI entries, so they are named here.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -754,8 +770,7 @@ job_steps_test(
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
-        "//packages/contracts:schemas/dispatch-openapi.json",
-        "//packages/contracts:schemas/dispatch-openapi-v2.json",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
@@ -828,9 +843,12 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        "//.github/scripts:go_legs.py",
         "//.github/scripts:race_memory.py",
+        "//:native_go_legs",
         "//packages/envoy:go.mod",
     ],
 )
@@ -987,6 +1005,20 @@ job_steps_test(
     ],
 )
 
+# pgvector-textsearch-image: .github/workflows/ci-image-build.yaml.
+job_steps_test(
+    name = "pgvector-textsearch-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_crane",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:.github/workflows/ci-image-build.yaml",
+        "//.github/scripts:ci_images.py",
+        "//:github_pgvector_textsearch",
+    ],
+)
+
 # pi-envoy: .github/workflows/ci-job-pi-envoy.yaml.
 job_steps_test(
     name = "pi-envoy_steps",
@@ -1063,10 +1095,11 @@ job_steps_test(
 )
 
 # proof-sdk-offline: .github/workflows/ci-job-proof-sdk-offline.yaml. The job's two installs read
-# //:bun_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts over
-# the two OpenAPI documents, //packages/contracts:api_documents), and no test target of the job
-# holds them: this one does, so a change to the lock, a manifest, the proof editor's tarball or
-# the postinstall inputs runs the job.
+# //:bun_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts, which
+# assembles the two OpenAPI documents from their committed entries,
+# //packages/contracts:api_documents), and no test target of the job holds them: this one does, so
+# a change to the lock, a manifest, the proof editor's tarball or the postinstall inputs runs the
+# job.
 job_steps_test(
     name = "proof-sdk-offline_steps",
     data = [
@@ -1118,9 +1151,18 @@ job_steps_test(
         ":action_install_changie",
         ":action_setup_bazel",
         ":action_setup_bun",
+        "//:bun_install_inputs",
+        "//.github/actions/bun-test-reports-upload:all_files",
+        "//.github/actions/harness-times-upload:all_files",
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_run.py",
+        "//.github/scripts:check-go-work-sum.sh",
         "//.github/scripts:gh-read.sh",
         "//.github/scripts:gh-read.test.sh",
+        "//.github/scripts:harness-pool.sh",
+        "//.github/scripts:harness_line_times.py",
         "//.github/scripts:test-lib.sh",
+        "//:go_work",
         "//packages/daemon:go.mod",
     ],
 )

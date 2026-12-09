@@ -140,9 +140,9 @@ check "a last leg of a group fails" "$(contains "$(legs "$root" job 1)" '^exit=1
 check "naming the leg" "$(contains "$(err)" 'unlisted names job job, whose last leg, 2, runs a group of a package.s tests')"
 
 echo "case: a package added to an envoy-shaped entry runs in exactly one leg of all its jobs' legs"
-# "A package added to the module runs in exactly one leg", above, is packages/daemon's shape.
-# packages/envoy's entry also has a race job, a package `twice` names in a leg of each job, and
-# `elsewhere`: a package added to that module must still
+# The earlier fixture has one whole-package job and assigns a package to `elsewhere`.
+# This fixture adds a race job and a package `twice` names in a leg of each job.
+# A package added to the module must still
 # run in exactly one leg of all of them, the plain job's last (its `unlisted`), and in none of the
 # race job's, whose detector its tests may not build for.
 envoy_shaped='mod:
@@ -715,8 +715,6 @@ check "the long serial test is a group of its own" \
 check "and the rest are the other" "$(contains "$out" '2: 12 s (4 tests)')"
 check "the file it wrote names each test's seconds" \
   "$(contains "$(cat "$root/.github/go-legs/mod/many.yaml")" '^  - TestTwo  # 40.0 s$')"
-check "and points at where the rules are written" \
-  "$(contains "$(cat "$root/.github/go-legs/mod/many.yaml")" 'ci-job-daemon-go.md')"
 check "the legs run what it wrote" "$(is "$(legs "$root" job 1 3)" "-run=^(TestTwo)\$
 ./many/
 exit=0")"

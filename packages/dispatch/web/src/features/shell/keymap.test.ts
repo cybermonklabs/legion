@@ -1179,7 +1179,7 @@ function modifiedKeysIn(
   return found;
 }
 
-// Define in a document's edit view is Ctrl+Alt+Y, Cmd+Alt+Y on a Mac: `doc/ProofDocument.tsx`'s
+// Define in a document's edit view is Ctrl+Alt+Y, Cmd+Alt+Y on a Mac: `doc/LiveDocumentBody.tsx`'s
 // `define-selection-in-editor`, `$mod+Alt+y`. No
 // other binding of the app, and no key of the document editor's own keymaps, may take that press,
 // and no browser or macOS takes it in a browser window before the page hears it.
@@ -1198,7 +1198,7 @@ test("Define's modified key binds nothing else and is no browser's or macOS's ke
     web
       .filter(({ presses }) => presses.some((press) => define.has(press)))
       .map(({ file, key }) => ({ file, key }))
-  ).toEqual([{ file: join("features", "doc", "ProofDocument.tsx"), key: "$mod+Alt+y" }]);
+  ).toEqual([{ file: join("features", "doc", "LiveDocumentBody.tsx"), key: "$mod+Alt+y" }]);
 
   // Every key the document editor's own keymaps name, as ProseMirror reads one (`Mod-Alt-y`).
   const editor = modifiedKeysIn(

@@ -126,13 +126,8 @@ harness_test(
     ],
 )
 
-# Job test: the Go CPU record's reader. It reads fixtures captured from real runs, served by a
-# stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
-# fixture Go modules it writes, and its R0 cases hold the reader's job and step names to the
-# workflows: ci-job-envoy-go.yaml's Postgres jobs and steps match, each harness a Bazel run leaves
-# to a step of its own is that step's run line in ci-job-test.yaml or ci-job-lint.yaml, the pool's
-# wait step it keeps for older runs is in no step of ci-job-test.yaml, and the forced-order job it
-# names is a job of ci-job-envoy-go-race.yaml.
+# The Go CPU and kept-proof reader over captured artifacts served by a stand-in gh.
+# Cases exercise fixture Go modules and current or historical job evidence without network reads.
 harness_test(
     name = "go_cpu_record_test",
     src = "go_cpu_record.test.sh",
@@ -141,10 +136,6 @@ harness_test(
         "go_build_tags.py",
         "go_cpu_record.py",
         "test-lib.sh",
-        "//:.github/workflows/ci-job-envoy-go.yaml",
-        "//:.github/workflows/ci-job-envoy-go-race.yaml",
-        "//:.github/workflows/ci-job-lint.yaml",
-        "//:.github/workflows/ci-job-test.yaml",
     ],
 )
 
@@ -599,7 +590,17 @@ harness_test(
         "test-lib.sh",
         "//bazel/go:defs.bzl",
         "//packages/envoy/cmd/listener:test_files",
-        "//packages/envoy/scripts:forced-order.sh",
+    ],
+)
+
+# Job test: the complete native Go-leg lister and its group rebalancer, over fixture modules.
+harness_test(
+    name = "go_legs_test",
+    src = "go-legs.test.sh",
+    data = [
+        "go_legs.py",
+        "go_legs_groups.py",
+        "test-lib.sh",
     ],
 )
 
@@ -1229,12 +1230,11 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# The shard job's wait script, named in its step target's data.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
 
@@ -1295,6 +1295,7 @@ exports_files(
         "go-release-notices.sh",
         "go-tagged-tests.sh",
         "go_build_tags.py",
+        "go_legs.py",
         "harness-pool.sh",
         "harness_line_times.py",
         "install-frozen-bun.sh",

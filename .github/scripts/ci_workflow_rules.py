@@ -27,12 +27,11 @@ import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
-from itertools import product
 from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import EMBEDDED, Evaluator, Refused, input_enabled, interpolate, runs, text_of
+from ci_router_outputs import EMBEDDED, Evaluator, Refused, input_enabled, interpolate, matrix_rows, runs, text_of
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -602,6 +601,17 @@ def local_actions() -> dict:
     return {path: action if isinstance(action, dict) else {} for path, action in loaded.items()}
 
 
+@cache
+def cache_action_dirs() -> set[str]:
+    """The local composite actions whose own steps use actions/cache."""
+    return {
+        action_path.rsplit("/", 1)[0]
+        for action_path, action in local_actions().items()
+        if any(str((inner or {}).get("uses", "")).split("@")[0].startswith("actions/cache/")
+               for inner in ((action.get("runs") or {}).get("steps") or []))
+    }
+
+
 def save_families(steps: list, where: str) -> tuple:
     """(The families the actions/cache/save steps among `steps` write, the saves among them whose
     family cannot be read), for one job or one composite action, `where` naming it. A save under
@@ -743,8 +753,9 @@ def cache_matrix_include(document: dict, expression: str) -> list:
 
 
 def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
-    """The native matrix's products, exclusions and includes, using the existing producer for a
-    dynamic include. No job's event or changed targets are evaluated here."""
+    """Resolve native matrix inputs and a dynamic include through the existing producer.
+    The shared matrix reader expands products, exclusions and includes.
+    No job's event or changed targets are evaluated here."""
     matrix = (job.get("strategy") or {}).get("matrix") or {}
     if not isinstance(matrix, dict):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"unreadable cache matrix {matrix!r}"))
@@ -753,25 +764,13 @@ def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
             for name, values in matrix.items() if name not in ("include", "exclude")}
     if not all(isinstance(values, list) for values in axes.values()):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix axes are not arrays: {axes!r}"))
-    originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
-    excluded = matrix.get("exclude") or []
-    originals = [row for row in originals if not any(all(row.get(k) == v for k, v in entry.items())
-                                                    for entry in excluded)]
-    rows = [dict(row) for row in originals]
-    included = matrix.get("include") or []
+    excluded = matrix.get("exclude")
+    included = matrix.get("include")
     if isinstance(included, str):
         included = cache_matrix_include(document, included)
-    if not isinstance(included, list) or not all(isinstance(entry, dict) for entry in included):
+    if included is not None and (not isinstance(included, list) or not all(isinstance(entry, dict) for entry in included)):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix include is not an object array: {included!r}"))
-    for entry in included:
-        matched = False
-        for original, row in zip(originals, rows):
-            if all(name not in original or original[name] == value for name, value in entry.items()):
-                row.update(entry)
-                matched = True
-        if not matched:
-            rows.append(dict(entry))
-    return rows if matrix else [{}]
+    return matrix_rows(axes, included, excluded)
 
 
 def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
@@ -844,6 +843,30 @@ def cache_condition_runs(holder: dict, values: dict) -> bool:
         return True
 
 
+def cache_relevant(step: dict, path: str, values: dict, *, by_matrix: bool = True) -> bool:
+    """Whether a step's inputs need resolving before cache families can be compared. With
+    by_matrix, a restore whose key reads a matrix property is relevant too: the matrix's values
+    can give it a family its text does not name."""
+    used = str(step.get("uses", ""))
+    if used.removeprefix("./").rstrip("/") in cache_action_dirs():
+        return True
+    action_name = used.split("@")[0]
+    if action_name == "actions/cache/save":
+        return True
+    if action_name == "actions/cache/restore":
+        key = resolved(str((step.get("with") or {}).get("key", "")), values)
+        return (path in CACHE_WORKFLOWS or bool(cache_family(key))
+                or by_matrix and any(MATRIX_READ.search(body) for body in EMBEDDED.findall(key)))
+    return False
+
+
+def matrix_needed(steps: list, values: dict) -> bool:
+    """Whether any of these steps' inputs reads a matrix property."""
+    return any(MATRIX_READ.search(body) for step in steps
+               for value in (step.get("with") or {}).values()
+               for body in EMBEDDED.findall(resolved(str(value), values)))
+
+
 def cache_jobs(documents: dict):
     """Jobs with each call's inputs and cache-relevant matrix properties resolved. Other
     expressions keep their text, so a runner's key still pairs with the fill on that runner."""
@@ -872,13 +895,20 @@ def cache_jobs(documents: dict):
                         shaped.append(step)
                     if setup_calls is not None and next(setup_calls, None) is not None:
                         raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: extra setup_bazel_calls"))
-                    relevant = [step for step in shaped if str(step.get("uses", "")).startswith(
-                        ("./.github/actions/", "actions/cache/"))]
-                    needed = any(MATRIX_READ.search(body) for step in relevant
-                                 for value in (step.get("with") or {}).values()
-                                 for body in EMBEDDED.findall(resolved(str(value), values)))
-                    rows = ([native["matrix"]] if native is not None else
-                            cache_matrix_rows(document, job, values) if needed else [{}])
+
+                    relevant = [step for step in shaped if cache_relevant(step, path, values)]
+                    if native is not None:
+                        rows = [native["matrix"]]
+                    else:
+                        try:
+                            rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
+                        except Refused:
+                            # A matrix another job's outputs build cannot be expanded here. A
+                            # restore that only its matrix values could give a family stays unread,
+                            # as it was; every other step is still resolved, and refused if it
+                            # needs that matrix.
+                            relevant = [step for step in shaped if cache_relevant(step, path, values, by_matrix=False)]
+                            rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
                     for row in rows:
                         yield path, job_id, {**job, "steps": [
                             {**step, "with": {name: cache_text(value, values, row)

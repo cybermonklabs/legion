@@ -1,0 +1,108 @@
+{
+  "additionalProperties": true,
+  "description": "The current text's ProseMirror display tree, present only for a caller that sent `Dispatch-Trees: 1`: each top-level block the server pairs with the live document carries that block's id, and only for a caller that also sent `Dispatch-Marks: 1` does it carry the anchor marks the reader may see.",
+  "properties": {
+    "attrs": {
+      "properties": {
+        "blockId": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "content": {
+      "items": {
+        "$ref": "#/components/schemas/CurrentTextTree"
+      },
+      "type": "array"
+    },
+    "marks": {
+      "items": {
+        "anyOf": [
+          {
+            "properties": {
+              "attrs": {
+                "properties": {
+                  "by": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "createdAt": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "insert",
+                      "delete",
+                      "replace"
+                    ],
+                    "type": "string"
+                  },
+                  "resolved": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "accepted",
+                      "rejected"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "enum": [
+                  "proofComment",
+                  "proofSuggestion",
+                  "dispatchAsk"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "attrs"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "not": {
+                  "enum": [
+                    "proofComment",
+                    "proofSuggestion",
+                    "dispatchAsk"
+                  ]
+                },
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "type": "array"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type"
+  ],
+  "type": "object"
+}

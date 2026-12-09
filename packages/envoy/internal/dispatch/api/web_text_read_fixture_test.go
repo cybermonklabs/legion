@@ -147,7 +147,7 @@ func TestWebTextReadFixture(t *testing.T) {
 					id := uuid.NewString()
 					mark := currentBrowserMark(docs.MarkSuggestion, id, "insert")
 					writeBrowserMark(t, db, documents, artifact.ID, docs.MarkSpec{
-						Kind: docs.MarkSuggestion, ID: id, Attrs: mark.Attrs,
+						Kind: docs.MarkSuggestion, ID: id, Attrs: &mark.Attrs,
 					}, seed.quote)
 					anchor = map[string]any{"mark_id": id}
 				}
@@ -171,7 +171,7 @@ func TestWebTextReadFixture(t *testing.T) {
 				peer.edit(t, func(doc *pmdoc.Node) error {
 					ask := doc.Children[1]
 					ask.Children = append(ask.Children, &pmdoc.Node{
-						Type: "heading", Attrs: pmdoc.Attrs{"level": float64(2), "id": "hidden", pmdoc.BlockIDAttr: uuid.NewString()},
+						Type: "heading", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString()), Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(2.0), ID: pmdoc.Some("hidden")}},
 						Children: []*pmdoc.Node{{Type: "text", Text: "Hidden heading"}},
 					})
 					return nil
