@@ -29,6 +29,9 @@ Where the rollback also crosses the following releases, run their ways back befo
 Newest means the newest to reach main, not the largest migration stamp.
 First run the ways back of [`20261203095600_join_reports`](20261203095600_join_reports.md) and then [`20261203062644_plan_step_together`](20261203062644_plan_step_together.md), each where recorded and absent from the destination release.
 They drop `plan_tasks.join_reported`, `plan_tasks.join_return_to` and `plan_steps.together` and delete those versions' rows.
+Next run the way back of [the release that names the commits of each step's run](20261208143936_step_commits.md#rolling-back-the-release-that-names-the-commits-of-each-steps-run), where the rollback requires it.
+Next run [the status-write-ids conversion](20261207052802_status_write_ids.md#rolling-back-the-release-that-keeps-the-identities-of-a-next-changes-writes), where recorded and absent from the destination release.
+Run it for each project that rolls back, with its daemon stopped and its key substituted for `<PROJECT>`.
 Next run the way back in the header of `20261206053940_sign_off_wake.up.sql` ([`docs/rollbacks/20261206053940_sign_off_wake.md`](20261206053940_sign_off_wake.md)), the last paragraph of that header, where the rollback requires it, since its release reached main after each release below.
 Then run the ways back below in this order, the release that reached main last first, whatever its migration stamps:
 

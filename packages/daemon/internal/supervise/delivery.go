@@ -2506,17 +2506,20 @@ func ClaimUsesSharedWorkspace(commits func(claim.Role) bool, c *Claim) bool {
 	if RoleCommitsInPhase(commits, c.Role) {
 		return true
 	}
-	return c.Role != claim.RoleArchitect && c.Role != claim.RoleController &&
+	return c.Role != claim.RoleController &&
 		(c.ReviewLaunchGeneration == 0 || c.ReviewLaunchGeneration != c.Generation)
 }
 
-// ClaimHoldsAdoption reports whether view's claim uses the shared checkout
-// (ClaimUsesSharedWorkspace) and has a turn or send in flight.
+// ClaimHoldsAdoption reports whether view's claim holds another claim's phase-task adoption of the
+// shared checkout, the one rule the daemon's claimInTurn answers Deps.IssueInTurn by. A claim that
+// does not use that checkout (ClaimUsesSharedWorkspace) holds nothing. One that does holds it with
+// a send in flight, whatever its role, and with a turn in flight unless it is an architect's: an
+// architect's live turn supervises the phase while its worker runs.
 func ClaimHoldsAdoption(commits func(claim.Role) bool, view *ClaimView) bool {
 	if !ClaimUsesSharedWorkspace(commits, &view.Claim) {
 		return false
 	}
-	return view.State == StateWorking || view.SendInFlight
+	return view.SendInFlight || (view.Role != claim.RoleArchitect && view.State == StateWorking)
 }
 
 // adopts is whether sending d hands the claim's working copy the role's App identity first
@@ -2530,13 +2533,11 @@ func (m *Machine) adopts(d Delivery) bool {
 	return m.deps.Identity != nil && d.Phase != "" && RoleCommitsInPhase(m.deps.RoleCommits, m.claim.Role)
 }
 
-// issueInTurn names another claim of this claim's issue that holds adoption (ClaimHoldsAdoption).
-// The answer is the state those claims' machines keep (Deps.IssueInTurn reads StateWorking,
-// which a turn's start sets and its end clears, and the send in flight those machines publish
-// beside it) rather than a second record of
-// who is in a turn kept beside them: the machines' own state is the only account that moves with
-// everything that ends a turn — the agent's own end of it, a process found dead, a suspension, a
-// close — where a record of turn times would have to be told of each of those again.
+// issueInTurn names another claim of this claim's issue whose turn or send holds this claim's
+// adoption (ClaimHoldsAdoption), if any. Deps.IssueInTurn identifies the holding turns and sends
+// from the machines' own state, rather than a second record of who is in a turn. That state moves
+// with everything that ends a turn, including an agent's end, a process found dead, a suspension
+// or a close.
 func (m *Machine) issueInTurn() (claim.Token, bool) {
 	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
 		return "", false

@@ -36,14 +36,15 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. Twenty-five migrations stand above it. The
-// store is migrated through the outbox kinds' 20261203030347, so it holds five of them, and their
-// ways back run before this one, newest first: the outbox kinds', which writes outbox_kind_check
-// again from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the
-// branch refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
-// copies', which writes the check again last, over the seeded merge read, which both lists keep.
+// the merge-unread notices, and keeps every other notice. Twenty-seven migrations stand above it.
+// The store is migrated through the outbox kinds' 20261203030347, so it holds five of them, and
+// their ways back run before this one, newest first: the outbox kinds', which writes
+// outbox_kind_check again from its table, the stacked merge record's
+// 20261203030000_merged_into_issue_base, the branch refusals' and
+// 20261202072700_pull_requests_by_task's, which write no check, and the task copies', which writes
+// the check again last, over the seeded merge read, which both lists keep.
 // The following list is a version-order schema inventory, not a way-back execution sequence.
-// The store holds no migration above 20261203030347, so none of the twenty above it,
+// The store holds no migration above 20261203030347, so none of the twenty-two above it,
 // 20261203062644_plan_step_together, 20261203085337_phase_step_key, 20261203095600_join_reports,
 // 20261203110224_claim_session_agent, 20261203131223_step_suspension_and_delivery_agent,
 // 20261203182604_pod_resume_claim, 20261203182606_release_suspends_claims,
@@ -52,11 +53,12 @@ const (
 // 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
 // 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
 // 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending,
-// 20261206053940_sign_off_wake and 20261207001429_production_check_of_each_merge. Of these,
+// 20261206053940_sign_off_wake, 20261207001429_production_check_of_each_merge,
+// 20261207052802_status_write_ids and 20261208143936_step_commits. Of these,
 // 20261205224500_pod_releases_issue_suspending carries no way back and stays; the other
-// nineteen's ways back would run before theirs, newest shipped first. It is then exactly the store
-// the release before migrated, every migration below this one, which is the store that release
-// boots on.
+// twenty-one's ways back would run before theirs, newest shipped first. It is then exactly the
+// store the release before migrated, every migration below this one, which is the store that
+// release boots on.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -171,7 +173,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261204000400_tree_run, so it holds seventeen of the twenty-five migrations
+// migrated through 20261204000400_tree_run, so it holds seventeen of the twenty-seven migrations
 // above this one, and their ways back run first, newest shipped first, as a rollback past them
 // runs them: the two of the release that runs the steps a plan joins with + together, which ships
 // after every other (runTheJoinsWaysBack), then the three whose releases reached main before
@@ -184,15 +186,17 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // session agent's 20261203110224, the phase step key's 20261203085337, the outbox kinds'
 // 20261203030347, the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no
-// migration above 20261204000400, so none of the eight above it,
+// migration above 20261204000400, so none of the ten above it,
 // 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
 // 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
 // 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending,
-// 20261206053940_sign_off_wake and 20261207001429_production_check_of_each_merge. Of these,
-// 20261205224500_pod_releases_issue_suspending carries no way back and stays; of the other seven's
-// ways back, 20261206053940_sign_off_wake's would run after the joins' and before the three's, and
-// the six others' after the three's and before the tree run's. So the release before
-// done-by-checks is the database of every migration below 20261201223437.
+// 20261206053940_sign_off_wake, 20261207001429_production_check_of_each_merge,
+// 20261207052802_status_write_ids and 20261208143936_step_commits. Of these,
+// 20261205224500_pod_releases_issue_suspending carries no way back and stays; of the other nine's
+// ways back, 20261208143936_step_commits's, then 20261207052802_status_write_ids's, then
+// 20261206053940_sign_off_wake's would run after the joins' and before the three's, and the six
+// others' after the three's and before the tree run's. So the release before done-by-checks is
+// the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

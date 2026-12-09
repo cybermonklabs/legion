@@ -105,10 +105,18 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
-// claimInTurn names another claim of issue that uses the shared checkout and has a turn or send
-// in flight (supervise.ClaimHoldsAdoption). Review roles with current private-clone launch
-// evidence hold no writer's adoption. A live legacy review process without that evidence still
-// protects the shared checkout until a current-generation launch replaces it.
+// claimInTurn names a claim of issue other than except whose turn or send holds a phase task's
+// adoption of the working copy the issue's roles share (supervise's Deps.IssueInTurn), by the one
+// rule supervise.ClaimHoldsAdoption gives. A claim that no longer works in that checkout holds
+// nothing: a review role whose current launch is in a private clone of its own. Of the claims that
+// use it, an architect's live turn does not hold adoption: it can supervise the phase while its
+// worker runs. Every other role's StateWorking does hold it. Every such claim's send in flight
+// still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
+// goes behind may be rewriting the shared working copy now. Without that guard two phase tasks to
+// two roles of one issue each read the other as idle and adopt together, and a turn's end wakes a
+// held claim whose own next send has already started. A live legacy review process without
+// current private-clone launch evidence still protects the shared checkout until a
+// current-generation launch replaces it.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:

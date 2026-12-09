@@ -49,7 +49,8 @@
 -- release made. Run it with every daemon of the database stopped, before the earlier release
 -- starts. 20261203095600_join_reports and 20261203062644_plan_step_together ship after it despite
 -- their lower stamps, so a rollback that also runs their ways back runs 20261203095600_join_reports's,
--- then 20261203062644_plan_step_together's, before this one.
+-- then 20261203062644_plan_step_together's, first, then this one after 20261208143936_step_commits
+-- where the rollback runs that newer release's way back.
 --
 -- begin;
 -- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';

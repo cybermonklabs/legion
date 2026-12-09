@@ -46,10 +46,12 @@ func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseW
 // (20261203182606_release_suspends_claims), then the release that keys a pod resume by its claim
 // (20261203182604_pod_resume_claim), then the release that marks a claim's step suspension and
 // records a delivery's agent (20261203131223_step_suspension_and_delivery_agent).
-// Their releases reached main after the older releases and before 20261206053940_sign_off_wake's
-// and the two joins'. A rollback past them runs them before the way back of every older release,
-// whatever their stamps: each caller first runs runTheJoinsWaysBack, then the sign-off wake's way
-// back where it runs that one, then this helper, then the older releases' ways back.
+// Their releases reached main after the older releases and before 20261206053940_sign_off_wake's,
+// 20261207052802_status_write_ids', 20261208143936_step_commits' and the two joins'. A rollback
+// past them runs them before the way back of every older release, whatever their stamps, and after
+// the joins' and the step commits' (20261208143936_step_commits) where the rollback runs them: each
+// caller first runs runTheJoinsWaysBack, then the sign-off wake's way back where it runs that one,
+// then this helper, then the older releases' ways back.
 func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,

@@ -1408,12 +1408,10 @@ type Deps struct {
 	// Legacy processes without current launch evidence still protect the shared checkout
 	// (ClaimUsesSharedWorkspace). Nil uses the built-in deployment policy.
 	RoleCommits func(claim.Role) bool
-	// IssueInTurn names a claim of issue other than except that holds adoption
+	// IssueInTurn names a claim of issue other than except whose turn or send holds adoption
 	// (ClaimHoldsAdoption), and reports whether there is one. The daemon answers it from the state
-	// its machines publish — a claim is StateWorking from its turn's start to its turn's end, and
-	// carries a send in flight from the moment its own prompt and that prompt's adoption go out
-	// (ClaimView.SendInFlight) — which is read without waiting on any decision in flight
-	// (Machine.View). nil holds no delivery back.
+	// its machines publish (ClaimView.SendInFlight beside StateWorking), read without waiting on
+	// any decision in flight (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
 	// DeliveryWaits holds a pending task for an external daemon reason not recorded on the claim.
 	// All isolated review roles need clone-capable pods. The built-in reviewer requires the
@@ -1432,7 +1430,8 @@ type Deps struct {
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, issue string) (AdoptionBackgroundHold, error)
-	// AdoptionBackgroundLimit is when to notify the architect, not when to allow adoption.
+	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
+	// to allow adoption.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
@@ -2498,6 +2497,7 @@ type Machine struct {
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
+	adoptionTurnHold       adoptionTurnHold
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
