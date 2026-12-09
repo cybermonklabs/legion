@@ -24,3 +24,7 @@ The writer updates the `tree`, `context_tree`, `go_tree` and `go_tree_srcs` list
 `bazel/tree-aggregates.sh --check` checks those lists and writes no file.
 Commit the complete output of `bazel run //:gazelle`, `bazel mod tidy` and `bazel/tree-aggregates.sh`.
 Do not keep only the `BUILD.bazel` files of changed Go packages.
+
+Files a test reads outside its package come from its `data`, through the owning package's exports or an existing filegroup.
+Gazelle can reach a fixed point without those runtime inputs.
+A Bazel test executes with its declared runfiles, unlike a plain `go test` that reads the checkout.
