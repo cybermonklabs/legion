@@ -128,10 +128,6 @@ func workTransition() WorkTransition {
 // writes answers that reason and no receipt, and the stand-in records no POST, only the
 // capability reads. The control, a compatible enabled answer, lets the guard send exactly one
 // selection, after its capability read, and that write's 202 reads as pending, not as committed.
-//
-// It proves the refusal of the client and of the guard alone. No start path of the daemon reads
-// the guard yet, so it proves nothing of the daemon's start fencing, which a later change to the
-// daemon's start paths builds and proves through the real daemon.
 func TestUnavailableCapabilityStartsNothing(t *testing.T) {
 	t.Parallel()
 	// credentialInURL is the password of the dispatch_url of the row of a Dispatch that is down.

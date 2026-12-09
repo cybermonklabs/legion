@@ -381,6 +381,11 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 	return finishOperation(ctx, tx, op, held.OperationKind, held.Status, held.HTTPStatus, held.ErrorCode, held.Receipt)
 }
 
+// finishOperation stores an operation's answer and appends its graph facts. An answer that
+// changes none of the stored acknowledgements, status or receipt, such as a fresh-key re-check
+// of a pending operation that no new consent reached, writes neither and answers the row as
+// stored, as AcknowledgeOperation does for an acknowledgement that changes nothing: each such
+// re-check would otherwise append the operation's facts again.
 func finishOperation(ctx context.Context, tx pgx.Tx, in OperationInput, kind string, status string, httpStatus int, code string, receipt any) (Operation, error) {
 	receiptJSON, err := json.Marshal(receipt)
 	if err != nil {
@@ -399,9 +404,16 @@ func finishOperation(ctx context.Context, tx pgx.Tx, in OperationInput, kind str
 		on conflict (operation_id) do update set acknowledgements = excluded.acknowledgements,
 		status = excluded.status, http_status = excluded.http_status, error_code = excluded.error_code,
 		receipt = excluded.receipt, updated_at = now()
+		where (canonical_work_operations.acknowledgements, canonical_work_operations.status,
+			canonical_work_operations.http_status, canonical_work_operations.error_code, canonical_work_operations.receipt)
+			is distinct from (excluded.acknowledgements, excluded.status, excluded.http_status, excluded.error_code, excluded.receipt)
 		returning to_jsonb(canonical_work_operations)`, in.ID, in.Actor.Login, in.Actor.Session, kind,
 		in.payloadSHA256, in.expected, in.PreparedState, in.intent, in.workIDs, in.scopeIssues, in.required, in.acknowledgements,
 		status, httpStatus, code, receiptJSON)
+	if errors.Is(err, ErrNotFound) {
+		// The where clause found nothing to change, so the statement returned no row.
+		return GetOperation(ctx, tx, in.ID)
+	}
 	if err != nil {
 		return Operation{}, err
 	}

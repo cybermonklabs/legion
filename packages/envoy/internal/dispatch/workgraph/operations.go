@@ -30,6 +30,15 @@ func CommitSelection(ctx context.Context, tx pgx.Tx, in SelectionInput) (Operati
 	if err := checkID(in.CompositionWorkID); err != nil {
 		return Operation{}, err
 	}
+	// A selection writes one disposition row per work: a second one would meet the first at the
+	// table's primary key.
+	disposed := make(map[string]bool, len(in.Dispositions))
+	for _, disposition := range in.Dispositions {
+		if disposed[disposition.WorkID] {
+			return Operation{}, invalid("a selection disposes of each work at most once")
+		}
+		disposed[disposition.WorkID] = true
+	}
 	op, err := Intent(in)
 	if err != nil {
 		return Operation{}, err

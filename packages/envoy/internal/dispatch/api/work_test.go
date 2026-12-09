@@ -519,6 +519,23 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 	if receipt := decodeBody[model.WorkOperationReceipt](t, staleReceipt); receipt.Status != "refused" {
 		t.Fatalf("stale source receipt=%+v", receipt)
 	}
+	// Two dispositions of one work in one selection are refused as input before any write: no
+	// pending receipt, and no insert that meets the first disposition at its primary key. The
+	// control, the same selection with one of them, is valid and waits for its holders' consent.
+	cancel := canonicalDispositionInput{WorkID: rig.subject.workID(), Kind: "cancel", Reason: "The source owner cancelled this work",
+		ArchivalRefs: json.RawMessage(`[{"repository":"acme/widget","head":"retained-head","tag":"archive/cancelled"}]`)}
+	repeated := rig.selection("repeated-disposition")
+	repeated.ExpectedCompositionRevision = 2
+	repeated.ExpectedManagementRevisions[rig.subject.workID()] = 1
+	repeated.Bindings, repeated.Reservations = nil, nil
+	repeated.Dispositions = []canonicalDispositionInput{cancel, cancel}
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", repeated, "repeated-disposition"), http.StatusBadRequest, "WORK_INPUT")
+	rig.unchanged(t, unchanged)
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+repeated.OperationID, nil, ""), http.StatusNotFound, "WORK_NOT_FOUND")
+	single := repeated
+	single.OperationID, single.Dispositions = "single-disposition", []canonicalDispositionInput{cancel}
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", single, "single-disposition"), http.StatusAccepted)
+	rig.unchanged(t, unchanged)
 }
 
 func (rig *canonicalRig) startWorker(t *testing.T) {
@@ -548,7 +565,35 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	canonicalStatus(t, pending, http.StatusAccepted)
 	operation := decodeBody[model.WorkOperationReceipt](t, pending)
 	rig.unchanged(t, before)
+	// A fresh HTTP key evaluates the pending transition again. Before any acknowledgement, that
+	// evaluation changes nothing: it answers the stored pending receipt and appends no graph fact
+	// of the operation. The control: the acknowledgement that follows appends.
+	operationFacts := func() int {
+		t.Helper()
+		var count int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples
+			where from_kind = 'canonical_work_operation' and from_id = $1`, body.OperationID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	pendingFacts := operationFacts()
+	if pendingFacts == 0 {
+		t.Fatal("the pending transition wrote no operation graph facts")
+	}
+	recheck := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, body, "handover-pending-recheck")
+	canonicalStatus(t, recheck, http.StatusAccepted)
+	if !bytes.Equal(recheck.Body.Bytes(), pending.Body.Bytes()) {
+		t.Fatalf("a fresh-key re-check that changed nothing answered %s, want the stored pending receipt %s", recheck.Body.String(), pending.Body.String())
+	}
+	if recheckFacts := operationFacts(); recheckFacts != pendingFacts {
+		t.Fatalf("a fresh-key re-check that changed nothing left %d operation graph facts, want %d", recheckFacts, pendingFacts)
+	}
+	rig.unchanged(t, before)
 	canonicalStatus(t, rig.acknowledge(t, "manager-a", operation, "manager-a-consent"), http.StatusAccepted)
+	if acknowledgedFacts := operationFacts(); acknowledgedFacts <= pendingFacts {
+		t.Fatalf("manager-a's acknowledgement left %d operation graph facts, want more than %d", acknowledgedFacts, pendingFacts)
+	}
 	// A second real server sees consent from the database, not a process cache.
 	other, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database, canonicalWorkflowsEnabled: true, brokerTokens: stubBrokerTokens(t, rig.broker), documentClock: clocktest.Held()})
 	secondAck := httptest.NewRecorder()
