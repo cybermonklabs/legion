@@ -13,8 +13,9 @@ import { asUser } from "./users";
 // narrowing that list and each reading back in the words they chose.
 
 /** The titles the operator rows are asserted on. Each form of the query holds a different set
- *  of them: `brass astrolabe` all but the sextant one, the phrase all but `Astrolabe of brass`,
- *  the `OR` only the two naming a sextant or a theodolite, and `-steel` only the first. */
+ *  of them: `brass astrolabe` every one, since each holds one of its words or both, the phrase
+ *  all but `Astrolabe of brass` and `Brass sextant`, the `OR` only the two of those naming a
+ *  sextant or a theodolite, and `-steel` only the first. */
 const operatorTitles = [
   "Brass astrolabe sextant case",
   "Brass astrolabe theodolite steel mount",
@@ -56,10 +57,14 @@ test("the operator forms are offered as the words are typed, and each narrows th
   // of this reports each miss, which takes longer than one row's default budget.
   test.setTimeout(120_000);
   await createProject({ key: "INFRA", name: "INFRA work" });
+  const keys = new Map<string, string>();
   for (const title of operatorTitles) {
     // These titles share their words on purpose, which is what the related-item check refuses.
-    await createIssue({ force: true, project: "INFRA", title });
+    keys.set(title, (await createIssue({ force: true, project: "INFRA", title })).key);
   }
+  /** The option ids of the issues with these titles, in this order. */
+  const rowsOf = (...titles: string[]) =>
+    titles.map((title) => `search-option-issue-${keys.get(title) ?? title}`);
   const context = await asUser(browser, "alice");
 
   try {
@@ -71,6 +76,7 @@ test("the operator forms are offered as the words are typed, and each narrows th
     const dialog = page.getByRole("dialog", { name: "Search" });
     const search = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
+    const rows = () => options.evaluateAll((all) => all.map((option) => option.id));
     const forms = dialog.getByTestId("search-operators");
     const inUse = (name: string) => forms.locator(`[data-operator="${name}"][data-in-use="true"]`);
 
@@ -85,26 +91,48 @@ test("the operator forms are offered as the words are typed, and each narrows th
       .toContainText(['"two words"', "this OR that", "-word"]);
     await expect.soft(inUse("phrase")).toHaveCount(0);
 
-    // The words as they stand: every issue holding both of them.
+    // The words as they stand: every issue holding any of them, best first. BM25 places an issue
+    // holding both words above `Brass sextant`, which holds one, and of two that hold both the
+    // one with the shorter title above the longer.
     await search.fill("brass astrolabe");
-    await expect(options).toHaveCount(4);
+    await expect
+      .poll(rows)
+      .toEqual(
+        rowsOf(
+          "Astrolabe of brass",
+          "Brass astrolabe mirror",
+          "Brass astrolabe sextant case",
+          "Brass astrolabe theodolite steel mount",
+          "Brass sextant"
+        )
+      );
 
     // The quotes narrow that list to the issues whose words are that phrase.
     await search.fill('"brass astrolabe"');
-    await expect(options).toHaveCount(3);
+    await expect
+      .poll(rows)
+      .toEqual(
+        rowsOf(
+          "Brass astrolabe mirror",
+          "Brass astrolabe sextant case",
+          "Brass astrolabe theodolite steel mount"
+        )
+      );
     await expect.soft(inUse("phrase")).toHaveCount(1);
 
-    // `OR` narrows it again: of those three, the two that also name a sextant or a theodolite.
+    // `OR` narrows it again: of those three, the two that also name a sextant or a theodolite,
+    // the theodolite first, since one issue names it and two name a sextant.
     await search.fill('"brass astrolabe" sextant OR theodolite');
-    await expect(options).toHaveCount(2);
+    await expect
+      .poll(rows)
+      .toEqual(rowsOf("Brass astrolabe theodolite steel mount", "Brass astrolabe sextant case"));
     await expect.soft(inUse("or")).toHaveCount(1);
     await expect.soft(inUse("phrase")).toHaveCount(1);
 
     // `-word` narrows it to the one of those two that does not name steel.
     await search.fill('"brass astrolabe" sextant OR theodolite -steel');
-    await expect(options).toHaveCount(1);
+    await expect.poll(rows).toEqual(rowsOf("Brass astrolabe sextant case"));
     await expect.soft(inUse("exclude")).toHaveCount(1);
-    await expect(options.first()).toContainText("sextant case");
 
     // Under the switch nearly every spec runs with, the server embeds nowhere, so every search
     // here is the keyword half alone and the bar says so above the hits it still shows
