@@ -249,6 +249,288 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "m-hold",
+      "kind": "quint",
+      "protocol": "The provider-capacity hold over the daemon's limiter, two-queue pacer, per-launch refusal reports and admission.",
+      "owner": "INFRA-6266",
+      "dir": "packages/daemon/internal/wakepace/holdmodel",
+      "code": [
+        "packages/daemon/internal/wakepace",
+        "packages/daemon/internal/supervise/wake_place.go",
+        "packages/daemon/internal/supervise/wake.go",
+        "packages/daemon/internal/admit/admit.go"
+      ],
+      "quint": { "main": "ci.qnt", "module": "hold_ci", "tests": ["ci.qnt", "regressions.qnt"] },
+      "properties": [
+        { "name": "threeFromTwoStartsAHold", "kind": "hold" },
+        { "name": "noPacedWakeInAHold", "kind": "hold" },
+        { "name": "noAdmissionInAHold", "kind": "hold" },
+        { "name": "theHoldEndsTwoMinutesAfterItsLastTripMinute", "kind": "hold" },
+        { "name": "noBurstAtTheEnd", "kind": "hold" },
+        { "name": "oneClaimStartsNoHold", "kind": "hold" },
+        { "name": "rateZeroStartsNoHold", "kind": "hold" },
+        { "name": "theControllerIsNotHeld", "kind": "hold" },
+        { "name": "eachRefusalReachesTheHoldOnce", "kind": "hold" },
+        { "name": "aReleasedPlaceKeepsItsLet", "kind": "hold" },
+        { "name": "eachTurnTakesItsShare", "kind": "hold" },
+        { "name": "aWaitingPlaceHasNoToken", "kind": "hold" },
+        { "name": "leaveGivesUpOnlyAWaitingPlace", "kind": "hold" },
+        { "name": "bindAndReleaseKeepTheirContract", "kind": "hold" },
+        { "name": "markMovesToTheBackAndKeepsItsWait", "kind": "hold" },
+        { "name": "theLimiterChargesItsJitter", "kind": "hold" },
+        { "name": "estimatesAndBeforeCountTheHold", "kind": "hold" },
+        { "name": "restartEndsTheInMemoryHold", "kind": "hold" },
+        { "name": "oneLineAtItsStartAndOneAtItsEnd", "kind": "hold" },
+        { "name": "stateGivesTheHoldItsCauseAndCounts", "kind": "hold" },
+        { "name": "theEndRunsOneAdmissionPass", "kind": "hold" },
+        { "name": "limiterKeepsItsBurstAndIdleRules", "kind": "hold" },
+        { "name": "entryWorkDistinguishesCapacityFromPause", "kind": "hold" },
+        { "name": "theReportListKeepsItsBoundAndNumbers", "kind": "hold" },
+        { "name": "aThirdReportFromASecondClaimTrips", "kind": "witness" },
+        { "name": "aPendingTurnIsHeld", "kind": "witness" },
+        { "name": "anIssueWaitsInTheHold", "kind": "witness" },
+        { "name": "aLaterTripMovesTheEnd", "kind": "witness" },
+        { "name": "twoHeldWakesLeaveAtThePace", "kind": "witness" },
+        { "name": "threeOfOneClaimDoNotTrip", "kind": "witness" },
+        { "name": "pacingOffLetsAWakeOut", "kind": "witness" },
+        { "name": "aControllerAndAPersonPassTheHold", "kind": "witness" },
+        { "name": "aRepeatedCountAddsNothing", "kind": "witness" },
+        { "name": "aReleasedPlaceSurvivesTheTrip", "kind": "witness" },
+        { "name": "secondTakesTheFourthTurn", "kind": "witness" },
+        { "name": "aLeftTurnGoesToANewJoin", "kind": "witness" },
+        { "name": "aGonePlaceRefusesBind", "kind": "witness" },
+        { "name": "theReplacementCallbackRuns", "kind": "witness" },
+        { "name": "aMarkKeepsItsJoinedTurn", "kind": "witness" },
+        { "name": "aJitteredReservationPushesTheNext", "kind": "witness" },
+        { "name": "aWaitingEstimateIncludesTheHold", "kind": "witness" },
+        { "name": "reportsTripAgainAfterARestart", "kind": "witness" },
+        { "name": "theHoldLogsItsEndOnce", "kind": "witness" },
+        { "name": "theHeldAdmissionCountIsBoundedByTheLine", "kind": "witness" },
+        { "name": "theEndAdmitsTheWaitingIssue", "kind": "witness" },
+        { "name": "anExistingEntryContinuesDuringAHold", "kind": "witness" },
+        { "name": "anOwedFirstEntryWaitsDuringAHold", "kind": "witness" },
+        { "name": "anOverflowingHistoryKeepsEightRecentEntries", "kind": "witness" },
+        { "name": "aClampedBurstPacesTheSecondJoin", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "two-reports-trip",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/two-reports-trip.patch",
+          "violates": "threeFromTwoStartsAHold"
+        },
+        {
+          "name": "release-in-hold",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/release-in-hold.patch",
+          "violates": "noPacedWakeInAHold"
+        },
+        {
+          "name": "admit-in-hold",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/admit-in-hold.patch",
+          "violates": "noAdmissionInAHold"
+        },
+        {
+          "name": "do-not-extend",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/do-not-extend.patch",
+          "violates": "theHoldEndsTwoMinutesAfterItsLastTripMinute"
+        },
+        {
+          "name": "refill-at-end",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/refill-at-end.patch",
+          "violates": "noBurstAtTheEnd"
+        },
+        {
+          "name": "one-claim-trips",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/one-claim-trips.patch",
+          "violates": "oneClaimStartsNoHold"
+        },
+        {
+          "name": "hold-at-rate-zero",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/hold-at-rate-zero.patch",
+          "violates": "rateZeroStartsNoHold"
+        },
+        {
+          "name": "hold-exempt",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/hold-exempt.patch",
+          "violates": "theControllerIsNotHeld"
+        },
+        {
+          "name": "redeliver-count",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/redeliver-count.patch",
+          "violates": "eachRefusalReachesTheHoldOnce"
+        },
+        {
+          "name": "recall-released-place",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/recall-released-place.patch",
+          "violates": "aReleasedPlaceKeepsItsLet"
+        },
+        {
+          "name": "strict-priority",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/strict-priority.patch",
+          "violates": "eachTurnTakesItsShare"
+        },
+        {
+          "name": "join-draws-a-token",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/join-draws-a-token.patch",
+          "violates": "aWaitingPlaceHasNoToken"
+        },
+        {
+          "name": "leave-keeps-place",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/leave-keeps-place.patch",
+          "violates": "leaveGivesUpOnlyAWaitingPlace"
+        },
+        {
+          "name": "callback-twice",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/callback-twice.patch",
+          "violates": "bindAndReleaseKeepTheirContract"
+        },
+        {
+          "name": "mark-to-front",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/mark-to-front.patch",
+          "violates": "markMovesToTheBackAndKeepsItsWait"
+        },
+        {
+          "name": "jitter-not-charged",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/jitter-not-charged.patch",
+          "violates": "theLimiterChargesItsJitter"
+        },
+        {
+          "name": "estimate-ignores-hold",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/estimate-ignores-hold.patch",
+          "violates": "estimatesAndBeforeCountTheHold"
+        },
+        {
+          "name": "restart-keeps-hold",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/restart-keeps-hold.patch",
+          "violates": "restartEndsTheInMemoryHold"
+        },
+        {
+          "name": "log-every-trip",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/log-every-trip.patch",
+          "violates": "oneLineAtItsStartAndOneAtItsEnd"
+        },
+        {
+          "name": "count-free-not-waiting",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/count-free-not-waiting.patch",
+          "violates": "stateGivesTheHoldItsCauseAndCounts"
+        },
+        {
+          "name": "state-hides-hold",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/state-hides-hold.patch",
+          "violates": "stateGivesTheHoldItsCauseAndCounts"
+        },
+        {
+          "name": "end-no-pass",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/end-no-pass.patch",
+          "violates": "theEndRunsOneAdmissionPass"
+        },
+        {
+          "name": "uncharged-reserve",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/uncharged-reserve.patch",
+          "violates": "limiterKeepsItsBurstAndIdleRules"
+        },
+        {
+          "name": "older-lowers-seen",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/older-lowers-seen.patch",
+          "violates": "eachRefusalReachesTheHoldOnce"
+        },
+        {
+          "name": "seen-not-advanced",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/seen-not-advanced.patch",
+          "violates": "eachRefusalReachesTheHoldOnce"
+        },
+        {
+          "name": "sequential-batch-mark",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/sequential-batch-mark.patch",
+          "violates": "eachRefusalReachesTheHoldOnce"
+        },
+        {
+          "name": "arrival-order-window",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/arrival-order-window.patch",
+          "violates": "threeFromTwoStartsAHold"
+        },
+        {
+          "name": "drop-older-span",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/drop-older-span.patch",
+          "violates": "threeFromTwoStartsAHold"
+        },
+        {
+          "name": "receipt-time-lease",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/receipt-time-lease.patch",
+          "violates": "theHoldEndsTwoMinutesAfterItsLastTripMinute"
+        },
+        {
+          "name": "earliest-span-wins",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/earliest-span-wins.patch",
+          "violates": "theHoldEndsTwoMinutesAfterItsLastTripMinute"
+        },
+        {
+          "name": "stale-end-ends-lease",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/stale-end-ends-lease.patch",
+          "violates": "theHoldEndsTwoMinutesAfterItsLastTripMinute"
+        },
+        {
+          "name": "lazy-end-ignored",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/lazy-end-ignored.patch",
+          "violates": "theHoldEndsTwoMinutesAfterItsLastTripMinute"
+        },
+        {
+          "name": "move-admits-in-hold",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/move-admits-in-hold.patch",
+          "violates": "noAdmissionInAHold"
+        },
+        {
+          "name": "restart-loses-release",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/restart-loses-release.patch",
+          "violates": "restartEndsTheInMemoryHold"
+        },
+        {
+          "name": "converge-in-hold",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/converge-in-hold.patch",
+          "violates": "entryWorkDistinguishesCapacityFromPause"
+        },
+        {
+          "name": "hold-continuing-entry",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/hold-continuing-entry.patch",
+          "violates": "entryWorkDistinguishesCapacityFromPause"
+        },
+        {
+          "name": "unbounded-report-list",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/unbounded-report-list.patch",
+          "violates": "theReportListKeepsItsBoundAndNumbers"
+        },
+        {
+          "name": "bad-burst",
+          "patch": "packages/daemon/internal/wakepace/holdmodel/faults/bad-burst.patch",
+          "violates": "limiterKeepsItsBurstAndIdleRules"
+        }
+      ],
+      "inputs": [],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x626605", "samples": 1000, "steps": 11 },
+          "exhaustive": {
+            "workers": 1,
+            "heap": "2G",
+            "timeout": "60s",
+            "timeouts": { "hold": "150s", "transpile": "90s" }
+          }
+        },
+        "sim": { "limit": "5m" },
+        "deep": {
+          "simulate": { "main": "deep.qnt", "module": "hold_deep", "samples": 10000, "steps": 24 },
+          "exhaustive": {
+            "main": "deep.qnt",
+            "module": "hold_deep",
+            "workers": 1,
+            "heap": "4G",
+            "timeout": "120s",
+            "timeouts": { "transpile": "90s" }
+          }
+        }
+      }
     }
   ]
 }

@@ -1,0 +1,7 @@
+--- a/packages/daemon/internal/wakepace/holdmodel/protocol.qnt
++++ b/packages/daemon/internal/wakepace/holdmodel/protocol.qnt
+@@ -4,3 +4,3 @@
+ module hold_protocol {
+-  pure val FAULT = ""
++  pure val FAULT = "receipt-time-lease"
+   pure val WINDOW = 2

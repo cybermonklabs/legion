@@ -1,0 +1,742 @@
+---
+type: requirement
+id: capacity-hold-keeps-paced-work-out-of-refused-capacity
+kind: property
+text:
+  - Three provider refusals from two claims in a minute hold paced wakes and new admissions until two minutes after the newest refusal in a qualifying dated span.
+  - The pacer preserves released records, lets exempt requests through, ends without a burst, and reports its cause and counts.
+---
+type: check
+id: capacity-hold-three-from-two-starts-ahold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold threeFromTwoStartsAHold
+  job: formal-models
+claim: Three refusals from at least two claims within a minute start a capacity hold.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-no-paced-wake-in-ahold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold noPacedWakeInAHold
+  job: formal-models
+claim: A standing capacity hold permits no paced reservation and no waiting wake to leave.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-no-admission-in-ahold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold noAdmissionInAHold
+  job: formal-models
+claim: A standing capacity hold promotes no waiting issue or owed first phase.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-the-hold-ends-two-minutes-after-its-last-trip-minute
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theHoldEndsTwoMinutesAfterItsLastTripMinute
+  job: formal-models
+claim: Every dated minute containing the new refusal is considered, and the hold keeps the latest end two minutes after a qualifying span's newest refusal.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-no-burst-at-the-end
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold noBurstAtTheEnd
+  job: formal-models
+claim: The end releases a waiting head at once and subsequent wakes at the configured pace, without refilling the burst during the hold.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-one-claim-starts-no-hold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold oneClaimStartsNoHold
+  job: formal-models
+claim: Refusals from only one claim cannot start a hold.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-rate-zero-starts-no-hold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold rateZeroStartsNoHold
+  job: formal-models
+claim: Turning pacing off prevents a hold and lets each wake run at its arrival.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-the-controller-is-not-held
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theControllerIsNotHeld
+  job: formal-models
+claim: The controller and a request a person waits on remain outside capacity pacing.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-each-refusal-reaches-the-hold-once
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold eachRefusalReachesTheHoldOnce
+  job: formal-models
+claim: Each accepted report delivers only listed recent refusals above its launch's pre-batch high-water number, preserving each refusal's date and every high-water record.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-a-released-place-keeps-its-let
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aReleasedPlaceKeepsItsLet
+  job: formal-models
+claim: An already released place keeps the pacer's release record unchanged until a new allocation or recovery takes its slot.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-each-turn-takes-its-share
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold eachTurnTakesItsShare
+  job: formal-models
+claim: While both queues wait, the first queue receives three turns and the second receives the next, preserving each queue's order.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-a-waiting-place-has-no-token
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aWaitingPlaceHasNoToken
+  job: formal-models
+claim: A waiting place owns no token, and leaving or changing its binding does not change the one reserved timer turn.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-leave-gives-up-only-awaiting-place
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold leaveGivesUpOnlyAWaitingPlace
+  job: formal-models
+claim: Leaving removes only a waiting place and leaves a released or departed place unchanged.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-bind-and-release-keep-their-contract
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold bindAndReleaseKeepTheirContract
+  job: formal-models
+claim: A waiting binding replaces its earlier callback, a released binding returns its release record, and a dispatched callback runs once even after a later leave.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-mark-moves-to-the-back-and-keeps-its-wait
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold markMovesToTheBackAndKeepsItsWait
+  job: formal-models
+claim: Marking a waiting place in the second queue moves it behind the first queue's existing places without restarting its wait.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-the-limiter-charges-its-jitter
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theLimiterChargesItsJitter
+  job: formal-models
+claim: A paced reservation's jitter delays its charged arrival as well as its release, preserving the spacing bounds.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-estimates-and-before-count-the-hold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold estimatesAndBeforeCountTheHold
+  job: formal-models
+claim: Waiting estimates include the capacity hold and both queues, released places retain their release time, and only waiting places in one pacer can be ordered.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-restart-ends-the-in-memory-hold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold restartEndsTheInMemoryHold
+  job: formal-models
+claim: Restarting clears the in-memory hold and report counts while retaining plugin inputs, admission records and still-owed places.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-one-line-at-its-start-and-one-at-its-end
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold oneLineAtItsStartAndOneAtItsEnd
+  job: formal-models
+claim: Each hold logs one start with the reports that first tripped it and one end, with no extra start on extension.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-state-gives-the-hold-its-cause-and-counts
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold stateGivesTheHoldItsCauseAndCounts
+  job: formal-models
+claim: The state view gives the standing hold's end, latest cause, waiting wakes and admissions bounded by free slots and waiting candidates.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-the-end-runs-one-admission-pass
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theEndRunsOneAdmissionPass
+  job: formal-models
+claim: The end runs exactly one admission pass, including when no paced wake waits.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-limiter-keeps-its-burst-and-idle-rules
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold limiterKeepsItsBurstAndIdleRules
+  job: formal-models
+claim: Nonpositive rates disable pacing, bursts below one become one, and each reservation consumes the configured token budget.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The corresponding planted fault changes the decision and violates this property.
+---
+type: check
+id: capacity-hold-a-third-report-from-asecond-claim-trips
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aThirdReportFromASecondClaimTrips
+  job: formal-models
+claim: A run reaches the third refusal and starts a hold when that refusal comes from a second claim.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-pending-turn-is-held
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aPendingTurnIsHeld
+  job: formal-models
+claim: A run fires an already reserved timer during a hold and leaves both waiting places unreleased.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-an-issue-waits-in-the-hold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold anIssueWaitsInTheHold
+  job: formal-models
+claim: A run leaves a waiting issue unpromoted during a held admission pass.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-later-trip-moves-the-end
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aLaterTripMovesTheEnd
+  job: formal-models
+claim: A run receives a later qualifying report and moves the hold's end beyond its original lease.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-two-held-wakes-leave-at-the-pace
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold twoHeldWakesLeaveAtThePace
+  job: formal-models
+claim: A run releases two held wakes at or after their required paced moments.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-three-of-one-claim-do-not-trip
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold threeOfOneClaimDoNotTrip
+  job: formal-models
+claim: A run receives three refusals of one claim without starting a hold.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-pacing-off-lets-awake-out
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold pacingOffLetsAWakeOut
+  job: formal-models
+claim: A run with pacing off lets a wake out at its arrival despite capacity reports.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-controller-and-aperson-pass-the-hold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aControllerAndAPersonPassTheHold
+  job: formal-models
+claim: A run lets both the controller and a person-facing request through a standing hold.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-repeated-count-adds-nothing
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aRepeatedCountAddsNothing
+  job: formal-models
+claim: A run receives the same count again and sends no additional refusal.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-released-place-survives-the-trip
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aReleasedPlaceSurvivesTheTrip
+  job: formal-models
+claim: A run starts a capacity hold while preserving a place's prior release record.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-second-takes-the-fourth-turn
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold secondTakesTheFourthTurn
+  job: formal-models
+claim: A run gives the fourth share to the second queue while a first-queue place still waits.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-left-turn-goes-to-anew-join
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aLeftTurnGoesToANewJoin
+  job: formal-models
+claim: A run leaves a pending turn and then gives that same turn to a newly joined place.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-gone-place-refuses-bind
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aGonePlaceRefusesBind
+  job: formal-models
+claim: A run attempts to bind a departed place and receives no release.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-the-replacement-callback-runs
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theReplacementCallbackRuns
+  job: formal-models
+claim: A run replaces a waiting callback and invokes only its replacement.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-mark-keeps-its-joined-turn
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aMarkKeepsItsJoinedTurn
+  job: formal-models
+claim: A run moves a marked place behind the first queue without changing its joined turn.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-jittered-reservation-pushes-the-next
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aJitteredReservationPushesTheNext
+  job: formal-models
+claim: A run makes a jittered reservation and charges the next reservation with that delay.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-waiting-estimate-includes-the-hold
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aWaitingEstimateIncludesTheHold
+  job: formal-models
+claim: A run estimates a waiting head at the standing hold's end.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-reports-trip-again-after-arestart
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold reportsTripAgainAfterARestart
+  job: formal-models
+claim: A run restarts during a hold and then starts another hold from the next accepted reports.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-the-hold-logs-its-end-once
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theHoldLogsItsEndOnce
+  job: formal-models
+claim: A run reaches the hold's end and emits exactly one end line in that event.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-the-held-admission-count-is-bounded-by-the-line
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theHeldAdmissionCountIsBoundedByTheLine
+  job: formal-models
+claim: A run has two free slots but only one waiting issue and reports one held admission.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-the-end-admits-the-waiting-issue
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theEndAdmitsTheWaitingIssue
+  job: formal-models
+claim: A run ends a hold and admits its waiting issue in the end's single pass.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-a-clamped-burst-paces-the-second-join
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold aClampedBurstPacesTheSecondJoin
+  job: formal-models
+claim: A run normalizes a burst below one and makes the second join wait for its paced turn.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The named state is unreachable at the declared bounds.
+---
+type: check
+id: capacity-hold-entry-work-is-not-a-project-pause
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold entryWorkDistinguishesCapacityFromPause
+  job: formal-models
+claim: Capacity holds new first-entry work but does not stop continuation or accounting for existing work, while a project pause keeps its separate rule.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - Continuing work is held as if capacity refusal were a project pause.
+---
+type: check
+id: capacity-hold-report-list-keeps-its-bound-and-numbers
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold theReportListKeepsItsBoundAndNumbers
+  job: formal-models
+claim: A generated report retains at most eight recent refusals, newest first, with their own launch-local numbers and monotonic ages.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - A ninth recent refusal is retained instead of keeping the bounded suffix.
+---
+type: check
+id: capacity-hold-existing-entry-continues
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold anExistingEntryContinuesDuringAHold
+  job: formal-models
+claim: A run continues already owed existing entry work during a capacity hold.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - No run can continue that work while capacity is held.
+---
+type: check
+id: capacity-hold-new-first-entry-waits
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold anOwedFirstEntryWaitsDuringAHold
+  job: formal-models
+claim: A run keeps a new first entry owed and sends none of its work during a capacity hold.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The first entry starts during the hold or is silently forgotten.
+---
+type: check
+id: capacity-hold-overflow-list-still-decides-the-trip
+serves: capacity-hold-keeps-paced-work-out-of-refused-capacity
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-hold anOverflowingHistoryKeepsEightRecentEntries
+  job: formal-models
+claim: A run retains eight of nine recent refusals and still starts a hold when the other claim's refusal completes the trip.
+procedure_text:
+  - Run this selector at the continuous integration depth with the pinned Quint tools.
+failing_example:
+  - The bounded list cannot retain enough information to decide the trip.

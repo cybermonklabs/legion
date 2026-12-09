@@ -1,0 +1,7 @@
+--- a/packages/daemon/internal/wakepace/pacer.go
++++ b/packages/daemon/internal/wakepace/pacer.go
+@@ -210,3 +210,3 @@
+ 	switch {
+-	case first > 0 && (second == 0 || run < firstRun):
++	case first > 0:
+ 		return First, true

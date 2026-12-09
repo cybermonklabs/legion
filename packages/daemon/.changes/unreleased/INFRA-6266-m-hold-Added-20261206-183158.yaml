@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    A Quint model states the provider-capacity hold over individually dated refusal reports,
+    the daemon's limiter and two-queue pacer, and new admission versus continuing entry work.
+    It covers reordered payloads, delayed and stale timers, release handoff across restart,
+    reachable witnesses and planted faults, with regression traces from an independent reading
+    and a draft replay against the real limiter and pacer before the hold code changes.
+time: 2026-12-06T18:31:58Z
+custom:
+    Issue: INFRA-6266
