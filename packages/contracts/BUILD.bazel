@@ -33,6 +33,9 @@ bun_test(
             "dist/**",
         ],
     ) + _GO_READS + [
+        # scripts/openapi-files.test.ts runs the root manifest's postinstall script, which it
+        # reads from the manifest's scripts, whole: no field file holds them.
+        "//:package.json",
         "//packages/test-fixtures:srcs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",

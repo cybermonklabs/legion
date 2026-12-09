@@ -388,6 +388,11 @@ def lock_sources():
 # the target reads of it that its package_fields.json does not hold).
 WHOLE_MANIFEST_READS = [
     (
+        "//packages/contracts:bun_test",
+        "package.json",
+        "scripts/openapi-files.test.ts runs the root manifest's postinstall script, which it reads from its scripts",
+    ),
+    (
         "//packages/dispatch:check_programs",
         "packages/proof-editor/package.json",
         "scripts/check-programs.ts reads the proof editor's scripts: the project its typecheck script hands "
