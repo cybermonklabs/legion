@@ -1561,9 +1561,9 @@ export class DispatchApiClient {
    *  makes no embedding call, whatever embedder the deployment configured, which is what the
    *  bar sends behind a keystroke; a request leaving it out searches by meaning too wherever an
    *  embedder is configured, except that until comments and documents have vector indexes of
-   *  their own a search of the present finds them by keyword only, ranking those among the
-   *  first `offset` + `limit` keyword matches whose windows fit in its window budget with the
-   *  meaning of their own windows, and one whose `kind` names only those kinds takes no meaning
+   *  their own a search of the present finds them by keyword only, ranking the matched ones in
+   *  keyword order, while their windows fit in its window budget, with the meaning of their own
+   *  windows, whatever `offset` and `limit` are, and one whose `kind` names only those kinds takes no meaning
    *  slot; a search at a past time is unchanged. The route refuses a value it cannot read under
    *  its own code (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`,
    *  `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The

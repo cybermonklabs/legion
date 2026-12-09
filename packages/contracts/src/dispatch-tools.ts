@@ -3193,10 +3193,11 @@ export const dispatchToolSpecs = [
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
       "Issues, asks and messages are also found by meaning; until comments and documents have " +
-      "vector indexes of their own, a live search finds them by keyword only, ranks those among the " +
-      "first offset + limit keyword matches whose windows fit in its window budget (250 document " +
-      "and 50 comment windows) with the meaning of their own windows, and names their best block; " +
-      "a search at a past time (as_of) is unchanged.",
+      "vector indexes of their own, a live search finds them by keyword only. It takes the matched " +
+      "comments and documents in keyword order and, while their windows fit in its window budget " +
+      "(250 document and 50 comment windows), ranks each with the meaning of its own windows and " +
+      "names its best block; the first that does not fit, and every one after it, ranks on its " +
+      "words alone. A search at a past time (as_of) is unchanged.",
     arguments: (z) => ({
       query: z
         .string({

@@ -821,9 +821,9 @@ func (k searchKinds) candidateKinds() searchKinds {
 // project scope and the related-item check's, leaves those two arms out
 // (buildSearchMeaningBody), and finds documents and comments by their keyword arms alone until
 // those kinds have an index of their own: a document or comment that shares no word with the
-// query is not found at the present. Each document and comment among its kind's first offset +
-// limit keyword rows takes the meaning of its own windows instead, read through
-// embeddings_window_owner within a window budget of each kind (searchOwnWindowLegs). So a search
+// query is not found at the present. Each document and comment its kind's keyword arm keeps takes
+// the meaning of its own windows instead, read through embeddings_window_owner within a window
+// budget of each kind (searchOwnWindowLegs). So a search
 // of the present whose kinds are those alone still runs a meaning statement, which reads the
 // query's vector, the floor and the embedder's identity in those windows alone, and since it runs
 // no meaning arm runSearch takes it no meaning slot (searchKinds.hasMeaningArm): it answers while
@@ -1608,10 +1608,12 @@ const searchRankedLegs = `legs as (
 
 // searchOwnWindowLegs is the legs CTE of a meaning statement of the present over kinds, the set
 // the statement leaves out: each list's first $7 rows (ranked_legs), and for each document and
-// comment among its kind's first offset + limit keyword rows there ($6 + $3, which ranked_legs
-// caps at $7), a meaning row read from that item's own windows (searchOwnWindowLeg), since the
-// present runs no document or comment arm (searchMeaningUnindexedKinds). A set that ranks neither
-// kind has searchRankedLegs.
+// comment of its kind's keyword list there, the arm's $7 candidates, a meaning row read from that
+// item's own windows (searchOwnWindowLeg), since the present runs no document or comment arm
+// (searchMeaningUnindexedKinds). Which candidates are read depends on the corpus and the query
+// alone, never on offset or limit, so consecutive pages of one query over an unchanged corpus
+// walk one order (TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits). A set that ranks neither kind
+// has searchRankedLegs.
 //
 // What the meaning row holds is what the item's meaning arm gave it: the item's own columns as
 // its keyword row carries them, its nearest window by the arm's similarity, model and floor ($9,
@@ -1629,11 +1631,12 @@ const searchRankedLegs = `legs as (
 // keeps has no meaning row: it is found at a cut, and not at the present.
 //
 // Each meaning row's read is bounded by the item's own windows, reached through
-// embeddings_window_owner keyed on the item's owner key, and the windows read for one kind by
-// that kind's budget (searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows): never a
-// read of every window of the kind (TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner).
-// A candidate past the page's depth, or whose windows do not fit in the budget, keeps its keyword
-// score alone, which is where it can rank below what main's arm gave it.
+// embeddings_window_owner keyed on the item's owner key, and the windows read and counted for one
+// kind by that kind's budget (searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows):
+// never a read of every window of the kind
+// (TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner). A candidate whose windows do
+// not fit in the budget, and every candidate after it, keeps its keyword score alone, which is
+// where it can rank below what main's arm gave it.
 func searchOwnWindowLegs(kinds searchKinds) string {
 	var legs, names strings.Builder
 	for _, own := range [...]struct {
@@ -1663,36 +1666,43 @@ func searchOwnWindowLegs(kinds searchKinds) string {
 `
 }
 
-// searchOwnWindowDocumentWindows and searchOwnWindowCommentWindows are the most windows one meaning
-// statement of the present reads for its document and its comment candidates' own meaning
-// (searchOwnWindowLeg): counted over the candidates in keyword-rank order, a candidate takes its
-// meaning row only if its windows and every earlier candidate's fit, so it is read whole or not
-// at all, and once one does not fit no later candidate of its kind is read. A window read is an
-// out-of-line vector(1536): about five buffers and 12 µs from shared buffers, and about 1.2 ms
-// when none of its pages is cached (measured on the load corpus after a restart that emptied
-// shared buffers). Cold is the normal case where the table is far larger than its buffers -
-// production's embeddings are 99.6 GB against 17 GB of shared buffers - so the budgets hold a
-// statement to about 300 cold window reads, a few hundred milliseconds. On production's shape
-// (documents 29.7 windows on average, comments 1.9) that still gives the term to about the first
-// eight keyword documents and to every one of a page's 20 comments.
-// TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget, and
+// searchOwnWindowDocumentWindows and searchOwnWindowCommentWindows are each kind's window budget
+// in one meaning statement of the present (searchOwnWindowLeg). The kind's keyword candidates are
+// taken in keyword-rank order, and a candidate takes its meaning row only if its windows and every
+// earlier candidate's fit, so it is read whole or not at all, and the first that does not fit ends
+// the kind's term: no later candidate is read. The statement reads at most the budget's vectors of
+// the kind, and counts at most one window row more than the budget to decide which candidates fit,
+// since each count stops at the windows left and the walk at the first candidate past them. A
+// window read is an out-of-line vector(1536): about five buffers and 12 µs from shared buffers,
+// and about 1.2 ms when none of its pages is cached (measured on the load corpus after a restart
+// that emptied shared buffers). Cold is the normal case where the table is far larger than its
+// buffers - production's embeddings are 99.6 GB against 17 GB of shared buffers - so the budgets
+// hold a statement to about 300 cold window reads, a few hundred milliseconds; a search that
+// matches nothing and runs again for its rarest words (runSearch) spends the budget again. On
+// production's shape (documents 29.7 windows on average, comments 1.9) that gives the term to
+// about the first eight keyword documents and the first 26 comments.
+// TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget,
+// TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget the count, and
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner the reads through the owner.
 const (
 	searchOwnWindowDocumentWindows = 250
 	searchOwnWindowCommentWindows  = 50
 )
 
-// searchOwnWindowLeg is searchOwnWindowLegs' CTEs, name and its candidates, over the keyword rows
-// of kind in ranked_legs that stand among its first offset + limit ($6 + $3, written as a
-// difference so no offset overflows it): each candidate's count of windows of windowKind, the
-// windows whose owner key, as ownerKey writes it from the row (refs.ItemKind.WindowOwnerKey), is
-// the item's, and the running sum of those counts in keyword-rank order (reach); then, for each
-// candidate whose reach is within budget, its nearest window at or above the floor. The window
-// kind is a literal, so the planner proves embeddings_window_owner's partial predicate
-// (refs.WindowKinds), and both reads are that index's own key, the kind and
-// split_part(id, '#', 1). The window is the nearest by the arm's own projection, the highest
-// similarity first, then the lowest window id (searchMeaningDocumentProjection), and the row's
-// order is ranked's, own being false for every row.
+// searchOwnWindowLeg is searchOwnWindowLegs' CTEs, name and the candidates that fit (name_fit),
+// over the keyword rows of kind in ranked_legs. name_fit walks the candidates one at a time in
+// keyword-rank order (their pos, 1 to $7), counting each one's windows of windowKind, the windows
+// whose owner key, as ownerKey writes it from the row (refs.ItemKind.WindowOwnerKey), is the
+// item's, up to the windows the budget has left and one more, and adding them to the windows
+// counted before it (reach); a candidate whose reach passes the budget ends the walk, and it and
+// every later candidate are left out. The walk is a recursive query inside name_fit, so the
+// statement's own opener stays as it is. name then reads, for each candidate that fits, its
+// nearest window at or above the floor. The window kind is a literal, so the planner proves
+// embeddings_window_owner's partial predicate (refs.WindowKinds), and both reads are that index's
+// own key, the kind and split_part(id, '#', 1). The window is the nearest by the arm's own
+// projection, the highest similarity first, then the lowest window id
+// (searchMeaningDocumentProjection), and the row's order is ranked's, own being false for every
+// row.
 //
 // A window with no vector is left out by its similarity, which is null: it sorts after every
 // window that has one (nulls last) and fails the floor. Written as a condition, `embedding is not
@@ -1702,15 +1712,33 @@ const (
 // windows by `model = $11` - every embedded row of the model, once for each candidate - rather
 // than by its owner key.
 func searchOwnWindowLeg(name, kind, windowKind, ownerKey string, budget int) string {
-	return name + `_candidates as (
-  select l.*, sum(n.windows) over (order by l.pos rows between unbounded preceding and current row) as reach
-    from ranked_legs l
-    cross join lateral (
-      select count(*) as windows
-        from embeddings c
-       where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
-    ) n
-   where l.kind = '` + kind + `' and l.list = 'keyword' and l.pos - $6 <= $3
+	count := func(limit string) string {
+		return `cross join lateral (
+        select count(*) as windows
+          from (select from embeddings c
+                 where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
+                 limit ` + limit + `) c
+      ) n`
+	}
+	within, past := strconv.Itoa(budget), strconv.Itoa(budget+1)
+	keyword := `l.kind = '` + kind + `' and l.list = 'keyword'`
+	return name + `_fit as (
+  with recursive walk(pos, reach) as (
+    select l.pos, n.windows
+      from ranked_legs l
+      ` + count(past) + `
+     where ` + keyword + ` and l.pos = 1
+    union all
+    select l.pos, w.reach + n.windows
+      from walk w
+      join ranked_legs l on ` + keyword + ` and l.pos = w.pos + 1
+      ` + count(past+" - w.reach") + `
+     where w.reach <= ` + within + `
+  )
+  select l.*
+    from walk w
+    join ranked_legs l on ` + keyword + ` and l.pos = w.pos
+   where w.reach <= ` + within + `
 ),
 ` + name + ` as (
   select l.kind, 'meaning' as list, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id,
@@ -1718,7 +1746,7 @@ func searchOwnWindowLeg(name, kind, windowKind, ownerKey string, budget int) str
          l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
          false as own, w.r,
          row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
-    from ` + name + `_candidates l
+    from ` + name + `_fit l
     cross join lateral (
       select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
         from embeddings e
@@ -1727,7 +1755,7 @@ func searchOwnWindowLeg(name, kind, windowKind, ownerKey string, budget int) str
        order by r desc nulls last, window_id
        limit 1
     ) w
-   where l.reach <= ` + strconv.Itoa(budget) + ` and w.r >= $10
+   where w.r >= $10
 ),
 `
 }

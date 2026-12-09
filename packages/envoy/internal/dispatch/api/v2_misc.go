@@ -255,10 +255,11 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured, except that "+
 	"until comments and documents have vector indexes of their own a search of the present finds them by keyword "+
-	"only: each comment and document among the first offset + limit keyword matches, within %d document and %d "+
-	"comment windows a search reads, is ranked with the cosine of its own nearest window, and its hit names that "+
-	"window's block (block_id); any other ranks on its words alone and names none; and a search whose kind= names "+
-	"only comments, documents or both takes no meaning slot. A search at a past time (as_of) is "+
+	"only: the comments and documents the keyword leg keeps are taken in keyword order, and each whose windows, "+
+	"with every earlier one's, fit within the %d document and %d comment windows a search reads is ranked with the "+
+	"cosine of its own nearest window, and its hit names that window's block (block_id); the first that does not "+
+	"fit, and every one after it, ranks on its words alone and names none, whatever offset and limit are; and a "+
+	"search whose kind= names only comments, documents or both takes no meaning slot. A search at a past time (as_of) is "+
 	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
 	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -149,9 +150,12 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 // order (the lower id) holds exactly the budget's windows, so the second's one window does not fit
 // in what is left, and the second keeps its keyword score, though its window means the query: it
 // ranks after the first, at the first's score, and names no block. The plan of the statement the
-// search runs reads no more of the comment windows' rows, through embeddings_window_owner, than
-// the budget (EXPLAIN ANALYZE). The control is the budget removed, under which the second comment
-// takes its meaning row and leads, and the plan reads one window more than the budget.
+// search runs reads no more comment vectors, through embeddings_window_owner alone, than the
+// budget (EXPLAIN ANALYZE, ownWindowRowsRead), with dead versions of the first comment's windows
+// in the index, which an older snapshot still holds: a bitmap read of the index hands those up,
+// and only its heap scan's live rows are rows read. The control is the budget removed, under
+// which the second comment takes its meaning row and leads, and the plan reads one vector more
+// than the budget.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
@@ -190,37 +194,174 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	// Production's embeddings hold millions of comment windows of other owners, which make a read
 	// of every comment window cost its planner more than a read of one owner's; so does this.
 	growOwnWindows(t, database, embedder.Identity())
+	// A snapshot taken now still sees the first comment's windows as they stand, so the two
+	// updates below leave two dead versions of each in the table and in the index.
+	snapshot, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the older snapshot: %v", err)
+	}
+	defer func() { _ = snapshot.Rollback(ctx) }()
+	var held int
+	if _, err := snapshot.Exec(ctx, "set transaction isolation level repeatable read"); err != nil {
+		t.Fatalf("hold the older snapshot: %v", err)
+	}
+	if err := snapshot.QueryRow(ctx, "select count(*) from embeddings").Scan(&held); err != nil {
+		t.Fatalf("hold the older snapshot: %v", err)
+	}
+	seedExec(t, database, "relabel the first comment's windows away", `update embeddings set model = 'another model'
+		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first)
+	seedExec(t, database, "relabel them back", `update embeddings set model = $2
+		where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+first, embedder.Identity())
 	set := searchNoKind &^ (1 << searchCommentKind)
 	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())...)
-	// Each read of comment windows is an index scan, or a bitmap index scan under a heap scan, of
-	// embeddings_window_owner keyed on the window kind; the read of their vectors is the one whose
-	// own filter, or its heap scan's, tests the model (searchOwnWindowLeg), and the read that counts
-	// them tests none. A read of comment windows by any other path is named.
-	nodes := explaintest.Nodes(t, plan)
-	read, through := 0.0, []string{}
+	vectors, _, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
+	if vectors == 0 || vectors > searchOwnWindowCommentWindows || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
+		t.Errorf("the statement read %.0f comment vectors, through %v, want some and at most the budget's %d, through embeddings_window_owner alone:\n%s",
+			vectors, through, searchOwnWindowCommentWindows, explaintest.Outline(t, plan))
+	}
+}
+
+// ownWindowRowsRead is the live rows the plan's reads of windowKind's windows hand up, summed over
+// their loops: vectors, the reads that test the model (searchOwnWindowLeg's vector read), and
+// counted, the reads that do not (its walk's counts), with the index each such read goes through,
+// "" for a read through none. A plain or index-only scan's live rows are the rows it returns and
+// those its filter removed. A bitmap read's are its heap scan's, which drops the dead versions the
+// bitmap index scan under it hands up, so the bitmap index scan is named in through and not
+// counted.
+func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, counted float64, through []string) {
 	for _, node := range nodes {
-		bounds := node.IndexCond + " " + node.Filter + " " + node.RecheckCond
-		if !strings.Contains(bounds, "comment_block") {
+		if !strings.Contains(node.IndexCond+" "+node.Filter+" "+node.RecheckCond, windowKind) {
 			continue
 		}
-		if node.Type == "Bitmap Heap Scan" {
+		switch node.Type {
+		case "Bitmap Index Scan":
+			through = append(through, node.Index)
 			continue
+		case "Bitmap Heap Scan":
+		default:
+			through = append(through, node.Index)
 		}
-		through = append(through, node.Index)
-		filter := node.Filter
-		if node.Type == "Bitmap Index Scan" && node.Parent >= 0 {
-			filter = nodes[node.Parent].Filter
-		}
-		if strings.Contains(filter, "model") {
-			read += node.Rows * node.Loops
+		live := (node.Rows + node.RowsRemovedByFilter) * node.Loops
+		if strings.Contains(node.Filter, "model") {
+			vectors += live
+		} else {
+			counted += live
 		}
 	}
-	if read == 0 || read > searchOwnWindowCommentWindows || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
-		t.Errorf("the statement read %.0f comment windows' vector rows, through %v, want some and at most the budget's %d, through embeddings_window_owner alone:\n%s",
-			read, through, searchOwnWindowCommentWindows, explaintest.Outline(t, plan))
+	return vectors, counted, through
+}
+
+// TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget holds the walk that decides which
+// comments take the meaning of their own windows (searchOwnWindowLeg) to counting at most one
+// window row more than the comment budget: of three comments in keyword order, the first holds
+// 5,000 windows, so its count stops at the budget's 50 and one more, and the walk stops there
+// without counting the second's and the third's, and reads no vector, since no comment fits
+// (EXPLAIN ANALYZE, ownWindowRowsRead). None of the three names a block. The controls are each
+// count unbounded, which counts the first comment's 5,000, and the walk going on past the first
+// comment that does not fit, which counts the second's and the third's too.
+func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	issue := createInteractionIssue(t, handler, "CNTW", "Survey kit", "The kit list.")
+	bodies := []string{"Astrolabe astrolabe astrolabe note.", "Astrolabe astrolabe note two.", "Astrolabe note three."}
+	var comments []string
+	for _, body := range bodies {
+		comments = append(comments, searchComment(t, handler, issue.Key, "alice", body))
+	}
+	windowOwedOwners(t, deps)
+	for index, comment := range comments {
+		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.9, 2+index))
+	}
+	processAllPending(t, database, embedder)
+	seedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
+		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['extra' || n]
+		from generate_series(1, 5000) n`, comments[0], embedder.Identity())
+	growOwnWindows(t, database, embedder.Identity())
+
+	page := searchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
+	var order []string
+	for _, result := range page {
+		order = append(order, result.ID)
+		if result.BlockID != nil {
+			t.Errorf("the comment %s names the block %s, want none: the first comment does not fit, and ends the term", result.ID, *result.BlockID)
+		}
+	}
+	if !slices.Equal(order, comments) {
+		t.Fatalf("the page answers %v, want the comments in keyword order %v", order, comments)
+	}
+
+	set := searchNoKind &^ (1 << searchCommentKind)
+	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit}
+	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
+		searchScanSettings(searchMeaningScan, searchStatementBound),
+		searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())...)
+	vectors, counted, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
+	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
+		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, through %v, want %d counted and none read, through embeddings_window_owner alone:\n%s",
+			counted, vectors, through, searchOwnWindowCommentWindows+1, explaintest.Outline(t, plan))
+	}
+}
+
+// TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits holds the pages of one query over an unchanged
+// corpus to one order: which keyword candidates take the meaning of their own windows depends on
+// the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 30
+// comments, thirty pages of one and three pages of ten answer the same comments in the same order,
+// each once. Twenty comments hold the query's word three times and have windows that mean it
+// little; ten hold it once and have windows that mean it much, so the own-window term puts the ten
+// first, above the twenty the keyword rank alone puts first. The control is the term read only for
+// each kind's first offset + limit candidates, under which the first page of one answers one of
+// the twenty.
+func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"quokka": queryVector()}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	issue := createInteractionIssue(t, handler, "PAGES", "Survey kit", "The kit list.")
+	weak, strong := map[string]bool{}, map[string]bool{}
+	for n := range 20 {
+		weak[searchComment(t, handler, issue.Key, "alice", fmt.Sprintf("Quokka quokka quokka note %d.", n))] = true
+	}
+	for n := range 10 {
+		strong[searchComment(t, handler, issue.Key, "alice", fmt.Sprintf("A quokka sighting, entry %d.", n))] = true
+	}
+	windowOwedOwners(t, deps)
+	axis := 2
+	for comment := range weak {
+		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.3, axis))
+		axis++
+	}
+	for comment := range strong {
+		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.9, axis))
+		axis++
+	}
+	processAllPending(t, database, embedder)
+
+	pages := func(limit int) []string {
+		var walked []string
+		for offset := 0; offset < 30; offset += limit {
+			for _, result := range searchResponseOn(t, handler, "/api/v1/search/results",
+				fmt.Sprintf("q=quokka&limit=%d&offset=%d", limit, offset)).Results {
+				walked = append(walked, result.ID)
+			}
+		}
+		return walked
+	}
+	whole := pages(30)
+	if len(whole) != 30 {
+		t.Fatalf("one page of 30 answers %d comments, want 30", len(whole))
+	}
+	for _, id := range whole[:10] {
+		if !strong[id] {
+			t.Fatalf("one page of 30 answers %v, want the ten comments whose windows mean the query first", whole)
+		}
+	}
+	for _, limit := range []int{1, 10} {
+		if walked := pages(limit); !slices.Equal(walked, whole) {
+			t.Errorf("pages of %d answer %v, want the one page's order %v", limit, walked, whole)
+		}
 	}
 }
 

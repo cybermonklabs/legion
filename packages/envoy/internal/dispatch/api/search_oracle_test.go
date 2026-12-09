@@ -2233,20 +2233,23 @@ func searchWithoutUnkeptWindows(keep []string) string {
 		strings.Join(owners, ", ") + "]::text[])"
 }
 
-// searchKeptByKeywords is every document and comment among its kind's first offset + limit rows,
-// at most contracts.SearchKindDepth, of main's keyword statement for parameters' set, as
-// "kind/id": the candidates whose own windows this build's statement reads (searchOwnWindowLegs).
-// It reads main's page of every reachable row, from offset 0 with a limit of every kind's depth,
-// which the legs cannot outnumber, and takes each kind's rows in their page order, which within a
-// kind is the keyword rank order, since no document or comment row is own. Every item of R3's
-// fixture holds one window, so of a kind's candidates the first as many as its window budget
-// (searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows) fit and the rest keep their
-// keyword score: at offset 50 the comments past the 50th of 70 candidates are held to main's
-// answer with no window of theirs, as this build reads none of them.
+// searchKeptByKeywords is every document and comment among its kind's keyword candidates, the
+// first contracts.SearchKindDepth rows of main's keyword statement for parameters' set, that fit
+// in its window budget, as "kind/id": the candidates whose own windows this build's statement
+// reads (searchOwnWindowLegs), whatever the page. It reads main's page of every reachable row,
+// from offset 0 with a limit of every kind's depth, which the legs cannot outnumber, and takes
+// each kind's rows in their page order, which within a kind is the keyword rank order, since no
+// document or comment row is own. Every item of R3's fixture holds one window, so of a kind's
+// candidates the first as many as its window budget (searchOwnWindowDocumentWindows,
+// searchOwnWindowCommentWindows) fit and the rest keep their keyword score: every one of the 100
+// documents, and the first 50 comments, which leaves 50 comments held to main's answer with no
+// window of theirs, as this build reads none of them.
 func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters) []string {
 	t.Helper()
-	depth := min(parameters.offset+parameters.limit, contracts.SearchKindDepth)
-	fit := map[string]int{"document": min(depth, searchOwnWindowDocumentWindows), "comment": min(depth, searchOwnWindowCommentWindows)}
+	fit := map[string]int{
+		"document": min(contracts.SearchKindDepth, searchOwnWindowDocumentWindows),
+		"comment":  min(contracts.SearchKindDepth, searchOwnWindowCommentWindows),
+	}
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
 	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
 		searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound))
@@ -2290,10 +2293,10 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 // must hold it.
 //
 // This build's meaning statements of the present leave out the document and comment arms
-// (searchMeaningUnindexedKinds) and give each document and comment among its kind's first offset +
-// limit keyword rows the meaning of its own windows (searchOwnWindowLegs), where main's arms read
-// every window of the kind. So main's meaning statement is read with every document and comment
-// window deleted in its transaction but those of exactly those candidates
+// (searchMeaningUnindexedKinds) and give each document and comment its kind's keyword arm keeps,
+// within the kind's window budget, the meaning of its own windows (searchOwnWindowLegs), where
+// main's arms read every window of the kind. So main's meaning statement is read with every
+// document and comment window deleted in its transaction but those of exactly those candidates
 // (searchWithoutUnkeptWindows, searchKeptByKeywords): there main's document and comment arms find
 // them alone, each by its nearest window, well inside their window limit and their depth, which is
 // where this build is to score and rank each of them as main does. For wombat, quokka and tapir no
