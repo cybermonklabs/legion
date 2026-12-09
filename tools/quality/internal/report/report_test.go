@@ -1,6 +1,7 @@
 package report
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,11 +11,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
 // findings makes n findings of one tool and rule, on lines from 101 up, so no line number reads
@@ -350,6 +355,123 @@ func TestJSONRoundTrips(t *testing.T) {
 	if !reflect.DeepEqual(got, r) {
 		t.Fatalf("read back %+v, want %+v", got, r)
 	}
+}
+
+func TestDeadlineDetailRendersInOneRow(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"output", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := testgit.Init(t, map[string]string{
+				".gitattributes": "*.go quality-class=go\ngo.mod quality-class=go-module\n",
+				".golangci.yml":  "version: 2\n",
+				"go.mod":         "module example.com/root\n\ngo 1.27.3\n",
+				"x.go":           "package root\n",
+				"lib/go.mod":     "module example.com/lib\n\ngo 1.27.3\n",
+				"lib/y.go":       "package lib\n",
+			})
+			repo, err := filepath.EvalSymlinks(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rev := testgit.Git(t, repo, "rev-parse", "HEAD")
+			env, err := run.NewEnv(context.Background(), repo, rev, rev, t.TempDir(), t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.BaseRoot = repo
+			env.Deadline = time.Second
+			programs := t.TempDir()
+			// No real Go build or linter install is needed: the second module's real child
+			// runs through golangciUnread, command, within, Execute and both report writers.
+			program := `#!/bin/sh
+if [ "$1" != list ]; then exit 2; fi
+if [ "${PWD##*/}" != lib ]; then exit 0; fi
+QUALITY_REPORT_CANCELLATION_CHILD=1 exec "$QUALITY_REPORT_TEST_BINARY" -test.run=^TestReportDeadlineChild$
+`
+			if err := testexec.WriteFile(filepath.Join(programs, "go"), []byte(program), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("QUALITY_REPORT_TEST_BINARY", bin)
+			t.Setenv("QUALITY_REPORT_CANCELLATION_MODE", mode)
+			row := run.Execute(context.Background(), tools.NewGolangci(), env, []gitx.Change{{Status: 'M', Path: "x.go"}, {Status: 'M', Path: "lib/y.go"}})
+			if row.Status != run.StatusFailed || !strings.HasPrefix(row.Reason, "base: did not end within 1s (") {
+				t.Fatalf("row = %+v, want a FAILED deadline row", row)
+			}
+			parts := []string{"did not end within 1s", "golangciUnread 2/2", `"go" "list"`, filepath.Join(repo, "lib")}
+			if mode == "empty" {
+				parts = append(parts, "no output")
+			} else {
+				parts = append(parts, "stdout-tail", "stderr-tail", "one|two", "second <line>")
+			}
+			for _, part := range parts {
+				if !strings.Contains(row.Reason, part) {
+					t.Errorf("reason %q lost %q", row.Reason, part)
+				}
+			}
+			if len(row.Reason) > 14*1024 || !utf8.ValidString(row.Reason) || strings.ContainsAny(row.Reason, "\r\n\t\x00\x1b") || strings.Contains(row.Reason, "discard-this-prefix") {
+				t.Fatalf("unbounded, unsanitized or non-tail reason: %q", row.Reason)
+			}
+			r := Report{Census: cleanCensus(), Rows: []run.Row{row}}
+			if !Failed(r) || Conclusion(r) != ConclusionFailure {
+				t.Fatalf("deadline report: Failed %v, Conclusion %q", Failed(r), Conclusion(r))
+			}
+			path := filepath.Join(t.TempDir(), "report.json")
+			if err := WriteJSON(path, r); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := ParseJSON(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if decoded.Schema != "legion-quality-report/v1" || len(decoded.Rows) != 1 || decoded.Rows[0].Status != run.StatusFailed || decoded.Rows[0].Reason != row.Reason {
+				t.Fatalf("JSON changed the deadline row: %+v", decoded)
+			}
+			summary := Markdown(decoded, SummaryLimit)
+			line := lineHolding(summary, "| golangci-lint |")
+			if strings.Count(summary, "\n| golangci-lint |") != 1 || strings.Count(strings.ReplaceAll(line, `\|`, ""), "|") != 10 {
+				t.Fatalf("deadline detail changed the table shape:\n%s", summary)
+			}
+			for _, part := range parts {
+				if !strings.Contains(line, cell(part)) {
+					t.Errorf("Markdown row %q lost escaped detail %q", line, cell(part))
+				}
+			}
+			if mode == "output" && (!strings.Contains(line, `one\|two`) || !strings.Contains(line, "second &lt;line&gt;")) {
+				t.Fatalf("deadline output was not escaped for one Markdown cell: %q", line)
+			}
+			if !strings.Contains(line, "FAILED: base: did not end within") || strings.Contains(line, `one\\|two`) || strings.Contains(line, "&amp;lt;") {
+				t.Fatalf("deadline status lost or detail escaped twice: %q", line)
+			}
+		})
+	}
+}
+
+func TestReportDeadlineChild(t *testing.T) {
+	if os.Getenv("QUALITY_REPORT_CANCELLATION_CHILD") != "1" {
+		return
+	}
+	if os.Getenv("QUALITY_REPORT_CANCELLATION_MODE") == "output" {
+		for i, f := range []*os.File{os.Stdout, os.Stderr} {
+			if _, err := fmt.Fprint(f, "discard-this-prefix\n"+strings.Repeat("old|line\n", 2000)); err != nil {
+				t.Fatal(err)
+			}
+			stream := []string{"stdout", "stderr"}[i]
+			if _, err := fmt.Fprintf(f, "%s-tail one|two\nsecond <line>\r\n\t\x00\x1b\xff\n", stream); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	<-timer.C
 }
 
 func TestJSONReadsAVersionOneDocument(t *testing.T) {

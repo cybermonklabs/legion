@@ -9,7 +9,10 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 // output is what a finished command printed, and its exit status.
@@ -20,7 +23,7 @@ type output struct {
 
 // command runs name with args in dir, with env added to this process's environment. A command
 // that exits with any status is a result; one that cannot start, or that the context ends, is an
-// error (the context's own error when the context ended).
+// error (one wrapping the context's own error, with bounded partial output, when it ended).
 //
 // The child writes its stdout and stderr into regular files, never into pipes: Bun drops what it
 // has not flushed to a pipe when a script exits, so a pipe can return an exact prefix of tsc's
@@ -45,7 +48,14 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 	cmd.Stderr = stderr
 	err = cmd.Run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return output{}, ctxErr
+		dir, dirErr := filepath.Abs(cmd.Dir)
+		if dirErr != nil {
+			dir = cmd.Dir
+		}
+		return output{}, &run.CommandCanceled{
+			Args: cmd.Args, Dir: dir, Err: ctxErr,
+			Stdout: captureTail(stdout), Stderr: captureTail(stderr),
+		}
 	}
 	var exitErr *exec.ExitError
 	exit := 0
@@ -72,6 +82,28 @@ func readCapture(f *os.File) ([]byte, error) {
 		return nil, err
 	}
 	return io.ReadAll(f)
+}
+
+// captureTailBytes bounds both the read and allocation of each canceled command's capture.
+const captureTailBytes = 4096
+
+// captureTail reads at most captureTailBytes from the end, then keeps the last twenty lines.
+// ReadAt uses the size observed by Stat even if a descendant still holds the capture open.
+func captureTail(f *os.File) string {
+	info, err := f.Stat()
+	if err != nil {
+		return "capture unavailable: " + err.Error()
+	}
+	size := min(info.Size(), int64(captureTailBytes))
+	if size == 0 {
+		return ""
+	}
+	tail := make([]byte, int(size))
+	n, err := f.ReadAt(tail, info.Size()-size)
+	if err != nil && err != io.EOF {
+		return "capture unavailable: " + err.Error()
+	}
+	return lastLines(tail[:n], 20)
 }
 
 // removeCapture closes and removes a capture file; a failure to remove it changes no result, and

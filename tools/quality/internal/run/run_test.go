@@ -1,16 +1,20 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
@@ -336,6 +340,212 @@ func TestDeadlineIsFailed(t *testing.T) {
 	requireReason(t, row, "did not end within 50ms")
 }
 
+func TestDeadlineKeepsTheActiveCommand(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"output", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+			env.Deadline = time.Second
+			const phase = "golangciRunCall 2/3"
+			tool := shellTool()
+			tool.run = func(ctx context.Context, _ Env, side Side, _ Plan) (Result, error) {
+				SetPhase(ctx, phase+" in "+side.Root)
+				cmd := exec.CommandContext(ctx, bin, "-test.run=^TestDeadlineCommandChild$")
+				cmd.Dir = side.Root
+				cmd.Env = append(os.Environ(), "QUALITY_DEADLINE_COMMAND_CHILD="+mode)
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				err := cmd.Run()
+				if ctx.Err() == nil {
+					return Result{}, fmt.Errorf("deadline child ended before cancellation: %v", err)
+				}
+				return Result{}, &CommandCanceled{
+					Args: cmd.Args, Dir: cmd.Dir, Err: ctx.Err(),
+					Stdout: stdout.String(), Stderr: stderr.String(),
+				}
+			}
+			row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+			requireStatus(t, row, StatusFailed)
+			if !strings.HasPrefix(row.Reason, "base: did not end within 1s (") {
+				t.Fatalf("deadline prefix changed: %q", row.Reason)
+			}
+			for _, part := range []string{phase, bin, "-test.run=^TestDeadlineCommandChild$", env.BaseRoot} {
+				requireReason(t, row, part)
+			}
+			if len(row.Reason) > 14*1024 || !utf8.ValidString(row.Reason) || strings.ContainsAny(row.Reason, "\r\n\t\x00\x1b") {
+				t.Fatalf("unbounded or unsanitized reason: %q", row.Reason)
+			}
+			if mode == "empty" {
+				requireReason(t, row, "no output")
+			} else {
+				for _, part := range []string{"stdout one|two", "stderr first", "second <line>"} {
+					requireReason(t, row, part)
+				}
+			}
+		})
+	}
+	t.Run("child ignores cancellation beyond grace", func(t *testing.T) {
+		saved := abandonAfter
+		abandonAfter = 20 * time.Millisecond
+		defer func() { abandonAfter = saved }()
+		input, release, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer input.Close()
+		cmd := exec.Command(bin, "-test.run=^TestDeadlineCommandChild$")
+		cmd.Env = append(os.Environ(), "QUALITY_DEADLINE_COMMAND_CHILD=ignore")
+		cmd.Stdin = input
+		started := make(chan error, 1)
+		ended := make(chan error, 1)
+		t.Cleanup(func() {
+			if err := release.Close(); err != nil {
+				t.Error(err)
+			}
+			select {
+			case err := <-started:
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the child did not start")
+				return
+			}
+			select {
+			case err := <-ended:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(10 * time.Second):
+				if err := cmd.Process.Kill(); err != nil {
+					t.Error(err)
+				}
+				<-ended
+				t.Error("the child did not end after its input closed")
+			}
+		})
+		tool := shellTool()
+		tool.run = func(ctx context.Context, _ Env, side Side, _ Plan) (Result, error) {
+			SetPhase(ctx, "golangciInstall in "+side.Root)
+			err := cmd.Start()
+			started <- err
+			if err == nil {
+				err = cmd.Wait()
+				ended <- err
+			}
+			return Result{}, err
+		}
+		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+		env.Deadline = time.Second
+		row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+		requireStatus(t, row, StatusFailed)
+		for _, part := range []string{"base: did not end within 1s", "golangciInstall", env.BaseRoot, "abandoned after grace"} {
+			requireReason(t, row, part)
+		}
+	})
+}
+
+func TestDeadlineCommandChild(t *testing.T) {
+	mode := os.Getenv("QUALITY_DEADLINE_COMMAND_CHILD")
+	if mode == "" {
+		return
+	}
+	if mode == "ignore" {
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(0)
+	}
+	if mode == "output" {
+		if _, err := fmt.Fprint(os.Stdout, "stdout one|two\n"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprint(os.Stderr, "stderr first\r\nsecond <line>\t\x00\x1b\xff\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	<-timer.C
+}
+
+func TestWithinKeepsCancellationIdentity(t *testing.T) {
+	stopped := &CommandCanceled{Args: []string{"child"}, Dir: "/work", Err: context.DeadlineExceeded}
+	_, err := within(context.Background(), 30*time.Millisecond, func(ctx context.Context) (Result, error) {
+		<-ctx.Done()
+		return Result{}, stopped
+	})
+	var got *CommandCanceled
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &got) || got != stopped {
+		t.Fatalf("within returned %v, want the original cancellation and its context error", err)
+	}
+}
+
+func TestDeadlinePhaseIsLocalToEachSide(t *testing.T) {
+	tool := shellTool()
+	tool.run = func(ctx context.Context, _ Env, side Side, _ Plan) (Result, error) {
+		if side.Name == "base" {
+			SetPhase(ctx, "base-only phase")
+			return Result{Version: "0.11.0", Inputs: 1}, nil
+		}
+		<-ctx.Done()
+		return Result{}, ctx.Err()
+	}
+	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+	env.Deadline = 30 * time.Millisecond
+	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+	requireStatus(t, row, StatusFailed)
+	requireReason(t, row, "head: did not end within 30ms")
+	if strings.Contains(row.Reason, "base-only phase") {
+		t.Fatalf("the head retained the base's phase: %q", row.Reason)
+	}
+}
+
+func TestDeadlineKeepsLateUnreadableDetail(t *testing.T) {
+	tool := shellTool()
+	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+		SetPhase(ctx, "golangciUnread")
+		<-ctx.Done()
+		return Result{}, &Unreadable{Reason: "go list ended after cancellation"}
+	}
+	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+	env.Deadline = 30 * time.Millisecond
+	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+	requireStatus(t, row, StatusFailed)
+	for _, part := range []string{"base: did not end within 30ms", "golangciUnread", "go list ended after cancellation"} {
+		requireReason(t, row, part)
+	}
+}
+
+func TestCancellationDetailIsBoundedAndSafe(t *testing.T) {
+	stopped := &CommandCanceled{
+		Args:   []string{strings.Repeat("command\xff\n|", 2000), strings.Repeat("arg", 2000)},
+		Dir:    strings.Repeat("dir\xff\n|", 2000),
+		Stdout: strings.Repeat("out\xff\n|", 2000),
+		Stderr: strings.Repeat("err\xff\r\x1b|", 2000),
+		Err:    context.DeadlineExceeded,
+	}
+	detail := stopped.Error()
+	if len(detail) > 12*1024 || !utf8.ValidString(detail) || strings.ContainsAny(detail, "\x00\r\n\t\x1b") {
+		t.Fatalf("unbounded or unsanitized command detail (%d bytes): %q", len(detail), detail)
+	}
+	if !errors.Is(stopped, context.DeadlineExceeded) {
+		t.Fatal("bounded diagnostic lost its context error")
+	}
+	_, err := within(context.Background(), 30*time.Millisecond, func(ctx context.Context) (Result, error) {
+		SetPhase(ctx, strings.Repeat("phase\xff\n|", 2000))
+		<-ctx.Done()
+		return Result{}, stopped
+	})
+	if len(err.Error()) > 14*1024 || !utf8.ValidString(err.Error()) || strings.ContainsAny(err.Error(), "\x00\r\n\t\x1b") {
+		t.Fatalf("unbounded or unsanitized deadline detail (%d bytes): %q", len(err.Error()), err)
+	}
+}
+
 func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 	saved := abandonAfter
 	abandonAfter = 20 * time.Millisecond
@@ -343,7 +553,8 @@ func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	tool := shellTool()
-	tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
+	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+		SetPhase(ctx, "golangciCalls")
 		<-release
 		return Result{}, nil
 	}
@@ -355,6 +566,7 @@ func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 	case row := <-done:
 		requireStatus(t, row, StatusFailed)
 		requireReason(t, row, "did not end within 30ms")
+		requireReason(t, row, "golangciCalls: abandoned after grace")
 	case <-time.After(10 * time.Second):
 		t.Fatal("Execute waited for a Run that ignores its context")
 	}

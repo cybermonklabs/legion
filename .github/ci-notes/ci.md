@@ -1730,6 +1730,17 @@ posts failure when the file is missing, as it is when the 15-minute bound ended 
 fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its
 job summary still holds the report.
 
+A side that exceeds its six-minute deadline remains FAILED with `did not end within` and the deadline.
+If its command returns within the ten-second cancellation grace, the reason keeps the command, directory, and partial stdout and stderr.
+Each stream is read from at most its final 4 KiB and keeps at most twenty lines.
+Empty captures say `no output`.
+golangci-lint also records the active discovery, input, installation, version, or indexed module-call phase.
+A call that does not return within the grace keeps that phase and says `abandoned after grace`.
+Diagnostic fields have byte limits and no control characters.
+The JSON keeps literal pipes, and the Markdown renderer escapes them once within one table row.
+These diagnostics identify the operation that was active, not the cause of its timeout.
+They change none of the report's deadlines or non-gating policy.
+
 The quality report reads the guide checker and its tests through
 `scripts/tsconfig.guide-layout.json`.
 The guide layout step in `tooling-checks` still runs the tests with Bun.

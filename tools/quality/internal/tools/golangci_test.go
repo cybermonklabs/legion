@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
@@ -345,6 +348,99 @@ func TestGolangciInstallReusesTheBinary(t *testing.T) {
 	if got != bin {
 		t.Fatalf("golangciInstall = %s, want %s", got, bin)
 	}
+}
+
+// These are real subprocesses at the adapter's five cancellation boundaries. Successful
+// preceding fixture commands only implement the protocols needed to reach the timed operation.
+func TestGolangciDeadlineNamesEveryPhase(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const child = `QUALITY_GOLANGCI_DEADLINE_CHILD=1 exec "$QUALITY_GOLANGCI_TEST_BINARY" -test.run=^TestGolangciDeadlineChild$`
+	for _, phase := range []string{"golangciCalls", "golangciUnread", "golangciInstall", "golangciVersionOf", "golangciRunCall"} {
+		t.Run(phase, func(t *testing.T) {
+			files := map[string]string{
+				".gitattributes": golangciAttributes,
+				".golangci.yml":  "version: 2\n",
+				"go.mod":         golangciGoMod("example.com/root"),
+				"x.go":           "package root\n",
+				"lib/go.mod":     golangciGoMod("example.com/lib"),
+				"lib/y.go":       "package lib\n",
+			}
+			if phase == "golangciCalls" {
+				files["go.work"] = "go 1.27.3\n\nuse (\n\t.\n\t./lib\n)\n"
+			}
+			repo := testgit.Init(t, files)
+			rev := testgit.Git(t, repo, "rev-parse", "HEAD")
+			env := golangciTestEnv(t, repo, rev, rev)
+			env.BaseRoot = repo
+			env.Deadline = time.Second
+			programs := t.TempDir()
+			goProgram := "#!/bin/sh\ncase \"$1\" in\n" +
+				"work|install) " + child + " ;;\n" +
+				"list)\n  if [ \"$QUALITY_GOLANGCI_PHASE\" = golangciUnread ] && [ \"${PWD##*/}\" = lib ]; then\n    " + child + "\n  fi\n  exit 0 ;;\n" +
+				"esac\nexit 2\n"
+			if err := testexec.WriteFile(filepath.Join(programs, "go"), []byte(goProgram), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if phase == "golangciVersionOf" || phase == "golangciRunCall" {
+				installed := filepath.Join(env.Cache, "golangci-lint-"+GolangciVersion, "golangci-lint")
+				if err := os.MkdirAll(filepath.Dir(installed), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				program := "#!/bin/sh\ncase \"$1\" in\n" +
+					"version)\n  if [ \"$QUALITY_GOLANGCI_PHASE\" = golangciVersionOf ]; then\n    " + child + "\n  fi\n  printf '%s\\n' '" + strings.TrimPrefix(GolangciVersion, "v") + "'\n  exit 0 ;;\n" +
+					"run)\n  if [ \"${PWD##*/}\" = lib ]; then\n    " + child + "\n  fi\n" +
+					"  while [ \"$#\" -gt 0 ]; do\n    if [ \"$1\" = --output.json.path ]; then\n      shift\n      printf '%s\\n' '{\"Issues\":[]}' > \"$1\"\n    fi\n    shift\n  done\n  exit 0 ;;\n" +
+					"esac\nexit 2\n"
+				if err := testexec.WriteFile(installed, []byte(program), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("QUALITY_GOLANGCI_TEST_BINARY", bin)
+			t.Setenv("QUALITY_GOLANGCI_PHASE", phase)
+			row := run.Execute(context.Background(), NewGolangci(), env, []gitx.Change{{Status: 'M', Path: "x.go"}, {Status: 'M', Path: "lib/y.go"}})
+			if row.Status != run.StatusFailed || !strings.HasPrefix(row.Reason, "base: did not end within 1s (") {
+				t.Fatalf("row = %+v, want a failed side deadline", row)
+			}
+			for _, part := range []string{phase, "phase-child stdout", "phase-child stderr"} {
+				if !strings.Contains(row.Reason, part) {
+					t.Errorf("reason %q lost %q", row.Reason, part)
+				}
+			}
+			if phase == "golangciUnread" || phase == "golangciRunCall" {
+				root := repo
+				if phase == "golangciUnread" {
+					var err error
+					root, err = filepath.EvalSymlinks(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := phase + " 2/2 in " + filepath.Join(root, "lib")
+				if !strings.Contains(row.Reason, want) {
+					t.Errorf("reason %q lost call index and directory %q", row.Reason, want)
+				}
+			}
+		})
+	}
+}
+
+func TestGolangciDeadlineChild(t *testing.T) {
+	if os.Getenv("QUALITY_GOLANGCI_DEADLINE_CHILD") != "1" {
+		return
+	}
+	if _, err := fmt.Fprintln(os.Stdout, "phase-child stdout"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintln(os.Stderr, "phase-child stderr"); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	<-timer.C
 }
 
 func TestIntegrationGolangci(t *testing.T) {

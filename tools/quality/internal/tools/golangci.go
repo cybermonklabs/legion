@@ -329,20 +329,24 @@ func golangciGoWork(ctx context.Context, root, module string) (string, error) {
 // exists on side, over that module's units, with the base's configuration. Inputs is the count
 // of package patterns it passed, a whole module counting one.
 func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+	run.SetPhase(ctx, "golangciCalls")
 	calls, err := golangciCalls(ctx, env, side, plan.Units)
 	if err != nil {
 		return run.Result{}, err
 	}
 	// A changed file the default build tags leave out is one golangci-lint never reads: the side
 	// names it, for a PARTIAL row, and the packages still lint.
+	run.SetPhase(ctx, "golangciUnread")
 	unread, err := golangciUnread(ctx, side.Root, side.Files, calls)
 	if err != nil {
 		return run.Result{}, err
 	}
+	run.SetPhase(ctx, "golangciInstall")
 	bin, err := golangciInstall(ctx, env)
 	if err != nil {
 		return run.Result{}, err
 	}
+	run.SetPhase(ctx, "golangciVersionOf")
 	version, err := golangciVersionOf(ctx, bin)
 	if err != nil {
 		return run.Result{}, err
@@ -356,7 +360,8 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 		return run.Result{}, err
 	}
 	result := run.Result{Version: version, Unread: unread}
-	for _, call := range calls {
+	for i, call := range calls {
+		run.SetPhase(ctx, fmt.Sprintf("golangciRunCall %d/%d in %s", i+1, len(calls), filepath.Join(side.Root, filepath.FromSlash(call.Module))))
 		findings, err := golangciRunCall(ctx, env, bin, config, side.Root, call)
 		if err != nil {
 			return run.Result{}, err
@@ -390,7 +395,8 @@ func golangciUnread(ctx context.Context, root string, files []string, calls []go
 		return nil, err
 	}
 	ignored := map[string]bool{}
-	for _, call := range calls {
+	for i, call := range calls {
+		run.SetPhase(ctx, fmt.Sprintf("golangciUnread %d/%d in %s", i+1, len(calls), filepath.Join(real, filepath.FromSlash(call.Module))))
 		args := append([]string{"list", "-e", "-f", "{{.Dir}}{{range .IgnoredGoFiles}}\t{{.}}{{end}}"}, call.Patterns...)
 		out, err := command(ctx, filepath.Join(real, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, "go", args...)
 		if err != nil {

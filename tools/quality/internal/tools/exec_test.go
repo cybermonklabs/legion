@@ -3,12 +3,14 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
@@ -101,6 +103,116 @@ func TestCommandAddsItsEnvironment(t *testing.T) {
 	if strings.TrimSpace(string(out.Stdout)) != "seen" {
 		t.Fatalf("stdout %q, want seen", out.Stdout)
 	}
+}
+
+func TestCommandKeepsOutputOnDeadline(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"output", "empty", "sparse"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			args := []string{"-test.run=^TestCommandCancellationChild$"}
+			_, err := command(ctx, dir, []string{"QUALITY_COMMAND_CANCELLATION_CHILD=" + mode}, bin, args...)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+			}
+			var stopped *run.CommandCanceled
+			if !errors.As(err, &stopped) {
+				t.Fatalf("err = %T, want *run.CommandCanceled", err)
+			}
+			if stopped.Dir != dir || len(stopped.Args) != 2 || stopped.Args[0] != bin || stopped.Args[1] != args[0] {
+				t.Fatalf("stopped command = %+v, want %s %v in %s", stopped, bin, args, dir)
+			}
+			for name, text := range map[string]string{"stdout": stopped.Stdout, "stderr": stopped.Stderr} {
+				if len(text) > captureTailBytes {
+					t.Errorf("%s kept %d bytes, limit %d", name, len(text), captureTailBytes)
+				}
+			}
+			detail := err.Error()
+			if len(detail) > 12*1024 || !utf8.ValidString(detail) || strings.ContainsAny(detail, "\x00\r\n\t\x1b") {
+				t.Fatalf("unbounded or unsanitized detail (%d bytes): %q", len(detail), detail)
+			}
+			if mode == "empty" {
+				if stopped.Stdout != "" || stopped.Stderr != "" || !strings.Contains(detail, "no output") {
+					t.Fatalf("empty output = %+v, want no output", stopped)
+				}
+				return
+			}
+			for _, part := range []string{"stdout-tail", "stderr-tail", "one|two", "second <line>"} {
+				if !strings.Contains(detail, part) {
+					t.Errorf("detail %q lost %q", detail, part)
+				}
+			}
+			if strings.Contains(stopped.Stdout, "discard-this-prefix") || strings.Contains(stopped.Stderr, "discard-this-prefix") {
+				t.Fatal("capture kept an output prefix instead of the bounded tail")
+			}
+		})
+	}
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := command(ctx, t.TempDir(), nil, bin, "-test.run=^TestCommandCancellationChild$")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestCommandKeepsCompleteRegularFileCapture(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := command(context.Background(), t.TempDir(), []string{"QUALITY_COMMAND_CANCELLATION_CHILD=complete"}, bin, "-test.run=^TestCommandCancellationChild$")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("x", 3*captureTailBytes)
+	if out.Exit != 3 || string(out.Stdout) != want || string(out.Stderr) != want {
+		t.Fatalf("regular-file capture: stdout %d bytes, stderr %d bytes, exit %d; want %d, %d, 3", len(out.Stdout), len(out.Stderr), out.Exit, len(want), len(want))
+	}
+}
+
+// A targeted test-binary child never enters another test, even without a TestMain.
+func TestCommandCancellationChild(t *testing.T) {
+	mode := os.Getenv("QUALITY_COMMAND_CANCELLATION_CHILD")
+	if mode == "" {
+		return
+	}
+	if mode == "complete" {
+		for _, f := range []*os.File{os.Stdout, os.Stderr} {
+			if _, err := fmt.Fprint(f, strings.Repeat("x", 3*captureTailBytes)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		os.Exit(3)
+	}
+	if mode != "empty" {
+		for i, f := range []*os.File{os.Stdout, os.Stderr} {
+			if _, err := fmt.Fprint(f, "discard-this-prefix\n"); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "sparse" {
+				// A sparse GiB makes an unbounded read fail without writing a GiB of data.
+				if _, err := f.Seek(1<<30, 0); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := fmt.Fprint(f, strings.Repeat("old line\n", 100)); err != nil {
+				t.Fatal(err)
+			}
+			stream := []string{"stdout", "stderr"}[i]
+			if _, err := fmt.Fprintf(f, "%s-tail one|two\nsecond <line>\r\n\x1bend\n", stream); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	<-timer.C
 }
 
 // integrationCache is the cache an integration test installs the real tools into: QUALITY_CACHE,

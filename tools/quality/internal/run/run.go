@@ -10,8 +10,12 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -108,6 +112,103 @@ const (
 	StatusSkipped       = "skipped"
 	StatusFailed        = "FAILED"
 )
+
+// CommandCanceled preserves a stopped command's identity and partial output. Err is the
+// context error. Args belongs to the stopped command and must not change after it returns.
+// Output is bounded before capture files are read. Error also bounds and sanitizes each field,
+// leaving Markdown escaping to the report's cell renderer.
+type CommandCanceled struct {
+	Args           []string
+	Dir            string
+	Stdout, Stderr string
+	Err            error
+}
+
+func (e *CommandCanceled) Unwrap() error { return e.Err }
+
+func (e *CommandCanceled) Error() string {
+	var command strings.Builder
+	for _, arg := range e.Args {
+		if command.Len() > 0 {
+			command.WriteByte(' ')
+		}
+		room := 2048 - command.Len()
+		if room <= 0 {
+			break
+		}
+		command.WriteString(cancellationText(strconv.Quote(cancellationText(arg, 1024)), room))
+		if command.Len() >= 2048 {
+			break
+		}
+	}
+	detail := "no output"
+	if e.Stdout != "" || e.Stderr != "" {
+		detail = "stdout: " + cancellationText(e.Stdout, 4096) + ". stderr: " + cancellationText(e.Stderr, 4096)
+	}
+	return command.String() + " in " + cancellationText(e.Dir, 1024) + ": " + detail
+}
+
+// cancellationText is bounded UTF-8 text without control characters or line separators.
+// Pipes remain literal here: report.cell escapes them once, when it renders Markdown.
+func cancellationText(s string, limit int) string {
+	const cut = "... [truncated]"
+	truncated := len(s) > limit
+	s = s[:min(len(s), limit)]
+	var b strings.Builder
+	b.Grow(min(len(s), limit))
+	for _, r := range s {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			r = ' '
+		}
+		if b.Len()+utf8.RuneLen(r) > limit {
+			truncated = true
+			break
+		}
+		b.WriteRune(r)
+	}
+	if truncated {
+		text := b.String()
+		end := min(len(text), max(0, limit-len(cut)))
+		for end > 0 && end < len(text) && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		return strings.TrimSpace(text[:end] + cut[:min(len(cut), limit-end)])
+	}
+	return strings.TrimSpace(b.String())
+}
+
+type phaseKey struct{}
+
+type activePhase struct {
+	mu   sync.Mutex
+	name string
+}
+
+// SetPhase records the active operation of the call Execute is timing. It is local to that
+// call, safe to read after abandonment, and has no effect outside Execute.
+func SetPhase(ctx context.Context, name string) {
+	if phase, ok := ctx.Value(phaseKey{}).(*activePhase); ok {
+		phase.mu.Lock()
+		phase.name = name
+		phase.mu.Unlock()
+	}
+}
+
+type deadlineError struct {
+	after  time.Duration
+	detail string
+	err    error
+}
+
+func (e *deadlineError) Error() string {
+	prefix := fmt.Sprintf("did not end within %v", e.after)
+	if e.detail != "" {
+		return prefix + " (" + e.detail + ")"
+	}
+	return prefix
+}
+
+func (e *deadlineError) Unwrap() error { return e.err }
 
 // abandonAfter is how long Execute waits, once a side's deadline has passed, for a Run that does
 // not return on its context, before it reports the side FAILED without it.
@@ -222,12 +323,15 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	return row
 }
 
-// within runs call under a deadline of its own. A call the deadline ends is the error "did not end
-// within <deadline>"; one the caller's context ends is that context's cause; and one that does not
-// return on its context is left behind abandonAfter after the context ended.
+// within runs call under a deadline of its own. A call the deadline ends retains its error and
+// active phase after "did not end within <deadline>". One the caller's context ends names that
+// context's cause. A call that does not return within abandonAfter explicitly names abandonment.
 func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
+	phase := &activePhase{}
+	callCtx = context.WithValue(callCtx, phaseKey{}, phase)
+	grace := abandonAfter
 	type answer struct {
 		value T
 		err   error
@@ -237,26 +341,57 @@ func within[T any](ctx context.Context, deadline time.Duration, call func(contex
 		value, err := call(callCtx)
 		done <- answer{value, err}
 	}()
+	var callErr error
+	abandoned := false
 	select {
 	case a := <-done:
 		if a.err == nil || callCtx.Err() == nil {
 			return a.value, a.err
 		}
+		callErr = a.err
 	case <-callCtx.Done():
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
 		select {
-		case <-done:
-		case <-time.After(abandonAfter):
+		case a := <-done:
+			callErr = a.err
+		case <-timer.C:
+			abandoned = true
 		}
 	}
 	var zero T
 	if ctx.Err() != nil {
 		return zero, context.Cause(ctx)
 	}
-	return zero, fmt.Errorf("did not end within %v", deadline)
+	detail := ""
+	if abandoned {
+		detail = "abandoned after grace"
+	} else if callErr != nil {
+		detail = cancellationText(callErr.Error(), 12*1024)
+	}
+	phase.mu.Lock()
+	name := phase.name
+	phase.mu.Unlock()
+	name = cancellationText(name, 1024)
+	if name != "" {
+		if detail != "" {
+			detail = name + ": " + detail
+		} else {
+			detail = name
+		}
+	}
+	if callErr == nil {
+		callErr = callCtx.Err()
+	}
+	return zero, &deadlineError{after: deadline, detail: detail, err: callErr}
 }
 
-// reason is a failure's text for the row: an Unreadable's own reason, else the error's text.
+// reason keeps a deadline's prefix and detail. Other failures keep an Unreadable's own reason,
+// or the error's text when it wraps no Unreadable.
 func reason(err error) string {
+	if _, ok := err.(*deadlineError); ok {
+		return err.Error()
+	}
 	var u *Unreadable
 	if errors.As(err, &u) {
 		return u.Reason
