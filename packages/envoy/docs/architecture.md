@@ -444,9 +444,15 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 ## Delivery and traffic series
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
+They also count each message the notification stream stores, once, with its recipients and its size ("Recipients of a stored message", below), and the acknowledgements, the floor and the messages the floor passed of each service durable ("Service durables", below).
 The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names.
+Dispatch (`cmd/dispatch`) serves its acknowledgement series on its own `/metrics`.
 No label holds a session id, a role name or a topic: each label below, but the renamed durable counter's `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
+The committed totals `envoy_stream_messages_uncounted_total`, `envoy_service_durable_floor_passed_messages_total` and `envoy_service_durable_uncounted_total` are the exception to both rules.
+Each is one count of the stream, which every listener that holds its committed record serves, so a fleet reading takes its largest value and never adds them.
+A listener serves these totals and the two census baseline gauges only from a committed record it holds, and serves no sample, not 0, before it holds one.
+A listener that may not run the census ("The counting listener", below) serves no `envoy_stream_` series, and no `envoy_service_durable_` series but the acknowledgements.
 
 | Series | Program | Type | Labels and values | What it counts | Fleet reading |
 | --- | --- | --- | --- | --- | --- |
@@ -465,6 +471,23 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
+| `envoy_stream_messages_stored_total` | listener | counter | `family`: each family of "Subject families", below | each stored message the census counts, once, by the family of its subject | sum |
+| `envoy_stream_message_recipients` | listener | histogram | `family`; `kind`: `session`, `role`, `service_durable`, `other` | the distinct eligible recipients of each stored message the census counts, observed once for each kind, 0 included ("Recipients of a stored message", below) | sum of the buckets |
+| `envoy_stream_message_recipients_max` | listener | gauge | `family`; `kind` | the largest recipients observation of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
+| `envoy_stream_message_size_bytes` | listener | histogram | `family` | the stored size of each stored message the census counts: its subject, headers and data; the histogram's count is the count of stored messages a reading takes | sum of the buckets |
+| `envoy_stream_message_size_bytes_max` | listener | gauge | `family` | the largest stored size of the last 2 minutes, 0 for a window with none | maximum |
+| `envoy_stream_messages_uncounted_total` | listener | counter | none | U, the census record's committed count of stream sequences the stream removed before the census read them ("Each batch", below) | maximum across the listeners of one baseline, never the sum ("Reading the census", below) |
+| `envoy_stream_census_baseline_sequence` | listener | gauge | none | the stream sequence at which the committed record's count starts (`baseline_sequence`), served with U from one snapshot | one value for each baseline: a new value names a new baseline |
+| `envoy_stream_census_baseline_timestamp_seconds` | listener | gauge | none | the UTC wall-clock time at which the census wrote the committed record's baseline (`baseline_written_at`), served with U from one snapshot | as the baseline sequence |
+| `envoy_stream_census_resets_total` | listener | counter | none | each new count the census starts after it lost its record, counted by the one listener whose new record wins ("A new baseline and a lost record", below) | sum |
+| `envoy_stream_census_pending` | listener | gauge | none | the census's own backlog on its durable `envoy-stream-census` | maximum |
+| `envoy_stream_census_list_reads_total` | listener | counter | none | each read of the stream's consumer list the census makes, every `ENVOY_STREAM_CENSUS_LIST_INTERVAL` | sum |
+| `envoy_service_durable_acknowledgements_total` | listener, Dispatch | counter | `durable`: the values of "Service durables", below; `outcome`: `acked`, `terminal`, `other` | each acknowledgement a program sends for a durable of its own, when it sends it, as `acked`, and each message a term or the delivery limit ends, as `terminal`: the listener counts `listener`, and Dispatch counts `delivery-events`, `delivery-jobs` and `legion-state-events` | sum |
+| `envoy_dispatch_intake_give_ups_total` | Dispatch | counter | `durable` | each envelope Dispatch's intake acknowledges after `headWriteMaxDeliveries` deliveries, which counts as `acked` too | sum |
+| `envoy_service_durable_floor_passed_messages_total` | listener | counter | `durable` | the committed total of stored messages, matching the durable's filter, that the advances of its acknowledgement floor passed: no count of acknowledgements ("Service durables", below) | maximum for each `durable`, never the sum |
+| `envoy_service_durable_uncounted_total` | listener | counter | `durable`; `reason`: `unread`, `bound`, `recreated`, `other` | the committed total of messages the floor counting could not count, by reason | maximum for each `durable` and `reason`, never the sum |
+| `envoy_service_durable_pending_sequences` | listener | gauge | none | the matching sequences the census holder keeps for the floor counting, at most 1,000,000 | per listener, against that bound |
+| `envoy_service_durable_ack_floor` | listener | gauge | `durable` | the lowest acknowledgement floor (`AckFloor.Stream`) among the durables of the value, from the last read of the consumer list; only the census holder serves it | the holder's sample: no other listener serves one |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
@@ -686,8 +709,356 @@ A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
 ### Maximum gauges
 
 A histogram registered with a maximum also serves `<name>_max`: for each label set, the largest observation of the last 2 minutes, exact over a sliding window on the caller's clock, and 0 for a window with no observation.
-The probe's `envoy_probe_send_to_receipt_seconds` has one, and the listener's histograms keep their series and serve no maximum.
+The probe's `envoy_probe_send_to_receipt_seconds` has one, and so do the census's `envoy_stream_message_recipients` and `envoy_stream_message_size_bytes`; the listener's other histograms keep their series and serve no maximum.
 The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test build sets `-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=<d>`.
+
+### Subject families
+
+`bus.SubjectFamily` (`internal/bus/families.go`) gives each stored subject, in either of its forms, one family, from one table beside the stream's subjects (`streamSubjects`).
+The table's last row, `other`, takes every subject that no other row names, so the families partition every stored subject.
+
+| `family` | Stored subjects |
+| --- | --- |
+| `agent` | `notifications.agent.>` |
+| `dispatch` | `notifications.dispatch.>` |
+| `github` | `notifications.github.>` |
+| `slack` | `notifications.slack.>` |
+| `legion` | `notifications.legion.>` |
+| `ghostwispr` | `notifications.ghostwispr.>` |
+| `whatsapp` | `notifications.whatsapp.>` |
+| `team` | `notifications.team.>` |
+| `envoy_exceptions` | `notifications.envoy.exceptions.>` |
+| `envoy_kept` | `notifications.envoy.kept.>` |
+| `envoy_resume` | `notifications.envoy.resume.>` |
+| `envoy_takeover` | `notifications.envoy.takeover.>` |
+| `other` | every other subject: one the deployed stream carries beyond this build's list, or a newer build's subject during a roll |
+
+The census reads the notification stream `ENVOY_NOTIFICATIONS` alone.
+The CI lane `notifications.ci.` is on a stream of its own, which the census does not read, so no family counts its messages.
+
+### Service durables
+
+A service durable is a durable consumer of the notification stream that the census counts as a `service_durable` recipient ("Recipients of a stored message", below).
+A session's consumer (`s-<session id>`) and the census's own `envoy-stream-census` are not service durables.
+A passed-over counter (`p-`) and an operator's ephemeral consumer (natstail, the `nats` command) have no durable name, so neither is one.
+
+The `durable` label takes its value from one list in code, `servicedurables.Values`, and `servicedurables.Label` gives each consumer name its value.
+A name that holds a key counts under its form with the key left out, so a machine or a project adds no value: no label holds a session id, a machine id or a project key.
+A durable outside the list counts as `other`, the list's fixed fallback.
+Each value has one kind of count, by where its acknowledgement is sent:
+
+<!-- service-durable-values:start -->
+
+| `durable` | The durables it names | Its count |
+| --- | --- | --- |
+| `delivery-events` | Dispatch's `delivery-events` (`bus.DispatchDeliveryDurable`) | acknowledgements, counted by Dispatch |
+| `delivery-jobs` | Dispatch's `delivery-jobs` (`bus.DispatchJobDurable`) | acknowledgements, counted by Dispatch |
+| `legion-state-events` | Dispatch's `legion-state-events` (`bus.DispatchLegionStateDurable`) | acknowledgements, counted by Dispatch |
+| `listener` | every listener's machine durable `listener-<machine id>` (`bus.ListenerDurable`), with the machine id left out | acknowledgements, counted by the listener that sends them |
+| `legion-go-dispatch` | the daemon's `legion-go-<project>-dispatch`, with the project left out | the messages its floor passed, counted by the census holder |
+| `legion-go-github` | the daemon's `legion-go-<project>-github`, with the project left out | the messages its floor passed, counted by the census holder |
+| `legion-go-wake` | the daemon's `legion-go-<project>-wake`, with the project left out | the messages its floor passed, counted by the census holder |
+| `ossv-find-builder` | the OSS Verify Job's `ossv-find-builder` (`natsgrant.OSSVFindDurable`) | the messages its floor passed, counted by the census holder |
+| `other` | every other service durable | the messages its floor passed, counted by the census holder |
+
+<!-- service-durable-values:end -->
+
+An acknowledgement counts where it is sent and when it is sent, so its count has no lag and no gap at a recreated durable or a change of counting listener.
+`bus.DurableAcks` counts where a program sends its Ack or its Term, or answers the last delivery its delivery limit allows with anything but an acknowledgement (`Ended`).
+`envoy_service_durable_acknowledgements_total{durable, outcome}` counts an acknowledgement as `acked`, and a message that a term or the delivery limit ends as `terminal`, never as `acked`.
+The listener counts its machine durable under `listener` (`jetStreamDeliveryHandler`, `deliveryMessage.finalize`), whose limit is 20 deliveries (`consumerMaxDeliver`; a test build shortens it with `consumerMaxDeliverBuild`).
+A last delivery that never reaches the program, as when its process stopped, counts in neither outcome.
+Neither the listener nor Dispatch sends a term.
+Dispatch counts each acknowledgement of its three durables, which set no delivery limit.
+Its intake's give-up of an envelope after `headWriteMaxDeliveries` deliveries (30) acknowledges the envelope, so the give-up counts as `acked`, and also in `envoy_dispatch_intake_give_ups_total{durable}` as a give-up of Dispatch's own.
+No count changes how a program delivers, acknowledges, naks or gives up.
+
+The daemon and the OSS Verify Job serve no metrics, so for their durables, and for each durable outside the list, the census holder counts the messages the durable's floor passed.
+At each read of the consumer list it reads each durable's acknowledgement floor (`AckFloor.Stream`, a stream sequence).
+When a floor advances, `envoy_service_durable_floor_passed_messages_total{durable}` grows by the stored messages that match the durable's filter and whose sequences are above the old floor and at or below the new one.
+The holder takes each stored message's subject and sequence from the stream with a headers-only ordered reader, and matches it against each durable's filter with the NATS wildcard helper.
+That count is not a count of acknowledgements:
+
+- It lags while an earlier message is held, since a floor does not pass a message that waits for its acknowledgement.
+
+- It includes a message that the delivery limit ended, which the floor passes as it passes an acknowledged one.
+
+- It counts only the messages that match the durable's filter, while a filtered durable's floor moves past every message that does not match.
+
+A message that the floor counting cannot count is counted in `envoy_service_durable_uncounted_total{durable, reason}`, never in silence, and no message counts twice:
+
+- `unread`: a sequence known to match that the stream removed before the holder classified it.
+  A stream hole whose subject the holder never read counts here too, as an upper bound, since whether it matched the filter is unknown.
+
+- `recreated`: the durable was created again, with a new creation time (`Created`).
+  The matching messages between the old durable's committed frontier and the first floor of the new one count here, by the old durable's filters.
+  The checkpoint keeps each durable's `Created` beside its frontier, and keeps the old durable's identity while the durable is absent, so a delete and a create while no listener counts is never taken for a floor advance.
+
+- `bound`: the holder keeps at most 1,000,000 pending matching sequences across all floor-counted durables, at most 8 MB (`envoy_service_durable_pending_sequences`; a test build sets `-X main.floorPendingBoundBuild=<n>`).
+  Past that bound, the oldest pending sequence of the durable that holds the most counts here, in the same checkpoint commit.
+
+- `other`: a reason outside the list.
+
+A durable with no earlier checkpoint entry takes its current floor as its starting point.
+A durable that the consumer list answers as `missing` or `offline` keeps its last known state until a complete list proves it deleted.
+A listener that takes over the count counts each floor advance it did not see from the stream itself, or as `uncounted`.
+
+Both totals are committed cumulative totals of the stream, not increments of one process ("The census bucket", below).
+Each listener serves the totals of the newest committed checkpoint it holds, so a listener that does not count serves them too.
+A reading takes `max by (durable)` of the messages the floor passed and `max by (durable, reason)` of the `uncounted`, and computes a window's change on those logical totals.
+It never sums listeners, and never takes each pod's `increase` before it selects the logical total.
+A listener's growth across a change of counting listener is its final total less the logical total it took over, not its total since its process started at 0.
+
+`envoy_service_durable_ack_floor{durable}` is the position series: each durable's `AckFloor.Stream`, never its consumer sequence, from each paged read of the consumer list (`CONSUMER.LIST`, 256 consumers a page, every `ENVOY_STREAM_CENSUS_LIST_INTERVAL`, 5 minutes by default).
+For the durables of one value, such as every `legion-go-<project>-wake`, it is the lowest floor, the one furthest behind.
+Only the census holder serves it, and the other listeners serve no sample.
+
+## Recipients of a stored message
+
+Exactly one listener counts each message that the notification stream `ENVOY_NOTIFICATIONS` stores, from the stored stream and not from the publish request, so each stored message counts once, whichever route or producer stored it.
+It reads the stream through one durable pull consumer, `envoy-stream-census`, which has no filter subject.
+So it also reads a subject the deployed stream carries beyond this build's list, a newer build's subject during a roll, and the listener's own lanes `notifications.envoy.kept.>`, `notifications.envoy.resume.>` and `notifications.envoy.takeover.>`, which every other consumer's filter leaves out (`consumerFilterSubjects`).
+The census sends no frame to a session and runs no delivery handler: it reads, counts and acknowledges, so a kept copy it reads starts no role delivery.
+Its own `bus` helper makes the census durable, not `consumerFilterSubjects`.
+`migrateLegacyConsumerFilters` rewrites only a consumer whose one filter is `notifications.>`, and the session sweep reads only `s-` consumers, so neither changes the census durable.
+The publish route's count (`recipientCounts`) and its answer do not change.
+
+For each message it counts, the census observes the message's family ("Subject families", above), its stored size (its subject, headers and data), and its number of distinct eligible recipients of each kind:
+
+- `session`: each candidate session that delivery's own judgment of its stored row keeps for the message's full stored subject.
+  The candidates are the ones `recipientCounts` reads: the known-session records, one for each session that registered in the last 30 days, and the interest rows of every machine, joined by session id.
+  A candidate counts only where `recipientJudgment.keeps` (`cmd/listener/recipients.go`) keeps the subject for its topics, never by a topic match alone.
+  That is the judgment a consumer filter built from a stored row applies: `storedTopicFiltered`, each topic in its forms (`contracts.TopicForms`) and the whole-row reduction `carriedFor`.
+  The census builds the literal-topic shortcut and the controller-lane holders as `recipientCounts` builds them, and copies no part of the rule.
+  The envelope's source session is never a recipient.
+  A message on a candidate's own agent subject, in its old or its project form, counts that candidate even where its interest topics leave its inbox out, since the session's own consumer is filtered on its agent subject.
+  That rule needs the candidate's session record or row and never makes a session from an unknown subject id, and the source session is still left out.
+  Another session's private inbox interest goes through `keeps`, which leaves it out.
+
+- `role`: a stored role forward, an agent subject whose envelope carries a role mark, counts its role and not the session that holds it, and a kept copy on `notifications.envoy.kept.role.<role>` counts its role.
+  Each counts one role, never the sessions that hold it.
+  A drain cursor (`notifications.envoy.kept.cursor.`), an expiry notice (`notifications.envoy.kept.expired.`), a resume record and a takeover record have no session and no role recipient: no session or role reads them, and the listener reads them itself.
+
+- `service_durable`: each service durable ("Service durables", above) whose filter matches the subject, or that has no filter and so receives the whole stream, as the census's last read of the consumer list gives them.
+  The census checks every service durable's filter for every subject, the drain cursors, expiry notices, resume records and takeover records included.
+  A session's consumer, a passed-over counter, an operator's ephemeral consumer and the census itself are never service durable recipients.
+
+The census reads the consumer list with `CONSUMER.LIST`, 256 consumers a page, every `ENVOY_STREAM_CENSUS_LIST_INTERVAL` (5 minutes by default, `deploy/README.md`), and counts each read in `envoy_stream_census_list_reads_total`.
+It keeps a durable that the answer lists as `missing` or `offline` as it was at its last read, and the same read feeds the floor counting ("Service durables", above).
+
+Unknown eligibility is not zero recipients.
+Before it observes a batch, the census requires the known-session copy to be opened and the interest copy to be servable, as `recipientCounts` does.
+It gathers the batch's distinct controller notice lanes and reads the holders of each once (`store.Registry.ReadLaneHolders`), all within one shared budget of 500 ms (`recipientLaneReadTimeout`) for the whole batch, not one budget for each lane or message.
+A read that did not answer is no empty set of holders.
+Until every input is available, the census makes no histogram observation, records no message as counted and acknowledges nothing.
+It prepares every eligibility result of a batch before it publishes the batch's first observation, so a retry in the same process cannot observe a prefix again.
+A start commit made before the evidence is complete can still keep awaited sequences and classify proved removals, and never records an unjudged message as counted.
+
+### The counting listener
+
+A listener runs the census only when it is no edge listener and its NATS user holds the session-consumer calls (`natsgrant.Listener`).
+It starts the census only once `sessionDelivery.holdsConsumerGrant` answers yes, and while it answers no the listener serves no census series.
+A listener that connects as a Host or Dispatch user holds none of those calls, so it never creates or pulls the census.
+The census also needs its store in the private bucket `envoy_census` ("The census bucket", below): every start reads or writes its record before it counts, so without the store the census counts nothing, and delivery goes on as before.
+
+The census durable uses JetStream's pinned-client priority policy: `PriorityPolicy: pinned_client`, one priority group, and a `PinnedTTL` of 30 s (a test build sets `-X main.censusPinnedTTLBuild=<d>`, at least 3 s).
+The server gives every message to the one pinned listener, and pins another when that one stops pulling or when the consumer's leader moves.
+That listener is the one that counts, with no lease of its own: `natsgrant.Listener` already holds the consumer calls the census makes.
+A listener knows it holds the count when the pin id of its census messages (`Nats-Pin-Id`) equals the `priority_groups[].pinned_client_id` of the census's own entry in the consumer list, and only then does it count the floors of "Service durables".
+
+The census holds at most 256 unacknowledged messages (`MaxAckPending`), and its `AckWait` equals its `PinnedTTL`, since a change of pin delivers nothing again: a batch its holder did not acknowledge comes back to the next holder at about the time the pin moves.
+The holder fetches at most 256 messages at a time with `Fetch`, and waits at most a third of `PinnedTTL` (`FetchMaxWait`).
+It uses no `Consume` and no prefetch, so no message waits in a client buffer, and each fetch has at most one commit.
+A holder with nothing to read pulls again before its pin can lapse, since the server keeps a pin only while the pinned client pulls.
+The server pins a listener only when it delivers a message, so after a pin lapses on a quiet stream no listener holds the count until the next message is stored.
+A fetch with an old pin id can be answered 423, which nats.go returns as `ErrPinIDMismatch`: the holder takes it as a loss of its hold, reads the record again at its next pin gain, and neither exits nor reports a delivery failure.
+At a change of the consumer's leader the server clears the waiting pulls and the pin, keeps the pending messages, and pins the next listener it delivers to, so both listeners keep running and pulling.
+A listener stopped with `SIGTERM` stops pulling, commits and acknowledges the batch it counted, and exits, so a clean change of holder counts each message once.
+
+### Each batch
+
+The census keeps its committed state in one record, `census/frontier` ("The census bucket", below), which the holder writes by compare-and-set at the revision it last read.
+The record holds the stream's identity, the baseline's sequence and write time, the frontier F, the awaited list and the committed `uncounted` total U.
+Every stream sequence at or below F is classified: counted, `uncounted`, or awaited.
+The awaited list holds at most 256 sequences that an earlier holder was delivered and did not commit.
+It holds the sequence of each awaited message, never a span of sequences, so a hole between two awaited messages counts in U once and is never awaited.
+
+The holder takes each batch in this order:
+
+1. The pin check.
+   When the batch's fetch began more than its maximum wait plus 1 s ago by the monotonic clock, so that a pause can have come between, the holder reads the census durable's info.
+   It counts the batch only if the info's `priority_groups[].pinned_client_id` equals the batch's `Nats-Pin-Id`.
+   A batch that fails the check counts nothing, is not acknowledged, and ends the listener's hold.
+
+2. The classified messages.
+   A message at or below F that the awaited list does not hold was committed by an earlier holder, which commits before it acknowledges: it counts nothing and is acknowledged.
+
+3. The count.
+   Each message above F, and each awaited message, counts once in the histograms.
+   A sequence between F and the batch's highest sequence that the batch does not hold is a hole: a message the stream removed before the census read it, since the server delivers the stream in order and an earlier holder's unacknowledged messages are on the awaited list, not above F.
+
+4. The commit.
+   One compare-and-set of the record sets F to the batch's highest sequence where that is above F, takes the counted awaited messages off the list, and adds the holes to U.
+   Only then does the holder acknowledge the batch.
+   A refused commit sends the holder to the census durable's info: where its pin id is no longer the pinned client, it counts nothing more and is no longer the holder.
+   Where it still holds the pin, because an earlier holder committed first, it reads the record again, runs the start rule on it, and commits its batch on that record, counting none of the batch's messages again.
+   A commit that finds no record starts a new count ("A new baseline and a lost record", below) and records the batch in it.
+   A commit whose answer was lost is read back by its nonce.
+
+5. U served.
+   `envoy_stream_messages_uncounted_total` serves U as the committed record holds it ("Reading the census", below).
+
+So a change of holder counts each message once, with one bound:
+
+- A kill, a pause longer than the pin (a stopped process, a cut network) or a move of the census consumer's leader, while the holder holds a batch it counted and did not commit, lets the next holder count that batch again: at most 256 messages, the census's `MaxAckPending`, and no hole twice.
+
+- A kill or a leader move after the batch's commit counts nothing again.
+
+- A holder that ends after its start commit leaves its awaited list to the next holder.
+
+- A listener that resumes after its pin moved counts nothing more: its pin check fails, or its commit is refused, since the new holder's start commit moved the record's revision.
+
+### The start rule
+
+Each time a listener's pin id changes, the first time it gains the pin or again after another listener held it, the listener reads the record: F, U and the awaited list.
+Every entry to the start rule, its run again after a refused commit included, first reconciles each recorded awaited sequence against the stream:
+
+- A sequence below the stream's current first sequence, an exact get's explicit no-message answer, or a next-message get that passes the sequence proves its removal.
+
+- A timeout, a denial or any other failed read proves nothing.
+  On such a failure the listener keeps the record unchanged and makes no start commit, no histogram observation and no acknowledgement.
+  The fetched batch stays unacknowledged and comes back through the normal recovery if the pin moves, and the listener runs the start rule again once the stream read can succeed.
+
+Once the reconciliation is complete, the listener reads the census durable's info, whose delivered sequence d is `Delivered.Stream`.
+Every message the stream still holds in (F, d] was delivered to an earlier holder that did not commit it, and is unacknowledged, since a holder commits before it acknowledges.
+The listener lists those messages with stream message gets that ask for the next stored message at or after a sequence (`$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` with `seq` and `next_by_subj` `>`): one get for each stored message, and one more past d.
+Before it counts any batch, it commits once.
+In that commit the new awaited list is the retained awaited sequences joined, as a set, with those stored messages, and F becomes d where d is above F.
+U grows by the proved removals from the old awaited list plus the holes in (F, d].
+No removal is published or taken off the record before that commit succeeds.
+A refused or uncertain commit follows the revision and nonce rules ("The census bucket", below), so no pass counts a hole twice.
+
+A sequence leaves the awaited list only through a commit that records its count, or through its proved removal, never because a later start rebuilt the list from a range.
+An earlier holder can commit F = d with an awaited message and end before it counts it, and its successor's range (F, d] is then empty.
+The joined list holds at most 256 distinct sequences, which the listener checks before the commit.
+A list over that bound makes no commit, counts nothing and acknowledges nothing, and is never truncated.
+The server delivers the awaited messages again once the census's `AckWait` runs out, and each counts once then, in its batch.
+At each read of the consumer list, the holder proves the removal of awaited sequences with the same helper: a proved removal leaves the list and adds one to U in a commit, and a failed read keeps it on the list.
+The start and that periodic pass compare and update the same revision, so they cannot both count one removal.
+
+### The tail rule
+
+A removal at the stream's end, with no later message, leaves no hole for a batch to see.
+So at each read of the consumer list, in the batch loop's own goroutine and between two batches, so that no commit runs beside it, the holder reads first the stream's last sequence L and then the census durable's info.
+A message stored between the two reads then shows as pending and stops the rule.
+Where the census has nothing to deliver and nothing unacknowledged (`num_pending` and `num_ack_pending` both 0) and L is above F, those counts are only a hint, since a stream leader and a consumer leader can be at different replication positions.
+Before it moves F, the holder asks the stream's leader, which alone answers that request, for the next stored message at or after F + 1 (`STREAM.MSG.GET` with `seq` F + 1 and `next_by_subj` `>`).
+A message at or below L moves nothing, and the holder waits for its delivery.
+No message, or a next message above L, proves that (F, L] holds only removed messages: the holder commits F = L and adds L − F to U.
+Any error but the explicit no-message answer moves nothing.
+A later message has a sequence above L, so it cannot change that prefix.
+
+### A new baseline and a lost record
+
+At its start the census reads its record and its durable before it creates either.
+That neither exists does not prove a first deployment.
+
+- No record and no census durable: a new baseline.
+  The listener reads the stream's current info and writes a new record at revision 0 of its key: `baseline_sequence` is the sampled first sequence FirstSeq, F is max(FirstSeq, 1) − 1, U is 0, and the awaited list is empty.
+  An empty stream that was never written reports FirstSeq 0, and F is then 0, with no underflow.
+  `baseline_written_at` is the writer's real UTC wall-clock time, read just before the compare-and-set, never the stream's creation time or a test clock.
+  Only then does the listener make the census durable, at `DeliverAllPolicy`, whose floor starts at that same F, so a census durable exists only after a record was written.
+  Of two listeners that start together, one write wins, and the other, refused, reads the record.
+  A start that ends between the write and the make leaves a record and no durable: the next start makes the durable, and each message at or below F comes again and counts nothing.
+  This state comes at the first deployment, and also after an operator deletes both objects and every listener restarts.
+  The census cannot tell the two apart and claims neither: it logs `census new baseline` with the baseline's sequence, its write time and unknown earlier coverage, and never logs a first deployment or a recovered history.
+  It counts no reset for this state.
+  Only a message the stream had already removed below FirstSeq is in neither count, since nothing records how many there were.
+  A message removed from inside the stream above it still counts in U once, through a batch's holes or the tail rule.
+  After a loss of both objects, a retained message that the earlier count already counted counts again in the histograms, and the 256 bound does not cover that repeat.
+  No series shows how many counts, resets or `uncounted` messages the loss erased.
+
+- No record and a census durable: a lost record.
+  No listener deletes the record, so this state means the bucket was deleted or created again after a record was written.
+  The store opens the bucket again with its bounded open, which creates it where it is gone.
+  The holder starts a new count at its start rule, or at a commit that finds no record.
+  F starts at the census durable's acknowledgement floor (`AckFloor.Stream`), which is also the new record's `baseline_sequence`, with U at 0 and the holder's own write time as `baseline_written_at`.
+  As at any start, the stored messages in (F, d] are awaited, except those of a batch this holder counted and holds, which the same write records as counted.
+  The sequences in (F, d] that the stream no longer holds add to U, and F becomes d.
+  The write is at revision 0 of the key in the new bucket, so one start wins and the other reads its record.
+  The winner adds one to `envoy_stream_census_resets_total`, so a reading sees the reset.
+  The server moves a consumer's floor past a pending message that the stream removes, with no acknowledgement.
+  So a message removed while the record was lost, whose sequence the new floor has already passed, is in neither count: the record that would show it is gone.
+  A message removed above that floor still counts in U.
+
+A normal commit keeps `baseline_sequence` and `baseline_written_at` as they are.
+A write whose answer was lost is read back by its nonce, which finds the same baseline, so the readback makes no new time.
+Neither path recovers an erased baseline.
+
+### Reading the census
+
+Each listener serves U, `envoy_stream_census_baseline_sequence` and `envoy_stream_census_baseline_timestamp_seconds` from one immutable snapshot of the committed record it last read, so a scrape never mixes two records and makes no NATS request.
+It serves the three from the record of the bucket incarnation it watches.
+It serves none of them while that incarnation holds no record, and none from an incarnation it no longer watches.
+So after a new count, the largest U across listeners is the new count's.
+U is one committed total that every listener can serve: a reading takes its largest value across the listeners that serve the same baseline sequence and time, never the sum.
+Where listeners serve different baselines, a reading does not join their U as one exact total.
+A reading that crosses a new baseline names it, with unknown coverage before it, and never joins the two parts as one exact count.
+
+The histograms and `envoy_stream_messages_stored_total` are each listener's own counts, and a reading sums them across listeners.
+That sum counts each stored message once, but for the repeats stated above: at most 256 messages at a change of holder that ends a counted batch before its commit, and the retained messages counted again after a loss of both objects.
+A reading sums `envoy_stream_census_resets_total` across listeners, since only the listener whose new record wins adds to it.
+
+## The census bucket
+
+The census and the floor counting keep their committed state in a private JetStream KV bucket, `envoy_census`, which only listener grants hold.
+A KV bucket keeps that state off the notification stream, where a record would feed the census itself and would expire once 72 hours pass with no new record.
+It keeps that state out of consumer metadata too, whose updates have no compare-and-set and whose size is limited.
+
+| Key | What it holds | Layout | Version | Writer |
+| --- | --- | --- | --- | --- |
+| `census/frontier` | the census record ("Recipients of a stored message", above): the notification stream's identity, `baseline_sequence`, `baseline_written_at`, the frontier F, the awaited list of at most 256 sequences, the committed `uncounted` total U, and the commit's nonce | one value, smaller than one NATS message, written whole with no chunks | a version in its format | the census holder; the first record and a new count's record at revision 0 of the key |
+| `floor-v1` | the floor checkpoint ("Service durables", above): the notification stream's identity, the census read frontier, an owner token, the commit's nonce, each tracked durable's name, `Created`, filter, counted frontier and last floor, and the cumulative totals of each fixed label | a `kvchunk` manifest under the key, with its chunks under `=chunk.<generation>.<index>` when the checkpoint is larger than one value | `v1` in its key, and a version in its format | the census holder that owns the checkpoint |
+
+A record of a format version the listener does not support stops its observer, and the listener never reads that record as zero.
+A record that does not parse, or that does not match its key, is no zero record either.
+A new notification stream identity starts a new checkpoint epoch.
+
+Each write is a compare-and-set: `KeyValue.Update` at the exact revision the writer read, revision 0 included, which matches only a key with no entry at all, so a delete marker refuses it.
+No write uses `Create`, which can write again over a newer delete marker.
+`bus.IsCASConflict` decides a refusal: wrong last sequence, 10071, or 10164, which the leader of a replicated bucket answers instead to a write that meets another write of the key still being replicated.
+`floor-v1` is written with `kvchunk.Write`, whose head is that `Update`: the chunks land first, and the record becomes visible only through its one manifest head.
+It is read with `kvchunk.Read` and its handling of a damaged record, at the revision that `Read` returns, even where that read followed a newer head.
+`kvchunk.Write` answers a refused compare-and-set with `Stored` false and no error, and publishes no checkpoint head, so a writer checks `Stored` and not the error alone.
+A write whose answer was lost is uncertain: the writer reads the key from the stream's leader and compares the nonce before it decides whether its write committed.
+
+One goroutine of the census holder owns each proposal: it builds the proposal from the committed record and what it observed since, and commits the frontiers, the durables' generations, the classifications and the totals together.
+A newly pinned holder reads the checkpoint from the stream's leader and claims its owner token with a compare-and-set, so a former holder cannot write over a newer revision.
+After a refused write, a holder stops where the owner changed, and never takes the new revision as its own.
+The pin check saves stale work, and the record's revision fences every write.
+A refused write publishes no metric change.
+A failed write, or a record that does not parse, keeps the last valid snapshot and the pending observations: the holder logs the failure and tries again at the next observer event, and changes neither session delivery nor the census's acknowledgements.
+
+Only a confirmed commit gives metric samples, through an immutable snapshot that the collector reads whole (`internal/metrics`), never by an addition to a counter after a separate frontier update.
+So a kill before a commit leaves the previous record to replay, and a kill after it leaves the whole new total to the next holder.
+A kill between the commit and the listener's publication of its samples loses no count, and a kill after the publication counts nothing twice.
+
+Every listener that may run the census watches the bucket's keys with the store's watcher, and serves the totals of the newest committed record it holds, so a listener that does not count serves them too.
+A listener with no valid record serves no sample and no made-up 0, so the largest value across listeners is the newest committed one, even while another listener still serves an older record.
+Each snapshot keeps its key and the bucket incarnation it was read from.
+A listener serves only the incarnation it watches: after a reconnect it publishes nothing from an incarnation it no longer watches, and an older value counts only as a committed value of its own stream epoch, never as the current position.
+A read or a write that finds the bucket gone opens it again with the store's bounded open, which creates it, and the store then serves the new incarnation alone, with no `uncounted` sample until a record exists in it.
+
+The bucket uses file storage, keeps one entry of history and has no maximum age, at the deployment's replica count (`ENVOY_NATS_REPLICAS`).
+The store's own collection deletes the chunks that a crash or an unanswered write left behind, through `kvchunk.Collect`.
+A pass collects only once `kvchunk.CollectionReady` has found the current watcher following the bucket, applied through the bucket stream's last sequence read at the pass's start, and still following.
+It deletes a chunk that no record names only once the copy took it more than `kvchunk.Grace` ago (10 minutes), ten times `kvchunk.WriteBound` (1 minute), the longest a write takes from its first chunk to its head.
+A stale, lagging or incomplete read collects nothing.
+
+Only listener grants hold the bucket's calls: `natsgrant.Listener` and the grants built on it, with the subjects of `natsgrant.KVWrite` and its read grants.
+The bucket is not in `bus.ListenerBuckets`, and `natsgrant.Edge` and the Host, Dispatch and session grants hold none of its calls.
+The auth service answers a connection's grant from the same `natsgrant` table, so no second grant table names the bucket.
+`deploy/README.md`, "Listener configuration", gives the deployment's steps.
 
 ## Registration refusals
 
