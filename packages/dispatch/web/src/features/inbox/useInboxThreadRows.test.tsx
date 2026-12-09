@@ -11,8 +11,9 @@
 
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: these rows split a held first read across bare pointerdown/pointerup without a movement.
+// biome-ignore lint/style/noRestrictedImports: adoption must follow a bare outside pointerup, without user-event's mouseup or click.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
 import { correction, correctionFeed, DELETION } from "../../__tests__/correction-feed";
@@ -330,13 +331,14 @@ test("a first refusal and the first rows after it adopt their readiness and refu
   );
   try {
     const list = screen.getByRole("list");
-    fireEvent.pointerDown(list, { button: 0 });
+    await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
     await threads.refuse(new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" }));
     await waitFor(() => expect(list).toHaveAttribute("data-adopting", "true"));
     expect(list).toHaveAttribute("data-ready", "false");
     expect(list).toHaveAttribute("data-answered", "false");
     expect(drawn()).toEqual({ refused: "false", rows: [] });
 
+    // Release outside without a click; user-event's release also clicks the common ancestor.
     fireEvent.pointerUp(document.body);
     await waitFor(() => expect(list).toHaveAttribute("data-adopting", "false"));
     expect(list).toHaveAttribute("data-ready", "true");
@@ -344,7 +346,7 @@ test("a first refusal and the first rows after it adopt their readiness and refu
     expect(drawn()).toEqual({ refused: "true", rows: [] });
 
     const fresh = threads.nextRead();
-    fireEvent.pointerDown(list, { button: 0 });
+    await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
     let refetched = Promise.resolve();
     await act(async () => {
       refetched = client.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
@@ -357,6 +359,7 @@ test("a first refusal and the first rows after it adopt their readiness and refu
     expect(list).toHaveAttribute("data-answered", "false");
     expect(drawn()).toEqual({ refused: "true", rows: [] });
 
+    // Release outside without a click; user-event's release also clicks the common ancestor.
     fireEvent.pointerUp(document.body);
     await waitFor(() => expect(drawn()).toEqual({ refused: "false", rows: ["reply:c1"] }));
     expect(list).toHaveAttribute("data-adopting", "false");

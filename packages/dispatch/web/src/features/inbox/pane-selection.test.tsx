@@ -166,6 +166,7 @@ function travelOverList(target: HTMLElement): () => void {
     return -settles.length;
   }) as typeof window.setTimeout);
   try {
+    // Arm only the held settle timer; user-event's move would also send mouse transitions.
     fireEvent.pointerMove(target);
   } finally {
     timer.mockRestore();
@@ -413,6 +414,7 @@ test("an own Answer held before the first thread read keeps its hand-off until a
     expect(send).toHaveFocus();
     expect(card.getByRole("button", { name: "Answer" })).toBe(send);
 
+    // user-event has no pointercancel action; end this touch without compatibility mouse events.
     fireEvent.pointerCancel(document.body, { pointerType: "touch" });
     await screen.findByTestId("ask-ask-b");
     await waitFor(() => expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus());
