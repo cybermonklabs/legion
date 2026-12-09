@@ -4,6 +4,7 @@ package process
 import (
 	"context"
 	"errors"
+	"log"
 	"os/exec"
 	"time"
 )
@@ -42,6 +43,7 @@ func CommandContext(ctx context.Context, name string, args ...string) *Command {
 func (c *Command) Run() error {
 	err := c.Cmd.Run()
 	if c.cleanupErr != nil {
+		log.Printf("quality: command %s: %v", c.Path, c.cleanupErr)
 		return errors.Join(c.ctx.Err(), c.cleanupErr)
 	}
 	if ctxErr := c.ctx.Err(); ctxErr != nil {

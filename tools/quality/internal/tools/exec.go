@@ -20,10 +20,6 @@ type output struct {
 	Exit           int
 }
 
-// command runs name with args in dir, with env added to this process's environment. A command
-// that exits with any status is a result; one that cannot start, or that the context ends, is an
-// error (the context's own error when the context ended).
-//
 // The child writes its stdout and stderr into regular files, never into pipes: Bun drops what it
 // has not flushed to a pipe when a script exits, so a pipe can return an exact prefix of tsc's
 // file list or diagnostics with exit 0. A write to a regular file completes before it returns.

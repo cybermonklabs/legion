@@ -91,9 +91,13 @@ func killMember(proc string, sid int, m member) error {
 }
 
 func stopSession(sid int) error {
+	return stopSessionAt("/proc", sid)
+}
+
+func stopSessionAt(proc string, sid int) error {
 	deadline := time.Now().Add(CleanupWait)
 	for {
-		members, scanErr := liveSession("/proc", sid, deadline)
+		members, scanErr := liveSession(proc, sid, deadline)
 		if len(members) == 0 && scanErr == nil {
 			return nil
 		}
@@ -102,7 +106,7 @@ func stopSession(sid int) error {
 			if !time.Now().Before(deadline) {
 				break
 			}
-			if err := killMember("/proc", sid, m); err != nil {
+			if err := killMember(proc, sid, m); err != nil {
 				killErr = errors.Join(killErr, fmt.Errorf("kill pid %d: %w", m.pid, err))
 			}
 		}

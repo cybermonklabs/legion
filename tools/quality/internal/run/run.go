@@ -210,6 +210,9 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Inputs[i] = res.Inputs
 		kept, err := keep(env, t.Name(), side.Name, res.Findings)
 		if err != nil {
+			if ctx.Err() != nil {
+				err = context.Cause(ctx)
+			}
 			return failed(side.Name + ": " + err.Error())
 		}
 		row.Dropped += len(res.Findings) - len(kept)

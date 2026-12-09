@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,7 +17,12 @@ import (
 // Run runs git with args in repo, stdin as its standard input (nil for none), until ctx ends, and
 // returns its standard output. A failure names the command, its error and its standard error.
 func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
+	var err error
+	if repo, err = filepath.Abs(repo); err != nil {
+		return nil, err
+	}
 	cmd := process.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	cmd.Dir = repo
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

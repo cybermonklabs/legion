@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "all.go",
         "depcruise.go",
+        "docker.go",
         "exec.go",
         "golangci.go",
         "jsenv.go",
@@ -31,6 +32,8 @@ go_test(
     srcs = [
         "all_test.go",
         "depcruise_test.go",
+        "docker_linux_test.go",
+        "docker_unix_test.go",
         "env_test.go",
         "exec_linux_test.go",
         "exec_test.go",
@@ -41,6 +44,7 @@ go_test(
         "ryl_test.go",
         "shellcheck_test.go",
         "sqruff_test.go",
+        "testmain_test.go",
         "tsc_composite_test.go",
         "tsc_test.go",
         "unread_test.go",
@@ -56,6 +60,12 @@ go_test(
         "//tools:quality/npm/package.json",  # keep
     ],
     embed = [":tools"],
+    # TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's
+    # Docker on GitHub Actions.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",

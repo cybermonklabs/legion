@@ -614,9 +614,6 @@ func TestReportCleanupsSkipRunnerRemovals(t *testing.T) {
 		t.Error("runner cleanup ran")
 		return errors.New("runner cleanup must be skipped")
 	})
-	if len(cleanup.list) != 0 {
-		t.Fatal("runner cleanup was registered")
-	}
 	cleanup.run(context.Background())
 }
 

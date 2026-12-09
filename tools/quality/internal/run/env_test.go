@@ -294,3 +294,74 @@ func TestConfigurationReadCancellationNamesTheReportCause(t *testing.T) {
 		t.Fatalf("memoized configuration error = %v, want the same error %v", err, readErr)
 	}
 }
+
+func TestFindingClassReadCancellationNamesTheReportCause(t *testing.T) {
+	for _, side := range []string{"base", "head"} {
+		t.Run(side, func(t *testing.T) {
+			repo := testgit.Init(t, map[string]string{
+				".gitattributes": "*.sh quality-class=shell\n",
+				"a.sh":           "echo base\n",
+				"unchanged.sh":   "echo unchanged\n",
+			})
+			base := testgit.Git(t, repo, "rev-parse", "HEAD")
+			head := testgit.Commit(t, repo, map[string]string{"a.sh": "echo head\n"}, nil, "head")
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			reading := make(chan struct{})
+			classify := func(readCtx context.Context, repo, source string, paths []string) (map[string]string, error) {
+				if len(paths) == 1 && paths[0] == "unchanged.sh" {
+					if readCtx != ctx || readCtx.Err() != nil {
+						t.Error("uncached finding read did not start under the live memoized report context")
+					}
+					close(reading)
+					<-readCtx.Done()
+					return nil, readCtx.Err()
+				}
+				return census.ClassifyAt(readCtx, repo, source, paths)
+			}
+			env, err := newEnv(ctx, repo, base, head, t.TempDir(), t.TempDir(), classify)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.BaseRoot = repo
+			tool := shellTool()
+			tool.run = func(_ context.Context, _ Env, s Side, _ Plan) (Result, error) {
+				res := Result{Version: "0.11.0", Inputs: len(s.Files)}
+				if s.Name == side {
+					res.Findings = []diag.Finding{{Tool: census.ShellCheck, Path: "unchanged.sh", Rule: "SC2086", Message: "finding outside the change"}}
+				}
+				return res, nil
+			}
+			done := make(chan Row, 1)
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				done <- Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+			}()
+			t.Cleanup(func() {
+				cancel(nil)
+				select {
+				case <-finished:
+				case <-time.After(10 * time.Second):
+					t.Error("finding classification did not finish cancellation")
+				}
+			})
+			select {
+			case <-reading:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the successful adapter's uncached finding was not classified")
+			}
+			cause := errors.New("the job's deadline left no time for the quality report")
+			cancel(cause)
+			select {
+			case row := <-done:
+				requireStatus(t, row, StatusFailed)
+				if want := side + ": " + cause.Error(); row.Reason != want {
+					t.Fatalf("finding classification failure = %q, want %q", row.Reason, want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("finding classification ignored report cancellation")
+			}
+		})
+	}
+}

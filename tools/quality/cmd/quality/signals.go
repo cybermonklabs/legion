@@ -1,4 +1,4 @@
-//go:build !plan9
+//go:build !unix && !plan9
 
 package main
 
