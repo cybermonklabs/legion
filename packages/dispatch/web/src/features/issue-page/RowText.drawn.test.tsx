@@ -281,7 +281,11 @@ test("a large row transitioning from client parse to server tree on unchanged ma
   const markdown = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`).join(
     "\n\n"
   );
-  const serverTree = displayTree(markdown);
+  const serverMarkdown = Array.from(
+    { length: 520 },
+    (_, index) => `Server paragraph ${index + 1}.`
+  ).join("\n\n");
+  const serverTree = displayTree(serverMarkdown);
   expect(serverTree, "the engine refused the large row's words").toBeDefined();
   const drawn = renderRowText(<RowText markdown={markdown} tabStops />);
   try {
@@ -291,8 +295,6 @@ test("a large row transitioning from client parse to server tree on unchanged ma
       return element as HTMLElement;
     });
 
-    // Capture queued zero-delay slice tasks without stepping them yet, then prove the first
-    // commit paints only a partial slice and marks the body pending until the queued tasks run.
     const queued: (() => void)[] = [];
     const realSetTimeout = globalThis.setTimeout;
     const setTimeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
@@ -316,15 +318,20 @@ test("a large row transitioning from client parse to server tree on unchanged ma
         "large tree transition scheduled no sliced continuation task"
       ).toBeGreaterThan(0);
       expect(
-        body.querySelectorAll("p").length,
-        "large tree transition painted all 520 paragraphs synchronously"
-      ).toBeLessThan(520);
+        body.textContent,
+        "large tree transition replaced all 520 paragraphs synchronously"
+      ).not.toContain("Server paragraph 520.");
 
+      let sawPartialAttach = false;
       while (queued.length > 0) {
         const next = queued.shift();
         act(() => next?.());
+        const count = body.querySelectorAll("p").length;
+        if (count > 0 && count < 520) sawPartialAttach = true;
       }
+      expect(sawPartialAttach, "large tree transition attached without bounded batches").toBe(true);
       expect(body.querySelectorAll("p").length).toBe(520);
+      expect(body.textContent).toContain("Server paragraph 520.");
     } finally {
       setTimeoutSpy.mockRestore();
     }
