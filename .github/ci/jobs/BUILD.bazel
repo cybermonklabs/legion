@@ -259,7 +259,6 @@ filegroup(
         "//:.bun-version",
         "//:.github/private-names.toml",
         "//:MODULE.bazel",
-        "//.github/scripts:ci-fault-proxy.py",
         "//.github/scripts:release-push.sh",
         "//.github/scripts:tool-fallback-carrier.sh",
         "//rules/conftest/quint-pairing:policy",
@@ -784,9 +783,10 @@ harness_test(
     src = "proof-sdk-offline.test.sh",
     data = [
         "//:bun_frozen_install_inputs",
-        "//.github/scripts:ci-fault-proxy.py",
         "//packages/contracts:api_documents",
+        "//tools/citoolsproof/cmd/faultproxy",
     ],
+    env = {"CI_TOOLS_FAULT_PROXY": "$(rootpath //tools/citoolsproof/cmd/faultproxy)"},
     tags = ["requires-network"],
     tools = ["bun"],
 )
@@ -864,12 +864,14 @@ _TOOL_FALLBACK_ENV = {
     "CI_COMPOSITE_GITHUB_TOKEN_FILE": "/var/tmp/legion-ci/github-token",
     "CI_TOOLS_WORKFLOW_TEST": "$(rootpath //tools/citoolsproof:citoolsproof_workflow_test)",
     "CI_TOOLS_ORIGIN": "$(rootpath //tools/citoolsproof/cmd/origin)",
+    "CI_TOOLS_FAULT_PROXY": "$(rootpath //tools/citoolsproof/cmd/faultproxy)",
     "CI_TOOLS_MODELS": "$(rootpath //tools/models/cmd/models)",
     "GITHUB_REPOSITORY": "cybermonklabs/legion",
 }
 
 _TOOL_FALLBACK_PROGRAMS = [
     "//tools/citoolsproof:citoolsproof_workflow_test",
+    "//tools/citoolsproof/cmd/faultproxy",
     "//tools/citoolsproof/cmd/origin",
     "//tools/models/cmd/models",
 ]

@@ -24,7 +24,9 @@
 # Run from the repository root: .github/ci/jobs/proof-sdk-offline.test.sh
 # CI runs it as //.github/ci/jobs:proof_sdk_offline_test, in the pattern set of the arm64
 # configuration (.github/ci/configurations.json) from proof-sdk-offline; harness.sh runs it from a
-# copy of the target's files, so the installs write node_modules into that copy alone.
+# copy of the target's files, so the installs write node_modules into that copy alone. The target
+# supplies the fault proxy, //tools/citoolsproof/cmd/faultproxy, as CI_TOOLS_FAULT_PROXY; a run
+# without that variable builds the proxy with Go (tools/go.mod) first.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -47,13 +49,18 @@ if [ -e node_modules ]; then
   exit 1
 fi
 
-# .github/scripts/ci-fault-proxy.py is Python 3 and installs nothing. `--port 0` takes a free port
-# from the kernel and `--port-file` is written, whole and by rename, once it is listening, so this
-# waits for that file rather than for a fixed time and fails when it never appears. The proxy's
-# stderr is the log every count here is read from, opened for appending so that the probes can
-# empty it after printing their own two lines and the proxy's next write still lands at the start
-# of the emptied file.
-python3 .github/scripts/ci-fault-proxy.py --mode fail \
+# The fault proxy is the Go command tools/citoolsproof/cmd/faultproxy, and the process started here
+# is the server itself, so `$!` is its PID. `--port 0` takes a free port from the kernel and
+# `--port-file` is written, whole and by rename, once it is listening, so this waits for that file
+# rather than for a fixed time and fails when it never appears. The proxy's stderr is the log every
+# count here is read from, opened for appending so that the probes can empty it after printing
+# their own two lines and the proxy's next write still lands at the start of the emptied file.
+fault_proxy=${CI_TOOLS_FAULT_PROXY:-}
+if [ -z "$fault_proxy" ]; then
+  fault_proxy=$work/faultproxy
+  go -C tools build -o "$fault_proxy" ./citoolsproof/cmd/faultproxy
+fi
+"$fault_proxy" --mode fail \
   --hosts "$FAULT_HOSTS" \
   --bind 127.0.0.1 --port 0 --port-file "$port_file" </dev/null >/dev/null 2>>"$log" &
 pid=$!

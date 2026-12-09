@@ -103,6 +103,7 @@ filegroup(
         "//tools/bazelci/pins:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/citoolsproof:all_files",
+        "//tools/citoolsproof/cmd/faultproxy:all_files",
         "//tools/citoolsproof/cmd/mirrororigin:all_files",
         "//tools/citoolsproof/cmd/origin:all_files",
         "//tools/cmd/ci-composite:all_files",

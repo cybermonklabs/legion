@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Shared plain-step composition for the two existing live carriers. Go testing owns readings.
 # Source this file from the copied runfiles root before an action changes PATH.
-for variable in CI_TOOLS_WORKFLOW_TEST CI_TOOLS_ORIGIN CI_TOOLS_MODELS CI_COMPOSITE; do
+for variable in CI_TOOLS_WORKFLOW_TEST CI_TOOLS_ORIGIN CI_TOOLS_FAULT_PROXY CI_TOOLS_MODELS CI_COMPOSITE; do
   value=${!variable:?the carrier requires this declared executable}
   [[ $value = /* ]] || value="$PWD/$value"
   [ -x "$value" ] || { echo "carrier: $variable is not executable: $value" >&2; exit 1; }
@@ -136,7 +136,7 @@ carrier_origin() {
 
 carrier_fault() {
   local attempt pid port
-  python3 .github/scripts/ci-fault-proxy.py --mode fail \
+  "$CI_TOOLS_FAULT_PROXY" --mode fail \
     --hosts github.com,release-assets.githubusercontent.com,objects.githubusercontent.com,get.helm.sh \
     --port 0 --port-file "$work/fault.port" > "$work/fault.log" 2>&1 &
   pid=$!

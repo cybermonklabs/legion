@@ -13,6 +13,8 @@ The native graph supplies these programs as data of both carriers:
 
 - `//tools/citoolsproof/cmd/origin`, through `CI_TOOLS_ORIGIN`.
 
+- `//tools/citoolsproof/cmd/faultproxy`, through `CI_TOOLS_FAULT_PROXY`.
+
 - `//tools/models/cmd/models`, through `CI_TOOLS_MODELS`.
 
 The carriers declare `tools = ["mise", "conftest"]` through `harness_test` and `tool_attributes`.
@@ -56,7 +58,8 @@ jv is identified by verified archive/member bytes and real valid/invalid schema 
 The carrier starts the declared origin with `-payload`, `-control` and `-log`.
 It reads the origin's sole JSON readiness record from an owned stdout pipe and verifies its PID against the launched process.
 The exact PID is saved immediately in `RUNNER_TEMP/ci-tools-proof/origin.pid`.
-The existing fault proxy starts separately with its bounded port readiness and its own `fault.pid`.
+The declared fault proxy starts separately with its bounded port readiness and its own `fault.pid`.
+It is the server process itself, so the recorded PID is the process that `steps.sh` signals.
 The four proxy variables name the same loopback proxy and both bypass lists are empty.
 `TestFaultAssociation` performs the actual 504 fault-host and 502 reserved-host probes and retains the `Probed` mark.
 A primary 504 proves refusal, not an alternate transfer.
