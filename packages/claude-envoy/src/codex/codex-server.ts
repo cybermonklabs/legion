@@ -231,12 +231,12 @@ const DISPATCH_TOOL_TIMEOUT_MS = 120_000
  *   file with another sign-in. The routine refresh of the existing device login is not this; see
  *   `SESSION_COMMAND`.
  * Each field is `null` when the command stays inside that rule, or the one-sentence reason it
- * leaves it. The fixed helpers an ordinary command starts keep the `process` rule: the tmux pane
- * lookup and the git remote lookups (`../envoy-client/src/dispatch-cwd.ts`) and the `!` token
- * command of the session's own envoy.json (`../envoy-client/src/envoy-config.ts`), whose argv the
- * code or the account's configuration fixes, whose program only the absolute entries of this
- * server's `PATH` find, and whose working directory and environment this server sets
- * (`dispatchCommandEnv`, the calling thread's turn directory); no tool argument reaches them.
+ * leaves it. The fixed helpers an ordinary command starts keep the `process` rule. The tmux pane
+ * lookup and git remote lookups (`../envoy-client/src/dispatch-cwd.ts`) use fixed argv, the calling
+ * thread's turn directory and this server's filtered `PATH` (`dispatchCommandEnv`). The `!` token
+ * command of the session's own envoy.json (`../envoy-client/src/envoy-config.ts`) runs under
+ * `/bin/sh -c` in that file's directory, so `!./get-token` resolves there. This server chooses the
+ * file (`ENVOY_CONFIG_FILE`) and sets the environment; no tool argument reaches these helpers.
  * `tests/codex-dispatch-tool.test.ts` lists each one in the bundle with why. The tool runs
  * only a command named in {@link DISPATCH_TOOL_COMMANDS} whose three fields are each `null`, and
  * refuses any option listed in `refusedOptions` (for a command that stays inside the rules on its
