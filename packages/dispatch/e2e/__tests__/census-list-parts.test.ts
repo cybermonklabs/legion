@@ -2634,3 +2634,42 @@ test(
   },
   rowLimit("short")
 );
+
+for (const readFirst of ["first", "second"] as const)
+  test(`path-changing holder cycles retain paths with ${readFirst} read first`, () => {
+    const source = ts.createSourceFile(
+      "path-changing-holder-cycle.ts",
+      [
+        "let first = {};",
+        "let second = {first};",
+        "first = {second};",
+        "firstCall(first.second.first.x);",
+      ].join("\n"),
+      ts.ScriptTarget.Latest,
+      true
+    );
+    const values = valueAnalysis(
+      moduleIdentity({ sources: new Map([[source.fileName, source]]), canonical: new Set() })
+    );
+    const declarations = source.statements.flatMap((statement) =>
+      ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []
+    );
+    for (const name of readFirst === "first" ? ["first", "second"] : ["second", "first"]) {
+      const identifier = declarations.find(
+        (item) => ts.isIdentifier(item.name) && item.name.text === name
+      )?.name;
+      if (!identifier || !ts.isIdentifier(identifier))
+        throw new Error(`missing path-changing holder cycle fixture ${name}`);
+      expect(
+        values
+          .handed(identifier)
+          .map(({ path, call, argument }) => [
+            path.join("."),
+            call.expression.getText(),
+            argument?.getText(),
+          ])
+      ).toEqual([
+        [name === "first" ? "second.first.x" : "first.x", "firstCall", "first.second.first.x"],
+      ]);
+    }
+  });
