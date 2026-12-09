@@ -437,8 +437,15 @@ exec "$QUALITY_TEST_REAL_GIT" "$@"
 	if afterDeadline := finished.Sub(jobEnds); afterDeadline < reportCleanupTimeout || afterDeadline > reportCleanupTimeout+5*time.Second {
 		t.Fatalf("teardown ended %v after the job deadline, want one %v grace plus session and pipe bounds", afterDeadline, reportCleanupTimeout)
 	}
-	if !strings.Contains(logs.String(), "quality: remove base worktree ") {
-		t.Fatalf("cleanup log %q does not record the blocked removal's failure", logs.String())
+	for _, want := range []string{
+		"quality: remove base worktree ",
+		"git worktree remove --force ",
+		"context canceled",
+		fmt.Sprintf("the %v cleanup grace after cancellation passed: context deadline exceeded", reportCleanupTimeout),
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("cleanup log %q lacks %q", logs.String(), want)
+		}
 	}
 }
 
@@ -541,7 +548,7 @@ func TestReportCleanupsBoundBlockedRemovalAfterCancellation(t *testing.T) {
 					if elapsed := time.Since(cancelled); elapsed > reportCleanupTimeout+time.Second {
 						t.Errorf("cleanup took %v after cancellation, want one %v grace", elapsed, reportCleanupTimeout)
 					}
-					return context.Cause(ctx)
+					return ctx.Err()
 				case <-guard.C:
 					t.Error("blocked cleanup did not end within its shared cancellation grace")
 					return errors.New("cleanup test guard expired")
@@ -558,9 +565,10 @@ func TestReportCleanupsBoundBlockedRemovalAfterCancellation(t *testing.T) {
 			if !slices.Equal(order, []string{"blocked", "earlier"}) {
 				t.Fatalf("cleanup order = %v, want last-made first and continuation after failure", order)
 			}
+			grace := fmt.Sprintf("the %v cleanup grace after cancellation passed: context deadline exceeded", reportCleanupTimeout)
 			for _, want := range []string{
-				"quality: remove blocked removal: context deadline exceeded",
-				"quality: remove earlier removal: next removal failed",
+				"quality: remove blocked removal: context canceled (" + grace + ")",
+				"quality: remove earlier removal: next removal failed (" + grace + ")",
 			} {
 				if !strings.Contains(logs.String(), want) {
 					t.Errorf("cleanup log %q lacks %q", logs.String(), want)

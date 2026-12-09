@@ -195,7 +195,11 @@ func (c *cleanups) add(what string, remove func(context.Context) error) {
 	}
 	c.list = append(c.list, func(ctx context.Context) {
 		if err := remove(ctx); err != nil {
-			log.Printf("quality: remove %s: %v", what, err)
+			if cause := context.Cause(ctx); cause != nil {
+				log.Printf("quality: remove %s: %v (%v)", what, err, cause)
+			} else {
+				log.Printf("quality: remove %s: %v", what, err)
+			}
 		}
 	})
 }
@@ -212,7 +216,7 @@ func (c *cleanups) run(ctx context.Context) {
 		defer timer.Stop()
 		select {
 		case <-timer.C:
-			cancel(context.DeadlineExceeded)
+			cancel(fmt.Errorf("the %v cleanup grace after cancellation passed: %w", reportCleanupTimeout, context.DeadlineExceeded))
 		case <-cleanupCtx.Done():
 		}
 	})
