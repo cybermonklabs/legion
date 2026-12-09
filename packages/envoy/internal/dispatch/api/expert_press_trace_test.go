@@ -47,6 +47,9 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, unshownText("I **checked** the sample."))
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
+	// These are exact measured request counts, including Inbox node/tuple writes,
+	// user_threads/marker writes, and the existing main-owned producer boundaries.
+	//
 	// Nonempty ask reply chains add one batched side-table read to each ask GET. The answer
 	// and the comment post each also run the settle of the relayed forms queues, the Decisions
 	// page's and the store forms' (refs.settleRelayedFormsStatement, kept for one release). Each of
@@ -54,13 +57,16 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// supertag_check.go), and the Send writes its request key to a table of its own
 	// (message_send_request_keys). The answer, by the person it records as answering, also
 	// dismisses that person's own reply thread (ownReplyDismissal).
+	// Measurement and full SQL comparison:
+	// dispatch://INFRA-1152/comment/608e3de6-7c16-4a88-8e97-a6aa30a5a06d
+	// dispatch://INFRA-1152/artifact/expert-press-full-sql-comparison-json@v2
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":        11,
 		"bearer-get-ask":        9,
 		expertPressColdComments: 5,
-		"cookie-post-answer":    40,
-		"cookie-post-comment":   36,
-		expertPressSendName:     37,
+		"cookie-post-answer":    46,
+		"cookie-post-comment":   38,
+		expertPressSendName:     45,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
