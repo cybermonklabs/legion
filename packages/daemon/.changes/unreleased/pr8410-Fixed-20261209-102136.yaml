@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Preserved older person approvals and change requests on `GateRegistered`
+  during basis gate registration and simplified `basis_stays` scratch-Dispatch
+  test helpers onto `plainCall`.
+time: 2026-12-09T10:21:36Z
+custom:
+  Issue: pr8410
