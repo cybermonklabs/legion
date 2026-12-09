@@ -9,9 +9,9 @@ import (
 // the line ending again, with every other line ending as the render finally wrote it, it would
 // change the paragraph or the blocks after it. A line ending joined while the line under it stood
 // alone, which a later join of that line made harmless, is written as it is again, LF or CRLF.
-// Each delimiter row's code is written from the span's first line, and again after a line `q`:
-// a setext underline makes the whole paragraph above it a heading, and Go's reader takes only
-// the line above a delimiter row as its header row.
+// The one-cell and two-cell rows are written from the span's first line, and again after a
+// line `q`: a setext underline makes the whole paragraph above it a heading, and Go's reader
+// takes only the line above a delimiter row as its header row.
 //
 // At the top level, the line `---`, `***` or `===` under `x `a|b` changes the paragraph only
 // until `-|-`, a delimiter row of as many cells as that line, is run onto it, so the final writing
@@ -33,10 +33,6 @@ func TestCodeSpanJoinsUseTheFinalRealLines(t *testing.T) {
 		// firstEnding, where set, asserts a retained line ending or a necessarily joined space.
 		firstEnding string
 	}{
-		// Under "x `a|b ---", "-|-" is a delimiter row of two cells under a header row of two,
-		// so that line ending joins. Under "x `a|b", the joined "--- -|-" is no setext
-		// underline, no delimiter row and no thematic break, so the first line ending, which
-		// "---" alone would change, stays.
 		{"top/m1", top, "a|b\n---\n-|-\nc", "a|b\n--- -|-\nc", "\n"},
 		{"top/m2", top, "a|b\n***\n-|-\nc", "a|b\n*** -|-\nc", "\n"},
 		{"top/m3", top, "a|b\n===\n-|-\nc", "a|b\n=== -|-\nc", "\n"},
@@ -63,6 +59,11 @@ func TestCodeSpanJoinsUseTheFinalRealLines(t *testing.T) {
 		{"one-cell/first-line/CRLF", top, "a|b\r\n---\r\n|-\r\nc", "a|b ---\r\n|-\r\nc", ""},
 		{"one-cell/after-q/LF", top, "q\na|b\n---\n|-\nc", "q\na|b ---\n|-\nc", ""},
 		{"one-cell/after-q/CRLF", top, "q\r\na|b\r\n---\r\n|-\r\nc", "q\r\na|b ---\r\n|-\r\nc", ""},
+		// Under "x `a|b ---", "-|-" is a delimiter row of two cells under a header row of two,
+		// so that line ending joins. Under "x `a|b", the joined "--- -|-" is no setext
+		// underline, no delimiter row and no thematic break, so the first line ending, which
+		// "---" alone would change, stays. top/m1 and top/m4 are these rows from the span's
+		// first line.
 		{"two-cell/after-q/LF", top, "q\na|b\n---\n-|-\nc", "q\na|b\n--- -|-\nc", ""},
 		{"two-cell/after-q/CRLF", top, "q\r\na|b\r\n---\r\n-|-\r\nc", "q\r\na|b\r\n--- -|-\r\nc", ""},
 	} {
