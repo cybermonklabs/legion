@@ -202,17 +202,32 @@ def prometheus_identity(entry, source):
 
 def prometheus(desc, source):
     identity = prometheus_identity(desc["prometheus"], source)
-    archive = fetch(identity["url"], "prometheus/release.tgz")
-    # The bytes are checked before anything of the archive is unpacked or run.
-    got = sha(archive.read_bytes())
-    identity["downloaded_sha256"] = got
-    (CAP / "prometheus/identity.json").write_text(json.dumps(identity, indent=2) + "\n")
-    if got != identity["sha256"]:
-        raise ValueError("the Prometheus release archive's SHA-256 differs from its staged identity")
     root = WORK / "prometheus"
     root.mkdir(parents=True, exist_ok=True)
+    archive = root / "release.tgz"
+    started = now()
+    hasher = hashlib.sha256()
+    size = 0
+    with urllib.request.urlopen(identity["url"], timeout=60) as response, archive.open("wb") as out:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+            hasher.update(chunk)
+            size += len(chunk)
+    # The bytes are checked before anything of the archive is unpacked or run.
+    got = hasher.hexdigest()
+    identity["downloaded_sha256"] = got
+    identity["downloaded_bytes"] = size
+    identity_path = CAP / "prometheus/identity.json"
+    identity_path.write_text(json.dumps(identity, indent=2) + "\n")
+    record(identity_path, ["HTTP GET", identity["url"]], started, 0)
+    if got != identity["sha256"]:
+        raise ValueError("the Prometheus release archive's SHA-256 differs from its staged identity")
     with tarfile.open(archive) as tar:
         tar.extractall(root, filter="data")
+    archive.unlink()
     executables = list(root.glob("*/prometheus"))
     if len(executables) != 1:
         raise ValueError("the release did not contain exactly one prometheus executable")
@@ -229,17 +244,28 @@ def prometheus(desc, source):
         while True:
             alerts = fetch("http://127.0.0.1:19090/api/v1/alerts", "prometheus/alerts.json")
             rules_json = fetch("http://127.0.0.1:19090/api/v1/rules", "prometheus/rules.json")
+            targets_json = fetch("http://127.0.0.1:19090/api/v1/targets", "prometheus/targets.json")
             # /api/v1/alerts lists active alerts alone (pending and firing); /api/v1/rules gives
-            # every rule's state, the inactive one among them. Both answers are kept unchanged.
+            # every rule's state, the inactive one among them; /api/v1/targets holds the active
+            # scrape target once discovered and scraped. All three answers are kept unchanged.
             states = {a["labels"]["alertname"]: a["state"] for a in json.loads(alerts.read_text())["data"]["alerts"]}
             rule_states = {r.get("name"): r.get("state") for g in json.loads(rules_json.read_text())["data"]["groups"] for r in g["rules"]}
+            active_targets = json.loads(targets_json.read_text()).get("data", {}).get("activeTargets") or []
+            target_up = any(
+                isinstance(t, dict)
+                and t.get("health") == "up"
+                and isinstance(t.get("lastScrape"), str)
+                and bool(t["lastScrape"].strip())
+                and not t["lastScrape"].startswith("0001-01-01")
+                for t in active_targets
+            )
             if (states.get("SpikePending") == "pending" and states.get("SpikeFiring") == "firing" and "SpikeInactive" not in states
-                    and rule_states == {"SpikeInactive": "inactive", "SpikePending": "pending", "SpikeFiring": "firing"}):
+                    and rule_states == {"SpikeInactive": "inactive", "SpikePending": "pending", "SpikeFiring": "firing"}
+                    and target_up):
                 break
             if time.monotonic() >= deadline:
-                raise RuntimeError("Prometheus pending/firing alerts and inactive/pending/firing rules not observed")
+                raise RuntimeError("Prometheus pending/firing alerts, inactive/pending/firing rules and up scrape target not observed")
             time.sleep(1)
-        fetch("http://127.0.0.1:19090/api/v1/targets", "prometheus/targets.json")
     finally:
         stop(child)
 

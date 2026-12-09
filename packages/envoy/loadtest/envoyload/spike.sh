@@ -741,8 +741,8 @@ run_checks() {
 		done
 		expect_frames "audit.import.server-$n" audit-readiness true "$a/audit-advisories.wire" 1 --subject 'ENVOY\.\$JS\.EVENT\.ADVISORY\.API'
 		expect_frames "audit.nojs.server-$n" shape false "$a/audit-advisories.wire" 1 --subject 'NOJS\.\$JS\.EVENT\.ADVISORY\.API'
-		expect_frames "audit.error.server-$n" shape false "$a/audit-advisories.wire" 1 --subject 'ENVOY\.\$JS\.EVENT\.ADVISORY\.API' --payload '"error":\{'
-		expect_frames "audit.no-client.server-$n" shape false "$a/audit-advisories.wire" 1 --subject 'ENVOY\.\$JS\.EVENT\.ADVISORY\.API' --no-payload '"client"'
+		expect_frames "audit.error.server-$n" shape false "$a/audit-advisories.wire" 1 --subject 'ENVOY\.\$JS\.EVENT\.ADVISORY\.API' --audit-error
+		expect_frames "audit.no-client.server-$n" shape false "$a/audit-advisories.wire" 1 --subject 'ENVOY\.\$JS\.EVENT\.ADVISORY\.API' --audit-no-client
 		expect_frames "audit.marker.server-$n" shape false "$a/audit-advisories.wire" 1 --subject '\$JS\.EVENT\.ADVISORY\.API' --payload "spike-nats-$n"
 		expect_frames "audit.sys-varz.server-$n" shape false "$a/sys-varz.wire" 1 --subject '_INBOX\.capture\.capture_sys' --payload '"server"'
 		expect_json "shape.quiet-varz.server-$n" shape false "nats/server-$n/varz-quiet.json" '.jetstream.stats.api | (.inflight // 0) == 0 and .total == 0'
