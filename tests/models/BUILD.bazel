@@ -2,9 +2,11 @@
 # keep
 exports_files(
     [
+        "README.md",
         "fixture/fixture.qnt",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )
@@ -13,6 +15,13 @@ exports_files(
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The fixture job's Quint steps read this directory, its README and planted fault included.
+filegroup(
+    name = "fixture",
+    srcs = glob(["fixture/**"]),
     visibility = ["//visibility:public"],
 )
 

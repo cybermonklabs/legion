@@ -34,9 +34,8 @@ What asking again can do depends on the status (`gatewayAdvice`).
 A status that cannot clear gets the same answer until someone fixes the Dispatch URL, or whatever answers in its place.
 A 5xx, a 408 or a 429 can clear.
 A `GET` that a gateway answered so may succeed when the client asks it again.
-So may a write that a gateway answered 408 or 429.
-A gateway sends its own timeout or rate limit before it forwards anything (`mayHaveReachedDispatch` is false).
-A write that a gateway answered 5xx may or may not have reached Dispatch.
+So may a write that a gateway answered 429, its own rate limit sent before forwarding (`mayHaveReachedDispatch` is false).
+A write that a gateway answered 408 or 5xx may or may not have reached Dispatch: a gateway can time out after forwarding the request.
 The advice is then to check whether it took effect before you send it again.
 A caller that knows more about its own request can give its own advice from the error's `answer`, `advice`, `transient` and `mayHaveReachedDispatch`.
 The close path of `dispatch issue-update` does so.
@@ -61,7 +60,7 @@ The GitHub Actions identity of the Go broker client follows no redirect of the r
 
 ## An answer of the secrets broker's airlock proxy
 
-A CI job's result write goes out through the secrets broker's airlock proxy, Cipher's proxy, with the proxy placeholder of its run's result grant as its credential (`airlockCredential`) and the proxy named by the job's `HTTPS_PROXY`.
+A CI job's result write under `agent-secrets result-grant` goes out through the secrets broker's airlock proxy, Cipher's proxy, with the proxy placeholder of its run's result grant as its credential (`airlockCredential`) and the proxy named by the job's `HTTPS_PROXY`; a job that holds its own GitHub Actions token sends it to Dispatch as its bearer, through no proxy of the broker's (`resultsCredential`).
 The client sends a person's review straight to Dispatch when the box sign-in's token holds `approve`.
 For every other box sign-in, the client names Cipher's proxy itself (`reviewArtifact`, `via`) if the broker serves the approve capability.
 Otherwise the broker refuses the placeholder trade, and the client sends no review.

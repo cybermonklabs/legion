@@ -29,10 +29,12 @@ import { routeAnswer } from "../../test/route-answers";
 import { probeStatesOf } from "../../test/spec-check-scenario";
 
 // The fixture CI job: the last step of a job, packages/envoy's ci-report, run as
-// the job's own process in a checkout of the job's commit, over the job's go test report, as the
-// action .github/actions/dispatch-results runs it: under the real `agent-secrets
-// result-grant`, which trades the job's GitHub token at the real secrets broker for the proxy
-// placeholder of the run's result grant. ci-report calls this checkout's real `dispatch` CLI once
+// the job's own process in a checkout of the job's commit, over the job's go test report, on the
+// secrets broker's path: under the real `agent-secrets result-grant`, which trades the job's
+// GitHub token at the real secrets broker for the proxy placeholder of the run's result grant.
+// .github/actions/dispatch-results takes the job's own GitHub Actions token instead, and
+// internal/dispatch/api's TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs it. ci-report
+// calls this checkout's real `dispatch` CLI once
 // for each check whose test ran; the CLI holds that placeholder and no Dispatch credential, and
 // writes the result through the broker's airlock proxy, which puts the run's results token in its
 // place, to the real Dispatch server of the CI results stack (test/ci-results-stack.ts). Each row
@@ -159,7 +161,7 @@ describe.skipIf(!dispatchStackEnabled)(
       readonly env?: Readonly<Record<string, string>>;
     }
 
-    /** The job's last step, as the action runs it (runStep), in the checkout, over the report
+    /** The job's last step on the broker's path (runStep), in the checkout, over the report
      *  `fixture`. */
     function lastStep(
       checkout: Checkout,

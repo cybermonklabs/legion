@@ -1,0 +1,68 @@
+kind: Added
+body: |-
+  Dispatch's results route, `POST /api/v1/projects/{key}/results`, takes a CI job's own GitHub
+  Actions OIDC token as its credential, for Dispatch's resolved canonical URL
+  (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or any `DISPATCH_SERVED_ORIGINS`
+  entry, never a `DISPATCH_FORMER_ORIGINS` entry. With no canonical URL or served origin,
+  no such token is taken. Dispatch checks GitHub's issuer and keys, one of these audiences and
+  the token's expiry, and holds the result to a
+  `pull_request`, `merge_group` or `schedule` run of `.github/workflows/ci.yaml`, or a
+  `pull_request_review` run of `.github/workflows/large-pr-lanes.yaml`, which runs a large pull
+  request's slow jobs of `ci.yaml` at its approval, of the project's default repository; a pull
+  request's run only where the token's `base_ref` is the repository's default branch, or, for a
+  `pull_request_review` token, which names no `base_ref`, where the first parent of the merge
+  commit the run tested is a commit of the default branch as GitHub's compare reads it, and that
+  merge commit has exactly two parents, the second of them the job's check run's `head_sha`; its
+  commit the `head_sha` of the job's check run (for a pull request, the pull request's head), and
+  its check to the job `checkrunjob.JobOf` reads from the check run's name, so a job of a called
+  workflow, a leg of a matrix job among them, writes too. On `pull_request_review`,
+  `checkrunjob.CalledName` reads the name after the name of the job of `large-pr-lanes.yaml` that
+  calls `ci.yaml`, read at the token's `workflow_sha`, and `JobOf` maps it: `approval / envoy-go / envoy-go (leg 3)`
+  maps to `envoy-go / envoy-go`. A name maps to a job only where exactly one job of the file can
+  make it and no other job of the file has that job's job name. Its refusals are
+  `ACTIONS_TOKEN_AUDIENCE`, `ACTIONS_TOKEN_EXPIRED`, `ACTIONS_TOKEN_INVALID`,
+  `ACTIONS_ISSUER_UNAVAILABLE`, `RUN_EVENT_REFUSED`, `WORKFLOW_NOT_CI`,
+  `WORKFLOW_NOT_LARGE_PR_LANES` (a `pull_request_review` run of another workflow),
+  `PULL_REQUEST_BASE_NOT_DEFAULT` (which names the base and the default branch, an empty
+  `base_ref` of a `pull_request` token among them, with `DEFAULT_BRANCH_NOT_SHOWN` and
+  `DEFAULT_BRANCH_UNREADABLE` where GitHub refuses or does not answer the read of the default
+  branch), `TESTED_BASE_NOT_DEFAULT` (with `TESTED_BASE_NOT_SHOWN` and `TESTED_BASE_UNREADABLE`
+  for the reads of the merge commit and the compare), `COMMIT_NOT_THE_CHECK_RUNS`,
+  `TESTED_HEAD_NOT_THE_CHECK_RUNS` (the merge commit a `pull_request_review` run tested has other
+  than two parents, or a second parent other than the check run's `head_sha`),
+  `CHECK_RUN_JOB_NAME_SHARED` (the job name the check run's name would map to is two jobs'),
+  `CHECK_RUN_TWO_JOBS` (two jobs of the file can make the name, or it reads two ways) and `CHECK_RUN_NO_JOB`, beside
+  the route's own. The secrets broker's results token writes as before, and such a token is
+  refused every other route with `RESULTS_ONLY_TOKEN`, as a results token is.
+
+  `ci-report` takes `--commit <sha>`, the commit the results are for and whose spec files it plans
+  from, read through git, in place of the checkout's `HEAD`, `--report` once for each go test
+  -json file of the job, each read on its own and joined in the order given, and
+  `--outcomes-file <file>` in place of `--report`: one line `<check id>=<step outcome>` for each
+  check, where `success` gives `pass`, `failure` gives `fail` and any other outcome
+  `could_not_run`, a check of the job the file does not list gets no result, and a listed id that
+  is no check of the job gets a line that says why. `ci-report` and `spec-check checks` take
+  `--caller-workflow <file>` beside `--check-run-name` and `--workflow`: the workflow file a
+  `pull_request_review` run entered through, whose job that calls `ci.yaml` starts the check
+  run's name.
+  The composite action `.github/actions/dispatch-results` now reports a job's results with the
+  job's own GitHub Actions token, at its check run's `head_sha`, and installs Bun and tries to join
+  the tailnet only for a job some check names. A failed Tailscale join prints a notice and still
+  runs the reporter against the configured URL; it no longer runs `agent-secrets result-grant`, and its
+  `job` input is gone: the job is the one its check run's name maps to. Its settings are one input,
+  `config`, a JSON object from the secret `DISPATCH_RESULTS` whose every string it masks.
+  It also masks the URL with every trailing slash removed, since a failed write can print that
+  form. Its `report` takes paths or glob patterns, one a line. It writes nothing, and asks GitHub for no
+  token, for a pull request into another branch than the repository's default branch, the base
+  the event's payload names on `pull_request` and `pull_request_review`. On
+  `pull_request_review` it picks the config's `tailnet.pull_request_review` and hands
+  `large-pr-lanes.yaml`, read at the token's `workflow_sha`, to `spec-check` and `ci-report`;
+  once it has read its token, it prints one notice that names the run the token names. Each Go
+  test job of `.github/workflows/ci.yaml` but `formal-models-legs`, `envoy-go-race-forced-order`
+  and `step-models-chain` now runs it after its test steps, after the upload of its go test events
+  where the job uploads them, as the step just before its ci-ok report, and `large-pr-lanes.yaml`'s
+  job `approval` passes `ci.yaml` the secret `DISPATCH_RESULTS`, which `ci.yaml` declares for
+  `workflow_call`.
+time: 2026-12-07T08:00:29Z
+custom:
+    Issue: pr7742

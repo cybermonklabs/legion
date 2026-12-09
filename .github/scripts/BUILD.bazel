@@ -13,7 +13,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
+# 10 and 12 to 17 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
 # ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
 # router), the modules they read, and rule 7's command line (postgres-service-settings.sh). Every
 # target that runs the check names this one list, so a module the check imports later is declared
@@ -357,7 +357,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check's rules 12 to 19, ci_workflow_rules.py's, over router
+# Job test: the workflow file check's rules 12 to 17, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
 # with jq, through ci_ok_classes.py.
 harness_test(
@@ -367,6 +367,16 @@ harness_test(
         "check-workflow-files.sh",
         "test-lib.sh",
         "//:.github/ci-notes/README.md",
+    ],
+)
+
+# Job test: the outcome lines of each model job's check steps, with a stand-in go and spec-check.
+harness_test(
+    name = "model_outcomes_test",
+    src = "model-outcomes.test.sh",
+    data = [
+        "model-outcomes.sh",
+        "test-lib.sh",
     ],
 )
 
@@ -726,16 +736,6 @@ harness_test(
         "//:.github/merge-group-cancels.cases.json",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/merge-group-removed.yaml",
-    ],
-)
-
-# Job test: the check and the masks of the CI results secret (placeholder values).
-harness_test(
-    name = "ci_results_private_forms_test",
-    src = "ci-results-private-forms.test.sh",
-    data = [
-        "ci-results-private-forms.sh",
-        "test-lib.sh",
     ],
 )
 
@@ -1139,17 +1139,15 @@ harness_test(
 # checks. It reads every workflow, every action file and every
 # non-test .github/scripts/*.sh (rule 6's helper_reachers search for scripts reaching gh-read.sh),
 # runs postgres-service-settings.sh --command for its rule 7 and ci-ok-classes.jq for its rule 16,
-# reads each spec file for rule 19 (m)'s program checks (ci_workflow_rules.py, program_checks),
 # and imports the modules beside it, each declared, so its copy of the runfiles holds every file
 # it reads; a workflow added later is in //:github_workflows' glob, an action in
-# //.github/actions:tree, a script in :all_files, and a spec file in //:dispatch_spec.
+# //.github/actions:tree, and a script in :all_files.
 harness_test(
     name = "check_workflow_files",
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
         "//:.github/ci-notes/README.md",
-        "//:dispatch_spec",
         "//.github/actions:tree",
     ],
 )
@@ -1241,8 +1239,10 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets),
+# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with,
+# and ci-tools.sh, which the harness of .github/actions/install-elan copies into the checkout it
+# builds.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1301,11 +1301,13 @@ exports_files(
         "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
+        "model-outcomes.sh",
         "pg-connection-ceiling.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
+        "quint-check.sh",
         "race_memory.py",
         "release-build-legion.sh",
         "release-push.sh",
@@ -1320,6 +1322,7 @@ exports_files(
         "workflow_paths.py",
     ],
     visibility = [
+        "//.github/actions/install-elan:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
@@ -1335,6 +1338,7 @@ exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//.github/actions/install-elan:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],

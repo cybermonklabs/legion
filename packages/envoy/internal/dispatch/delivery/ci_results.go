@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -159,11 +160,10 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 //     the one file report.jsonl within SpecReportLimit that reads as a go test -json report
 //     (ARTIFACT_SHAPE_REFUSED); every test of the report is the test of a check of the files that
 //     names the job, or, where every check that names the job is a models check, a test of a model
-//     one of them names, whatever its property, or a test of a package of no model, which is the
-//     models command's copy of the go test of a model's Go comparison (modelsOfJob):
-//     CHECK_NOT_IN_FILES; and the workflow file the job ran, CIResultsPath at the commit of
-//     condition 3, shows the job's check run to be a run of the job each result's check names
-//     (specresults.Reads.JobOfCheckRun): CHECK_NOT_THIS_JOBS.
+//     one of them names, whatever its property, or a test of a package of no model, such as the go
+//     test of a model's Go comparison (modelsOfJob): CHECK_NOT_IN_FILES; and the workflow file the
+//     job ran, CIResultsPath at the commit of condition 3, shows the job's check run to be a run
+//     of the job each result's check names (specresults.Reads.JobOfCheckRun): CHECK_NOT_THIS_JOBS.
 //
 // A run that holds them all has every result of its report written in one transaction with the
 // record of the read (specresults.RecordRead): each outcome specreport.PlanReports gives a check
@@ -321,7 +321,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	for _, id := range checksJobs(judged.tree) {
 		checkRun := id
 		if push {
-			checkRun = callerJob + specresults.CalledJobSeparator + id
+			checkRun = callerJob + checkrunjob.CalledJobSeparator + id
 		}
 		job, refused := reportingJob(jobs, checkRun, id, key)
 		if refused != nil {
@@ -370,8 +370,8 @@ func callsCIResults(path, repository string) bool {
 		strings.HasPrefix(path[len(repository):], "/"+contracts.CIResultsPath+"@")
 }
 
-// mainsCall is the uses: of the one job rule 19 (p) holds CIResultsPushPath to, for repository:
-// its CIResultsPath at main.
+// mainsCall is the uses: the legacy CI-results reader accepts in CIResultsPushPath's one job:
+// repository's CIResultsPath at main (callerShape).
 func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
 }
@@ -419,7 +419,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	jobsNode, why := onlyValue(specresults.YAMLValue(root), "jobs", "it")
+	jobsNode, why := onlyValue(checkrunjob.YAMLValue(root), "jobs", "it")
 	if why != "" {
 		return "", why
 	}
@@ -428,7 +428,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	}
 	var ids []string
 	for i := 0; i+1 < len(jobsNode.Content); i += 2 {
-		id, called := jobsNode.Content[i].Value, specresults.YAMLValue(jobsNode.Content[i+1])
+		id, called := jobsNode.Content[i].Value, checkrunjob.YAMLValue(jobsNode.Content[i+1])
 		ids = append(ids, fmt.Sprintf("%q", githubapp.ShownBody(id)))
 		if uses, why := onlyValue(called, "uses", "job"); job == "" && why == "" && isCallOf(uses, repository) {
 			job = id
@@ -437,7 +437,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if len(ids) != 1 {
 		return job, fmt.Sprintf("holds %d jobs (%s)", len(ids), strings.Join(ids, ", "))
 	}
-	id, called := jobsNode.Content[0].Value, specresults.YAMLValue(jobsNode.Content[1])
+	id, called := jobsNode.Content[0].Value, checkrunjob.YAMLValue(jobsNode.Content[1])
 	if called.Kind != yaml.MappingNode {
 		return job, fmt.Sprintf("holds the job %s, which is no mapping of keys", ids[0])
 	}
@@ -452,7 +452,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 		return job, fmt.Sprintf("holds the job %s, whose keys are %s", ids[0], callerKeys(called))
 	}
 	if permissions.Kind != yaml.MappingNode || len(permissions.Content) != 2 || !isString(permissions.Content[0]) ||
-		permissions.Content[0].Value != "contents" || !isString(specresults.YAMLValue(permissions.Content[1])) || specresults.YAMLValue(permissions.Content[1]).Value != "read" {
+		permissions.Content[0].Value != "contents" || !isString(checkrunjob.YAMLValue(permissions.Content[1])) || checkrunjob.YAMLValue(permissions.Content[1]).Value != "read" {
 		return job, fmt.Sprintf("holds the job %s, whose permissions are not exactly {contents: read}", ids[0])
 	}
 	if !isCallOf(uses, repository) {
@@ -467,7 +467,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 		case len(with.Content) != 2 || !isString(with.Content[0]) || with.Content[0].Value != "depth":
 			return job, fmt.Sprintf("holds the job %s, whose with has keys %s", ids[0], callerKeys(with))
 		}
-		depth := specresults.YAMLValue(with.Content[1])
+		depth := checkrunjob.YAMLValue(with.Content[1])
 		if !isString(depth) || depth.Value != "ci" && depth.Value != "deep" {
 			return job, fmt.Sprintf("holds the job %s, whose with.depth is %s", ids[0], callerValue(depth))
 		}
@@ -521,7 +521,7 @@ func onlyValue(mapping *yaml.Node, key, what string) (*yaml.Node, string) {
 			if value != nil {
 				return nil, fmt.Sprintf("%s names %s twice", what, key)
 			}
-			value = specresults.YAMLValue(mapping.Content[i+1])
+			value = checkrunjob.YAMLValue(mapping.Content[i+1])
 		}
 	}
 	if value == nil {
@@ -730,17 +730,18 @@ func ofJob(check specgraph.Check, id string) bool {
 // modelsOfJob is the models that the program checks of tree naming job id name (a check whose
 // selector specgraph.ParseModelSelector refuses adds none), and whether job id is a models job,
 // one whose every program check has the runner models: nil and false at the first check of the
-// job with another runner, and false where no check names the job. A models job runs the models
-// command (tools/models), whose report holds a package models:<id> for each model it runs, with a
-// test for each property of the model whether or not a check names the property, and then the go
-// test events of each model's Go comparison under their own package and test names. So the read
+// job with another runner, and false where no check names the job. The report of a models job
+// can hold a package models:<id> (specgraph.ModelsPackagePrefix) for each model the job checks,
+// with a test for each property of the model whether or not a check names the property, and the
+// go test events of a model's Go comparison under their own package and test names. So the read
 // takes a test of a package models:<id> where a check of the job names the model <id>, whatever
-// its property, and a test of any other package as the command's copy of a Go comparison, which
-// no models check reads; neither gets a result where no check's selector picks it
-// (specreport.PlanReports). A test of a model that no check of the job names is not taken: the
-// job runs the models its checks name. A job with a check of another runner, as go-checks with
-// its go checks, is no models job: its report is go test's, which holds the tests of its checks
-// alone (aChecksTest).
+// its property, and a test of any other package, which no models check reads; neither gets a
+// result where no check's selector picks it (specreport.PlanReports). A test of a model that no
+// check of the job names is not taken. No job of this repository's
+// .github/workflows/ci-job-models.yaml uploads such a report: each holds its checks to its steps
+// with its outcomes step (.github/scripts/model-outcomes.sh) and reports their outcomes through
+// its results step. A job with a check of another runner, as go-checks with its go checks, is no
+// models job: its report is go test's, which holds the tests of its checks alone (aChecksTest).
 func modelsOfJob(tree specgraph.Tree, id string) (models map[string]bool, modelsJob bool) {
 	for _, check := range tree.Checks {
 		if !ofJob(check, id) {

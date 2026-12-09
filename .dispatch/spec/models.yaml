@@ -1,0 +1,268 @@
+---
+type: requirement
+id: the-fixture-lock-admits-one-holder-at-a-time
+kind: property
+text:
+  - In the fixture model of a lock, at most one of two clients holds the lock at a time, each client can hold it in turn, and the Go lock agrees with the model.
+---
+type: check
+id: fixture-model-typechecks
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-model-typechecks
+  job: model-fixture / model-fixture
+claim: The fixture model typechecks under the pinned Quint.
+procedure_text:
+  - The program runs the repository's Quint check script with the kind typecheck on the fixture model, from the model's directory, as the model's README gives the step check-fixture-model-typechecks.
+  - It must exit 0, which it does only where Quint finds no type error and no unknown name in the model.
+failing_example:
+  - A change to the model whose step calls an action that the model never defines.
+---
+type: check
+id: fixture-model-tests-pass
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-model-tests-pass
+  job: model-fixture / model-fixture
+claim: The fixture model's own test passes at the fixed seed.
+procedure_text:
+  - The program runs the repository's Quint check script with the kind test on the fixture model, at the seed 0x51a7 with 10000 samples, as the model's README gives the step check-fixture-model-tests-pass.
+  - It must exit 0, which it does only where each test of the model passes.
+failing_example:
+  - A release that leaves the lock held, so that the model's test of an acquire, a release and a second acquire fails.
+---
+type: check
+id: fixture-mutex-holds-in-the-simulator
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-mutex-holds-in-the-simulator
+  job: model-fixture / model-fixture
+claim: The simulator finds no state of the fixture model in which both clients hold the lock, at the fast bounds.
+procedure_text:
+  - The program runs the repository's Quint check script with the kind hold on the fixture model, at the seed 0x51a7 with 10000 samples of at most 12 steps, for the property mutex, as the model's README gives the step check-fixture-mutex-holds-in-the-simulator.
+  - It must exit 0, which it does only where Quint's simulator gives mutex the status ok.
+failing_example:
+  - An acquire that does not check that the lock is empty, which lets a second client take the lock while the first holds it.
+---
+type: check
+id: fixture-both-clients-can-hold-the-lock-in-turn
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-both-clients-can-hold-the-lock-in-turn
+  job: model-fixture / model-fixture
+claim: The simulator, or TLC where the simulator finds no trace, finds a run of the fixture model in which both clients have held the lock.
+procedure_text:
+  - The program runs the repository's Quint check script with the kind violate on the fixture model, at the seed 0x51a7 with 10000 samples of at most 12 steps, and with TLC at one worker and a 2 GB heap where the simulator finds no trace, for the negation of the witness that both clients have entered, as the model's README gives the step check-fixture-both-clients-can-hold-the-lock-in-turn.
+  - It must exit 0, which it does only where the simulator, or TLC after it, finds a run that breaks the negation.
+failing_example:
+  - A lock that no client can take again once it was released, so that no run has both clients hold it.
+---
+type: check
+id: fixture-mutex-catches-acquire-without-guard
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-mutex-catches-acquire-without-guard
+  job: model-fixture / model-fixture
+claim: The property mutex of the fixture model breaks under the planted fault that lets a client take a held lock.
+procedure_text:
+  - The program applies the planted fault acquire-without-guard to the fixture model with git apply, runs the repository's Quint check script with the kind violate on the model at the seed 0x51a7 with 10000 samples of at most 12 steps, and with TLC at one worker and a 2 GB heap where the simulator finds no trace, for the property mutex, and reverts the fault, as the model's README gives the step check-fixture-mutex-catches-acquire-without-guard.
+  - It must exit 0, which it does only where a run of the model with the fault breaks mutex.
+failing_example:
+  - A property mutex weakened so that it holds whoever holds the lock, which the fault then does not break.
+---
+type: check
+id: fixture-mutex-holds-in-tlc
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-mutex-holds-in-tlc
+  job: model-fixture / model-fixture
+claim: TLC finds no reachable state of the fixture model in which both clients hold the lock.
+procedure_text:
+  - The program runs the repository's Quint check script with the kind tlc on the fixture model, with one TLC worker and a 2 GB heap, for the property mutex, and keeps TLC's trace of a violation, as the model's README gives the step check-fixture-mutex-holds-in-tlc.
+  - It must exit 0, which it does only where TLC searched every reachable state and exited 0.
+failing_example:
+  - An acquire that does not check that the lock is empty, which makes a state with both clients holding the lock reachable.
+---
+type: check
+id: fixture-go-lock-agrees-with-the-model
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-go-lock-agrees-with-the-model
+  job: model-fixture / model-fixture
+claim: The Go lock agrees with the fixture model in every state of four of the model's traces.
+procedure_text:
+  - The program runs go test, once and with no cached result, of the replay test of the fixture lock, which replays four Quint traces of the model at the seed 0x51a7 against the Go lock, as the model's README gives the step check-fixture-go-lock-agrees-with-the-model.
+  - It must exit 0, which it does only where the holders of the Go lock equal the model's after every state and the Go lock refuses each action the model disables there.
+failing_example:
+  - A Go lock that lets a second client take it while the first holds it.
+---
+type: check
+id: fixture-simulate
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-simulate
+  job: formal-models-deep / formal-models-deep
+claim: The simulator finds no state of the fixture model in which both clients hold the lock, at a new seed and the deep bounds.
+procedure_text:
+  - The program runs the repository's Quint check script with the kind hold on the fixture model, with no seed, so that the script draws a new one and prints it, and with 200000 samples of at most 30 steps, for the property mutex, as the model's README gives the deep part fixture-simulate.
+  - It must exit 0, which it does only where Quint's simulator gives mutex the status ok.
+failing_example:
+  - A lock that lets a second client take it only after more steps than the fast bounds reach.
+---
+type: check
+id: fixture-tlc
+serves: the-fixture-lock-admits-one-holder-at-a-time
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture fixture-tlc
+  job: formal-models-deep / formal-models-deep
+claim: TLC, at the deep part's workers and heap, finds no reachable state of the fixture model in which both clients hold the lock.
+procedure_text:
+  - The program runs the repository's Quint check script with the kind tlc on the fixture model, with two TLC workers and a 4 GB heap, for the property mutex, and keeps TLC's trace of a violation, as the model's README gives the deep part fixture-tlc.
+  - It must exit 0, which it does only where TLC searched every reachable state and exited 0.
+failing_example:
+  - An acquire that does not check that the lock is empty, which makes a state with both clients holding the lock reachable.
+---
+type: requirement
+id: the-airlock-forwards-a-secret-only-as-its-rules-allow
+kind: property
+text:
+  - The Lean model of the airlock proves that the proxy forwards a secret only in a request its rules allow and only in the headers the secret's kind names, and the Go airlock agrees with the model.
+---
+type: check
+id: airlock-model-builds-and-proves-its-theorems
+serves: the-airlock-forwards-a-secret-only-as-its-rules-allow
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock airlock-model-builds-and-proves-its-theorems
+  job: model-airlock / model-airlock
+claim: The Lean model of the airlock builds, and Lean accepts the proof of each of its theorems.
+procedure_text:
+  - The program runs lake build in the model's directory, as the model's README gives the step check-airlock-model-builds-and-proves-its-theorems.
+  - It must exit 0, which it does only where Lean accepts every definition and every proof of the model.
+failing_example:
+  - A rewrite of the model that puts the real value into a header the kind does not name, whose theorem then has no proof.
+---
+type: check
+id: airlock-theorems-rest-on-leans-three-axioms
+serves: the-airlock-forwards-a-secret-only-as-its-rules-allow
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock airlock-theorems-rest-on-leans-three-axioms
+  job: model-airlock / model-airlock
+claim: Each theorem of the airlock model rests on Lean's three standard axioms alone.
+procedure_text:
+  - The program runs the axioms script of the envoy package on the model's directory, which prints the axioms each theorem of the model rests on, as the model's README gives the step check-airlock-theorems-rest-on-leans-three-axioms.
+  - It must exit 0, which it does only where each theorem rests on propositional extensionality, choice and the soundness of quotients, and on no other axiom.
+failing_example:
+  - A theorem whose proof is left as sorry, which rests on the axiom that Lean adds for an unproved step.
+---
+type: check
+id: airlock-go-agrees-with-the-model-on-the-seeds
+serves: the-airlock-forwards-a-secret-only-as-its-rules-allow
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock airlock-go-agrees-with-the-model-on-the-seeds
+  job: model-airlock / model-airlock
+claim: The Go airlock validates, decides and rewrites as the airlock model does for each committed seed and each host shape that the comparison holds.
+procedure_text:
+  - The program runs go test, once and with no cached result, of the three Go tests of the proxy rules package that compare the Go airlock with the program of the built model, as the model's README gives the step check-airlock-go-agrees-with-the-model-on-the-seeds.
+  - It must exit 0, which it does only where each of the three finds the answer of the Go airlock equal to the model's for each of its cases.
+failing_example:
+  - A Go airlock that admits a request to a host outside the hosts of the kind, which the model refuses.
+---
+type: check
+id: airlock-go-agrees-with-the-model-under-fuzzing
+serves: the-airlock-forwards-a-secret-only-as-its-rules-allow
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock airlock-go-agrees-with-the-model-under-fuzzing
+  job: model-airlock / model-airlock
+claim: The Go airlock agrees with the airlock model for each input that two minutes of fuzzing try.
+procedure_text:
+  - The program runs go test with the fuzz test of the airlock comparison for 120 seconds, from the committed seeds and the corpus the deep part keeps, as the model's README gives the step check-airlock-go-agrees-with-the-model-under-fuzzing.
+  - It must exit 0, which it does only where no input it tries gives the Go airlock an answer unlike the model's.
+failing_example:
+  - A Go airlock that puts the real value into a header the kind does not name for a request that no committed seed holds.
+---
+type: check
+id: airlock-comparison-catches-each-go-mutant
+serves: the-airlock-forwards-a-secret-only-as-its-rules-allow
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock airlock-comparison-catches-each-go-mutant
+  job: model-airlock / model-airlock
+claim: The comparison of the Go airlock with the model fails on each Go mutant whose patch names the comparison.
+procedure_text:
+  - The program applies each mutant patch whose caught-by line names the comparison alone with git apply, runs the three Go tests of the comparison, and reverts the patch, as the model's README gives the step check-airlock-comparison-catches-each-go-mutant.
+  - It must exit 0, which it does only where, for each such mutant, a test of the comparison fails and the build does not.
+failing_example:
+  - A comparison that no longer compares the headers of the rewritten request, which a mutant that forwards every header passes.
+---
+type: check
+id: airlock-proofs-catch-each-lean-mutant
+serves: the-airlock-forwards-a-secret-only-as-its-rules-allow
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock airlock-proofs-catch-each-lean-mutant
+  job: model-airlock / model-airlock
+claim: The build of the airlock model fails at the named theorem for each Lean mutant whose patch names a theorem.
+procedure_text:
+  - The program applies each mutant patch whose caught-by line names a theorem alone with git apply, runs lake build in the model's directory, and reverts the patch, as the model's README gives the step check-airlock-proofs-catch-each-lean-mutant.
+  - It must exit 0, which it does only where, for each such mutant, the build fails, each error it names is inside a theorem of the model's proofs, and the named theorem is among them.
+failing_example:
+  - A theorem weakened so that its proof still builds with the mutant that lets the real value reach every header.
+---
+type: check
+id: airlock-fuzz
+serves: the-airlock-forwards-a-secret-only-as-its-rules-allow
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock airlock-fuzz
+  job: formal-models-deep / formal-models-deep
+claim: The Go airlock agrees with the airlock model for each input that thirty minutes of fuzzing try.
+procedure_text:
+  - The program runs go test with the fuzz test of the airlock comparison for 1800 seconds, from the committed seeds and the corpus that the part restores, as the model's README gives the deep part airlock-fuzz.
+  - It must exit 0, which it does only where no input it tries gives the Go airlock an answer unlike the model's.
+failing_example:
+  - A Go airlock that refuses a request the model admits only for a path of a shape that no committed seed holds.

@@ -31,6 +31,10 @@
 # two-builds-previous selects the two-build job and its Go step alone, at a tag or a branch, and
 # is refused on main and beside every-job
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# A dispatch that names formal-models-deep selects no fast job through an output, and the
+# formal-models-deep job's own if: runs it there and on a scheduled run, on no other run
+# (ci_router_outputs.py --ci-jobs), with copies whose if: lacks either term
+# (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
 # A scheduled run selects every job whatever the tool answers, is a group of its own, keyed on its
 # run id, never cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and runs
@@ -663,7 +667,7 @@ step_runs() {
 # alone.
 printf 'mode=query\nquery=true\n' > "$work/plan-query.out"
 query_step="Ask bazel-diff which tests the change reaches"
-echo "case: no Bazel step runs on a run that selects every job, the two-build job or the formal-models job alone, whatever the plan says"
+echo "case: no Bazel step runs on a run that selects every job, the two-build job or the deep model job alone, whatever the plan says"
 check "$query_step: runs on a merge group the plan queries" \
   "$(is "$(step_runs "$ci" "$query_step" --event merge_group --step-outputs plan="$work/plan-query.out")" runs)"
 check "$query_step: skipped on a scheduled run" \
@@ -729,15 +733,13 @@ broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ -z "$d
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
 
-# A dispatch that sets formal-models-deep runs the formal-models job alone
-# (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth), of a branch or of
-# main. The scope step refuses it on a tag and beside every-job or two-builds-previous. What the
-# select step answers there is bazel-select.test.sh's formal-models row (that job alone, whole),
-# so these cases hand it an answer that reached nothing.
-echo "case: a dispatch that sets formal-models-deep selects the formal-models job alone"
+# A deep dispatch runs only formal-models-deep, by its job's own if:, and never the fast jobs.
+# What the select step answers there is bazel-select.test.sh's formal-models-deep row (every
+# output false, no Bazel step), so these cases hand it an answer that reached nothing.
+echo "case: a branch dispatch with formal-models-deep selects no job through an output and consults no query"
 for branch in feature main; do
   got=$(outputs --event workflow_dispatch --ref "refs/heads/$branch" --input formal-models-deep=true --verdicts false)
-  check "$branch: only formal_models" "$(is "$(on_of "$got")" "formal_models ")"
+  check "$branch: no job" "$(is "$(on_of "$got")" "")"
 done
 for refused in "--ref refs/tags/v1" \
   "--ref refs/heads/feature --input every-job=true" "--ref refs/heads/feature --input two-builds-previous=$old"; do
@@ -748,6 +750,40 @@ for refused in "--ref refs/tags/v1" \
   check "$refused: refused" "$(is "$status" 2)"
   check "$refused: naming why" "$(contains "$said" 'step scope exited 1: ::error::formal-models-deep runs alone')"
 done
+
+echo "case: formal-models-deep runs on a scheduled run and on a deep dispatch, and on no other run"
+# The job's if: (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth): the
+# schedule's every-job term, or the dispatch's own input, with changes succeeded.
+# <event>|<ref, or - for the event's own>|<input, or ->|<every filter's verdict>|<changes' result>|<runs>
+deep_job_if() {
+  local workflow=$1 row=$2 event ref given verdicts result
+  IFS='|' read -r event ref given verdicts result _ <<<"$row"
+  local args=(--event "$event" --verdicts "$verdicts" --changes-result "$result")
+  [ "$ref" = - ] || args+=(--ref "$ref")
+  [ "$given" = - ] || args+=(--input "$given")
+  "$script_dir/ci_router_outputs.py" "$workflow" "${args[@]}" --ci-jobs | sed -n 's/^formal-models-deep=/runs=/p'
+}
+for row in "schedule|-|-|false|success|true" \
+  "workflow_dispatch|refs/heads/feature|formal-models-deep=true|false|success|true" \
+  "workflow_dispatch|refs/heads/main|formal-models-deep=true|false|success|true" \
+  "workflow_dispatch|refs/heads/feature|formal-models-deep=true|false|failure|false" \
+  "workflow_dispatch|refs/heads/main|-|true|success|false" \
+  "workflow_dispatch|refs/heads/feature|every-job=true|true|success|false" \
+  "pull_request|-|-|true|success|false" \
+  "pull_request_review|-|-|true|success|false" \
+  "merge_group|-|-|true|success|false"; do
+  check "$row" "$(is "$(deep_job_if "$ci" "$row")" "runs=${row##*|}")"
+done
+broken=$(copy_with "$work/deep-no-schedule-term" ci.yaml \
+  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)" \
+  "(needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)")
+check "a copy without the schedule term runs it on a pull request whose filters say yes" \
+  "$(is "$(deep_job_if "$broken" "pull_request|-|-|true|success|true")" runs=true)"
+broken=$(copy_with "$work/deep-no-input-term" ci.yaml \
+  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)" \
+  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true')")
+check "a copy without the input term skips it on a deep dispatch" \
+  "$(is "$(deep_job_if "$broken" "workflow_dispatch|refs/heads/feature|formal-models-deep=true|false|success|false")" runs=false)"
 
 # plan_base_of <workflow> <argument>...: the BASE the plan step is handed, its env as the runner
 # evaluates it when that step starts.
@@ -779,7 +815,7 @@ check "an approval's run (pull_request_review, large-pr-lanes.yaml's call): the 
   "$(is "$(plan_base_of "$ci" --event pull_request_review --base "$merge_base" --pull-base "$event_base")" "base=$merge_base")"
 check "a dispatch of main: none, since it selects every job" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/main --base "$merge_base")" "base=")"
-check "a deep dispatch of main or of a branch: none, since it runs the formal-models job alone" \
+check "a deep dispatch of main or of a branch: none, since it runs the deep model job alone" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/main --input formal-models-deep=true --base "$merge_base")$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --base "$merge_base")" "base=base=")"
 check "every-job: none" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input every-job=true --base "$merge_base")" "base=")"

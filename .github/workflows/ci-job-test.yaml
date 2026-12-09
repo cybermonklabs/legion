@@ -190,8 +190,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
       - name: Test the merge queue's cancel acts and their report (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
-      - name: Test the check and the masks of the CI results secret (placeholder values)
-        run: .github/scripts/harness-pool.sh start .github/scripts/ci-results-private-forms.test.sh .github/scripts/ci-results-private-forms.test.sh
       - name: Test the main bypass check's decision
         run: .github/scripts/harness-pool.sh start .github/scripts/main-bypass-check.test.sh .github/scripts/main-bypass-check.test.sh
       - name: Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)
@@ -229,6 +227,10 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-contract-order.test.sh bash .github/scripts/worker-image-contract-order.test.sh
       - name: Test the architecture-check action's go-path mode
         run: .github/scripts/harness-pool.sh start .github/actions/architecture-check/check.test.sh .github/actions/architecture-check/check.test.sh
+      - name: Test the install-elan action's elan install
+        run: .github/scripts/harness-pool.sh start .github/actions/install-elan/install.test.sh .github/actions/install-elan/install.test.sh
+      - name: Test the model jobs' outcome lines (a stand-in go and spec-check)
+        run: .github/scripts/harness-pool.sh start .github/scripts/model-outcomes.test.sh .github/scripts/model-outcomes.test.sh
       - name: Test the Dispatch census script
         run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
       - name: Test the approval-eval statistics

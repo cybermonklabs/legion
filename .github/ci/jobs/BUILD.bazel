@@ -69,6 +69,19 @@ filegroup(
     ],
 )
 
+# The results action builds spec-check and ci-report in the root Go workspace and runs the
+# dispatch command under Bun; setup-bun owns the tool install's files.
+filegroup(
+    name = "action_dispatch_results",
+    srcs = [
+        ":action_setup_bun",
+        "//:bun_install_inputs",
+        "//.github/actions/dispatch-results:all_files",
+        "//:go_work",
+        "//packages/envoy-client:dispatch_cli",
+    ],
+)
+
 filegroup(
     name = "action_install_changie",
     srcs = [
@@ -421,6 +434,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":postgres_service_settings",
         "//.github/scripts:go-tagged-tests.sh",
@@ -511,6 +525,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_install_jj",
         ":action_install_omp",
         ":action_install_tmux",
@@ -603,6 +618,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//.github/scripts:go-tagged-tests.sh",
@@ -617,6 +633,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//.github/scripts:go-tagged-tests.sh",
@@ -630,6 +647,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
@@ -718,6 +736,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_go_test_events_upload",
@@ -759,6 +778,7 @@ job_steps_test(
         ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":action_spec_check",
@@ -799,6 +819,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":postgres_service_settings",
         "//packages/envoy:go.mod",
@@ -811,6 +832,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//packages/envoy:go.mod",
@@ -823,6 +845,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
@@ -843,6 +866,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
@@ -859,6 +883,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
@@ -877,6 +902,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//.github/scripts:go-tagged-tests.sh",
@@ -923,6 +949,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_install_docker_plugin",
         ":action_install_pulumi",
         ":action_pull_test_images",
@@ -935,51 +962,67 @@ job_steps_test(
     ],
 )
 
-# formal-models: .github/workflows/ci-job-formal-models.yaml. Its unit is the selection's alone: no
-# step runs it with bazel test, and the models command runs every model, one leg each, once Bazel
-# reaches a target of the unit. So this target holds what that command reads beside the steps'
-# own files, each named in tests/models/manifest.json, the manifest itself among them. The
-# step-transitive-reads case of .github/scripts/ci-bazel-jobs.test.sh holds this list to the paths
-# the models command itself reads for each model, which its verb reads prints with their roles: it
-# fails on each such path this data does not hold by the rule of its role: a Go workspace module or
-# a Go replacement path by its go.mod and go.sum (//:go_work holds them for the workspace's
-# modules); every other path whole. The list holds:
-# - the manifest and every file of the fixture model's directory, tests/models/fixture, its fault
-#   patch included (//tests/models:tree);
-# - every file of the airlock model's directory, internal/cipher/proxyrules/lean, its Lean
-#   toolchain pin among them, which the elan cache key hashes, with the code path it lists,
-#   airlock.go, its fuzz input (testdata/fuzz/FuzzAirlock) and its fault patches
-#   (testdata/mutants), all of them under the directory of its Go comparison, which the command
-#   copies whole, the package proxyrulestest below it included (internal/cipher/proxyrules' tree);
-# - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
-#   all_files) and the whole package internal/fold (its all_files);
-# - the airlock's axioms script, and the models command's Go sources, module files and the root
-#   workspace it runs a model's Go comparison under.
-# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
-# proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
+# The model jobs run the checkers' own commands, not bazel test. Their units select them through
+# their Go comparison targets and these step files. The steps targets hold the model directories,
+# the scripts, actions and spec files those steps read, and the Go commands the reporting steps
+# build. Each comparison target holds the closure of the code its model's README names.
 go_srcs(
-    name = "formal_models_go_srcs",
-    deps = ["//tools/models/cmd/models"],
+    name = "model_results_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/ci-report",
+        "//packages/envoy/cmd/spec-check",
+    ],
+)
+
+filegroup(
+    name = "model_results",
+    srcs = [
+        ":action_dispatch_results",
+        ":model_results_go_srcs",
+        "//:dispatch_spec",
+        "//.github/scripts:model-outcomes.sh",
+        "//:go_work",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+    ],
 )
 
 job_steps_test(
-    name = "formal-models_steps",
+    name = "model-fixture_steps",
     data = [
         ":action_ci_ok_report",
-        ":action_go_test_events_upload",
-        ":action_install_elan",
         ":action_install_model_tools",
-        ":action_setup_bun",
-        ":formal_models_go_srcs",
-        ":postgres_service_settings",
-        "//:go_work",
+        ":model_results",
+        "//.github/scripts:quint-check.sh",
+        "//packages/envoy/modelreplay/fixturelock:all_files",
+        "//tests/models:README.md",
+        "//tests/models:fixture",
+    ],
+)
+
+job_steps_test(
+    name = "model-airlock_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_elan",
+        ":model_results",
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/fold:all_files",
-        "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
-        "//tests/models:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
+    ],
+)
+
+job_steps_test(
+    name = "formal-models-deep_steps",
+    data = [
+        ":action_install_elan",
+        ":action_install_model_tools",
+        ":model_results",
+        "//.github/scripts:quint-check.sh",
+        "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/fold:all_files",
+        "//tests/models:README.md",
+        "//tests/models:fixture",
     ],
 )
 
@@ -989,6 +1032,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
@@ -1075,6 +1119,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_install_omp",
         ":action_setup_bazel",
         ":action_setup_bun",
@@ -1185,6 +1230,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_install_jj",
         ":action_setup_bazel",
         ":action_setup_bun",
@@ -1210,6 +1256,7 @@ job_steps_test(
         ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_install_changie",

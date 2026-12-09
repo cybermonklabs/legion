@@ -176,19 +176,46 @@ type Credential struct {
 	// access.CredentialCovers': for a full member's credential, and one that names no person, only
 	// which private projects it reaches; for a restricted member's, every project it reaches.
 	Projects []string
-	// ResultsOnly is a broker-issued token that writes only the results of its project's spec
-	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
-	// CI run, naming a person, one project and the run. The person stays inside the server: a
-	// result, an answer and the access log name the run (SpecCheckRecorder). Dispatch serves it on
-	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) alone and
-	// answers it 403 RESULTS_ONLY_TOKEN on every other (refuseLimitedToken), before anything else
-	// the route does. False for every other credential.
+	// ResultsOnly is a credential that writes only the results of a project's spec checks. Two
+	// credentials set it: a broker-issued token (ciphertoken.ScopeResults) the secrets broker
+	// minted from a result entry for one CI run, naming a person, one project and the run, which
+	// carries CI; and a CI job's own GitHub Actions OIDC token, which Dispatch's results verifier
+	// verified (api's actionsTokenActor), naming no person and no project, which carries Actions.
+	// The person a broker's token names stays inside the server: a result, an answer and the
+	// access log name the run (SpecCheckRecorder). Dispatch serves either on the routes whose
+	// declaration states ResultsScope (api's routeDecl.ResultsScope) alone and answers it 403
+	// RESULTS_ONLY_TOKEN on every other (refuseLimitedToken), before anything else the route
+	// does. False for every other credential.
 	ResultsOnly bool
-	// CI is the run a ResultsOnly credential was minted for, read whole by the verifier
+	// CI is the run a broker's ResultsOnly credential was minted for, read whole by the verifier
 	// (ciphertoken.Caller.CI, oauthwire.ParseCIRun): what that credential writes is held to the
 	// run's commit, repository and check run, and its stored columns come from this one reading.
-	// Nil for every other credential.
+	// Nil for every other credential, a GitHub Actions token among them.
 	CI *oauthwire.Run
+	// Actions is the run a ResultsOnly credential that is a CI job's own GitHub Actions OIDC
+	// token names, read whole from its verified claims (ActionsRun). What that credential writes
+	// is held to the run's event, workflow, repository, pull request's base and check run by the
+	// results route. Nil for every other credential, a broker's results token among them.
+	Actions *ActionsRun
+}
+
+// ActionsRun is the run a CI job's own GitHub Actions OIDC token names, as Dispatch's results
+// verifier read it from the token's verified claims (api's actionsRunOf): each claim of that name
+// as GitHub writes it, every one of them set but BaseRef, SHA, WorkflowSHA and JobWorkflowSHA 40
+// lowercase hex digits, and ID, Attempt and CheckRun the claims run_id, run_attempt and
+// check_run_id read as positive numbers. WorkflowRef is the token's workflow_ref, the workflow
+// file the run entered through, at the commit WorkflowSHA, and JobWorkflowRef its
+// job_workflow_ref, the file the job is written in, at JobWorkflowSHA, each
+// `<repository>/<path>@<ref>` as GitHub writes them. A reader takes neither as a branch's ref:
+// a pull request's run is on refs/pull/<n>/merge. Whether each names the file the results route
+// takes at the run's own ref is the route's to judge, so the reading refuses no ref. BaseRef is
+// the token's base_ref, which GitHub writes as the name of the pull request's base branch on a
+// pull_request and a pull_request_target run, and empty on a pull_request_review run (run
+// 47834167184), a merge_group run and a schedule run; whether it is the repository's default
+// branch is the route's to judge too, so the reading takes it as it is, empty included.
+type ActionsRun struct {
+	Repository, WorkflowRef, WorkflowSHA, JobWorkflowRef, JobWorkflowSHA, Ref, BaseRef, SHA, EventName, RunnerEnvironment string
+	ID, Attempt, CheckRun                                                                                                 int64
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -2131,11 +2158,14 @@ type AttestationSubject struct {
 	Digest map[string]string `json:"digest"`
 }
 
-// SpecCheckPredicate is what a spec check's result says. Dispatch writes every field from the
-// results token or its own read of the run, from GitHub and from the spec files at the commit,
-// except Verdict and Observed, which the job wrote: Check and ProcedureDigest are the check as the
-// files hold it, Test its test part, Job and Leg the name of the run's check run cut at its last
-// " (", Run the run the result was written in, and Recorder who wrote it.
+// SpecCheckPredicate is what a spec check's result says. Dispatch derives it from a broker
+// results token, a job's own verified GitHub Actions token, or its own read of a run, together
+// with GitHub and the spec files, except Verdict and Observed, which the job wrote. Check and
+// ProcedureDigest identify the check in those files, and Test is its test part. A broker-token
+// write and Dispatch's run reader derive Job and Leg through specresults' legacy workflow
+// reading; an own-token write maps the check-run name through checkrunjob.JobOf, after the
+// caller's prefix on a review run, and derives its leg from that mapped job. Run names the run
+// and Recorder identifies the writer.
 type SpecCheckPredicate struct {
 	Project         string            `json:"project"`
 	Check           string            `json:"check"`
@@ -2171,13 +2201,13 @@ type SpecCheckRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 }
 
-// SpecCheckRecorder is who wrote a result. A result a CI job wrote with its results token (POST
-// /api/v1/projects/{key}/results) names the session of the run's workflow and the broker's
-// principal of it, as the token proved them, and no Read. A result Dispatch wrote from its own read
-// of a CI-results run names that read: the one session every such result carries
-// (specresults.ReadSession), the principal of the run's workflow in the broker's spelling, and
-// Read, the run and attempt read. It names no person: the airlock authenticated a run, or Dispatch
-// read one, and the person a result entry names is the broker's configuration, who ran no test.
+// SpecCheckRecorder is who wrote a result. A broker results-token write names the session and
+// principal that token proved. A job's own GitHub Actions token instead derives them from its
+// verified repository and job workflow: ci-results:<repository>/<path> and
+// workflow-results:<repository>/<path>. Neither carries Read. Dispatch's own read of a CI-results
+// run names specresults.ReadSession, the workflow's principal in the broker's spelling, and Read,
+// the run and attempt read. None names a person: the credential proves a run, or Dispatch reads
+// one; a person named in the broker's configuration ran no test.
 // Read is the one member a release before it does not know, and a reader that knows only Session
 // and Principal reads both on every result.
 type SpecCheckRecorder struct {

@@ -23,9 +23,12 @@ type Planned struct {
 	Check, Test, Outcome, Observed, Why string
 }
 
-// The outcomes of a check that are no outcome of its test.
+// The outcomes of a check that are no outcome of its test. OutcomeAbsent is a check's outcome where
+// nothing gives it one, so it gets no call: the report holds no run of its test, or its runner is
+// neither go nor models; cmd/ci-report gives it too to a check its outcomes file lists no outcome
+// of, and to a listed id that is no check of the job.
 const (
-	outcomeAbsent   = "absent"
+	OutcomeAbsent   = "absent"
 	outcomeTwoTests = "two_tests"
 )
 
@@ -53,16 +56,16 @@ func PlanReports(tree specgraph.Tree, job string, ran []specgraph.TestOutcome) [
 		}
 		p := Planned{Check: check.ID, Test: check.Test.Selector}
 		if check.Test.Runner != "go" && check.Test.Runner != "models" {
-			p.Outcome, p.Why = outcomeAbsent, "the reporter reads reports for go and models only; this check's runner is "+check.Test.Runner
+			p.Outcome, p.Why = OutcomeAbsent, "the reporter reads reports for go and models only; this check's runner is "+check.Test.Runner
 			planned = append(planned, p)
 			continue
 		}
 		matched, err := specgraph.MatchTests(*check.Test, ran)
 		switch {
 		case err != nil:
-			p.Outcome, p.Why = outcomeAbsent, notRun+": "+err.Error()
+			p.Outcome, p.Why = OutcomeAbsent, notRun+": "+err.Error()
 		case len(matched) == 0:
-			p.Outcome, p.Why = outcomeAbsent, notRun
+			p.Outcome, p.Why = OutcomeAbsent, notRun
 		case len(matched) > 1:
 			p.Outcome = outcomeTwoTests
 			p.Why = fmt.Sprintf("the report holds %d runs of the test, and a result is the result of one test", len(matched))

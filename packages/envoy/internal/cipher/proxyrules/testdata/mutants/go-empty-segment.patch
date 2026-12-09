@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-empty-segment: check drops the refusal of a path with an empty segment ("//") under an
 # allow list, so an allow prefix bounds the path as it is written rather than the path a reader
 # that merges slashes reads. Caught by the comparison fuzz test: the model still answers "path

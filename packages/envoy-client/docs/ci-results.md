@@ -2,26 +2,31 @@
 
 These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
 are part of the `dispatch` command, which the package's [README](../README.md)
-("The `dispatch` command") describes. The jobs of `ci-results.yaml` make neither `dispatch
-result --project` nor `dispatch results`: each uploads its report, and Dispatch reads the run
-("A run Dispatch reads", below).
+("The `dispatch` command") describes.
+The Go test jobs of `ci.yaml` report through `.github/actions/dispatch-results`, which makes `dispatch result --project` for each check that names the job ("A job's own GitHub Actions token", below).
+The action's README lists the jobs with no results step.
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
 session's (`jobResultCommand` in `dispatch-commands/job-result.ts`). It reads no `DISPATCH_HOST`, no envoy.json
 and no session state, and it asks no AskGate and no listener. A refusal is written to a session's
-ledger only where the environment names a session id, as every refusal of the command is. The job
-runs it under `agent-secrets result-grant -- …`, which exchanges the run's token at the secrets
-broker for the proxy placeholder of a result grant and gives it to the command in
-`DISPATCH_RESULTS_TOKEN`, beside the airlock proxy's settings. Dispatch is `DISPATCH_URL`, and the
-credential is that placeholder alone (`ownIdentityDispatch` in `dispatch-config.ts`,
-`airlockCredential` in `airlock-credential.ts`): the write carries it as its one `Authorization`
-header, `DPoP <placeholder>`, and no proof of its own, and the airlock proxy puts the run's
-results token and a proof of its own key in its place. The command reads no bearer and no broker
-variable, so it trades nothing, `AGENT_SECRETS_MACHINE_IDENTITY` included, and holds no Dispatch
-credential. With no placeholder it sends nothing and exits 2, naming `agent-secrets
-result-grant`. The body is `{commit, check, verdict, observed}` and nothing else, and the write
-sends that one `POST` and nothing else to Dispatch's host. A result keeps 2000
+ledger only where the environment names a session id, as every refusal of the command is.
+Dispatch is `DISPATCH_URL`, and the credential is the value of `DISPATCH_RESULTS_TOKEN` alone
+(`ownIdentityDispatch` in `dispatch-config.ts`, `resultsCredential` in `results-credential.ts`),
+the write's one `Authorization` header. A value that reads as a JWT (three base64url parts, whose
+first two decode to JSON objects, the second holding an `iss`) is the job's own GitHub Actions
+OIDC token, which `.github/actions/dispatch-results` asks GitHub for: it goes out as
+`Bearer <token>`, with no proof, and Dispatch's results route verifies it and decides alone who
+issued it, so the command needs to know no issuer. Any other value is the proxy placeholder of a
+result grant, which `agent-secrets result-grant -- …` gives the command after it exchanges the
+run's token at the secrets broker, beside the airlock proxy's settings: it goes out as
+`DPoP <placeholder>`, with no proof of its own, and the airlock proxy puts the run's results token
+and a proof of its own key in its place. The broker's placeholder is never a JWT. The command
+reads no other bearer and no broker variable, so it trades nothing,
+`AGENT_SECRETS_MACHINE_IDENTITY` included, and no line it prints quotes the token. With no value
+it sends nothing and exits 2, naming both. The body is `{commit, check, verdict, observed}` and
+nothing else, and the write sends that one `POST` and nothing else to Dispatch's host. A result
+keeps 2000
 characters of `observed` (`SPEC_CHECK_OBSERVED_MAX`), so the command sends at most that: a
 longer text goes as its first 500 characters (`SPEC_CHECK_OBSERVED_START`), a line that says the
 middle was cut (`SPEC_CHECK_OBSERVED_CUT_NOTE`) and its last characters
@@ -81,9 +86,10 @@ write may be stored, so it is asked again under its key within the bound, and en
 `{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
 the run's token
 (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
-anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
-reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start
+anything is stored is asked again after the answer's `Retry-After`, or a second.
+Broker-proxied CI writes reach Dispatch from a broker pod's address, so concurrent jobs using
+that proxy share the check's address bucket; jobs presenting their own GitHub Actions token
+post directly. The whole call has one bound, 60 s from its start
 (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
 the signal every await of it runs under (`ResultBound`). The write
 client's deadline is that signal, its asks again under the key and the command's rounds start no
@@ -127,12 +133,15 @@ print by the rule in JSON's escapes (`printableJson`).
 
 ## A run Dispatch reads
 
-`ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
-of its jobs uploads its own test report as the artifact `spec-report--<job id>--<attempt>`, a zip of the one
-file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
-itself, with its own GitHub App, once the run completes. It reads a push run of
-`ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
-`ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
+This reader remains for repositories that use the older artifact-reporting workflow pair.
+This repository no longer holds that pair: its Go test jobs report through `.github/actions/dispatch-results` instead.
+
+Dispatch reads a CI-results run itself, with its own GitHub App, once the run completes: a push
+run of the legacy caller `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`,
+or a scheduled run of that reusable workflow at `main`, of a project's default repository.
+It takes each job's test report from the run's
+artifact `spec-report--<job id>--<attempt>`, a zip of the one file `report.jsonl`, the job's
+`go test -json` output, kept 7 days. It hears of a run from GitHub's
 `workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
 created in the last 7 days at each pass, and at a process's first pass and once a day after one
 created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
@@ -150,6 +159,21 @@ gives each condition of the read and the code it refuses a run with, and the des
 `GET /api/v1/projects/{key}/results` in the
 [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) gives
 what Dispatch answers of each read it recorded.
+
+## A job's own GitHub Actions token
+
+`.github/actions/dispatch-results`, a step at the end of a job, just before its ci-ok report
+step, asks GitHub for the job's own OIDC token, for the audience Dispatch's results route takes
+(Dispatch's resolved canonical URL or a `DISPATCH_SERVED_ORIGINS` entry, never a
+`DISPATCH_FORMER_ORIGINS` entry), and gives it to each
+`dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
+presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
+`merge_group` or a `schedule` run of `ci.yaml`, or a `pull_request_review` run of
+`large-pr-lanes.yaml`, which runs a large pull request's slow jobs of `ci.yaml` at its approval:
+it holds the result to the token's check run, its `head_sha` the result's commit, and to the
+checks whose job that check run's name maps to.
+A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
+The action's own description says what it reads and when it joins no network and writes nothing.
 
 ## The Go producer and the broker's grant
 

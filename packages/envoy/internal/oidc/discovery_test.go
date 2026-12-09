@@ -48,6 +48,58 @@ func TestNothingIsDiscoveredAtConstruction(t *testing.T) {
 	}
 }
 
+func TestLazyVerifierForSharesDiscoveryAndKeysAcrossAudiences(t *testing.T) {
+	issuer := oidctest.New(t)
+	signing := issuer.PublishKey(t, "signing-key")
+	const canonical = "https://dispatch.example"
+	const served = "https://served.example"
+	audiences := []string{canonical, served}
+	verifier, err := NewLazyVerifierFor(issuer.URL(), audiences)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audiences[1] = "https://changed.example"
+	if verifier.Discovered() || issuer.DiscoveryRequests() != 0 || issuer.JWKSFetches() != 0 {
+		t.Fatal("constructing the verifier read the issuer")
+	}
+	for _, audience := range []string{canonical, served} {
+		token := issuer.Mint(t, signing, issuer.Claims(testSubject, audience))
+		claims, err := verifier.Verify(context.Background(), token)
+		if err != nil || claims.Subject != testSubject {
+			t.Fatalf("Verify for %s: claims=%+v err=%v", audience, claims, err)
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		key    *oidctest.Key
+		change func(map[string]any)
+		want   error
+	}{
+		{"another audience", signing, func(c map[string]any) { c["aud"] = audiences[1] }, ErrAudience},
+		{"expired served audience", signing, func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() }, ErrExpired},
+		{"another issuer", signing, func(c map[string]any) { c["iss"] = "https://other.example" }, ErrIssuer},
+		{"forged served audience", oidctest.NewKey(t, signing.KeyID()), func(map[string]any) {}, ErrSignature},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			claims := issuer.Claims(testSubject, served)
+			row.change(claims)
+			_, err := verifier.Verify(context.Background(), issuer.Mint(t, row.key, claims))
+			if !errors.Is(err, row.want) {
+				t.Fatalf("Verify: %v, want %v", err, row.want)
+			}
+		})
+	}
+	if issuer.DiscoveryRequests() != 1 || issuer.JWKSFetches() != 1 {
+		t.Fatalf("discovery reads=%d, key reads=%d, want one shared read of each", issuer.DiscoveryRequests(), issuer.JWKSFetches())
+	}
+}
+
+func TestLazyVerifierForRequiresAnAudience(t *testing.T) {
+	if verifier, err := NewLazyVerifierFor("https://issuer.example", nil); err == nil || verifier != nil {
+		t.Fatalf("NewLazyVerifierFor with no audience: %v, %v, want no verifier and an error", verifier, err)
+	}
+}
+
 // Until its issuer is discovered, every call of a code flow fails with ErrIssuerUnavailable, and
 // the calls made within five seconds of a failed attempt read the issuer no more; once the issuer
 // answers, the next call discovers it and works.
@@ -272,6 +324,39 @@ func TestLazyVerifierVerifiesOnceItsIssuerIsDiscovered(t *testing.T) {
 	}
 	if _, err := verifier.Verify(context.Background(), issuer.Mint(t, signing, issuer.Claims(testSubject, "another-audience"))); !errors.Is(err, ErrAudience) {
 		t.Fatalf("Verify of a token for another audience: err = %v, want ErrAudience", err)
+	}
+}
+
+// A lazy verifier's VerifyClaims fails with ErrIssuerUnavailable until its issuer is discovered,
+// and then reads a private claim from the verified payload, as Verifier.VerifyClaims does, and
+// refuses a token Verify refuses, reading nothing into its target.
+func TestALazyVerifiersVerifyClaimsReadsAPrivateClaimOnceDiscovered(t *testing.T) {
+	issuer := oidctest.New(t)
+	signing := issuer.PublishKey(t, "signing-key")
+	issuer.FailDiscovery(http.StatusServiceUnavailable)
+	verifier := NewLazyVerifier(issuer.URL(), testAudience)
+	clock := newTestClock()
+	verifier.discovery.now = clock.Now
+	claims := issuer.Claims(testSubject, testAudience)
+	claims["check_run_id"] = "146435644447"
+	token := issuer.Mint(t, signing, claims)
+	var private struct {
+		CheckRunID string `json:"check_run_id"`
+	}
+
+	if _, err := verifier.VerifyClaims(context.Background(), token, &private); !errors.Is(err, ErrIssuerUnavailable) {
+		t.Fatalf("VerifyClaims before discovery: err = %v, want ErrIssuerUnavailable", err)
+	}
+	issuer.FailDiscovery(0)
+	clock.advance(discoveryRetrySpacing)
+	verified, err := verifier.VerifyClaims(context.Background(), token, &private)
+	if err != nil || verified.Subject != testSubject || private.CheckRunID != "146435644447" {
+		t.Fatalf("VerifyClaims once the issuer answers: %+v, check_run_id %q, %v; want %s and 146435644447", verified, private.CheckRunID, err, testSubject)
+	}
+	claims["aud"] = []string{"another-audience"}
+	claims["check_run_id"] = "7"
+	if _, err := verifier.VerifyClaims(context.Background(), issuer.Mint(t, signing, claims), &private); !errors.Is(err, ErrAudience) || private.CheckRunID != "146435644447" {
+		t.Fatalf("VerifyClaims of a token for another audience: err = %v, check_run_id %q; want ErrAudience and the target untouched", err, private.CheckRunID)
 	}
 }
 

@@ -19,8 +19,8 @@ import (
 // stubDispatch is the stand-in for the dispatch command that the tests hand ci-report through
 // --dispatch-cli. It is this test's own program, not the real command. Each call writes its
 // arguments, NUL-separated, to <n>.args, its standard input to <n>.stdin, the value of
-// DISPATCH_RESULTS_TOKEN to <n>.token, the names of the DISPATCH_TOKEN* variables set, one a line,
-// to <n>.bearers, and the names of the ACTIONS_ID_TOKEN_* variables set, one a line, to <n>.oidc,
+// DISPATCH_RESULTS_TOKEN to <n>.token, and the names of the ACTIONS_ID_TOKEN_* variables set, one
+// a line, to <n>.oidc,
 // in the directory CI_REPORT_STUB_DIR names, n counting from 0. Then it prints what the real
 // command prints for the answer CI_REPORT_STUB_MODE names (stubModes), and exits as it does; mode
 // hang prints its line first, before it writes any of those files.
@@ -32,7 +32,6 @@ while [ -e "$calls/$n.args" ]; do n=$((n + 1)); done
 printf '%s\0' "$@" > "$calls/$n.args"
 cat > "$calls/$n.stdin"
 printf '%s' "${DISPATCH_RESULTS_TOKEN-unset}" > "$calls/$n.token"
-env | sed -n 's/^\(DISPATCH_TOKEN[A-Za-z0-9_]*\)=.*/\1/p' > "$calls/$n.bearers"
 env | sed -n 's/^\(ACTIONS_ID_TOKEN_[A-Za-z0-9_]*\)=.*/\1/p' > "$calls/$n.oidc"
 check=
 while [ $# -gt 0 ]; do
@@ -179,12 +178,11 @@ const answerLost = "ANSWER_LOST"
 const recorderSession = "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml"
 
 // call is one call of the stub: its arguments, its standard input, its DISPATCH_RESULTS_TOKEN
-// ("unset" when it had none), the names of its DISPATCH_TOKEN* variables and the names of its
-// ACTIONS_ID_TOKEN_* variables.
+// ("unset" when it had none) and the names of its ACTIONS_ID_TOKEN_* variables.
 type call struct {
-	args          []string
-	stdin, token  string
-	bearers, oidc []string
+	args         []string
+	stdin, token string
+	oidc         []string
 }
 
 // stub is one copy of stubDispatch, with a directory of its own for its calls.
@@ -251,15 +249,14 @@ func (s stub) calls(t *testing.T) []call {
 		}
 		calls = append(calls, call{
 			args:  strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00"),
-			stdin: read("stdin"), token: read("token"),
-			bearers: strings.Fields(read("bearers")), oidc: strings.Fields(read("oidc")),
+			stdin: read("stdin"), token: read("token"), oidc: strings.Fields(read("oidc")),
 		})
 	}
 }
 
 // equalCall reports whether two calls have the same arguments and standard input and reached the
-// command with the same ACTIONS_ID_TOKEN_* variables. The token and the bearers are
-// TestTheActionRunsTheReporter's to read.
+// command with the same ACTIONS_ID_TOKEN_* variables. The token is TestAWhyHoldsNoResultsToken's
+// to read.
 func equalCall(a, b call) bool {
 	return slices.Equal(a.args, b.args) && a.stdin == b.stdin && slices.Equal(a.oidc, b.oidc)
 }

@@ -1296,8 +1296,9 @@ loopback, and no refusal names the URL or the token. It asks for a new token at 
 since the broker takes each GitHub token once, and the broker answers it from the workflow's
 entry. `AGENT_SECRETS_MACHINE_AUDIENCE` must equal the broker's `BROKER_EXCHANGE_GITHUB_AUDIENCE`.
 An identity with one of its variables missing is an error that names the variable.
-A CI job's `dispatch result --project` trades no identity: it holds the proxy placeholder of
-its run (`DISPATCH_RESULTS_TOKEN`, [`docs/ci-results.md`](docs/ci-results.md)).
+A CI job's `dispatch result --project` trades no identity: it holds its own GitHub Actions OIDC
+token, or the proxy placeholder of its run (`DISPATCH_RESULTS_TOKEN`,
+[`docs/ci-results.md`](docs/ci-results.md)).
 
 `device-login` is the identity of a machine that has none of its own, such as a person's laptop
 (`device-login.ts` in `@legion/cipher-client`). The machine logs in once with
@@ -1526,7 +1527,7 @@ on the machine, as above. A deployment sets the variable on a session whose Disp
 must be traded at the broker. The controller that `legion controller start` launches under
 `dispatch_token_broker` is such a session. It runs in the operator's own HOME, where that
 person's envoy.json holds their `dispatch.token`. Any other value of the variable is refused,
-naming it: `DISPATCH_TOKEN_BROKER is "<value>" and takes 1 …`. The start also sets
+naming the setting and the accepted value without quoting the supplied value. The start also sets
 `PERSON_SIGNIN_TRADE=off` for the controller, so its broker route trades the machine and never
 the operator's sign-in (above).
 
@@ -2029,11 +2030,12 @@ does not exist, 126 for a command that cannot run, 128 plus the signal's number 
 a signal ended, and 2 when it refuses its own arguments or cannot start.
 
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
-one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
-placeholder of its run and no Dispatch credential; a session reads those results, and the results
-Dispatch's own read of a CI-results run writes, with `dispatch results --project`, and an issue's
-checks with `dispatch results --issue`: [`docs/ci-results.md`](docs/ci-results.md) says how each
-works.
+one call that is no session's. It writes with the job's own GitHub Actions OIDC token, which
+`.github/actions/dispatch-results` gives it, or under `agent-secrets result-grant`, which gives it
+the airlock's placeholder of its run, and with no other Dispatch credential. A session reads those
+results, and the results Dispatch's own read of a CI-results run writes, with
+`dispatch results --project`, and an issue's checks with `dispatch results --issue`:
+[`docs/ci-results.md`](docs/ci-results.md) says how each works.
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.
 

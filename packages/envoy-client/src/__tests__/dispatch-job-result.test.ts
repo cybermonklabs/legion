@@ -34,11 +34,12 @@ beforeEach(() => {
   stateDir = makeDirectory();
 });
 
-// `dispatch result --project` is a CI job's own write, and the job has no session: it runs under
-// `agent-secrets result-grant`, which gives it the proxy placeholder of its run as
-// DISPATCH_RESULTS_TOKEN, and the airlock proxy puts the run's results token in its place. The job
-// trades nothing. The stand-ins below are the runner's token endpoint and the broker's token
-// endpoint, which the job must ask nothing, and Dispatch's two project results routes.
+// `dispatch result --project` is a CI job's own write, and the job has no session: it holds its
+// credential in DISPATCH_RESULTS_TOKEN, its own GitHub Actions OIDC token, which it presents as a
+// bearer, or, under `agent-secrets result-grant`, the proxy placeholder of its run, which the
+// airlock proxy puts the run's results token in place of. The job trades nothing. The stand-ins
+// below are the runner's token endpoint and the broker's token endpoint, which the job must ask
+// nothing, and Dispatch's two project results routes.
 describe("dispatch result --project, as a CI job writes it", () => {
   const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
   /** The proxy placeholder of the job's run, the run's OIDC token, the bearer the runner's
@@ -369,6 +370,80 @@ describe("dispatch result --project, as a CI job writes it", () => {
     namesNoToken(argv, stdout, stderr);
   }, 30_000);
 
+  /** The job's own GitHub Actions OIDC token, as GitHub mints it: a header and a payload of JSON,
+   *  the payload with an `iss`, and a signature, each in base64url. Dispatch, not the command,
+   *  verifies its issuer. */
+  const ACTIONS_TOKEN = [
+    { alg: "RS256", typ: "JWT", kid: "actions-key" },
+    {
+      iss: "https://token.actions.githubusercontent.com",
+      aud: "dispatch-results",
+      check_run_id: "146435644869",
+      jti: fixtureSecret("jti"),
+    },
+  ]
+    .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+    .concat(fixtureSecret("sig"))
+    .join(".");
+
+  // .github/actions/dispatch-results gives the command the job's own GitHub Actions OIDC token: a
+  // value that reads as a JWT goes out as a plain bearer, with no proof, and never through a
+  // trade, and no line the command prints quotes it, a refusal that echoes it among them.
+  test("a CI job's own GitHub Actions token goes out as its Bearer token, with no proof, and is printed nowhere", async () => {
+    const argv = [...record, "--observed=--- PASS: TestP (0.01s)"];
+    const env = { ...jobEnvironment(), DISPATCH_RESULTS_TOKEN: ACTIONS_TOKEN };
+    const storedRun = await spawnJob(argv, env);
+    expect({ code: storedRun.code, stderr: storedRun.stderr }, storedRun.stdout).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(JSON.parse(storedRun.stdout)).toEqual(stored);
+    const echoed = `the token ${ACTIONS_TOKEN} was minted for another audience`;
+    dispatchAnswer = () =>
+      Response.json({ code: "ACTIONS_TOKEN_AUDIENCE", error: echoed }, { status: 401 });
+    const refusedRun = await spawnJob(argv, env);
+    expect(refusedRun.code, refusedRun.stdout).toBe(1);
+    expect(refusedRun.stdout).toStartWith("ACTIONS_TOKEN_AUDIENCE: the token ");
+    expect(written.map((seen) => [seen.method, seen.path, seen.authorization, seen.dpop])).toEqual([
+      ["POST", "/api/v1/projects/ACME/results", `Bearer ${ACTIONS_TOKEN}`, null],
+      ["POST", "/api/v1/projects/ACME/results", `Bearer ${ACTIONS_TOKEN}`, null],
+    ]);
+    expect({ runner: runnerAsked.length, broker: trades.length }).toEqual({ runner: 0, broker: 0 });
+    for (const run of [storedRun, refusedRun]) {
+      for (const stream of [run.stdout, run.stderr]) {
+        expect(stream).not.toContain(ACTIONS_TOKEN);
+        expect(stream).not.toContain(ACTIONS_TOKEN.split(".")[2]);
+      }
+    }
+  }, 30_000);
+
+  // Only a value that reads as a JWT is a bearer: one that does not, the broker's placeholder
+  // among them, goes out as the placeholder does, `DPoP <value>`, through the airlock. Each of
+  // these is one way short of a JWT.
+  test("a value that does not read as a JWT goes out as the airlock's placeholder, DPoP", async () => {
+    const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const signature = fixtureSecret("sig");
+    const header = part({ alg: "RS256" });
+    const shortOfAJwt = [
+      `${header}.${part({ iss: "https://token.actions.githubusercontent.com" })}`,
+      `${header}.${part({ aud: "dispatch-results" })}.${signature}`,
+      `${header}.${part(["iss"])}.${signature}`,
+      `${part("RS256")}.${part({ iss: "https://token.actions.githubusercontent.com" })}.${signature}`,
+      `${header}.${Buffer.from("iss").toString("base64url")}.${signature}`,
+      `${header}=.${part({ iss: "https://token.actions.githubusercontent.com" })}.${signature}`,
+    ];
+    for (const value of shortOfAJwt) {
+      const { code, stdout } = await runJob(record, {
+        ...jobEnvironment(),
+        DISPATCH_RESULTS_TOKEN: value,
+      });
+      expect(code, stdout).toBe(0);
+    }
+    expect(written.map((seen) => [seen.authorization, seen.dpop])).toEqual(
+      shortOfAJwt.map((value) => [`DPoP ${value}`, null])
+    );
+  });
+
   // The proxy block of the profile DISPATCH_RESULTS_TOKEN allows the results write to Dispatch's
   // host and nothing else, so the write asks Dispatch nothing first and nothing after: the
   // stand-in counts every request.
@@ -380,14 +455,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ]);
   });
 
-  test("with no DISPATCH_RESULTS_TOKEN it refuses before any request, naming agent-secrets result-grant", async () => {
+  test("with no DISPATCH_RESULTS_TOKEN it refuses before any request, naming both credentials", async () => {
     const { DISPATCH_RESULTS_TOKEN: _placeholder, ...none } = jobEnvironment();
     for (const env of [none, { ...none, DISPATCH_RESULTS_TOKEN: "" }]) {
       const { code, stdout } = await runJob(record, env);
       expect({ code, stdout }).toEqual({
         code: 2,
         stdout:
-          "dispatch: dispatch result --project runs under `agent-secrets result-grant -- …`, which gives it DISPATCH_RESULTS_TOKEN; this environment holds none, so nothing was sent\n",
+          "dispatch: dispatch result --project writes with DISPATCH_RESULTS_TOKEN: the job's own GitHub Actions token, which .github/actions/dispatch-results gives it, or the placeholder `agent-secrets result-grant -- …` gives it; this environment holds none, so nothing was sent\n",
       });
     }
     // A value that cannot be a header's is refused by its variable, and quoted nowhere.
@@ -395,7 +470,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     expect({ code: spaced.code, stdout: spaced.stdout }).toEqual({
       code: 2,
       stdout:
-        "dispatch: DISPATCH_RESULTS_TOKEN holds white space or a control character, so it is no placeholder `agent-secrets result-grant` gives, and nothing was sent\n",
+        "dispatch: DISPATCH_RESULTS_TOKEN holds white space or a control character, so it is neither a GitHub Actions token nor a placeholder `agent-secrets result-grant` gives, and nothing was sent\n",
     });
     sentNothing();
   });

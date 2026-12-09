@@ -65,9 +65,10 @@ failing_example:
 `, id, ciResultsPackage, test, job, thing, thing, thing)
 }
 
-// The job formal-models that a test adds to the run (ciResultsGitHub.modelsJob): its check run is
-// 503 and its report artifact 9003. ciResultsComparison is the package of the go test of the Go
-// comparison of the model fixture, which the models command copies into its report.
+// The job formal-models that a test adds to the run (ciResultsGitHub.modelsJob), an example of a
+// job whose checks are all models checks, which no workflow of this repository holds: its check
+// run is 503 and its report artifact 9003. ciResultsComparison is the package of the go test of
+// the Go comparison of the model fixture, which that job's report holds after its models package.
 const (
 	ciResultsModelsCheckRun = 503
 	ciResultsModelsArtifact = 9003
@@ -137,7 +138,7 @@ jobs:
 ` + job
 }
 
-// ciResultsCall is the body of the caller's one job that rule 19 (p) holds, word for word.
+// ciResultsCall is the body of a legacy CI-results caller's one job.
 const ciResultsCall = `    permissions:
       contents: read
     uses: acme/widgets/.github/workflows/ci-results.yaml@main
@@ -198,10 +199,10 @@ func reportLines(t *testing.T, events ...map[string]any) string {
 	return report.String()
 }
 
-// modelsPackage is the package models:<model> of a report of the models command, as its Run.Write
-// writes one (tools/models/internal/report): the run of each of properties, a name and the verdict
-// line the command writes for it, which passes, with the frames the command writes, then the
-// package's line, which no frame marks where the model passes, and its end.
+// modelsPackage is the package models:<model> of an example report of a models job, in the form
+// the read takes (specgraph.ModelsPackagePrefix): the run of each of properties, a name and a
+// verdict line for it, which passes, with go test's frames, then the package's line, which no
+// frame marks where the model passes, and its end.
 func modelsPackage(t *testing.T, model string, properties ...[2]string) string {
 	t.Helper()
 	pkg := specgraph.ModelsPackagePrefix + model
@@ -224,9 +225,9 @@ func modelsPackage(t *testing.T, model string, properties ...[2]string) string {
 }
 
 // fixtureComparison is the go test -json events of the Go comparison of the model fixture as go
-// test writes them, which the models command copies after its own packages under their own
-// package and test names: the pass of TestTheLockAgreesWithTheFixtureModel of ciResultsComparison
-// and of its subtest, and the package's end.
+// test writes them, which the example report of a models job holds after its package of the model,
+// under their own package and test names: the pass of TestTheLockAgreesWithTheFixtureModel of
+// ciResultsComparison and of its subtest, and the package's end.
 func fixtureComparison(t *testing.T) string {
 	t.Helper()
 	const test, subtest = "TestTheLockAgreesWithTheFixtureModel", "TestTheLockAgreesWithTheFixtureModel/trace_0.itf.json"
@@ -248,14 +249,14 @@ func fixtureComparison(t *testing.T) string {
 }
 
 // fixtureLockAgrees is the property lockAgrees of the model fixture, whose Go comparison
-// fixtureComparison is, and the verdict line the models command writes for its pass.
+// fixtureComparison is, and an example verdict line of its pass.
 var fixtureLockAgrees = [2]string{"lockAgrees",
 	"PASS fixture lockAgrees go-tests: Go tests passed: TestTheLockAgreesWithTheFixtureModel [backend=Go 1.27.3; bounds=run=^TestTheLockAgreesWithTheFixtureModel$; seed=none; completed=yes; time=15.3s]"}
 
-// fixtureGoTestsReport is the report of the models command's go-tests stage of the model fixture:
-// the package models:fixture with the pass of its property lockAgrees, and then the go test of
-// that property's Go comparison (fixtureComparison). It holds no run of the property mutex, which
-// the stage does not check.
+// fixtureGoTestsReport is an example report of a models job for the model fixture: the package
+// models:fixture with the pass of its property lockAgrees, and then the go test of that property's
+// Go comparison (fixtureComparison). It holds no run of the property mutex, as the report of a job
+// that checks lockAgrees alone would.
 func fixtureGoTestsReport(t *testing.T) string {
 	t.Helper()
 	return modelsPackage(t, "fixture", fixtureLockAgrees) + fixtureComparison(t)
@@ -282,7 +283,7 @@ type ciResultsGitHub struct {
 }
 
 // newCIResultsGitHub is the GitHub of a completed push run of ci-results-push.yaml at
-// ciResultsHead whose caller has rule 19 (p)'s shape and whose referenced workflows name
+// ciResultsHead whose caller has the legacy reader's shape and whose referenced workflows name
 // ci-results.yaml at refs/heads/main, at ciResultsMain: its one job ci-results / go-checks, whose
 // report passes TestWidget and fails TestGadget.
 func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
@@ -545,7 +546,7 @@ func resultsByCheck(results []model.SpecCheckResult) map[string]model.SpecCheckP
 }
 
 // TestACompletedPushRunRecordsEachResultOfItsReport: a completed push run of ci-results-push.yaml
-// whose caller has rule 19 (p)'s exact shape and whose referenced workflows name ci-results.yaml at
+// whose caller has the legacy reader's exact shape and whose referenced workflows name ci-results.yaml at
 // refs/heads/main gives one result for each check of its report that gets one: the pass of
 // widget-passes and the fail of gadget-holds, and none for gizmo-passes, whose test the report does
 // not hold, or for lint-passes, whose job the attempt has none of. Each is at the run's head_sha
@@ -638,13 +639,13 @@ func TestAJobItsIfKeptFromRunningReportsNothing(t *testing.T) {
 	}
 }
 
-// TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName: the job formal-models, whose
-// checks are all models checks, reports what the models command writes for the model fixture: the
-// package models:fixture with its properties, then the go test of the model's Go comparison under
-// its own package and test names. The read is recorded with the pass of the-lock-agrees beside the
-// two results of go-checks, and gives no result to the-lock-excludes, whose property mutex the
-// report does not hold, none to the Go comparison, which no check reads, and none to a property of
-// the model that no check names, bothEntered, which the read takes too.
+// TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName: the job formal-models, an example
+// of a job whose checks are all models checks, reports the package models:fixture with its
+// properties, then the go test of the model's Go comparison under its own package and test names.
+// The read is recorded with the pass of the-lock-agrees beside the two results of go-checks, and
+// gives no result to the-lock-excludes, whose property mutex the report does not hold, none to the
+// Go comparison, which no check reads, and none to a property of the model that no check names,
+// bothEntered, which the read takes too.
 func TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1000,7 +1001,7 @@ func TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult(t *testing.T
 }
 
 // TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused is the negative control of the rule for the
-// report of a job whose checks are all models checks: the go-tests stage of the model fixture,
+// report of a job whose checks are all models checks: the example report fixtureGoTestsReport,
 // which the read records (TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName), is
 // refused CHECK_NOT_IN_FILES at the go test of the model's Go comparison, with no result, once the
 // rule is off, so that test sees the rule and nothing else takes the report.

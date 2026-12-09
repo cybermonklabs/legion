@@ -70,6 +70,9 @@ const (
 	// service is its entry's identity), or, for a results token, by the session of the CI run
 	// it was minted for.
 	KindBrokerToken = "broker-token"
+	// KindActionsToken is a CI job's own GitHub Actions OIDC token, verified against GitHub's
+	// keys for Dispatch's audience, by the run's check run, `ci-run:<repository>#<check run>`.
+	KindActionsToken = "actions-token"
 	// KindSharedToken is the deployment's shared agent token with no session named: it proves
 	// no owner, so the line names none.
 	KindSharedToken = "shared-token"

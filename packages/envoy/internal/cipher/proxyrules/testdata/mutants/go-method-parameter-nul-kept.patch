@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-method-parameter-nul-kept: check does not cut a decoded query parameter name at its first
 # NUL, so "_method%00=DELETE", which PHP and Symfony read as "_method", gets through under an
 # allow list. Caught by the comparison fuzz test: the model cuts the name and still answers

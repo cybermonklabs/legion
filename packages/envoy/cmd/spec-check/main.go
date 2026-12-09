@@ -15,6 +15,7 @@
 //	spec-check tree --dir <dir> [--allow-empty] [--retired <file>]
 //	spec-check changes --base <dir> --dir <dir>
 //	spec-check checks --dir <dir> --job <job>
+//	spec-check checks --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>]
 //	spec-check compare --dir <dir> --approved <approved.json> [--allow-empty]
 //	spec-check print --approved <approved.json> --id <id> [--id <id>...] --dir <dir>
 //	spec-check guard --root <dir>
@@ -40,17 +41,24 @@
 // line that names --allow-empty. --retired names a file of the ids the approved spec removed, one
 // id a line, "#" lines and blank lines passed over; without it, a line on standard error says that
 // no id was checked against them.
-// tree reads the caller's tests/models/manifest.json for program checks with well-formed models
-// selectors. It refuses the tree if it cannot read the manifest or the manifest lists no match.
 //
 // changes prints one line for each statement that only one of the two directories holds, or whose
 // text, parent, relations or checks differ between them, "spec-check: <id>: text, checks", or
 // "spec-check: no statement changed", and exits 0; a statement that only moved to another file is
 // no change. checks prints the program checks that name the job as one line of JSON,
-// [{"id","runner","selector","job","procedure_sha256"}], [] when none, and exits 0. Both exit 2,
-// with the problems on standard error, when a tree they read has any problem. Both read a
-// directory that does not exist as the empty tree, with a line on standard error that says so,
-// since git keeps no empty directory: the first change that adds a spec file lists each of its
+// [{"id","runner","selector","job","procedure_sha256"}], [] when none, and exits 0. The job is
+// --job, or the job that checkrunjob.JobOf (R5) maps the check run named --check-run-name to, with
+// the jobs of --workflow, the workflow file that the check run's job ran, as a file of the
+// checkout; with --caller-workflow, the workflow file the run entered through (large-pr-lanes.yaml
+// on a pull_request_review run), the job that checkrunjob.JobOfCalled maps it to, the name with
+// the name of that file's job that calls ci.yaml removed from its start first. JobOf's doc gives
+// R5's one rule: a name maps to a job only where exactly one job of the file can make it and no
+// other job of the file has that job's job name, and to no job otherwise; for such a name, checks
+// prints [] with a line on standard error that says why, and exits 0. Both exit 2, with the
+// problems on standard error, when a tree they read has any problem, and checks exits 2 for a
+// --workflow or a --caller-workflow it cannot read. Both
+// read a directory that does not exist as the empty tree, with a line on standard error that says
+// so, since git keeps no empty directory: the first change that adds a spec file lists each of its
 // statements as added, and a checkout with no spec file has no program check.
 //
 // compare compares the files of one directory with an approved spec in the form of approved.json
@@ -105,13 +113,12 @@
 // than one file, or a node that two places hold); when the run would write a name that is no spec
 // file of --dir, such as a directory of that name; when the files that the run would leave would
 // not hold a node as the files held it, or a node of the run as its approved document
-// ("spec-check: print would lose or change node …"); or when the files that the run would leave
-// fail the judgment of tree or name a models selector the caller's manifest does not hold
-// ("spec-check: print would leave <dir>/<file>:<line>: <node>: <detail>", which for a not-printed
-// node that the run does not name ends with each node of that file to name, by its whole id).
-// It exits 2 too when the approved spec does not hold an id or removed it, and when the system
-// refuses to exchange --dir with the new directory that it builds beside it. Else it changes
-// the files that change in one step, also for a kill, prints
+// ("spec-check: print would lose or change node …"); or when the judgment of tree finds a problem
+// in the files that the run would leave ("spec-check: print would leave <dir>/<file>:<line>:
+// <node>: <detail>", which for a not-printed node that the run does not name ends with each node
+// of that file to name, by its whole id). It exits 2 too when the approved spec does not hold an
+// id or removed it, and when the system refuses to exchange --dir with the new directory that it
+// builds beside it. Else it changes the files that change in one step, also for a kill, prints
 // "spec-check: wrote <id> to <dir>/<file>:<line>" for each node, and exits 0, or 1 when it kept
 // beside --dir an entry that another program made or changed there, or whose move back or removal
 // the system refused, with a line that names what it kept, where, and each cause.
@@ -249,6 +256,7 @@ import (
 const usage = `usage: spec-check tree --dir <dir> [--allow-empty] [--retired <file>]
        spec-check changes --base <dir> --dir <dir>
        spec-check checks --dir <dir> --job <job>
+       spec-check checks --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>]
        spec-check compare --dir <dir> --approved <approved.json> [--allow-empty]
        spec-check print --approved <approved.json> --id <id> [--id <id>...] --dir <dir>
        spec-check guard --root <dir>

@@ -3,9 +3,10 @@ import { join } from "node:path";
 import type { CIResultsStack, JobRun } from "./ci-results-stack";
 
 // The last step of a CI job as the live tests of packages/envoy's ci-report run it: a checkout of
-// a commit that holds spec files, and ci-report run in it as the action
-// .github/actions/dispatch-results runs it, under the stack's real `agent-secrets
-// result-grant`. ci-report.live.test.ts and ci-report-long-output.live.test.ts share it.
+// a commit that holds spec files, and ci-report run in it on the secrets broker's path, under the
+// stack's real `agent-secrets result-grant`, which .github/actions/dispatch-results does not
+// take: it writes with the job's own GitHub Actions token. ci-report.live.test.ts and
+// ci-report-long-output.live.test.ts share it.
 // Test-only: nothing outside this package's tests imports it.
 
 const { PATH: SHELL_PATH = "" } = process.env;
@@ -98,7 +99,7 @@ export interface StepRun {
   readonly env?: Readonly<Record<string, string>>;
 }
 
-/** The job's last step, as the action runs it: ci-report under `agent-secrets result-grant` in the
+/** The job's last step on the broker's path: ci-report under `agent-secrets result-grant` in the
  *  checkout, over the report, with the job's variables and nothing of this process's own but
  *  PATH; what it printed, each line of standard output read as a ReportLine. */
 export async function runStep(stack: CIResultsStack, step: StepRun): Promise<Reported> {

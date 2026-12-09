@@ -56,10 +56,160 @@ It compares the decoded answer with `Validate`'s success Boolean, `Decide`'s all
 `FuzzAirlock` first checks the fixed Anthropic cases and then decodes each seed's bytes into a comparison case.
 The [committed seeds](../testdata/fuzz/FuzzAirlock/) exercise each decision refusal, both validation outcomes, and the differences introduced by the comparison's [planted faults](../testdata/mutants/).
 The patches change Go or Lean to check that the comparison or the designated theorem fails, including changes to host and port checks, path and method rules, allow lists, and header rewriting.
-The `go-tests` stage runs the seed corpus, while the `fuzz` stage lets Go generate new inputs from the corpus for two minutes at `ci`.
-[The CI notes](../../../../../../.github/ci-notes/ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes) explain why the required check uses two minutes.
+The comparison step runs the seed corpus, and the fuzz step lets Go generate new inputs for 120 seconds from the committed seeds and the corpus the deep part keeps, which the job restores before its builds and never saves.
+[The CI notes](../../../../../../.github/ci-notes/ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes) explain why the fast check uses two minutes.
 `TestModelAgreesOnHostShapes` compares exact names, wildcard suffixes and invalid hosts, both as kind hosts and as inline-rule hosts.
 `TestTheModelRefusesAHostlessEntry` checks that both sides reject hostless kinds and inline rules during validation and refuse requests that use them.
+
+## Checks
+
+| | |
+| --- | --- |
+| Kind | Lean |
+| Protocol | When the Cipher broker's proxy forwards a secret, and how it rewrites the request. |
+| Owner issue | INFRA-6551 |
+| Code it models | [`airlock.go`](../airlock.go) and [`packages/envoy/internal/fold`](../../../fold/) |
+| CI job | `model-airlock` of [`ci.yaml`](../../../../../../.github/workflows/ci.yaml), whose steps are the job `model-airlock` of [`ci-job-models.yaml`](../../../../../../.github/workflows/ci-job-models.yaml); its check run is `model-airlock / model-airlock` |
+| Deep part | the leg `airlock-fuzz` of `formal-models-deep` of [`ci.yaml`](../../../../../../.github/workflows/ci.yaml), whose steps are the job `formal-models-deep` of [`ci-job-models.yaml`](../../../../../../.github/workflows/ci-job-models.yaml); its check run is `formal-models-deep / formal-models-deep (airlock-fuzz)` |
+
+Each theorem above is a hold property, which `lake build` proves and [`airlock-lean-axioms.sh`](../../../../scripts/airlock-lean-axioms.sh) holds to Lean's three axioms (`propext`, `Classical.choice` and `Quot.sound`), refusing a `sorryAx`.
+`goAgrees`, a hold property too, is the Go comparison: `FuzzAirlock`, `TestModelAgreesOnHostShapes` and `TestTheModelRefusesAHostlessEntry`, with `AIRLOCK_MODEL` naming the built `airlock-model`.
+
+The 30 [mutants](../testdata/mutants/) are each applied alone with `git apply` and reverted.
+Each patch's first line, `# caught-by:`, names what must catch it, and this lists them:
+`grep -H '^# caught-by:' packages/envoy/internal/cipher/proxyrules/testdata/mutants/*.patch`.
+The 23 `go-*` mutants must fail the comparison: a test of it fails, not the build.
+The 7 `lean-*` mutants must fail `lake build` at the theorem they name, each error of the build inside a theorem of `Airlock/Proofs.lean` and the named one among them, so a mutant that does not build catches nothing:
+
+| Mutant | Theorem |
+| --- | --- |
+| `lean-all-headers` | `Airlock.swapHeader_of_not_allowed` |
+| `lean-carries-value` | `Airlock.check_ok` |
+| `lean-cipher-repository-forwarded` | `Airlock.T1_structure` |
+| `lean-method-carries-value` | `Airlock.T1_structure` |
+| `lean-method-override-parameter` | `Airlock.check_ok` |
+| `lean-no-widen` | `Airlock.no_widen` |
+| `lean-repeat-header-of-name` | `Airlock.T1_structure` |
+
+| Depth | Fuzz time of `FuzzAirlock` |
+| --- | --- |
+| fast (the CI job) | 120 s, from the committed seeds and the kept corpus |
+| deep (the deep part) | 1800 s, from the committed seeds and the kept corpus |
+
+## Deep part
+
+The model's deep part, `airlock-fuzz`, is the fuzz run of `FuzzAirlock` for 1800 seconds, with its corpus kept between runs.
+It runs on the daily schedule on `main` and on `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true -f formal-models-models=airlock`, and no merge waits for it.
+Before its builds the leg restores the newest corpus under `formal-models-fuzz-<os>-<arch>-airlock:` into Go's fuzz cache, `$(go env GOCACHE)/fuzz`, and on `main` it saves the corpus there after a run that passed ([the CI notes](../../../../../../.github/ci-notes/ci-caches.md#the-fuzz-corpus-family)).
+Go writes an input that fails to `testdata/fuzz/FuzzAirlock/<hash>`, and a failed run keeps it as its artifact `airlock-FuzzAirlock-<hash>`.
+Its check step, with the id `check-airlock-fuzz`, is the check `airlock-fuzz` of [`.dispatch/spec/models.yaml`](../../../../../../.dispatch/spec/models.yaml) and the block below, line for line; run it as the "Run it" section below says, after `build`, which the leg runs as the fast job runs its step `check-airlock-model-builds-and-proves-its-theorems`:
+
+```bash
+test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
+echo "model airlock at $(git rev-parse HEAD): FuzzAirlock for 1800 s, from the committed seeds and the restored corpus"
+go -C packages/envoy test -run '^$' -fuzz '^FuzzAirlock$' -fuzztime 1800s ./internal/cipher/proxyrules
+```
+
+## Run it
+
+Install elan as [`tests/models/README.md`](../../../../../../tests/models/README.md#run-a-model) says, set `RUNNER_TEMP` to a scratch directory (CI sets it), and from the repository root name the program the build writes:
+
+```bash
+export AIRLOCK_MODEL=$PWD/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
+```
+
+Each block below is the step of the CI job with the id `check-<check id>`, line for line, and the check of that id of [`.dispatch/spec/models.yaml`](../../../../../../.dispatch/spec/models.yaml).
+Run a multi-line block as a script (`bash -e`), as CI does.
+
+`check-airlock-model-builds-and-proves-its-theorems`:
+
+```bash
+(cd packages/envoy/internal/cipher/proxyrules/lean && lake build)
+```
+
+`check-airlock-theorems-rest-on-leans-three-axioms`:
+
+```bash
+packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
+```
+
+`check-airlock-go-agrees-with-the-model-on-the-seeds`, the comparison:
+
+```bash
+test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
+go -C packages/envoy test -count=1 -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules
+```
+
+`check-airlock-go-agrees-with-the-model-under-fuzzing`, the fuzz run:
+
+```bash
+test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
+go -C packages/envoy test -run '^$' -fuzz '^FuzzAirlock$' -fuzztime 120s ./internal/cipher/proxyrules
+```
+
+`check-airlock-comparison-catches-each-go-mutant`, the Go mutants:
+
+```bash
+test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
+failed=0
+for patch in packages/envoy/internal/cipher/proxyrules/testdata/mutants/*.patch; do
+  name=$(basename "$patch" .patch)
+  case $(sed -n 's/^# caught-by: //p' "$patch") in
+    comparison) ;;
+    "lake build Airlock."*) continue ;;
+    *) echo "::error::$name: its patch has no '# caught-by: lake build Airlock.<theorem>' or '# caught-by: comparison' line"; failed=1; continue ;;
+  esac
+  start=$SECONDS
+  git apply "$patch"
+  trap 'git apply -R "$patch"' EXIT
+  go -C packages/envoy test -count=1 -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules > "$RUNNER_TEMP/$name.log" 2>&1 && passed=passed || passed=
+  git apply -R "$patch"
+  trap - EXIT
+  failing=$(sed -n 's/^--- FAIL: \(FuzzAirlock\|TestModelAgreesOnHostShapes\|TestTheModelRefusesAHostlessEntry\) .*/\1/p' "$RUNNER_TEMP/$name.log" | sort -u | paste -sd ' ')
+  if [[ -z $passed && -n $failing ]]; then
+    echo "$name: caught by the comparison, $failing failed ($((SECONDS - start)) s)"
+  else
+    echo "::error::$name: not caught by the comparison; go test ${passed:-failed with no test of the comparison failing}: $(tail -n 3 "$RUNNER_TEMP/$name.log" | tr '\n' ' ') ($((SECONDS - start)) s)"
+    failed=1
+  fi
+done
+exit "$failed"
+```
+
+`check-airlock-proofs-catch-each-lean-mutant`, the Lean mutants, last, since it leaves the last mutant's model built:
+
+```bash
+failed=0
+for patch in packages/envoy/internal/cipher/proxyrules/testdata/mutants/*.patch; do
+  name=$(basename "$patch" .patch)
+  caught_by=$(sed -n 's/^# caught-by: //p' "$patch")
+  case $caught_by in
+    comparison) continue ;;
+    "lake build Airlock."*) theorem=${caught_by#lake build Airlock.} ;;
+    *) echo "::error::$name: its patch has no '# caught-by: lake build Airlock.<theorem>' or '# caught-by: comparison' line"; failed=1; continue ;;
+  esac
+  start=$SECONDS
+  git apply "$patch"
+  trap 'git apply -R "$patch"' EXIT
+  (cd packages/envoy/internal/cipher/proxyrules/lean && lake build) > "$RUNNER_TEMP/$name.log" 2>&1 && built=passed || built=
+  where=$(sed -n 's/^error: \([^:]*\):\([0-9][0-9]*\):.*/\1 \2/p' "$RUNNER_TEMP/$name.log" | while read -r file line; do
+    if [[ $file == Airlock/Proofs.lean ]]; then
+      awk -v at="$line" -v file="$file" 'NR > at { exit } $1 == "theorem" { name = $2 } $1 == "private" && $2 == "theorem" { name = $3 } END { print (name == "" ? file ":" at : name) }' "packages/envoy/internal/cipher/proxyrules/lean/$file"
+    else
+      echo "$file:$line"
+    fi
+  done | sort -u | paste -sd ' ')
+  git apply -R "$patch"
+  trap - EXIT
+  if [[ -z $built && -n $where && " $where " == *" $theorem "* && $where != *:* ]]; then
+    echo "$name: caught by lake build at Airlock.$theorem ($((SECONDS - start)) s)"
+  else
+    echo "::error::$name: not caught by lake build at Airlock.$theorem; the build ${built:-failed at ${where:-no line it names}} ($((SECONDS - start)) s)"
+    failed=1
+  fi
+done
+exit "$failed"
+```
 
 ## Gaps
 

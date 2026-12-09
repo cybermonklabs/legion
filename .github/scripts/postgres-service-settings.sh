@@ -34,9 +34,8 @@
 # script: postgres exits, and the job fails in "Initialize containers".
 #
 # Why the workflow revision: a service's `command:` line is in the workflow file that defines its
-# job, and that file need not be at the commit the job checked out. A push run of a branch runs
-# ci-results-push.yaml, which calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so
-# ci-results' go-checks job starts its service on main's command line while its checkout, and this
+# job, and that file need not be at the commit the job checked out. A job of main's workflow file
+# that checks out a branch starts its service on main's command line while its checkout, and this
 # file in it, is the branch's: a branch that changes this list would fail that job against main's
 # server. So each read-back step sets, in its own `env:`, WORKFLOW_REPOSITORY to
 # `${{ job.workflow_repository }}` and WORKFLOW_SHA to `${{ job.workflow_sha }}`, the repository
@@ -49,8 +48,8 @@
 # job already runs that revision's workflow file. The /dev/shm size stays this copy's own
 # constant, since --command prints only the server's settings.
 #
-# Why variables and not arguments: that same push run runs main's step on the branch's copy of
-# this file, and a branch that has not merged main since the variables came holds a copy that
+# Why variables and not arguments: such a job runs main's step on the branch's copy of this
+# file, and a branch that has not merged main since the variables came holds a copy that
 # takes exactly two arguments and exits 1 on more. Such a copy ignores both variables and holds
 # the server to its own list, as it did before them. A value in `env:` also reaches the script as
 # data rather than as text of the step's shell line (docs.github.com, "Secure use reference", "Use

@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-cipher-repository-forwarded: swap forwards the Cipher-Repository header the broker
 # read, so the service sees which repository the broker minted for, while the model removes
 # it from every request it rewrites. Caught by the comparison fuzz test: the model's rewrite

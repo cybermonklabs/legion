@@ -194,6 +194,10 @@ type AppContextOptions struct {
 	App           *auth.AppConfig
 	GitHubAPIBase string
 	OIDC          api.ServiceTokenVerifier
+	// ActionsTokens verifies a CI job's own GitHub Actions OIDC token, nil where the deployment
+	// set no audience for one; cmd/dispatch builds it (actionsTokenVerifier). See
+	// api.DepsInput.
+	ActionsTokens *oidc.LazyVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
 	GitHubRate *githubrate.Counter
@@ -352,6 +356,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,
 		OIDC:                   opts.OIDC,
+		ActionsTokens:          opts.ActionsTokens,
 		BrokerTokens:           opts.BrokerTokens,
 		AgentStream:            opts.AgentStream,
 		AgentPublisher:         opts.AgentPublisher,

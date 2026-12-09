@@ -970,32 +970,40 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh build
 
-  # The elan home ci-job-formal-models.yaml's Lean legs and ci-results.yaml's job formal-models
-  # restore, keyed on the airlock model's Lean toolchain pin.
+  # The elan home ci-job-models.yaml's model-airlock job and the airlock-fuzz leg of its
+  # formal-models-deep job restore, keyed on the airlock model's Lean toolchain pin and on the
+  # digest of the runner's elan row.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
     # One toolchain download and one build of the model on a miss; a run that finds the key
-    # costs the checkout alone.
+    # costs the checkout, the read of the elan row's digest and the lookup.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # The digest of the runner's elan row, which the key below ends with, as each restore's does.
+      - id: elan-row
+        name: Read the digest of the runner's elan row
+        run: |
+          digest=$(bash .github/actions/install-elan/install.sh --row-digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
       - id: elan-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}-${{ steps.elan-row.outputs.digest }}
           lookup-only: true
 
       - if: steps.elan-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-elan
 
       # The build is what downloads the toolchain lean-toolchain names, so the entry holds what
-      # formal-models will find rather than elan alone.
+      # model-airlock and the airlock-fuzz leg will find rather than elan alone.
       - name: Build the airlock Lean model
         if: steps.elan-cache.outputs.cache-hit != 'true'
         run: lake build

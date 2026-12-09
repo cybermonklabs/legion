@@ -885,7 +885,7 @@ check "nor the job with no Postgres service" "$(is "$(contains "$out" 'job nats-
 check "names the read-back step with no env:, by its line" \
   "$(contains "$out" "$(env_refusal 111 no-env 107 'it does not set WORKFLOW_REPOSITORY, and it does not set WORKFLOW_SHA')")"
 check "says why the read-back names the revision" \
-  "$(contains "$out" "a push run of a branch runs main's ci-results.yaml, so without the revision the read-back holds main's server to the branch's list")"
+  "$(contains "$out" "as a job of main's workflow file that checks out a branch does, so without the revision the read-back holds main's server to the branch's list")"
 check "says why the revision is in env: and not in the arguments" \
   "$(contains "$out" "because main's step runs a branch's copy of the script, and a copy older than the variables refuses more arguments and ignores a variable")"
 check "says which run: line and env: lines to write" \

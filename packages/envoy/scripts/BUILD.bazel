@@ -434,13 +434,11 @@ filegroup(
     ],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), and formal-models' step
-# target (//.github/ci/jobs:formal-models_steps).
+# The airlock model jobs run this script as the axioms check of the Lean theorems.
 exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
     ],
 )
 

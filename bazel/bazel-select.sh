@@ -26,7 +26,7 @@
 #       reader of that input.
 #       It refuses an input that is no JSON array of label names, and one given beside every-job,
 #       two-builds-previous or formal-models-deep, on main, or on a ref that is no branch: each of
-#       those selects every job, the two-build job alone or formal-models alone, which no pull
+#       those selects every job, the two-build job alone or the deep model job alone, which no pull
 #       request does. Where $GITHUB_OUTPUT is
 #       set it writes `pull_request` (true, or empty) and `labels` (the labels as JSON, [] on a run
 #       that does not select as a pull request) there: the outputs that ci.yaml's label terms and
@@ -40,10 +40,10 @@
 #       they are tested:
 #         two-builds   TWO_BUILDS_ALONE is set (a workflow_dispatch naming two-builds-previous):
 #                      the two-build job alone, whole, and no Bazel at all.
-#         formal-models
-#                      FORMAL_MODELS_ALONE is set (a workflow_dispatch of a branch or of main with
-#                      formal-models-deep): the formal-models job alone, whole, and no Bazel at
-#                      all (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
+#         formal-models-deep
+#                      FORMAL_MODELS_ALONE is set (a workflow_dispatch with formal-models-deep):
+#                      only the deep model job runs, with no Bazel step. Its own if: selects it
+#                      (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
 #         every-job    EVERY_JOB is set (schedule, a dispatch of main, every-job, a dispatch of a
 #                      ref that is no branch): every job, whole, and no Bazel at all.
 #         no-workspace the base holds no MODULE.bazel (a base older than the Bazel workspace):
@@ -564,7 +564,7 @@ def plan():
     if two_builds:
         record.update(mode="two-builds", why="two-builds-previous runs the two-build job alone")
     elif formal_models:
-        record.update(mode="formal-models", why="formal-models-deep runs the formal-models job alone")
+        record.update(mode="formal-models-deep", why="formal-models-deep runs the deep model job alone")
     elif every_job:
         record.update(mode="every-job", why="this run selects every job")
     else:
@@ -611,9 +611,9 @@ def plan():
 
 
 # ------------------------------------------------------------------ answer
-# The modes that run one job alone, whole, each with the output that selects that job: the
-# two-build job for two-builds-previous, and formal-models for formal-models-deep.
-ALONE = {"two-builds": "dispatch_two_builds", "formal-models": "formal_models"}
+# A deep dispatch selects no fast job through an output: the deep job's own if: runs it.
+# The two-build mode selects its job through dispatch_two_builds.
+ALONE = {"two-builds": "dispatch_two_builds", "formal-models-deep": None}
 
 
 def outcomes():

@@ -554,7 +554,7 @@ func ParseCIRun(run CIRun) (Run, error) {
 		{"run_id", run.RunID, &read.ID}, {"run_attempt", run.RunAttempt, &read.Attempt},
 		{"check_run_id", run.CheckRunID, &read.CheckRun},
 	} {
-		number, ok := positiveDecimal(field.value)
+		number, ok := PositiveDecimal(field.value)
 		if !ok {
 			return Run{}, fmt.Errorf("%s claim is not a positive decimal number a signed 64-bit integer holds", field.claim)
 		}
@@ -576,9 +576,11 @@ func isCommit(text string) bool {
 	return true
 }
 
-// positiveDecimal is text read as a positive decimal number with no sign and no leading zero,
-// and whether it is one that a signed 64-bit integer holds.
-func positiveDecimal(text string) (int64, bool) {
+// PositiveDecimal is text read as a positive decimal number with no sign and no leading zero,
+// and whether it is one that a signed 64-bit integer holds: the one spelling GitHub writes a run's
+// numbers in, so one number has one spelling. ParseCIRun reads a broker's run by it, and
+// Dispatch's results route a GitHub Actions token's run.
+func PositiveDecimal(text string) (int64, bool) {
 	if text == "" || text[0] < '1' || text[0] > '9' {
 		return 0, false
 	}

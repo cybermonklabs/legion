@@ -33,11 +33,13 @@
 //.github/ci/jobs:envoy-refill_steps
 //.github/ci/jobs:envoy-session-stall_steps
 //.github/ci/jobs:envoy-smoke_steps
-//.github/ci/jobs:formal-models_steps
+//.github/ci/jobs:formal-models-deep_steps
 //.github/ci/jobs:lint_go_notices_steps
 //.github/ci/jobs:lint_release_paths_steps
 //.github/ci/jobs:listener-server-change_steps
 //.github/ci/jobs:merge-window-image_steps
+//.github/ci/jobs:model-airlock_steps
+//.github/ci/jobs:model-fixture_steps
 //.github/ci/jobs:pi-envoy_steps
 //.github/ci/jobs:pi-legion-build_steps
 //.github/ci/jobs:pi-legion_steps
@@ -667,9 +669,9 @@
 //scripts/sessions:bun_test
 //scripts/sessions:lint
 //scripts/sessions:typecheck
-//tools/models/cmd/models:models_test
-//tools/models/internal/manifest:manifest_test
-//tools/models/internal/modeltools:modeltools_test
+//tools/moves/cmd/legion-carry:legion-carry_test
+//tools/moves/internal/carry:carry_test
+//tools/moves/internal/check:check_test
 //tools/quality/cmd/quality:quality_test
 //tools/quality/internal/busy:busy_test
 //tools/quality/internal/census:census_test
