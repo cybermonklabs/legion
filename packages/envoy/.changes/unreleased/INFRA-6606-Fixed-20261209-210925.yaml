@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    `GET /api/v1/priorities` refuses a `project=` value that is not a project key with 400
+    `INVALID_PROJECT`, and reads a key named twice once, as `GET /api/v2/related-check-stats`
+    already does. A blank value is still dropped. Before, such a value was passed to the read
+    and narrowed it to no project. `GET /api/v2/priorities` is unchanged.
+time: 2026-12-09T21:09:25Z
+custom:
+    Issue: INFRA-6606

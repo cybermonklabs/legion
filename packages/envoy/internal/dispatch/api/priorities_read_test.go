@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -382,6 +383,46 @@ func TestPrioritiesRead(t *testing.T) {
 	if emptyBody.WorkUnderNoPriority.Count != 0 || emptyBody.PriorityWorkParked.Count != 0 {
 		t.Fatalf("the body of a deployment with no priority counts %d and %d faults, want none of either",
 			emptyBody.WorkUnderNoPriority.Count, emptyBody.PriorityWorkParked.Count)
+	}
+}
+
+// TestThePrioritiesReadRefusesAProjectThatIsNoKey holds ?project= to project keys, as GET
+// /api/v2/related-check-stats holds its own: a value that is no key is 400 INVALID_PROJECT,
+// whatever key stands beside it. A blank value names no project and is dropped, and a key named
+// twice is read once, so each such read answers byte for byte what naming the key once answers.
+func TestThePrioritiesReadRefusesAProjectThatIsNoKey(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "CORE")
+	createTestPriority(t, handler, map[string]any{"id": "ship-the-daemon", "title": "Ship the daemon"}, "alice")
+	seedPriorityIssue(t, handler, "CORE", "Daemon work", "in_progress", "", []string{"ship-the-daemon"})
+	seedPriorityIssue(t, handler, "CORE", "Unplaced work", "in_progress", "", nil)
+
+	for _, query := range []string{
+		"project=core",
+		"project=C",
+		"project=CORE-1",
+		"project=CORE&project=NOT%20A%20KEY",
+		"project=%20&project=core&summary=true",
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities?"+query, nil, "alice")
+		if response.Code != http.StatusBadRequest || responseCode(t, response) != apicode.InvalidProject.Name() {
+			t.Errorf("GET /api/v1/priorities?%s: status=%d body=%s, want 400 %s",
+				query, response.Code, response.Body.String(), apicode.InvalidProject.Name())
+		}
+	}
+
+	once := readPrioritiesBytes(t, handler, "project=CORE")
+	for _, query := range []string{
+		"project=CORE&project=CORE",
+		"project=%20CORE%20",
+		"project=&project=CORE",
+		"project=%20&project=CORE&project=CORE",
+	} {
+		if got := readPrioritiesBytes(t, handler, query); !bytes.Equal(got, once) {
+			t.Errorf("GET /api/v1/priorities?%s answers %d bytes, want the %d of project=CORE byte for byte:\n%.600s\nwant\n%.600s",
+				query, len(got), len(once), got, once)
+		}
 	}
 }
 

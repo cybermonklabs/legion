@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    `durationText` writes ten days or more in whole days ("14d", not "14.0d"), as it writes whole
+    minutes from ten minutes on. Under ten days it keeps one decimal ("2.1d").
+time: 2026-12-09T21:09:25Z
+custom:
+    Issue: INFRA-6606

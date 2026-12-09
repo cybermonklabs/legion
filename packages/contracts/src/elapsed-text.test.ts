@@ -12,6 +12,10 @@ const durations = [
   [210, "3.5h"],
   [1500, "1.0d"],
   [3024, "2.1d"],
+  [13680, "9.5d"],
+  [14400, "10d"],
+  [20160, "14d"],
+  [21000, "15d"],
 ] as const;
 
 test.each(durations)("duration of %d minutes is %s", (minutes, expected) => {

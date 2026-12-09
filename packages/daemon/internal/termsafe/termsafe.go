@@ -18,11 +18,14 @@ const ellipsis = "…"
 // backslash is written as it is: text another printer already escaped passes unchanged. With max
 // above 0 it is at most max bytes long: text that would run past max is cut after the last
 // character, or the last escape, that leaves room for an ellipsis, which marks the cut and counts
-// in max, so no escape is cut in two. With max 0 or less it is not cut.
+// in max, so no escape is cut in two. A max shorter than the ellipsis leaves it no room: the text
+// is cut after the last character or escape that fits in max, with no ellipsis. With max 0 or
+// less it is not cut.
 func Escaped(s string, max int) string {
 	var b strings.Builder
 	fits := 0
 	for i := 0; i < len(s); {
+		whole := b.Len()
 		r, size := utf8.DecodeRuneInString(s[i:])
 		switch {
 		case r == utf8.RuneError && size == 1:
@@ -47,6 +50,9 @@ func Escaped(s string, max int) string {
 			continue
 		}
 		if b.Len() > max {
+			if max < len(ellipsis) {
+				return b.String()[:whole]
+			}
 			return b.String()[:fits] + ellipsis
 		}
 		if b.Len() <= max-len(ellipsis) {

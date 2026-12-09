@@ -13,14 +13,17 @@ const DAY_MS = 24 * HOUR_MS;
 
 /**
  * Minutes as a short duration: one decimal under ten minutes ("4.6m"), whole minutes under an
- * hour ("45m"), one-decimal hours under a day ("3.5h"), then one-decimal days ("2.1d"). The tenth
- * of a minute keeps a CI job's few minutes apart; the hours and days keep a lead time short.
+ * hour ("45m"), one-decimal hours under a day ("3.5h"), one-decimal days under ten days ("2.1d"),
+ * then whole days ("14d"). The tenth of a minute keeps a CI job's few minutes apart; the hours and
+ * days keep a lead time short, and from ten days on a tenth of a day is noise, as a tenth of a
+ * minute is from ten minutes on.
  */
 export function durationText(minutes: number): string {
   if (minutes < 10) return `${minutes.toFixed(1)}m`;
   if (minutes < 60) return `${Math.round(minutes)}m`;
   if (minutes < 1440) return `${(minutes / 60).toFixed(1)}h`;
-  return `${(minutes / 1440).toFixed(1)}d`;
+  const days = minutes / 1440;
+  return days < 10 ? `${days.toFixed(1)}d` : `${Math.round(days)}d`;
 }
 
 /**

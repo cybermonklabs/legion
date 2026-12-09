@@ -288,7 +288,9 @@ type issueListQuery struct {
 // is the counts of the work under each priority and the two fault lists.
 type prioritiesQuery struct {
 	// Project, repeatable, narrows the counts and the fault lists to those projects and leaves
-	// the list of priorities whole. It is the repeatable key issueListQuery's Priority is.
+	// the list of priorities whole. It is the repeatable key issueListQuery's Priority is. A
+	// value that is not a project key is 400 INVALID_PROJECT; a blank value is dropped, and a key
+	// named twice is read once.
 	Project []string `query:"project"`
 	// Summary, `true`, answers the two fault counts alone, which is what the navigation rail
 	// reads.

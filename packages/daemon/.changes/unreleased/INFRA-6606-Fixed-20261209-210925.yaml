@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    `termsafe.Escaped` keeps every answer within `max` bytes for each `max` above 0. Before, a
+    `max` shorter than the three-byte ellipsis still answered the ellipsis for text that did not
+    fit, so `Escaped("abc", 2)` was `"…"`, three bytes. Such a `max` now cuts the text after the
+    last whole character or escape that fits, with no ellipsis (`"ab"`).
+time: 2026-12-09T21:09:25Z
+custom:
+    Issue: INFRA-6606
