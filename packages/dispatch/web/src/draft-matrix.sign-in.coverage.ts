@@ -112,6 +112,7 @@ export const coverage: readonly CoverageEntry[] = [
     "if (!shown || invalid !== null || settling || left === null) return …",
     'if (restore || (right === null && new URLSearchParams(location.search).has("beside")))',
     "(sessionId === (left ?? invalid)) ? …",
+    "(selected === right) ? …",
   ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[7] })),
   ...[
     '(active === "right") ? …',

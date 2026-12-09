@@ -169,11 +169,18 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("ConversationTab | CommentTurn | form | isPhone={isPhoneViewport}", {
     reason: REASONS[5],
   }),
+  ...answers("ConversationTab | CommentTurn | form | expanded={openThreads.has(item.root.id)}", {
+    reason: REASONS[5],
+  }),
   ...answers("ConversationTab | CommentTurn | form | register={register}", { reason: REASONS[7] }),
   ...answers("ConversationTab | CommentTurn | form | !(phoneThread === undefined) ? …", {
     reason: REASONS[6],
   }),
   ...answers("ConversationTab | CommentTurn | form | key={phoneThread.id}", { reason: REASONS[6] }),
+  ...answers(
+    "ConversationTab | CommentTurn | form | editingCommentId={editingIn.get(item.root.id)}",
+    { reason: REASONS[6] }
+  ),
   ...answers("ConversationTab | - | form | if (isPhoneViewport)", { reason: REASONS[5] }),
   ...answers("MarginSheet | - | form | (covered) ? …", { reason: REASONS[7] }),
   ...answers("CommentTurn | - | form | if (forceExpanded || (isPhone && !expanded)) return …", {

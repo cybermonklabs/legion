@@ -165,6 +165,14 @@ export function useMarginSheet(
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
   const readerClosed = useRef({ review: false, thread: false });
+  const openReview = useCallback((ownerId: string) => {
+    readerClosed.current.review = false;
+    setExpandedOwnerId(ownerId);
+  }, []);
+  const openThread = useCallback((key: string) => {
+    readerClosed.current.thread = false;
+    setSheetThreadKey(key);
+  }, []);
   // Threads whose reply holds a send of its own, out or refused, in the held-send store: each
   // stays in the list it was in (`useMarginItems`'s `held`), whoever resolves it meanwhile.
   const heldReplies = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
@@ -359,10 +367,9 @@ export function useMarginSheet(
   // sheet over it. On a desktop the margin is already on screen and nothing opens.
   const openCompactSheet = useCallback(() => {
     if (ownerId !== undefined && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
-      setExpandedOwnerId(ownerId);
-      readerClosed.current.review = false;
+      openReview(ownerId);
     }
-  }, [ownerId]);
+  }, [openReview, ownerId]);
   const selectedBlockFocus = useRef<string | undefined>(undefined);
   // Distinguishes a card the reader picked from this navigation's address mark; see the module
   // doc of `components/focus-place.ts`.
@@ -395,19 +402,16 @@ export function useMarginSheet(
         // card is reachable, but leaves the thread collapsed.
         if (openPhoneThread) {
           setExpandedThreadKey(thread.key);
-          readerClosed.current.review = false;
-          readerClosed.current.thread = false;
-          setExpandedOwnerId(ownerId);
-          setSheetThreadKey(thread.key);
+          openReview(ownerId);
+          openThread(thread.key);
         } else if (owner?.kind === "document") {
-          readerClosed.current.review = false;
-          setExpandedOwnerId(ownerId);
+          openReview(ownerId);
         }
         return;
       }
       setExpandedThreadKey(thread.key);
     },
-    [owner, ownerId, routeItemKey, showMarginItem]
+    [openReview, openThread, owner, ownerId, routeItemKey, showMarginItem]
   );
   const onToggleThread = useCallback(
     (key: string) => {
@@ -431,15 +435,13 @@ export function useMarginSheet(
         }
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
-        readerClosed.current.review = false;
-        setExpandedOwnerId(ownerId);
-        readerClosed.current.thread = false;
-        setSheetThreadKey(key);
+        openReview(ownerId);
+        openThread(key);
         return;
       }
       setExpandedThreadKey((current) => (current === key ? undefined : key));
     },
-    [documentBridge, focusBlock, ownerId, selectItem, threadsByKey]
+    [documentBridge, focusBlock, openReview, openThread, ownerId, selectItem, threadsByKey]
   );
   const sheetExpanded = ownerId !== undefined && expandedOwnerId === ownerId;
   const toggleSheet = useCallback(
