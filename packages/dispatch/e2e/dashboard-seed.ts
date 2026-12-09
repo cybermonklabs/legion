@@ -99,8 +99,8 @@ const EARLIER_PULL_NUMBER = 8;
 export interface MainHolds {
   /** Decisions are `decision` blocks of the issue's documents. */
   readonly decisionsAreNodes: boolean;
-  /** The part that adds the tree read is on `main`: `GET /api/v1/issues/{key}/tree` answers,
-   *  and an issue is born converted. */
+  /** A new issue is born converted: `GET /api/v1/issues/{key}/tree` answers 200 with
+   *  `converted: true`. An unswitched tree read or no tree route leaves this false. */
   readonly treeRead: boolean;
 }
 
@@ -117,7 +117,17 @@ export async function mainHolds(): Promise<MainHolds> {
   if (tree.status !== 200 && tree.status !== 404) {
     throw new Error(`GET /api/v1/issues/${probe.key}/tree answered ${tree.status}`);
   }
-  return { decisionsAreNodes: true, treeRead: tree.status === 200 };
+  if (tree.status === 404) return { decisionsAreNodes: true, treeRead: false };
+  const body: unknown = await tree.json();
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("converted" in body) ||
+    typeof body.converted !== "boolean"
+  ) {
+    throw new Error(`GET /api/v1/issues/${probe.key}/tree answered no boolean converted`);
+  }
+  return { decisionsAreNodes: true, treeRead: body.converted };
 }
 
 // ---------------------------------------------------------------------------------------------
