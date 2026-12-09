@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The worker image's `tar` stage applies its patches with fewer processes: `apply-patches.sh`
+  prints a patch's header with one `awk` rather than `awk` and `sed`, and checks an added patch's
+  header with one `awk` rather than `awk` and two `grep`s, so Ubuntu's 28-patch series and the 4
+  added patches take 69 calls of `awk`, `sed`, `grep` and `patch` where they took 109. Its output,
+  the patches it applies or refuses, its own messages and its exit status are the same.
+time: 2026-12-09T21:40:40Z
+custom:
+  Issue: pr0000
