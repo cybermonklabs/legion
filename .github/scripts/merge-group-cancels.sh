@@ -11,7 +11,7 @@
 # merge-group run, which nothing cancels, runs to the end. That runner time is what the act takes
 # back. A group that can no longer merge because the group below it failed is the queue's own to
 # rebuild, and
-# .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top says so.
+# .github/ci-notes/ci.md#the-merge-queues-cancel-act says so.
 #
 # The removal mode, REMOVED_REF set, for .github/workflows/merge-group-removed.yaml, which runs
 # when a gh-readonly-queue branch is deleted. The queue keeps a group's branch at the group's head

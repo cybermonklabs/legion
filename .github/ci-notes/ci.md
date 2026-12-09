@@ -17,12 +17,25 @@ where every one of these comments first stood.
 
 The contract rules are in `docs/contracts.md`.
 `//:contracts_generation_inputs` declares the root command, register, generators, preloads, pins, effective root Go workspace and source-only emitter closure.
-Each generating Bun consumer receives those inputs in its own runtime.
-Its public package script runs `bun run contracts`; direct Bun consumers prepare them through `bazel/bun/defs.bzl#GENERATE_CONTRACTS`.
+`//packages/contracts:generated` runs that command once as a Bazel action and publishes every registered output with its stamp as one tree artifact.
+The action uses `bazel/bun/runner.sh` with a declared source manifest, an isolated copy and the normal pinned Bun install.
+It has `no-sandbox` and `requires-network`, since the emitters compile Go with the host module and build caches.
+The CI action environment forwards only the host PATH and the same named Go paths and proxy as the copied tests.
+Those environment values participate in the action key.
+CI installs the pinned host Go version; the action assumes that installation does not change in place during a run.
+The action does not hash undeclared host binaries.
+The write command separately checks the actual generator executables before reusing a stamp, so an unexpected replacement regenerates instead of serving stale outputs, but can lose the shared action's reuse.
+Copied Bun consumers that declare the generation or fixture inputs receive this tree through `bazel/bun/defs.bzl`.
+The runner places it in each copy before its package script or ordered `GENERATE_CONTRACTS` hook runs.
+That invocation checks the stamp and runs no generator when the inputs and outputs still match.
+The stamp keeps its original `written_at_ns` when copied; files whose metadata changed are hashed again.
+`//:contracts_generation_listing_inputs` shares the complete source populations of the watched Go directories, including child-package entries, so extra test and BUILD files in a consumer do not invalidate an otherwise identical listing.
+The stamp still refuses any changed listing; the compile closure remains an independent source-only declaration, not a compilation or a generated output.
 Installed dependencies and `bun install` generate nothing.
 
 The package unit `contracts/contracts` remains separate from the full root-check unit `contracts/check`.
 The latter runs `//scripts:bun_test_contracts_command` in the real checkout, with its complete Git index, tracked and unignored source population, landing-base ref and immutable comparison objects.
+It receives no generated-tree dependency and no runner overlay.
 Its ordered preparation runs `bun run contracts:check` before writing anything, then `bun run contracts`.
 Its final command runs every root command test with `--parallel=4` and JUnit reporting.
 The job and this target retain their 15-minute bound.
@@ -3731,7 +3744,7 @@ header). The deployment's own list is checked on each pull request's head and te
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
 check-private-names.sh from its own directory.
 
-## The merge queue's cancel act. Main's queue builds each group on top
+## The merge queue's cancel act
 
 The merge queue's cancel act. Main's queue builds each group on top of the group below it,
 so when a group fails, every group built on it can no longer merge: the queue takes that
