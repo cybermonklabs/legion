@@ -253,19 +253,21 @@ def _bun_install_impl(rctx):
     if packed.return_code:
         fail("cannot archive the Bun install:\n" + packed.stdout + packed.stderr)
     # Bind the patched launcher and the native file from this frozen install.
-    # BIOME_BINARY lets native actions use that exact file without host ldd or
-    # Node package discovery. Keep the launcher's own package scope declared.
+    # BIOME_BINARY lets native actions use that exact file without Node package
+    # discovery, and native/biome exposes the real file for repository-level
+    # library closure. Keep the launcher's own package scope declared.
     launcher = rctx.path("node_modules/.bin/biome").realpath
     platform = "linux" if rctx.os.name == "linux" else "darwin"
     architecture = "arm64" if _BUN_ARCH.get(rctx.os.arch) == "aarch64" else "x64"
     native = launcher.dirname.dirname.dirname.get_child("cli-" + platform + "-" + architecture).get_child("biome").realpath
     if not native.exists:
         fail("frozen Bun install lacks the native Biome executable: " + str(native))
+    rctx.symlink(native, "native/biome")
     prefix = str(rctx.path("")) + "/"
     launcher_path = str(launcher)[len(prefix):]
     package_path = str(launcher.dirname.dirname.get_child("package.json"))[len(prefix):]
     native_path = str(native)[len(prefix):]
-    rctx.file("BUILD.bazel", """exports_files(["install_fields.json", "install.tar"], visibility = ["//visibility:public"])
+    rctx.file("BUILD.bazel", """exports_files(["install_fields.json", "install.tar", "native/biome"], visibility = ["//visibility:public"])
 
 filegroup(name = "biome", srcs = [%r], data = [":biome_runtime"], visibility = ["//visibility:public"])
 filegroup(name = "biome_native", srcs = [%r], visibility = ["//visibility:public"])

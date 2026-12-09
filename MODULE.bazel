@@ -18,6 +18,24 @@ native_posix_runtime_repository = use_repo_rule("//bazel/tools:runtime.bzl", "na
 native_posix_runtime_repository(name = "native_posix_runtime")
 register_toolchains("//bazel/tools:native_posix_runtime_toolchain")
 
+# Separate execution-platform closures for native actions that run Bun, Node or Biome,
+# so non-JS native actions never fetch @bun, @bun_deps or @node.
+native_executable_runtime_repository = use_repo_rule("//bazel/tools:runtime.bzl", "native_executable_runtime_repository")
+
+native_executable_runtime_repository(
+    name = "native_bun_runtime",
+    programs = {"@bun//:bun": "bun"},
+)
+
+native_executable_runtime_repository(
+    name = "native_biome_runtime",
+    library_executables = ["@bun_deps//:native/biome"],
+    programs = {
+        "@bun//:bun": "bun",
+        "@node//:dist/bin/node": "node",
+    },
+)
+
 # Standard Go acquisition happens only in this repository; native checks hold its frozen files.
 go_modules = use_repo_rule("//bazel/go:repositories.bzl", "go_modules")
 

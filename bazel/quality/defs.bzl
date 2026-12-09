@@ -173,7 +173,13 @@ def _quality_check_impl(ctx):
         spec_data["markdown_reader"] = ctx.file.markdown_reader.path
         spec_data["bun"] = ctx.file.bun.path
         spec_data["bun_install"] = ctx.file.bun_install.path
-        extra_inputs = [ctx.file.markdown_reader, ctx.file.bun, ctx.file.bun_install] + ctx.files.bun_sources
+        extra_inputs = (
+            [ctx.file.markdown_reader, ctx.file.bun, ctx.file.bun_install] +
+            ctx.files.bun_sources +
+            ctx.files.js_runtime_bin +
+            ctx.files.js_runtime_lib +
+            ctx.files.js_runtime_files
+        )
     ctx.actions.write(spec, json.encode_indent(spec_data, indent = "  ") + "\n")
     runfiles = ctx.runfiles(files = ctx.files.runtime + extra_inputs)
     for target in [ctx.attr.runner, ctx.attr.tool] + ctx.attr.runtime:
@@ -182,12 +188,19 @@ def _quality_check_impl(ctx):
     script = ctx.actions.declare_file(ctx.label.name + ".check.sh")
     shell_argv = native_posix_argv(runtime, "bash")
     launcher_command = shell_argv + [ctx.executable.runner.path, "check", "--spec", spec.path, "--result", result.path]
-    # Only this configured bin/ is searchable, including after the launcher
-    # changes directories. Its programs, libraries and platform identity are inputs.
+    path_dirs = ["$PWD/" + runtime.programs["bash"].dirname]
+    lib_dirs = ["$PWD/" + runtime.library_root.dirname]
+    if ctx.file.js_runtime_bin:
+        path_dirs.append("$PWD/" + ctx.file.js_runtime_bin.dirname)
+    if ctx.file.js_runtime_lib:
+        lib_dirs.append("$PWD/" + ctx.file.js_runtime_lib.dirname)
+    # Only these configured bin/ and lib/ directories are searchable, including
+    # after the launcher changes directories. Programs, libraries and platform
+    # identity are declared inputs.
     ctx.actions.write(script, """
 %s
-export PATH="$PWD/%s"
-export LD_LIBRARY_PATH="$PWD/%s"
+export PATH="%s"
+export LD_LIBRARY_PATH="%s"
 scratch="$PWD/%s.work"
 trap 'native_rm -rf "$scratch"' EXIT HUP INT TERM
 native_mkdir -p "$scratch/home" "$scratch/tmp"
@@ -195,8 +208,8 @@ export HOME="$scratch/home" TMPDIR="$scratch/tmp"
 %s
 """ % (
         native_posix_functions(runtime),
-        runtime.programs["bash"].dirname,
-        runtime.library_root.dirname,
+        ":".join(path_dirs),
+        ":".join(lib_dirs),
         result.path,
         " ".join([shell.quote(arg) for arg in launcher_command]),
     ))
@@ -233,7 +246,7 @@ export HOME="$scratch/home" TMPDIR="$scratch/tmp"
         "shell": quality_tool(ctx.attr._shell, runtime.programs["bash"], "runtime", runtime = [ctx.attr._posix_files]),
     }
     if ctx.attr.check == "census":
-        tools["bun"] = quality_tool(ctx.attr.bun, ctx.file.bun, "bun", runtime = [ctx.attr.bun_install])
+        tools["bun"] = quality_tool(ctx.attr.bun, ctx.file.bun, "bun", runtime = [ctx.attr.bun_install, ctx.attr.js_runtime_files])
     return [
         DefaultInfo(executable = executable, runfiles = ctx.runfiles(files = [result], transitive_files = runtime.files)),
         QualityCheckInfo(
@@ -267,6 +280,9 @@ _quality_check_test = rule(
         "bun": attr.label(allow_single_file = True, cfg = "exec"),
         "bun_install": attr.label(allow_single_file = True),
         "bun_sources": attr.label_list(allow_files = True),
+        "js_runtime_bin": attr.label(allow_single_file = True, cfg = "exec"),
+        "js_runtime_lib": attr.label(allow_single_file = True, cfg = "exec"),
+        "js_runtime_files": attr.label(allow_files = True, cfg = "exec"),
         "role": attr.string(mandatory = True),
         "platform": attr.string(mandatory = True),
         "runner": attr.label(default = "//tools/bazelci/cmd/lint-inputs", executable = True, cfg = "exec"),
@@ -293,6 +309,9 @@ def quality_check(name, check, inputs = None, policy = [], fixtures = None, **kw
         bun = held.native_tools["bun"].executable if check == "census" else None,
         bun_install = "@bun_deps//:install.tar" if check == "census" else None,
         bun_sources = ["//:package.json", "//:bun.lock", "//:.bun-version", "//patches:tree"] if check == "census" else [],
+        js_runtime_bin = "@native_bun_runtime//:bin/.root" if check == "census" else None,
+        js_runtime_lib = "@native_bun_runtime//:lib/.root" if check == "census" else None,
+        js_runtime_files = "@native_bun_runtime//:files" if check == "census" else None,
         role = role,
         platform = _host_platform(),
         exec_compatible_with = HOST_CONSTRAINTS,
@@ -602,10 +621,16 @@ def _native_payload_impl(ctx):
     fixed = dict(_PAYLOAD_ENV)
     if ctx.attr.check == "actionlint":
         fixed["SHELLCHECK_OPTS"] = "--severity=warning"
+    path_dirs = ["$PWD/" + runtime.programs["bash"].dirname]
+    lib_dirs = ["$PWD/" + runtime.library_root.dirname]
+    if ctx.file.js_runtime_bin:
+        path_dirs.append("$PWD/" + ctx.file.js_runtime_bin.dirname)
+    if ctx.file.js_runtime_lib:
+        lib_dirs.append("$PWD/" + ctx.file.js_runtime_lib.dirname)
     ctx.actions.write(script, """
 %s
-export PATH="$PWD/%s"
-export LD_LIBRARY_PATH="$PWD/%s"
+export PATH="%s"
+export LD_LIBRARY_PATH="%s"
 scratch="$PWD/%s.work"
 trap 'native_rm -rf "$scratch"' EXIT HUP INT TERM
 native_mkdir -p "$scratch/home" "$scratch/tmp"
@@ -614,10 +639,14 @@ status=0
 %s > %s 2>&1 || status=$?
 native_cat %s
 exit "$status"
-""" % (native_posix_functions(runtime), runtime.programs["bash"].dirname, runtime.library_root.dirname, log.path, " ".join([shell.quote(arg) for arg in launcher]), shell.quote(log.path), shell.quote(log.path)))
-    dependencies = ctx.attr.runtime + ctx.attr.data + targets.values() + resolutions.values() + [ctx.attr.runner]
+""" % (native_posix_functions(runtime), ":".join(path_dirs), ":".join(lib_dirs), log.path, " ".join([shell.quote(arg) for arg in launcher]), shell.quote(log.path), shell.quote(log.path)))
+    js_runtime_deps = [ctx.attr.js_runtime_files] if ctx.attr.js_runtime_files else []
+    dependencies = ctx.attr.runtime + ctx.attr.data + targets.values() + resolutions.values() + [ctx.attr.runner] + js_runtime_deps
     files = depset(
-        [script, spec, ctx.executable.runner] + ctx.files.inputs + ctx.files.bun_install + ctx.files.biome_native + ctx.files.modules + ctx.files.sdk_identity,
+        [script, spec, ctx.executable.runner] +
+        ctx.files.inputs + ctx.files.bun_install + ctx.files.biome_native +
+        ctx.files.modules + ctx.files.sdk_identity +
+        ctx.files.js_runtime_bin + ctx.files.js_runtime_lib + ctx.files.js_runtime_files,
         transitive = [runtime.files] + [depset(transitive = [target[DefaultInfo].files, target[DefaultInfo].default_runfiles.files]) for target in dependencies],
     )
     command = shell_argv + ["-euo", "pipefail", script.path]
@@ -635,7 +664,7 @@ exit "$status"
     executable = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.write(executable, native_posix_receipt(runtime, log), is_executable = True)
     bindings = {
-        role: quality_tool(target, tools[role], ctx.attr.kinds[role], resolution = resolutions.get(role), runtime = ctx.attr.runtime + [ctx.attr._posix_files])
+        role: quality_tool(target, tools[role], ctx.attr.kinds[role], resolution = resolutions.get(role), runtime = ctx.attr.runtime + [ctx.attr._posix_files] + js_runtime_deps)
         for role, target in targets.items()
     }
     bindings["adapter"] = quality_tool(ctx.attr.runner, ctx.executable.runner, "first_party", runtime = [ctx.attr._posix_files])
@@ -671,6 +700,9 @@ _native_payload_test = rule(
         "data": attr.label_list(allow_files = True),
         "bun_install": attr.label(allow_single_file = True),
         "biome_native": attr.label(allow_single_file = True, cfg = "exec"),
+        "js_runtime_bin": attr.label(allow_single_file = True, cfg = "exec"),
+        "js_runtime_lib": attr.label(allow_single_file = True, cfg = "exec"),
+        "js_runtime_files": attr.label(allow_files = True, cfg = "exec"),
         "modules": attr.label(allow_single_file = True),
         "sdk_identity": attr.label(allow_single_file = True),
         "platform": attr.string(mandatory = True),
@@ -690,6 +722,7 @@ def native_payload_check(name, check, **kwargs):
     if check == "boundary":
         tools["//packages/envoy/cmd/dispatch-modules"] = "dispatch_modules"
         kinds["dispatch_modules"] = "first_party"
+    js_runtime = "@native_biome_runtime" if check == "biome" else "@native_bun_runtime" if check == "guides" else None
     _native_payload_test(
         name = name,
         check = check,
@@ -701,6 +734,9 @@ def native_payload_check(name, check, **kwargs):
         data = (["//:bun_frozen_install_inputs"] if check in ["biome", "guides"] else []) + (["@lint_inputs//:boundary"] if check == "boundary" else []),
         bun_install = "@bun_deps//:install.tar" if check in ["biome", "guides"] else None,
         biome_native = "@bun_deps//:biome_native" if check == "biome" else None,
+        js_runtime_bin = js_runtime + "//:bin/.root" if js_runtime else None,
+        js_runtime_lib = js_runtime + "//:lib/.root" if js_runtime else None,
+        js_runtime_files = js_runtime + "//:files" if js_runtime else None,
         modules = "@go_modules//:gomodcache.tar.gz" if check == "boundary" else None,
         sdk_identity = "@go_modules//:sdk.json" if check == "boundary" else None,
         platform = _host_platform(),

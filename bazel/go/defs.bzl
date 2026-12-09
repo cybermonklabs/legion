@@ -110,7 +110,20 @@ def anchored(names):
 # holds for `of`.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags"]
 
-def go_test_part(name, of, args, data = None, **kwargs):
+def _strip_tool_env(env):
+    """Drop tool_attributes variables inherited from `of` before merging a part's own tools."""
+    drop = {
+        "LEGION_TOOL_PATH": True,
+        "LEGION_TOOL_FILES": True,
+        "LEGION_TOOL_DIRS": True,
+    }
+    for variable in ("LEGION_TOOL_FILES", "LEGION_TOOL_DIRS"):
+        for name in env.get(variable, "").split(" "):
+            if name:
+                drop[name] = True
+    return {key: value for key, value in env.items() if key not in drop}
+
+def go_test_part(name, of, args, data = None, tools = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
     dependencies and embedded library, with its own args (a `-test.run` of the tests it takes).
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
@@ -118,15 +131,24 @@ def go_test_part(name, of, args, data = None, **kwargs):
 
     The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
     all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
-    size, timeout and tags, unless the part gives its own. It also holds its own fetch marker
-    (bazel/fetch/defs.bzl), beside `of`'s where it takes `of`'s data: a select in that data cannot
-    be taken apart, and the drill counts a target forced by its own marker alone."""
+    size, timeout and tags, unless the part gives its own. When the part names its own `data` or
+    `tools`, inherited tool_attributes variables from `of`'s env are dropped before merging the
+    part's own tool environment. It also holds its own fetch marker (bazel/fetch/defs.bzl), beside
+    `of`'s where it takes `of`'s data: a select in that data cannot be taken apart, and the drill
+    counts a target forced by its own marker alone."""
     base = native.existing_rule(of)
     if not base:
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
+    inherited_env = "env" not in kwargs and base.get("env")
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
+    if inherited_env and (data != None or tools != None):
+        stripped = _strip_tool_env(kwargs["env"])
+        if stripped:
+            kwargs["env"] = stripped
+        else:
+            kwargs.pop("env")
     common = dict(
         name = name,
         srcs = base["srcs"],
@@ -140,9 +162,19 @@ def go_test_part(name, of, args, data = None, **kwargs):
         # `of`'s data already holds the package's all_files and //:bazel_pins. existing_rule gives
         # a list as a tuple, and a select as itself, which takes a list added to it.
         inherited = base["data"] if type(base["data"]) == "select" else list(base["data"])
-        _go_test(data = inherited + fetch_marker(name), **common)
+        extra = fetch_marker(name)
+        if tools != None:
+            held = tool_attributes(tools)
+            if held.env:
+                common["env"] = common.get("env", {}) | held.env
+            if type(inherited) == "select":
+                extra = held.data + extra
+            else:
+                seen = {native.package_relative_label(label): True for label in inherited}
+                extra = [label for label in held.data if native.package_relative_label(label) not in seen] + extra
+        _go_test(data = inherited + extra, **common)
     else:
-        go_test(data = data, **common)
+        go_test(data = data, tools = tools, **common)
 
 # What a go_test_report takes from `of` unless it gives its own: what its run reads from the runner,
 # and how long and where it may run, as a part does (x_defs and gc_goopts shape a build, and a
