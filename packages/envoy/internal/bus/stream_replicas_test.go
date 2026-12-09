@@ -522,10 +522,7 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 // "no suitable peers for placement, peer offline". A stop marks the member offline and keeps its
 // statistics (server/events.go:1728-1734), and a follower's stop leaves the leader leading, the
 // two members left being a quorum, so the leader that counted the follower still places a copy on
-// it. A stopped leader would leave the placement to the member elected next, which holds the
-// stopped member's statistics only if one of its STATSZ has arrived since the route between the
-// two registered, which records none (server/route.go:2375-2388); in a cluster that has just
-// formed, none may have.
+// it.
 func stopAFollower(t *testing.T, cluster *testnats.Cluster) int {
 	t.Helper()
 	cluster.AwaitReady(t)

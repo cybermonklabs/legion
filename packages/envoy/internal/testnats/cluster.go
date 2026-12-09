@@ -31,6 +31,10 @@ type Cluster struct {
 	// StartClusterWithCallout cluster reloaded with ReloadMember must keep that user in its
 	// configuration, or AwaitReady waits on it until the test's deadline.
 	readySeed string
+	// readRecords reads a running member's record of each member for statisticsHeld: nil, as every
+	// constructor leaves it, reads nats-server's own (peerRecords). A test sets it once, before it
+	// reads the cluster's readiness, to read records of its own choosing.
+	readRecords func(*natsserver.Server) (map[string]peerRecord, error)
 }
 
 // StartCluster runs a cluster of n servers with JetStream, each with a store of its own, shut down
@@ -192,12 +196,13 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
 // AwaitReady waits until one running member leads the JetStream meta group, that leader counts
 // every running member, and no stopped one, as an online peer, every running member is current
-// with it, JetStream answers an account info request on every running member, and every running
-// member's routes hold the reply wildcard that request made on every other running member
-// (replyRoutesReady), each until the end of a wait on a server's own fact (testDeadline): a
-// cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
-// calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
-// for anything that needs the meta group.
+// with it and holds every running member's JetStream statistics (statisticsHeld), JetStream
+// answers an account info request on every running member, and every running member's routes hold
+// the reply wildcard that request made on every other running member (replyRoutesReady), each
+// until the end of a wait on a server's own fact (testDeadline): a cluster's JetStream start on a
+// loaded machine can take longer than any fixed wait allows. A test calls it after it starts a
+// stopped member again, or after it stops one, before it asks JetStream for anything that needs
+// the meta group.
 //
 // A member that no other running member's meta group hears from within muteAfter is restarted, at
 // most muteRestarts times in one call. Each restart starts the listening over for every member,
@@ -437,7 +442,12 @@ func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 	return nil
 }
 
-// metaReady reports why the meta group is not ready yet, or nil when it is.
+// metaReady reports why the meta group is not ready yet, or nil when it is: one running member
+// leads it, counts every running member online, every running member is current with it, and every
+// running member holds every running member's JetStream statistics. The member that leads when a
+// test later creates or raises a stream of more than one copy need not be the one read here, and
+// it places a copy only on a member whose statistics it holds (statisticsHeld says why), so the
+// leader's count alone does not make the cluster ready.
 func (c *Cluster) metaReady() error {
 	leaders, running := 0, 0
 	var online []string
@@ -461,5 +471,5 @@ func (c *Cluster) metaReady() error {
 	if len(online) != running {
 		return fmt.Errorf("the meta leader counts %d members online (%v), want the %d running", len(online), online, running)
 	}
-	return nil
+	return c.statisticsHeld()
 }
