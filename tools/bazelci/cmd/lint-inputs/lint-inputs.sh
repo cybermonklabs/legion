@@ -178,8 +178,16 @@ git_clean() {
 }
 
 git_priv() {
+  git_priv_tree "$worktree" "$git_dir/index" "$@"
+}
+
+# git_priv_tree <work tree> <index file> <git arguments>: private Git, as git_priv, on another
+# work tree and index of the same private repository.
+git_priv_tree() {
+  local tree=$1 index=$2
+  shift 2
   (
-    cd "$worktree"
+    cd "$tree"
     env -i \
       PATH="$CALLER_PATH" \
       HOME="$scratch/home" \
@@ -194,8 +202,8 @@ git_priv() {
       GIT_OPTIONAL_LOCKS=0 \
       GIT_ALLOW_PROTOCOL=file \
       GIT_DIR="$git_dir" \
-      GIT_WORK_TREE="$worktree" \
-      GIT_INDEX_FILE="$git_dir/index" \
+      GIT_WORK_TREE="$tree" \
+      GIT_INDEX_FILE="$index" \
       "$git_bin" "$@"
   )
 }
@@ -261,6 +269,64 @@ write_blob() {
     # the kernel error text, but its meaning is case-insensitive.
     msg=$(tr '[:upper:]' '[:lower:]' < "$err_file" 2>/dev/null || true)
     die "blob object $oid write failed: $msg"
+  fi
+}
+
+# first_unmatched <oid list> <answer lines> <suffix>: the first listed oid, in list order, whose
+# answer line is not the oid followed by <suffix>; nothing when every line matches.
+first_unmatched() {
+  "$jq_bin" -nr --rawfile want "$1" --rawfile got "$2" --arg suffix "$3" '
+    ($want | split("\n") | .[:-1]) as $w
+    | ($got | split("\n") | .[:-1]) as $g
+    | first(range(0; $w | length) | select($g[.] != $w[.] + $suffix) | $w[.]) // empty
+  '
+}
+
+# write_blobs <oid list> <directory>: writes each blob the list names, one oid a line, to
+# <directory>/<oid> with a fixed number of Git processes whatever the count: one type check, one
+# checkout from a private index whose entry names are the oids, and one hash of the written files,
+# which must give back the list. For that one checkout a private info/attributes unsets every
+# attribute that converts bytes, and core.autocrlf is false.
+# Git's bulk commands name no OS error, so the first oid at fault is written again by write_blob,
+# which dies with that blob's own diagnostic.
+write_blobs() {
+  local list=$1 dir=$2 index="$scratch/blobs.index" err_file="$scratch/blobs.err" bad rc=0
+  mkdir -p "$dir"
+  if ! git_priv cat-file --batch-check='%(objectname) %(objecttype)' < "$list" > "$scratch/blobs.types" 2>"$err_file"; then
+    die "git cat-file --batch-check failed: $(cat "$err_file")"
+  fi
+  bad=$(first_unmatched "$list" "$scratch/blobs.types" ' blob') || die "failed to read the blob type check"
+  if [ -n "$bad" ]; then
+    write_blob "$bad" "$dir/$bad"
+    die "blob object $bad is not prepared: $(grep -F "$bad" "$scratch/blobs.types" || true)"
+  fi
+
+  awk '{ printf "100644 %s\t%s\n", $0, $0 }' "$list" > "$scratch/blobs.index-info"
+  rm -f "$index"
+  if ! git_priv_tree "$dir" "$index" update-index --index-info < "$scratch/blobs.index-info" 2>"$err_file"; then
+    die "git update-index --index-info failed: $(cat "$err_file")"
+  fi
+  mkdir -p "$git_dir/info"
+  printf '* -text -eol -filter -ident -working-tree-encoding\n' > "$git_dir/info/attributes"
+  git_priv_tree "$dir" "$index" -c core.autocrlf=false checkout-index -a 2>"$err_file" || rc=$?
+  rm -f "$git_dir/info/attributes"
+  git_priv_tree "$dir" "$index" hash-object --no-filters --stdin-paths < "$list" > "$scratch/blobs.hashed" 2>>"$err_file" || rc=$?
+  if [ "$rc" -ne 0 ] || ! cmp -s "$list" "$scratch/blobs.hashed"; then
+    bad=$(first_unmatched "$list" "$scratch/blobs.hashed" '') || die "failed to read the written blob hashes"
+    [ -n "$bad" ] || die "blob checkout failed: $(cat "$err_file")"
+    write_blob "$bad" "$dir/$bad"
+    die "blob object $bad write failed: $(tr '[:upper:]' '[:lower:]' < "$err_file" 2>/dev/null || true)"
+  fi
+}
+
+# link_blobs <oid list> <directory>: hard-links sources/blobs/<oid> to <directory>/<oid> for each
+# listed oid, in as few ln processes as the argument limit allows. An empty list makes no directory.
+link_blobs() {
+  local list=$1 dir=$2
+  [ -s "$list" ] || return 0
+  mkdir -p "$dir"
+  if ! (cd "$stage/sources/blobs" && xargs sh -c 'exec ln -- "$@" "$0"' "$dir" < "$list") 2>"$scratch/link.err"; then
+    die "failed to link blobs into $dir: $(cat "$scratch/link.err")"
   fi
 }
 
@@ -395,15 +461,12 @@ cmd_collect() {
   mkdir -p "$stage/sources/blobs"
 
   # Write every unique H blob once into sources/blobs/<oid>.
-  local oid
-  while IFS= read -r oid; do
-    [ -n "$oid" ] || continue
-    write_blob "$oid" "$stage/sources/blobs/$oid"
-    printf 'sources/blobs/%s\tsources\n' "$oid" >> "$scratch/manifest_rows.tsv"
-  done < <("$jq_bin" -r '[.[].blob] | unique[]' "$scratch/head_entries_raw.json")
+  "$jq_bin" -r '[.[].blob] | unique[]' "$scratch/head_entries_raw.json" > "$scratch/head_blobs"
+  write_blobs "$scratch/head_blobs" "$stage/sources/blobs"
+  awk '{ printf "sources/blobs/%s\tsources\n", $0 }' "$scratch/head_blobs" >> "$scratch/manifest_rows.tsv"
 
   # Attach committed symlink targets (mode 120000).
-  local link_map="$scratch/symlinks.json"
+  local oid link_map="$scratch/symlinks.json"
   printf '{}\n' > "$link_map"
   while IFS= read -r oid; do
     [ -n "$oid" ] || continue
@@ -675,15 +738,10 @@ cmd_collect() {
       }
   ' > "$scratch/shellcheck_pre.json" || die "failed to assemble ShellCheck projection"
 
-  # Import selected blobs and definition blobs into stage.
-  while IFS=$'\t' read -r rel_file blob_oid; do
-    [ -n "$rel_file" ] || continue
-    import_blob "$rel_file" "$blob_oid" shellcheck
-  done < <("$jq_bin" -r '
-    .selected[]
-    | (["shellcheck/blobs/" + .blob, .blob] | @tsv),
-      (if has("content_file") then [.content_file, (.content_file | ltrimstr("shellcheck/blobs/"))] | @tsv else empty end)
-  ' "$scratch/shellcheck_pre.json")
+  # Import selected blobs, all of them H blobs, and definition blobs into stage.
+  "$jq_bin" -r '[.selected[] | .blob, (.content_file // empty | ltrimstr("shellcheck/blobs/"))] | unique[]' "$scratch/shellcheck_pre.json" > "$scratch/shell_blobs"
+  link_blobs "$scratch/shell_blobs" "$stage/shellcheck/blobs"
+  awk '{ printf "shellcheck/blobs/%s\tshellcheck\n", $0 }' "$scratch/shell_blobs" >> "$scratch/manifest_rows.tsv"
 
   local def_map="$scratch/def_files.json"
   printf '{}\n' > "$def_map"
@@ -1143,7 +1201,9 @@ cmd_payload() {
   kind=$(jq -er '.check' "$payload_spec")
   tree=$(jq -er '.files["tree.tar"]' "$payload_spec")
   scratch=$(mktemp -d "$TMPDIR/native-payload.XXXXXX")
-  trap "rm -rf -- $(printf '%q' "$scratch")" EXIT
+  # The EXIT trap runs after this function's locals are gone, so it reads a global copy.
+  payload_scratch=$scratch
+  trap 'rm -rf -- "$payload_scratch"' EXIT
   mkdir -p "$scratch/workspace" "$scratch/home" "$scratch/tmp"
   tar -xf "$payload_root/$tree" -C "$scratch/workspace"
   export HOME="$scratch/home" TMPDIR="$scratch/tmp"
