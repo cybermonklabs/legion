@@ -37,6 +37,8 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+Conversation's Jump to latest stays fixed inside its column without changing turn spacing when it appears or disappears.
+
 The new issue page keeps its sidebar's groups mounted when the window moves them between the right
 column, the fold under the header, and the phone's foot. Folding and reopening keeps the
 history's "New since you last read" line at the visit's original read mark, even if another tab

@@ -1,6 +1,15 @@
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
@@ -18,7 +27,7 @@ import type {
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
-import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
+import { FOOT_COMPOSER_FRAME_BOUND, footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -1449,6 +1458,35 @@ export function ConversationTab({
     !follow.newestCardOnScreen &&
     shown.length > 0;
   const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpColumn = useRef({ right: 0, width: 0 });
+  // Cache horizontal placement while the list is visible, not when a scroll shows the pill.
+  // A content-height-only resize cannot move this unpadded, borderless list's horizontal edges.
+  useLayoutEffect(() => {
+    if (!visible || turnList === null) return;
+    const measure = () => {
+      const { right, width } = turnList.getBoundingClientRect();
+      const held = jumpColumn.current;
+      if (held.right === right && held.width === width) return;
+      held.right = right;
+      held.width = width;
+      const jump = jumpRef.current;
+      if (jump === null) return;
+      jump.style.left = `${right}px`;
+      jump.style.maxWidth = `${width}px`;
+      // Moving a fixed-width pill resizes nothing the foot manager observes.
+      footPassNow();
+    };
+    measure();
+    const sizes = new ResizeObserver((entries) => {
+      if (entries.some((entry) => entry.contentRect.width !== jumpColumn.current.width)) measure();
+    });
+    sizes.observe(turnList);
+    window.addEventListener("resize", measure);
+    return () => {
+      sizes.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [turnList, visible]);
   useFootInset(jumpRef, jumpShown, "top");
 
   useEffect(() => {
@@ -1651,20 +1689,15 @@ export function ConversationTab({
           full-screen covers the Conversation the pill acts on, and its own composer sits at the
           foot, so the pill waits for Back. */}
       {jumpShown ? (
-        // The pill rides the Conversation's own column, not the window: `fixed right-6` put it
-        // over the sidebar's Review group at 1440 px, where Request changes stands, and over
-        // the words of a card below that width (step 9's review, fix 9). The box it sticks in
-        // takes no room in the flow and no press of its own; the pill hangs from its foot, at
-        // the height over the composer it stood at, and at the column's right edge.
-        <div
-          className="pointer-events-none sticky bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 flex h-0 justify-end [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
-          data-testid="jump-to-latest-float"
-        >
+        // Neither the host nor its fixed button is a flex item: toggling the pill adds no gap.
+        // The column's right edge anchors the pill, translated back inside the column.
+        <div className="contents" data-testid="jump-to-latest-float">
           <button
-            className={`pointer-events-auto min-h-11 -translate-y-full rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+            className={`fixed bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 -translate-x-full rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
             data-testid="jump-to-latest"
             onClick={follow.jumpToLatest}
             ref={jumpRef}
+            style={{ left: jumpColumn.current.right, maxWidth: jumpColumn.current.width }}
             type="button"
           >
             Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
