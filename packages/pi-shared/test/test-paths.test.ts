@@ -29,6 +29,23 @@ function root(): string {
   return directory;
 }
 
+test("module paths refuse question marks and literal backslashes", () => {
+  expect("tmp-q?x".match(MODULE_PATH_REFUSES)).toEqual(["?"]);
+  expect("tmp-back\\slash".match(MODULE_PATH_REFUSES)).toEqual(["\\"]);
+  expect("tmp with space/tmp-sq'x".match(MODULE_PATH_REFUSES)).toBeNull();
+});
+
+test("unquoted words refuse module-path characters and shell quoting characters", () => {
+  for (const [name, character] of [
+    ["tmp with space", " "],
+    ["tmp-q?x", "?"],
+    ["tmp-sq'x", "'"],
+    ["tmp-back\\slash", "\\"],
+  ] as const) {
+    expect([...new Set(name.match(UNQUOTED_WORD_REFUSES))]).toEqual([character]);
+  }
+});
+
 test("a directory inside the checkout is refused by its own path or through a symlink", () => {
   const top = root();
   const checkout = path.join(top, "checkout");
@@ -66,11 +83,22 @@ test("the outside module base is outside the checkout whatever TMPDIR names", ()
 
 test("a base holding a refused character is passed over for the next", () => {
   const top = root();
-  for (const name of ["tmp with space", "tmp-q?x", "tmp-sq'x"]) {
+  for (const name of ["tmp with space", "tmp-q?x", "tmp-sq'x", "tmp-back\\slash"]) {
     const held = path.join(top, name);
     const plain = path.join(top, "plain");
     mkdirSync(held, { recursive: true });
     const directory = scratchWithout(UNQUOTED_WORD_REFUSES, [held, plain], "row-");
+    expect(path.dirname(directory)).toBe(plain);
+  }
+});
+
+test("a module base holding a question mark or backslash is passed over for the next", () => {
+  const top = root();
+  for (const name of ["tmp-q?x", "tmp-back\\slash"]) {
+    const held = path.join(top, name);
+    const plain = path.join(top, "plain");
+    mkdirSync(held, { recursive: true });
+    const directory = scratchWithout(MODULE_PATH_REFUSES, [held, plain], "row-");
     expect(path.dirname(directory)).toBe(plain);
   }
 });
@@ -106,14 +134,26 @@ test("the closest clean ancestor is the directory above that holds no refused ch
   expect(cleanAncestor("/mnt/scratch/run/tmp-q?x", MODULE_PATH_REFUSES)).toEqual([
     "/mnt/scratch/run",
   ]);
+  expect(cleanAncestor("/mnt/scratch/run/tmp-back\\slash", MODULE_PATH_REFUSES)).toEqual([
+    "/mnt/scratch/run",
+  ]);
   expect(cleanAncestor("/mnt/a b/tmp-q?x/deeper", UNQUOTED_WORD_REFUSES)).toEqual(["/mnt"]);
+  expect(cleanAncestor("/mnt/a b/tmp-back\\slash/deeper", UNQUOTED_WORD_REFUSES)).toEqual(["/mnt"]);
   expect(cleanAncestor("/mnt/scratch/run/plain", MODULE_PATH_REFUSES)).toEqual([]);
   expect(cleanAncestor("/tmp-q?x", MODULE_PATH_REFUSES)).toEqual([]);
+  expect(cleanAncestor("/tmp-back\\slash", MODULE_PATH_REFUSES)).toEqual([]);
 });
 
 test("shellQuote makes any path one word a shell reads back whole", () => {
   const top = root();
-  for (const name of ["tmp with space", "tmp-q?x", "tmp-sq'x", "a'b'c", "$(x)"]) {
+  for (const name of [
+    "tmp with space",
+    "tmp-q?x",
+    "tmp-sq'x",
+    "tmp-back\\slash",
+    "a'b'c",
+    "$(x)",
+  ]) {
     const value = path.join(top, name);
     const read = Bun.spawnSync(["sh", "-c", `printf '%s' ${shellQuote(value)}`]);
     expect(read.stdout.toString()).toBe(value);

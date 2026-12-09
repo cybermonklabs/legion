@@ -1,22 +1,20 @@
 // What a test does with a temporary path whose name holds a character some tool cannot take: a
-// space, a `'` or a `?` in TMPDIR, as in a TMPDIR under a directory named `tmp with space`,
-// `tmp-sq'x` or `tmp-q?x`.
+// space, a `'`, a `?` or a `\` in TMPDIR, as in a TMPDIR under a directory named `tmp with space`,
+// `tmp-sq'x`, `tmp-q?x` or `tmp-back\slash`.
 //
 // A shell takes any path as one single-quoted word (`shellQuote`). Three kinds of path cannot be
 // fixed that way, and are made here instead, under a base whose path holds none of the characters:
 //
-//   - a path Bun loads a module from. Bun, which Oh My Pi runs on, loads no module from a path that
-//     holds a '?', in any form (`bun <dir>/tmp-q?x/m.js` answers "Module not found"), so Oh My Pi's
-//     HOME, whose natives it loads, an extension file, a plugin's dist and a fake whose shebang is
-//     bun hold none of MODULE_PATH_REFUSES (`ompScratch`, `moduleScratch`, `moduleBase`,
-//     `moduleDirectory`);
+//   - a path Bun loads a module from. Bun, which Oh My Pi runs on, cannot load a module from a
+//     path holding a '?' and treats '\' as a path separator, so Oh My Pi's HOME, whose natives
+//     it loads, an extension file, a plugin's dist and a fake whose shebang is bun hold none of
+//     MODULE_PATH_REFUSES (`ompScratch`, `moduleScratch`, `moduleBase`, `moduleDirectory`);
 //   - a path a test keeps as one unquoted word, where quoting it would change what is tested: a
 //     command line whose form a parser under test reads (AskGate's grammar, score.ts's skill
 //     reads). Those hold none of UNQUOTED_WORD_REFUSES (`wordDirectory`);
 //   - a path a script takes only when it is plain: rig.sh and the model route installers it runs
 //     write a path into a `!command` or a mount, or split a list of them on blanks. Those hold none
-//     of PLAIN_WORD_REFUSES; the rig tests put theirs under @legion/test-fixtures' memoryRoot, or
-//     /tmp where that path is not plain (rig.test.ts, rig-isolation.test.ts).
+//     of PLAIN_WORD_REFUSES.
 import { afterAll, beforeAll } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync } from "node:fs";
@@ -28,12 +26,13 @@ export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** What Bun takes in no path it loads a module from: a `?`. */
-export const MODULE_PATH_REFUSES = /\?/g;
+/** What Bun cannot take literally in a module path: a `?` or a `\` (a path separator). */
+export const MODULE_PATH_REFUSES = /[?\\]/g;
 
 /** What a path kept as one unquoted word must not hold: a blank, which splits it, a `'`, which
- * opens a quote, and a `?`, which globs (and is MODULE_PATH_REFUSES, so Bun loads from it too). */
-export const UNQUOTED_WORD_REFUSES = /[ '?]/g;
+ * opens a quote, a `?`, which globs, or a `\`, which escapes the next character. This includes
+ * MODULE_PATH_REFUSES, so Bun loads from it too. */
+export const UNQUOTED_WORD_REFUSES = /[ '?\\]/g;
 
 /** What rig.sh and scripts/e2e/lib's model route installers refuse in a path they are given:
  * anything but `[A-Za-z0-9/._-]` (rig.sh's judge_keys, install-key-file-model-route.sh,
@@ -195,8 +194,8 @@ export function insideCheckout(
   return `it is inside the checkout ${root}, whose node_modules would resolve what the module must carry`;
 }
 
-/** The bases of `outsideModuleDirectory`: os.tmpdir() when it holds no '?', else its closest
- * ancestor that holds none, else /tmp, each taken only outside `checkout` (`insideCheckout`). */
+/** The bases of `outsideModuleDirectory`: os.tmpdir() when it holds no '?' or '\', else its closest
+ * ancestor that holds neither, else /tmp, each taken only outside `checkout` (`insideCheckout`). */
 export function outsideModuleBase(checkout: string = REPOSITORY_ROOT): string {
   const bases = [os.tmpdir(), ...cleanAncestor(os.tmpdir(), MODULE_PATH_REFUSES), "/tmp"];
   return baseWithout(MODULE_PATH_REFUSES, bases, (directory) =>
@@ -221,10 +220,10 @@ export function wordDirectory(from: string, prefix: string): string {
 
 /**
  * `scratchWithout` for a root the real Oh My Pi is handed (its HOME, a plugin root, an extension
- * file): os.tmpdir() when it holds no '?', else its closest ancestor that holds none, which is most
- * often on its filesystem, else this package's `.cache/test-omp`, else /tmp. A root a case binds a
- * unix socket under names that socket's path relative to it (`socket`), and takes /tmp, the
- * shortest base, before the package's `.cache`, and only a base that leaves the socket's path
+ * file): os.tmpdir() when it holds no '?' or '\', else its closest ancestor that holds neither,
+ * which is most often on its filesystem, else this package's `.cache/test-omp`, else /tmp. A root a
+ * case binds a unix socket under names that socket's path relative to it (`socket`), and takes /tmp,
+ * the shortest base, before the package's `.cache`, and only a base that leaves the socket's path
  * within the bytes Linux takes.
  */
 export function ompScratch(
