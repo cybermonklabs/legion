@@ -2487,10 +2487,12 @@ completed `success`, `changes` succeeded, and each job of the same-head and plan
 skipped, since a skip run plans nothing. It
 fails, naming that run, when that run's ci-ok ended otherwise, has not completed, or the read is
 refused at every attempt of gh-read.sh, and it fails naming a same-head or planned job that ran on
-the skip run, whose `if:` then lost the skip term. The pull-request group of a head
-(`ci-<number>-<head>`, which no run cancels and which queues its runs) holds the skip run pending
-until that run ends, so that run's ci-ok has normally completed when the skip run starts; where it
-has not, ci-ok.sh takes no verdict that is still live and fails, naming that run. The reconcile step does not run on
+the skip run, whose `if:` then lost the skip term.
+The head's pull-request group is `ci-<number>-<head>`.
+It queues these runs with `cancel-in-progress: false`.
+The skip run normally waits until the earlier run ends, so the earlier verdict is complete when the skip run starts.
+If that verdict is still live, ci-ok.sh fails and names that run.
+The reconcile step does not run on
 a skip run (#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion), so a failure of the
 skip run's own read never sets that run's ci-ok. A re-run of that run that passes does not set the
 skip run's ci-ok either: that check run is the skip run's own job's, which the reconcile step
