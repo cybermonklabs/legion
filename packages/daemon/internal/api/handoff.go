@@ -804,7 +804,14 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 			message = fmt.Sprintf("no open pull request on %s %s. Nothing was recorded. "+
 				"For repository work, open a new pull request. Complete on that new pull request. "+
 				"For a record change outside the repository, use independent results only if this change opened no pull request. "+
-				"Send your architect the exact changed record and its version. Include the evidence. "+
+				"For that no-PR route, write your report to your architect as one Dispatch comment on this issue. "+
+				"In that comment, name the exact changed record by its name or link. "+
+				"Give the record's version in that comment. "+
+				"Write the evidence itself in that comment. "+
+				"The evidence is what changed, the record's content hash where Dispatch shows one, and what you observed in each check you ran. "+
+				"A comment that only repeats this refusal is not the report. "+
+				"A comment that only points to a handoff or another record for the evidence is not the report. "+
+				"Send your architect the comment's link. "+
 				"For that no-PR route, your architect must arrange an independent run and recorded results for the carried failed checks. "+
 				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
 				issue.GitHubRepo, branch)
