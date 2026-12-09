@@ -19,9 +19,8 @@ import (
 	"github.com/sjawhar/envoy/testdbcost"
 )
 
-// serverVariables are the variables that name a Postgres server, in the order
-// .github/scripts/go-cpu-exec.py gives them to pg-counters.
-var serverVariables = []string{"DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN", "DISPATCH_BENCH_DATABASE_URL"}
+// serverVariables are supported input names used by the live-server fixture.
+var serverVariables = []string{"DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN", "DISPATCH_BENCH_DATABASE_URL", "DISPATCH_PG_STAT_DATABASE_URL"}
 
 // The fields of a line, sorted: of a server that was read, and of one that was not.
 var (

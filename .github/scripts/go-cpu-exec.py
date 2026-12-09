@@ -73,6 +73,9 @@ go-test-events/, or null with `live_unread`: `no package import path`, `cannot s
 advertised as live evidence. These are standard test2json events, including native per-test Time;
 the post-run bazel-<unit>-<leg>-<package>-<target>.jsonl stays an untimed record of what ran.
 A reader uses the live file for the timeline, never timestamps a replay or counts both streams.
+`capture_end` is the raw wall clock just after capture.finish() returns, rounded up to a
+microsecond, or null when there is no successful live capture.
+It bounds the converter's terminal event, which can follow the binary's measured wall window.
 
 Bazel rows also hold `target`, `package_dir`, `import_path` (null when unresolved), `shard` and
 `shards` (TEST_SHARD_INDEX and TEST_TOTAL_SHARDS, null when absent), `run` (TEST_RUN_NUMBER),
@@ -665,6 +668,7 @@ def run_and_record(argv: list[str], directory: str, cwd: str, binary: str, bazel
     pid, _child = _child, 0
     _, status, usage = os.wait4(pid, 0)
     live = capture.finish() if capture else None
+    capture_end_ns = time.time_ns() if capture else None
     # The reading after the binary, of use only where the one before it read a server.
     if names:
         after = {"lines": [], "unread": NO_READER, "seconds": 0.0}
@@ -703,6 +707,7 @@ def run_and_record(argv: list[str], directory: str, cwd: str, binary: str, bazel
                 attempt_unread="Bazel does not expose the test attempt",
                 unit=os.environ.get("GO_CPU_UNIT"), leg=os.environ.get("GO_CPU_LEG"),
                 test_xml=os.environ.get("XML_OUTPUT_FILE"),
+                capture_end=((capture_end_ns + 999) // 1000) / 1e6 if live.get("live") else None,
                 **live,
             )
         if runs_tests(argv, binary):

@@ -27,9 +27,13 @@ For a result with run/shard directories, a retried target or a target in multipl
 A retried target also appends `--attempt_<k>` from that result's BEP attempt number, including the final attempt whose on-disk log is `test.log`.
 For example, a shard retry writes `bazel-<unit>-<leg>-<package>-<target>--<configuration>--shard_1_of_2--attempt_2.jsonl`.
 Bazel's `test_attempts/attempt_1.log`, `attempt_1.xml` and `attempt_1.outputs/` stay at those original relative paths under `testlogs/<configuration>/`.
-The helper's `event_filename(row, rows, unit, leg)` is the filename contract; `results(out)` returns the BEP identities and original, relative and copied paths it uses.
+The filename contract is `.github/scripts/bazel-go-test-events.py#event_filename`; its results reader returns the BEP identities and original, relative and copied paths.
 It has no per-test `Time`: it records what ran, not when it ran.
 Database-cost timeline readers follow the CPU row's `live` path and never count both event files or timestamp a replay.
+The invocation, kept-test and bar readers download the job's BEP artifacts to resolve the same full result identities.
+A matched live file replaces only that result's replay.
+An unmatched replay still proves coverage and outcomes, but supplies no timeline; missing live captures and ambiguous result identities remain explicit gaps.
+No reader derives a Bazel invocation's identity or time window from a package or test selector.
 `go-test-events-check` and the CPU `coverage` command still read only the top-level `*.jsonl` files.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
@@ -46,6 +50,10 @@ Only Bazel rows also hold:
   Its lines are exactly the live converter's JSON events, with `Action`, `Package`, `Test`, RFC 3339 nanosecond `Time`, `Elapsed` and `Output` where standard test2json emits them.
   A failed or partial capture has `live: null`, never a complete timeline.
 
+- `capture_end`: the raw wall clock after the live converter finishes, rounded up to a microsecond.
+  It is null for a missing or failed capture.
+  A live timeline needs this bound: its terminal event may follow the binary's measured wall window.
+
 - `target`: Bazel's `TEST_TARGET`; `package_dir`: its workspace-relative package directory; `import_path`: the package's import path from the nearest `go.mod`, or null when unresolved.
   A nested module uses its own `go.mod`, not the outer module's path.
 
@@ -61,6 +69,14 @@ Only Bazel rows also hold:
 
 The wrapper's header lists the fixed `live_unread` reasons.
 Missing live events, an unresolved import path or an ambiguous BEP identity is missing evidence, not zero database work.
+For a BEP attempt, its start precedes spawn setup, but its duration measures the later process tree.
+Adding that duration to its start does not give a wall-clock finish.
+The reader instead requires the binary to start at or after the attempt's start, fit within the process duration plus its integer-millisecond truncation, and end before the next retry starts and before the invocation's actual finish.
+The two end bounds allow only that same one-millisecond source precision.
+The first live event must fall between the attempt's start and the binary's start plus one microsecond.
+The terminal event must fall between the binary's end minus the reader's existing `EPS` and `capture_end` plus one microsecond.
+Missing or invalid capture bounds, including older Bazel rows without the field, are named gaps.
+Native historical rows require no capture bound.
 
 A row is in one class, tested in this order:
 

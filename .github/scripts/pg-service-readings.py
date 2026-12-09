@@ -5,10 +5,10 @@
     ... the job's test steps ...
     .github/scripts/pg-service-readings.py after
 
-Each run reads the servers that the job's variables name, the variables go-cpu-exec.py reads a
-test binary's servers through (its PG_VARS: DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL,
-LEGION_TEST_PG_DSN and DISPATCH_BENCH_DATABASE_URL), so it reads the service the job's test
-binaries use and no server a test starts itself. It reads them with go-cpu-exec.py's own reader
+Each run reads the servers that the job's variables name, through go-cpu-exec.py's canonical
+PG_VARS list, including DISPATCH_PG_STAT_DATABASE_URL for the API pg-stat server.
+It reads the services the job's test binaries use and no server a test starts itself.
+It reads them with go-cpu-exec.py's own reader
 (read_counters), as that wrapper reads a binary's servers: pg-counters, the first of
 GO_CPU_PG_COUNTERS and $RUNNER_TEMP/pg-counters that is an executable file, given the names of the
 variables that are set and never their values, with this process's environment less

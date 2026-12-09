@@ -201,6 +201,8 @@ runs:
         cat "$out/targets.txt"
         read -r -a startup <<<"$STARTUP_FLAGS"
         read -r -a flags <<<"$FLAGS"
+        # Defaults precede FLAGS so an explicit caller value wins.
+        defaults=(--test_env=DISPATCH_PG_STAT_DATABASE_URL --test_env=DISPATCH_BENCH_DATABASE_URL)
         extra=()
         [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
         if [ -n "$GO_CPU_EXEC" ]; then
@@ -215,12 +217,11 @@ runs:
             "--test_env=GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters"
             "--test_env=GO_CPU_UNIT=$UNIT" "--test_env=GO_CPU_LEG=$LEG"
             --test_env=GITHUB_WORKSPACE --test_env=GITHUB_JOB --test_env=GITHUB_ACTION
-            --test_env=DISPATCH_PG_STAT_DATABASE_URL --test_env=DISPATCH_BENCH_DATABASE_URL
             "--sandbox_writable_path=$cpu" "--sandbox_writable_path=$spans"
             "--sandbox_writable_path=$live"
           )
         fi
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
+        bazel "${startup[@]}" "$COMMAND" --config=ci "${defaults[@]}" "${flags[@]}" "${extra[@]}" \
           --build_event_json_file="$out/bep.json" \
           --target_pattern_file="$out/targets.txt"
 

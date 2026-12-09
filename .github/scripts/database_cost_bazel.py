@@ -32,14 +32,17 @@ def source_snapshot(root, head):
              'packages/daemon/go.mod', 'packages/envoy/go.mod', 'packages/envoy/infra/go.mod',
              'tools/go.mod', 'packages/pi-legion/scripts/skill-scenarios/rig.test.ts',
              'packages/pi-legion/scripts/skill-scenarios/label-texts.sh',
-             'packages/envoy/internal/dispatch/legionfacts/plans_test.go']
+             'packages/envoy/internal/dispatch/legionfacts/plans_test.go',
+             ':(exclude).github/scripts/testdata', ':(exclude)bazel/testdata']
     done = subprocess.run(['git', '-C', str(root), 'archive', head, '--', *paths], capture_output=True)
     if done.returncode:
         raise ValueError(f'not read: source {head} is unavailable in --repo: ' + done.stderr.decode(errors='replace').strip())
-    scratch = os.environ.get('TMPDIR') or '/legion/scratch/tmp'
-    holder = tempfile.TemporaryDirectory(prefix='database-cost-source-', dir=scratch)
+    holder = tempfile.TemporaryDirectory(prefix='database-cost-source-')
     try:
         with tarfile.open(fileobj=io.BytesIO(done.stdout)) as archive:
+            # Remember the verified Git archive's format, not a later incomplete extraction.
+            holder.pre_k10 = not any(member.name == '.github/scripts/bazel-go-test-events.py'
+                                     for member in archive.getmembers())
             archive.extractall(holder.name, filter='data')
     except BaseException:
         holder.cleanup()
@@ -56,10 +59,13 @@ class Source:
         # Each module keeps its own source-bound dependencies after this temporary import path.
         previous_path = list(sys.path)
         previous_patterns = sys.modules.get('bazel_patterns')
+        previous_classes = sys.modules.get('ci_ok_classes')
         try:
             sys.path[:0] = [str(root / 'bazel'), str(root / '.github/scripts')]
             self.patterns = load_module(root / 'bazel/bazel_patterns.py', 'database_cost_patterns')
             sys.modules['bazel_patterns'] = self.patterns
+            self.classes = load_module(root / '.github/scripts/ci_ok_classes.py', 'database_cost_classes')
+            sys.modules['ci_ok_classes'] = self.classes
             self.coverage = load_module(root / 'bazel/coverage-list.py', 'database_cost_coverage')
             self.router = load_module(root / '.github/scripts/ci_router_outputs.py', 'database_cost_router')
             self.legs = load_module(root / '.github/scripts/go_legs.py', 'database_cost_legs')
@@ -74,22 +80,36 @@ class Source:
                 sys.modules.pop('bazel_patterns', None)
             else:
                 sys.modules['bazel_patterns'] = previous_patterns
+            if previous_classes is None:
+                sys.modules.pop('ci_ok_classes', None)
+            else:
+                sys.modules['ci_ok_classes'] = previous_classes
 
     def variants(self, plan, name):
-        """Resolve the job's concrete name with the existing matrix/expression implementation."""
+        """Match the pinned name expression over canonical run shapes and unit leg bounds."""
         matrix = (plan.job.get('strategy') or {}).get('matrix') or {}
-        if not isinstance(matrix, dict) or any(not isinstance(value, list) for value in matrix.values()):
-            return []
-        axes = {key: value for key, value in matrix.items() if key not in ('include', 'exclude')}
-        rows = self.router.matrix_rows(axes, matrix.get('include'), matrix.get('exclude'))
+        if isinstance(matrix, dict) and all(isinstance(value, list) for value in matrix.values()):
+            axes = {key: value for key, value in matrix.items() if key not in ('include', 'exclude')}
+            rows = self.router.matrix_rows(axes, matrix.get('include'), matrix.get('exclude'))
+        else:
+            rows = []
+            for entry in self.units.get(plan.suite, {}).values():
+                for run in entry['runs']:
+                    if run['workflow'] != plan.workflow or run['job'] != plan.job_id:
+                        continue
+                    unresolved = run['unresolved_matrix']
+                    if set(unresolved) - {'leg'}:
+                        raise ValueError(f'{name}: unresolved concrete matrix axes: {sorted(unresolved)}')
+                    axes = {'leg': list(range(1, entry['legs'] + 1))} if 'leg' in unresolved else {}
+                    rows.extend({**run['matrix'], **row} for row in self.router.matrix_rows(axes))
         template = plan.job.get('name', plan.job_id)
         result = []
         for row in rows:
             try:
                 shown = self.router.interpolate(template, self.router.Evaluator({'matrix': row}))
-            except self.router.Refused:
-                continue
-            if str(shown) == name.split(' / ', 1)[-1]:
+            except self.router.Refused as error:
+                raise ValueError(f'{name}: unresolved pinned workflow name: {error}') from error
+            if str(shown) == name.split(' / ', 1)[-1] and row not in result:
                 result.append(row)
         return result
 
@@ -97,20 +117,26 @@ class Source:
         """Each unit/configuration of this concrete runner, without a second unit/matrix model."""
         variants = self.variants(job.plan, job.name)
         found = []
+        has_runner = False
         for unit, entry in self.units.get(job.suite, {}).items():
             for run in entry['runs']:
                 if run['workflow'] != job.plan.workflow or run['job'] != job.plan.job_id:
                     continue
-                if variants and not any(all(str(row.get(key)) == str(value) for key, value in run['matrix'].items()) for row in variants):
-                    continue
-                legs = [row.get('leg', 1) for row in variants] if variants else []
-                if not legs:
-                    # A dynamic leg is read from its actual jobs-API name, not guessed as leg 1.
-                    match = re.search(r'\(leg (\d+)\)$', job.name)
-                    legs = [int(match[1])] if match else ([1] if entry['legs'] == 1 else [])
-                for leg in legs:
+                has_runner = True
+                matching = [row for row in variants
+                            if all(str(row.get(key)) == str(value) for key, value in run['matrix'].items())]
+                for row in matching:
+                    leg = row.get('leg')
+                    if leg is None:
+                        if entry['legs'] != 1:
+                            raise ValueError(f'{job.name}: unresolved leg for unit {unit}')
+                        leg = entry['legs']
                     for step in run['steps']:
-                        found.append({'unit': unit, 'leg': int(leg), 'entry': entry, 'run': run, **step})
+                        call = {'unit': unit, 'leg': int(leg), 'entry': entry, 'run': run, **step}
+                        if call not in found:
+                            found.append(call)
+        if has_runner and not found:
+            raise ValueError(f'{job.name}: no concrete matrix identity matches the pinned workflow name')
         return found
 
     def native(self, job, users, api):
@@ -160,15 +186,6 @@ def records(path):
                 yield value
 
 
-def bazel_out_suffix(path):
-    """Canonical bazel-out/<config>/testlogs/... suffix, invariant across sandboxed and execroot paths."""
-    if not isinstance(path, str):
-        return None
-    if path.startswith('file://'):
-        path = unquote(urlsplit(path).path)
-    if '/bazel-out/' in path:
-        return 'bazel-out/' + path.split('/bazel-out/', 1)[1]
-    return path
 
 
 def result_key(ids):
@@ -183,7 +200,11 @@ class Leg:
         self.directory = run.into / f'bazel-bep-{job.suite}-{self.unit}-{self.leg}'
         self.label = f'{job.name} / {self.unit} leg {self.leg}'
         self.gaps, self.targets, self.go_targets, self.results = [], None, {}, {}
+        self.finished = None
         self.summaries, self.configurations, self.expected_results = {}, {}, set()
+        self.results_by_label, self.results_by_group = {}, {}
+        self.results_by_execution = {}
+        self.producer_rows = None
         self.invocation = None
         self.options = []
         self.state = 'not read: no selection'
@@ -239,6 +260,7 @@ class Leg:
         try:
             self.options, _ = self.source.coverage.read_bep(bep)
             seen = {}
+            configured_labels = set()
             for event in records(bep):
                 ids = event.get('id') or {}
                 identity = json.dumps(ids, sort_keys=True)
@@ -249,6 +271,11 @@ class Leg:
                 for child in event.get('children') or []:
                     if 'testResult' in child:
                         self.expected_results.add(result_key(child['testResult']))
+                if 'buildFinished' in ids:
+                    self.finished = event.get('finished')
+                    if not isinstance(self.finished, dict):
+                        self.finished = None
+                        raise ValueError('BEP buildFinished has no finished object')
                 if 'started' in ids:
                     self.invocation = (event.get('started') or {}).get('uuid')
                     command = (event.get('started') or {}).get('command')
@@ -258,6 +285,7 @@ class Leg:
                     self.configurations[ids['configuration'].get('id')] = event.get('configuration') or {}
                 if 'targetConfigured' in ids:
                     label = ids['targetConfigured'].get('label')
+                    configured_labels.add(label)
                     if (event.get('configured') or {}).get('targetKind') == 'go_test rule':
                         directory = label[2:].partition(':')[0] if isinstance(label, str) and label.startswith('//') else None
                         package = self.source.repo.import_path(directory) if directory else None
@@ -265,14 +293,18 @@ class Leg:
                         if not package:
                             self.gap(f'{label}: no nearest go.mod/import path')
                 if 'testResult' in ids:
-                    self.results[result_key(ids['testResult'])] = event['testResult']
+                    key = result_key(ids['testResult'])
+                    self.results[key] = event['testResult']
+                    self.results_by_label.setdefault(key[0], []).append((key, event['testResult']))
+                    self.results_by_group.setdefault(key[:2], []).append((key, event['testResult']))
+                    self.results_by_execution.setdefault(key[:4], []).append(key)
                 if 'testSummary' in ids:
                     data = ids['testSummary']
                     self.summaries[data.get('label'), (data.get('configuration') or {}).get('id')] = event['testSummary']
             if not self.invocation:
                 self.gap('BEP has no invocation identity')
             for label in self.targets:
-                if not any((json.loads(identity).get('targetConfigured') or {}).get('label') == label for identity in seen):
+                if label not in configured_labels:
                     self.gap(f'missing planned target metadata/coverage: {label}')
             for key in self.expected_results - self.results.keys():
                 self.gap(f'missing planned target result/shard/attempt output: {key}')
@@ -280,6 +312,8 @@ class Leg:
                 self.gap(f'result has no target-completion provenance: {key}')
             self.validate_options()
             self.validate_results()
+            if self.source.producer is not None:
+                _, self.producer_rows = self.source.producer.results(self.directory)
         except (OSError, ValueError, KeyError, TypeError) as error:
             self.gap(f'invalid BEP evidence: {error}')
 
@@ -310,12 +344,12 @@ class Leg:
             if label not in self.targets:
                 self.gap(f'Go target is not in the saved planned workload: {label}')
                 continue
-            groups = {(key[0], key[1]) for key in self.results if key[0] == label}
+            groups = {key[:2] for key, _ in self.results_by_label.get(label, [])}
             if not groups:
                 self.gap(f'missing planned target result/summary: {label}')
             for group in groups:
                 summary = self.summaries.get(group)
-                results = [(key, value) for key, value in self.results.items() if key[:2] == group]
+                results = self.results_by_group[group]
                 if summary is None:
                     self.gap(f'{group}: missing target summary provenance')
                     continue
@@ -327,7 +361,8 @@ class Leg:
                 runs = max(1, summary.get('runCount', 0))
                 for run_number in range(1, runs + 1):
                     for shard in range(1, shards + 1):
-                        attempts = sorted(key[4] for key, _ in results if key[2:4] == (run_number, shard) and type(key[4]) is int)
+                        attempts = sorted(key[4] for key in self.results_by_execution.get((*group, run_number, shard), [])
+                                          if type(key[4]) is int)
                         if not attempts or attempts != list(range(1, max(attempts) + 1)):
                             self.gap(f'{group}: incomplete shard/attempt output for run {run_number} shard {shard}')
                 for key, result in results:
@@ -353,41 +388,30 @@ class Leg:
         return self.directory / 'testlogs' / relative
 
     def row_result(self, row, api):
-        target = row.get('target')
-        candidates = []
         if row.get('unit') != self.unit or str(row.get('leg')) != str(self.leg):
-            return candidates
-        for key, result in self.results.items():
-            if any(type(value) is not int or value < 1 for value in key[2:]):
+            return []
+        producer = self.source.producer
+        # The pinned producer may predate these reader seams; every input still comes from its BEP.
+        helper = (producer if producer is not None and hasattr(producer, 'row_in_attempt')
+                  else api.go_cpu_record.bazel_events)
+        finish_us = helper.milliseconds_us((self.finished or {}).get('finishTimeMillis'))
+        candidates = []
+        for key, result in self.results_by_label.get(row.get('target'), []):
+            if (any(not isinstance(value, str) or not value for value in key[:2])
+                    or any(type(value) is not int or value < 1 for value in key[2:])):
                 continue
-            if key[0] != target:
+            if not helper.valid_attempt_sequence([(other[4], self.results[other])
+                                                  for other in self.results_by_execution[key[:4]]]):
                 continue
-            if row.get('run') is not None and str(row['run']) != str(key[2]):
-                continue
-            xml = bazel_out_suffix(row.get('test_xml'))
-            if xml and not any(entry.get('name') == 'test.xml' and
-                               bazel_out_suffix(entry.get('uri', '')) == xml
-                               for entry in result.get('testActionOutput') or []):
-                continue
-            shard = row.get('shard')
-            if shard is not None and str(key[3] - 1) != str(shard):
-                continue
-            attempt = row.get('attempt')
-            if attempt is not None and str(key[4]) != str(attempt):
-                continue
-            start = api.parse_time(result.get('testAttemptStart'))
-            duration = result.get('testAttemptDurationMillis')
-            if start is None:
-                try:
-                    start = int(result['testAttemptStartMillisEpoch']) / 1000
-                except (KeyError, ValueError, TypeError):
-                    continue
+            identity = {'label': key[0], 'configuration': {'id': key[1]},
+                        'run': key[2], 'shard': key[3], 'attempt': key[4]}
+            later = [other for other in self.results_by_execution[key[:4]] if other[4] > key[4]]
+            following = self.results[min(later, key=lambda other: other[4])] if later else None
             try:
-                end = start + int(duration) / 1000
-            except (ValueError, TypeError):
+                if helper.cpu_identity_matches(row, identity, result) and helper.row_in_attempt(row, result, following, finish_us):
+                    candidates.append(key)
+            except (ValueError, KeyError, TypeError):
                 continue
-            if api.number(row.get('start')) and api.number(row.get('wall_s')) and start - .01 <= row['start'] and row['start'] + row['wall_s'] <= end + .01:
-                candidates.append(key)
         return candidates
 
 
@@ -403,10 +427,11 @@ class Evidence:
         self.legs, self.gaps, self.rows = [], [], []
         self.source = None
         try:
-            self.source = Source(run.repo)
+            self.source = run.repo.bazel_source()
         except (OSError, ValueError, RuntimeError, ImportError) as error:
             self.gaps.append(f'not read: canonical Bazel unit inventory: {error}')
             return
+        known = set()
         for job in run.jobs:
             if job.skipped:
                 continue
@@ -414,14 +439,22 @@ class Evidence:
                 if job.ran:
                     run.lacks[job.id].append(f'{job.name}: not read: workflow job identity is unresolved at the run source')
                 continue
-            calls = self.source.calls(job)
+            try:
+                calls = self.source.calls(job)
+            except ValueError as error:
+                run.lacks[job.id].append(f'not read: {error}')
+                continue
+            known.update((run.into / f"bazel-bep-{job.suite}-{call['unit']}-{call['leg']}").resolve()
+                         for call in calls)
+            if run.selected is not None and job.name not in run.selected:
+                continue
             for call in calls:
                 leg = Leg(run, job, call, self.source)
                 self.legs.append(leg)
                 run.lacks[job.id].extend(leg.gaps)
         try:
             held = {bep.parent.resolve() for _, bep in self.source.coverage.bep_legs(run.into, self.source.units)}
-            known = {leg.directory.resolve() for leg in self.legs}
+            held.update(path.resolve() for path in run.into.glob('bazel-bep-*') if path.is_dir())
             for path in sorted(held - known):
                 self.gaps.append(f'not read: wrong source/unit/runner identity for uploaded {path.name}')
         except self.source.coverage.Failed as error:
@@ -432,28 +465,41 @@ class Evidence:
         artifact = leg.job.artifact
         if artifact is None:
             return
-        rows = []
-        for key, result in leg.results.items():
-            if key[0] not in leg.go_targets:
-                continue
-            logs = [entry.get('uri', '') for entry in result.get('testActionOutput') or [] if entry.get('name') == 'test.log']
-            if len(logs) != 1 or '/testlogs/' not in logs[0]:
-                continue
-            uri = unquote(urlsplit(logs[0]).path)
-            relative = Path(uri.split('/testlogs/', 1)[1])
-            configuration = Path(uri.split('/testlogs/', 1)[0]).name
-            rows.append({'identity': {'label': key[0], 'configuration': {'id': key[1]},
-                                      'run': key[2], 'shard': key[3], 'attempt': key[4]},
-                         'relative': relative, 'configuration': configuration, 'key': key})
+        rows = leg.producer_rows
+        if rows is None:
+            rows = []
+            for key, result in leg.results.items():
+                if key[0] not in leg.go_targets:
+                    continue
+                logs = [entry.get('uri', '') for entry in result.get('testActionOutput') or [] if entry.get('name') == 'test.log']
+                if len(logs) != 1 or '/testlogs/' not in logs[0]:
+                    continue
+                uri = unquote(urlsplit(logs[0]).path)
+                relative = Path(uri.split('/testlogs/', 1)[1])
+                configuration = Path(uri.split('/testlogs/', 1)[0]).name
+                rows.append({'identity': {'label': key[0], 'configuration': {'id': key[1]},
+                                          'run': key[2], 'shard': key[3], 'attempt': key[4]},
+                             'relative': relative, 'configuration': configuration})
+        by_label, live_by_key = {}, {}
+        for row in rows:
+            by_label.setdefault(row['identity']['label'], []).append(row)
+        for execution in self.run.executions:
+            if execution.job is leg.job and execution.bazel:
+                identity = execution.bazel
+                if identity['unit'] == leg.unit and identity['leg'] == leg.leg:
+                    key = tuple(identity[field] for field in ('target', 'configuration', 'run', 'shard', 'attempt'))
+                    live_by_key.setdefault(key, []).append(execution)
         used = set()
         for row in rows:
-            key = row['key']
+            key = result_key(row['identity'])
+            if key[0] not in leg.go_targets:
+                continue
             if self.source.producer is not None:
-                name = self.source.producer.event_filename(row, rows, leg.unit, str(leg.leg))
+                name = self.source.producer.event_filename(row, by_label[key[0]], leg.unit, str(leg.leg))
             else:
                 package, target = key[0][2:].split(':', 1)
                 name = f'bazel-{leg.unit}-{leg.leg}-{package.replace("/", "-")}-{target}.jsonl'
-                if sum(other['identity']['label'] == key[0] for other in rows) > 1:
+                if len(by_label[key[0]]) > 1:
                     leg.gap(f'{key}: legacy post-conversion collapses configuration/run/shard/attempt identity')
             if name in used:
                 leg.gap(f'{key}: duplicate/conflicting untimed event filename {name}')
@@ -480,8 +526,7 @@ class Evidence:
             expected = 'pass' if leg.results[key].get('status') == 'PASSED' else 'fail'
             if terminal != expected:
                 leg.gap(f'{key}: untimed result conflicts with BEP status')
-            live = [ex for ex in self.run.executions if ex.job is leg.job and ex.bazel and
-                    (ex.bazel['target'], ex.bazel['configuration'], ex.bazel['run'], ex.bazel['shard'], ex.bazel['attempt']) == key]
+            live = live_by_key.get(key, [])
             if len(live) == 1:
                 outcomes = Counter({(test, action): count for test, entry in live[0].tests.items()
                                     for action, count in entry['occurrences'].items() if action != 'unfinished' and count})
@@ -554,24 +599,9 @@ class Evidence:
             execution.cached = cache_served(result, summary)
             if not all(api.number(row.get(field)) and row[field] >= 0 for field in ('start', 'wall_s', 'user_s', 'sys_s')) or type(row.get('pid')) is not int:
                 leg.gap(f'row {identity}: invalid CPU/pid observation')
-            if execution.end is not None and api.number(row.get('start')) and api.number(row.get('wall_s')):
-                # test2json emits its initial package start just before the binary's start_ns and
-                # flushes its final package pass/fail during capture.finish() right after wait4,
-                # all strictly inside the enclosing BEP test attempt window.
-                attempt_start = api.parse_time(result.get('testAttemptStart'))
-                if attempt_start is None and 'testAttemptStartMillisEpoch' in result:
-                    try:
-                        attempt_start = int(result['testAttemptStartMillisEpoch']) / 1000
-                    except (ValueError, TypeError):
-                        attempt_start = None
-                try:
-                    attempt_end = attempt_start + int(result['testAttemptDurationMillis']) / 1000 if attempt_start is not None else None
-                except (KeyError, ValueError, TypeError):
-                    attempt_end = None
-                lo = min(attempt_start - 0.01, row['start'] - api.EPS) if attempt_start is not None else row['start'] - api.EPS
-                hi = max(attempt_end + 0.01, row['start'] + row['wall_s'] + api.EPS) if attempt_end is not None else row['start'] + row['wall_s'] + api.EPS
-                if execution.start < lo or execution.end > hi or execution.end < row['start'] - api.EPS or execution.start > row['start'] + row['wall_s'] + api.EPS:
-                    leg.gap(f'row {identity}: live events lie outside the binary execution window')
+            gap = api.go_cpu_record.bazel_events.live_window_gap(row, result, execution.start, execution.end, api.EPS)
+            if gap:
+                leg.gap(f'row {identity}: {gap}')
             self.run.executions.append(execution)
         for leg in legs:
             for key in leg.results:
@@ -607,7 +637,7 @@ class Evidence:
         for leg in self.legs:
             targets = leg.targets if leg.targets else [None]
             for target in targets:
-                matching = [(key, value) for key, value in leg.results.items() if key[0] == target]
+                matching = leg.results_by_label.get(target, [])
                 if not matching:
                     rows.append([leg.job.name, leg.unit, str(leg.leg), target or leg.state,
                                  leg.go_targets.get(target) or 'not read: no Go target metadata', '', '', '', '', leg.state])

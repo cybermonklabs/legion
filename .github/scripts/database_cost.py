@@ -15,7 +15,6 @@ that document to the run's artifacts.
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
 The reader checks retained native records and current Bazel records.
-Producer/reader controls are transient evidence, not a permanent measuring-tool test suite.
 
 `collect` reads run <id>'s attempt <n> of cybermonklabs/legion through gh and writes into <dir>:
 the run, which `gh api repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>` gives, cut to
@@ -413,6 +412,7 @@ EPS = 0.001
 LISTED_TEST_S = 1.0
 # How many times collect waits on a rate limit for one call before it gives up.
 RATE_LIMIT_TRIES = 10
+# Frozen pre-K10/native metadata; current sources supply their wrapper's canonical PG_VARS.
 DB_VARS = ("DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN", "DISPATCH_BENCH_DATABASE_URL")
 RUN_FIELDS = ("id", "name", "event", "head_sha", "head_branch", "run_attempt", "status", "conclusion",
               "created_at", "run_started_at", "updated_at")
@@ -836,29 +836,53 @@ class Repo:
         self._texts: dict[str, str | None] = {}
         self._seeds: list[str] | None = None
         self.bazel = (self.root / "bazel/bazel-select.sh").is_file()
+        self.origin_root = self.root
+        self._source = None
+        self._db_vars = None
         self._pinned: dict[str, "Repo"] = {}
         self.source_head: str | None = None
-        self.source_gap: str | None = None
 
 
     def pinned(self, head: str | None) -> "Repo":
-        """Current runs read their immutable source, never the measurement checkout's workflows."""
-        if not self.bazel or self.source_head == head:
+        """Pin through the original checkout; snapshots share its immutable-source cache."""
+        if (not self.bazel and self.source_head is None) or (head is not None and self.source_head == head):
             return self
         if not isinstance(head, str) or not SHA.fullmatch(head):
-            self.source_gap = "not read: no exact run source head"
-            return self
+            raise Failure("not read: no exact run source head")
         if head not in self._pinned:
             try:
-                holder = database_cost_bazel.source_snapshot(self.root, head)
-                source = Repo(holder.name)
-                source._snapshot = holder
-                source.source_head = head
+                holder = database_cost_bazel.source_snapshot(self.origin_root, head)
             except (OSError, ValueError) as error:
-                self.source_gap = str(error)
-                return self
+                raise Failure(str(error)) from error
+            source = Repo(holder.name)
+            source.origin_root = self.origin_root
+            source._pinned = self._pinned
+            source._snapshot = holder
+            source.source_head = head
             self._pinned[head] = source
         return self._pinned[head]
+
+    def bazel_source(self):
+        if self._source is None:
+            self._source = database_cost_bazel.Source(self)
+        return self._source
+
+    @property
+    def db_vars(self):
+        if not self.bazel:
+            return DB_VARS
+        if self._db_vars is None:
+            try:
+                wrapper = database_cost_bazel.load_module(self.root / ".github/scripts/go-cpu-exec.py", "database_cost_wrapper")
+            except (OSError, ImportError, ValueError) as error:
+                raise Failure(f"not read: pinned wrapper PG_VARS unavailable ({type(error).__name__})") from error
+            if hasattr(wrapper, "PG_VARS"):
+                self._db_vars = wrapper.PG_VARS
+            elif self.source_head is not None and getattr(getattr(self, "_snapshot", None), "pre_k10", False):
+                self._db_vars = DB_VARS
+            else:
+                raise Failure("not read: pinned current wrapper has no canonical PG_VARS")
+        return self._db_vars
 
     def text(self, rel: str) -> str | None:
         if rel not in self._texts:
@@ -1002,11 +1026,11 @@ class JobPlan:
         return "."
 
     def has_server(self) -> bool:
-        """Whether the job gives its tests a Postgres server: a service, or one of DB_VARS in
-        its environment or its steps."""
+        """Whether the job gives its tests a Postgres service or uses a server variable from its
+        source's variable contract in its environment or steps."""
         if self.job.get("services"):
             return True
-        return any(var in json.dumps(self.job) for var in DB_VARS)
+        return any(var in json.dumps(self.job) for var in self.repo.db_vars)
 
     def postgres_service(self) -> bool:
         """Whether the job has a Postgres service of its own: a services: entry whose key, or whose
@@ -1052,7 +1076,7 @@ class JobPlan:
             environment.update(fields)
         entry = row["postgres"][0]
         variables = entry.get("vars")
-        if not isinstance(variables, list) or not variables or any(var not in DB_VARS for var in variables):
+        if not isinstance(variables, list) or not variables or any(var not in self.repo.db_vars for var in variables):
             return None
         for variable in variables:
             values = [environment.get(variable)]
@@ -1621,9 +1645,6 @@ class Job:
         # collect asked for none or the run holds no collected.json.
         self.log_status: str | None = None
         self.head_sha = raw.get("head_sha")
-        # Whether the run's source is the merged Bazel-era tree (Repo.bazel): its records are read
-        # without the retained decoder's defaults.
-        self.current_source = plan.repo.bazel
         # The template databases and corpus templates its spans name (template_databases).
         self.templates: set[str] = set()
         self.corpora: set[str] = set()
@@ -1943,6 +1964,7 @@ class Run:
         metadata = read_json(self.into / "run.json") if (self.into / "run.json").is_file() else {}
         repo = repo.pinned(metadata.get("head_sha"))
         self.repo = repo
+        self.selected = selected
         self.meta, self.jobs, self.total_jobs, self.run_id, self.attempt = read_attempt(self.into, repo)
         self.executions: list[Execution] = []
         self.rows: dict[int, list[tuple[str, dict]]] = {}
@@ -1952,7 +1974,6 @@ class Run:
         self.recorder = {"readings": 0, "read_s": 0.0, "span_lines": 0}
         self.bazel = database_cost_bazel.Evidence(self, sys.modules[__name__]) if repo.bazel else None
         if self.bazel is not None:
-            self.bazel.gaps.extend([repo.source_gap] if repo.source_gap else [])
             for job in self.jobs:
                 if job.head_sha != self.meta.get("head_sha"):
                     self.lacks[job.id].append(f"{job.name}: not read: job source identity differs from run.json")
@@ -2473,7 +2494,7 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
                 operation["requests"] = operation_gap(operation, "failed outcome has no verified build and pre-checkpoint location")
                 lifetimes.pop(key, None)
         elif operation["kind"] == "create":
-            if "strategy" not in attrs and execution.job.current_source:
+            if "strategy" not in attrs and execution.job.plan.repo.bazel:
                 operation["requests"] = operation_gap(operation, "create span of a current-source run records no strategy")
             else:
                 strategy = str(attrs.get("strategy", DEFAULT_STRATEGY)).lower()
@@ -5336,7 +5357,7 @@ def collect_command(args: argparse.Namespace) -> int:
         page += 1
     record: dict = {"run": args.run, "attempt": args.attempt, "jobs": {}}
     if repo.bazel:
-        source = database_cost_bazel.Source(repo)
+        source = repo.bazel_source()
         record["bazel-reached"] = download(args.run, "bazel-reached", into / "bazel-reached")
         # Names use the same unit and concrete runner model as report.
         names = {f"bazel-bep-{job.suite}-{call['unit']}-{call['leg']}"

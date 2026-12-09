@@ -683,17 +683,8 @@ jobs:
       - name: Count the store-form rows on each backend
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/bazel-test/envoy-go-skips-1"
-          groups_json=$(.github/scripts/bazel-go-test-events.py groups "$out" skips 1 \
-            //packages/envoy/cmd/cipher:cipher_backend_count_test \
-            //packages/envoy/internal/cipher/api:api_backend_count_test)
-          count=$(python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])["groups"]))' "$groups_json")
-          if [ "$count" -eq 0 ]; then
-            echo "backend-count: neither backend-count target ran on this change"
-            exit 0
-          fi
-          python3 - "$groups_json" "$RUNNER_TEMP/go-test-events" <<'PY'
-          import json, subprocess, sys, tempfile
+          python3 - "$RUNNER_TEMP/bazel-test/envoy-go-skips-1" "$RUNNER_TEMP/go-test-events" <<'PY'
+          import importlib.util, subprocess, sys, tempfile
           from pathlib import Path
 
           TESTS_BY_LABEL = {
@@ -708,7 +699,14 @@ jobs:
               ],
           }
 
-          data = json.loads(sys.argv[1])
+          spec = importlib.util.spec_from_file_location("bazel_go_test_events", ".github/scripts/bazel-go-test-events.py")
+          helper = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(helper)
+          configured, rows = helper.results(Path(sys.argv[1]))
+          data = helper.groups(configured, rows, "skips", "1", TESTS_BY_LABEL)
+          if not data["groups"]:
+              print("backend-count: neither backend-count target ran on this change")
+              raise SystemExit(0)
           events_dir = Path(sys.argv[2])
           with tempfile.TemporaryDirectory() as work:
               for index, group in enumerate(data["groups"]):

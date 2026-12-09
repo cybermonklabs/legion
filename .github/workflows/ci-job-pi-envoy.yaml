@@ -99,28 +99,18 @@ jobs:
         name: Find the pack target's tarballs
         run: |
           set -euo pipefail
-          mapfile -t dirs < <(.github/scripts/bazel-go-test-events.py outputs "$RUNNER_TEMP/bazel-test/pi-envoy-pi-envoy-1" //packages/pi-envoy:pack)
-          if [ "${#dirs[@]}" -eq 0 ]; then
+          directories=$(.github/scripts/bazel-go-test-events.py pack "$RUNNER_TEMP/bazel-test/pi-envoy-pi-envoy-1" //packages/pi-envoy:pack "$RUNNER_TEMP/packed-pi-envoy")
+          if [ -z "$directories" ]; then
             echo "packed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          paths=()
-          for dir in "${dirs[@]}"; do
-            if compgen -G "$dir/*.tgz" > /dev/null; then
-              paths+=("$dir/*.tgz")
-            fi
-          done
-          if [ "${#paths[@]}" -eq 0 ]; then
-            echo "::error:://packages/pi-envoy:pack ran in ${dirs[*]} and produced no .tgz" >&2
-            exit 1
-          fi
           echo "packed=true" >> "$GITHUB_OUTPUT"
-          { echo "paths<<EOF"; printf '%s\n' "${paths[@]}"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+          echo "path=$RUNNER_TEMP/packed-pi-envoy" >> "$GITHUB_OUTPUT"
       - if: steps.packed.outputs.packed == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-envoy-pr
-          path: ${{ steps.packed.outputs.paths }}
+          path: ${{ steps.packed.outputs.path }}/**/*.tgz
           if-no-files-found: error
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

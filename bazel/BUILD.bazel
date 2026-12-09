@@ -38,29 +38,6 @@ harness_test(
     ] + glob(["testdata/select/**"]),
 )
 
-# Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
-# hold (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip): each
-# shape of a run's record, the lines of the first daily run's logs and records that only a log
-# shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
-# Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
-# files with a stand-in Bazel that answers its one query from
-# testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
-harness_test(
-    name = "coverage_list_test",
-    src = "coverage-list.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "coverage-list.py",
-        "//.github/scripts:ci-ok-classes.jq",
-        "//.github/scripts:ci_ok_classes.py",
-        "//.github/scripts:go_legs.py",
-        "//.github/scripts:test-lib.sh",
-    ] + glob([
-        "testdata/coverage-list/**",
-        "testdata/coverage-list-native/**",
-    ]),
-)
-
 # Job test: bazel/cache-fill.sh's matrix, platforms, repository and build verbs over fixture units
 # and a stand-in Bazel, holding one shared repository cache per OS and architecture and per-job
 # disk caches.

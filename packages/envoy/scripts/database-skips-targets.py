@@ -56,22 +56,16 @@ def main():
                   if line.startswith("module "))
     helper = _load_events_helper()
     prefix = f"//packages/envoy/{package}:"
-    # Group by (leg_dir, label, configuration_id, run) -> {shard: (attempt, row)}.
-    groups = defaultdict(dict)
+    # The producer selects the final attempt; this report groups its shards per config/run.
+    groups = defaultdict(list)
     for bep in sorted(directory.rglob("bep.json"), key=str):
         configured, rows = helper.results(bep.parent)
-        for row in rows:
+        labels = {label for label in configured if label.startswith(prefix)}
+        for row in helper.final_attempts(rows, labels):
             ident = row["identity"]
-            label = ident.get("label", "")
-            if label not in configured or not label.startswith(prefix):
-                continue
-            config_id = (ident.get("configuration") or {}).get("id") or ""
-            run_num = ident.get("run", 1)
-            shard = ident.get("shard", 1)
-            attempt = ident.get("attempt", 1)
-            key = (bep.parent, label, config_id, run_num)
-            if attempt >= groups[key].get(shard, (-1, None))[0]:
-                groups[key][shard] = (attempt, row)
+            config_id = ident["configuration"]["id"]
+            key = (bep.parent, ident["label"], config_id, ident["run"])
+            groups[key].append(row)
     if not groups:
         print(f"::error::database-skips-targets: {directory} holds no BEP Go test result of packages/envoy/{package}",
               file=sys.stderr)
@@ -79,10 +73,9 @@ def main():
     status = 0
     args_cache = {}
     with tempfile.TemporaryDirectory() as work:
-        for index, (key, shards) in enumerate(sorted(groups.items(), key=lambda item: tuple(map(str, item[0])))):
+        for index, (key, selected_rows) in enumerate(sorted(groups.items(), key=lambda item: tuple(map(str, item[0])))):
             _, label, config_id, run_num = key
             print(f"database-skips-targets: {label}", flush=True)
-            selected_rows = [row for _, (_, row) in sorted(shards.items())]
             missing = [row["copy"] for row in selected_rows if not row["copy"].is_file()]
             if missing:
                 for path in missing:
