@@ -79,11 +79,13 @@ type SearchIndex struct {
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
-// order and stop; they do not count them. The count reads the items whose vector holds a word of
-// the query, or meets its phrase and -word conditions where it has no word, through this index, up
-// to contracts.SearchTotalCap, rather than through a scan of the whole table. fastupdate is off,
-// as on search_text_versions_search (20261120021308): a search never scans a pending list beside
-// the index, and no write of the worker's (DrainSearchItemsQueue) pays to empty one.
+// order and stop; they do not count them. The count reads the items whose vector holds a word or
+// meets a phrase of the query through this index, up to contracts.SearchTotalCap, rather than
+// through a scan of the whole table. A query of -word conditions alone gives the index nothing to
+// look up, so its count scans search_items and stops at contracts.SearchTotalCap matches.
+// fastupdate is off, as on search_text_versions_search (20261120021308): a search never scans a
+// pending list beside the index, and no write of the worker's (DrainSearchItemsQueue) pays to empty
+// one.
 //
 // search_items_kind_written_at, a btree of each item's kind, written time, newest first, and id,
 // which the body list of a query of conditions alone reads (api/search_bm25.go,

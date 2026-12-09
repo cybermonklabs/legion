@@ -22,10 +22,11 @@ body: |-
   and the meaning list are fused by reciprocal rank (k = 60); an issue the query names by key
   leads, in project order. Search no longer runs a second, broadened statement over a query's
   rarest words, so `query.broadened` is false in every
-  answer. `total` counts, through `search_items_search` and up to 1,000, the items that hold a word
-  the query ranks by and meet its conditions, or, for a query that ranks by no word (`the -ferry`),
-  the items that meet its conditions, and adds the reachable hits that count leaves out (an issue
-  named by key, a meaning hit), so it may exceed 1,000; `total_capped` says the count stopped at its
+  answer. `total` counts, up to 1,000, the items that hold a word the query ranks by and meet its
+  conditions, read through `search_items_search`, or, for a query that ranks by no word (`the
+  -ferry`), the items that meet its conditions, read by a scan that stops at the cap; it adds the
+  reachable hits that count leaves out (an issue named by key, a meaning hit), so it may exceed
+  1,000; `total_capped` says the count stopped at its
   cap. A search of the present answers `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of
   `search_items` has finished, while that fill's record is missing, and while the search indexes
   are still being built. A search at a past time keeps its statements, and its count has no cap.
