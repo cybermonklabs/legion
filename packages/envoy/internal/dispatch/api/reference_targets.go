@@ -383,22 +383,21 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
 	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 	maps.Copy(prefixes, placed)
-	contents := make(map[refs.Target]string, len(texts))
+	contents := make(map[refs.Target]renderingText, len(texts))
 	for target, whole := range texts {
 		if target.Kind == graphstore.KindLensBlock {
-			contents[target] = whole
+			contents[target] = renderingText{text: whole}
 			continue
 		}
 		document := target.Kind == "block"
-		contents[target] = blockTextContent(whole, document, prefixes[target], renderingRead{rendered: document, math: document && pmdoc.StampReadsMath(stamps[target])})
+		read := renderingRead{rendered: document, math: pmdoc.StampReadsMath(stamps[target])}
+		contents[target] = renderingText{text: blockTextContent(whole, document, prefixes[target], read), read: read}
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone {
-			source := called[target]
-			if _, document := documents[target]; document {
-				source.rendered, source.math = true, pmdoc.StampReadsMath(stamps[target])
-			}
-			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
+			content, source := contents[target], called[target]
+			source.read = content.read
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, content.text, source)
 		}
 	}
 	return nil

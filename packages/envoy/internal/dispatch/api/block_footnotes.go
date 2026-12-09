@@ -23,25 +23,22 @@ import (
 // read draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
 // document defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or,
 // for a text no node of the document's parse holds, the ones it writes as a call
-// (footnotesCalledIn).
+// (footnotesCalledIn). read is how markdown is read back, which gives the grammar its tree is read
+// in (renderingRead.grammar): the content typedBlocksIn hands over and the one the reference
+// targets read cuts from a document's block are renderings, each read in its own grammar, and
+// every other markdown is read as request input.
 type blockTreeSource struct {
-	labels   []string
-	rendered bool
-	math     bool
-}
-
-func (source blockTreeSource) grammar() pmdoc.DisplayGrammar {
-	if source.rendered {
-		return pmdoc.DisplayRenderingGrammar(source.math)
-	}
-	return pmdoc.DisplayGrammarNow()
+	labels []string
+	read   renderingRead
 }
 
 // renderingRead is how a text is read back: as request input, the zero value, which
 // ParseRendering reads in this build's input grammar (pmdoc.WritesMath(nil)), or as a rendering
 // (rendered), a server render's or a stored row's, which ParseRendered reads in the rendering's
 // grammar (math). A stored row's grammar is its stamp's (pmdoc.StampReadsMath), so the row reads
-// as ParseStoredRendering reads it.
+// as ParseStoredRendering reads it. The text's display tree is read in the same grammar
+// (grammar): pmdoc.DisplayGrammarNow for request input and pmdoc.DisplayRenderingGrammar for a
+// rendering.
 type renderingRead struct {
 	rendered, math bool
 }
@@ -58,12 +55,18 @@ func (read renderingRead) parse(markdown string) (*pmdoc.Node, error) {
 	return pmdoc.ParseRendering(markdown)
 }
 
-// readsMath reports whether read reads its text in the math grammar.
 func (read renderingRead) readsMath() bool {
 	if read.rendered {
 		return read.math
 	}
 	return pmdoc.WritesMath(nil)
+}
+
+func (read renderingRead) grammar() pmdoc.DisplayGrammar {
+	if read.rendered {
+		return pmdoc.DisplayRenderingGrammar(read.math)
+	}
+	return pmdoc.DisplayGrammarNow()
 }
 
 // registerBlockTree registers with trees, as field, the display tree of markdown, the content of
@@ -100,7 +103,7 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 		return
 	}
 	if len(source.labels) == 0 {
-		trees.textInGrammar(mode, field, markdown, source.grammar())
+		trees.textInGrammar(mode, field, markdown, source.read.grammar())
 		return
 	}
 	trees.intoGrammar(mode, func(tree json.RawMessage) {
@@ -108,8 +111,8 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 			*field = model.DisplayTree(shown)
 			return
 		}
-		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, source.grammar()))
-	}, pmdoc.WithStandInDefinitions(markdown, source.labels), source.grammar())
+		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, source.read.grammar()))
+	}, pmdoc.WithStandInDefinitions(markdown, source.labels), source.read.grammar())
 }
 
 // withoutStandInDefinitions is tree, the display tree of a block's content read with count
@@ -464,14 +467,13 @@ type footnoteParse struct {
 // no ranges, which is no fault of the read and is not logged. Two reads that miss one entry at
 // once both parse the markdown, and the entry the first keeps stands.
 func footnoteParseOf(markdown, artifactID string, read renderingRead, ranged bool) footnoteParse {
-	// Every read of dollar-free text shares its entries, input and math false. Text holding a `$`
-	// keeps request input apart from a rendering, and one grammar apart from the other.
-	key := footnoteParseKey{
-		sum:   pmdoc.TextSum(markdown),
-		input: !read.rendered && !pmdoc.ReadsAlikeInEitherGrammar(markdown),
-		math:  pmdoc.GrammarOf(markdown, read.readsMath()),
+	key := footnoteParseKey{sum: pmdoc.TextSum(markdown)}
+	if !pmdoc.ReadsAlikeInEitherGrammar(markdown) {
+		key.input, key.math = !read.rendered, read.readsMath()
 	}
-	held, ok := footnoteParses.Get(footnoteParseKey{sum: key.sum, ranged: true, input: key.input, math: key.math})
+	withRanges := key
+	withRanges.ranged = true
+	held, ok := footnoteParses.Get(withRanges)
 	if !ok && !ranged {
 		held, ok = footnoteParses.Get(key)
 	}
