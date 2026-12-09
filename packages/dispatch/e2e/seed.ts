@@ -227,15 +227,15 @@ const tables = [
 // the harness also runs against a server of the commit before these tables, whose browser runs
 // are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
 // job's cursor (word_records_cursor) stays, as `kept` says.
-// The canonical roots reach the other four control tables through their foreign keys.
-// storeDeletes keeps the canonical_work supertag and removes scenario work nodes and tuples.
+// The canonical roots reach the other five control tables through their foreign keys.
+// storeDeletes keeps the canonical_work and canonical_work_operation supertags and removes
+// scenario work and operation nodes and tuples.
 const tablesIfPresent = [
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
   "definitions",
   "canonical_works",
-  "canonical_work_selections",
   "canonical_work_operations",
 ];
 

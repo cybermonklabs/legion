@@ -74,12 +74,6 @@
 --    procedure must reconcile external side effects and confirm that the restored
 --    state suits the chosen binaries. If backups or approval are missing, remain
 --    stopped and use compatible fix-forward.
---
--- Isolated verification: TestCanonicalMigrationWayBackKeepsRetainedWork covers the
--- supported way back with original work/attempt rows retained.
--- TestRollbackCannotExposeABoundViewToOldAdmission covers the forbidden old-writer
--- ordering in an isolated deployment fixture. The verification task owns these proofs
--- and exact-route evidence; proving this migration needs no live rollback or restore.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values
   ('supertag', 'canonical_work_operation', 'supertag', 'project', 'live', '{}'::jsonb, '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0),
@@ -104,6 +98,8 @@ create table canonical_works (
     created_at timestamptz not null default now(),
     unique (kind, origin_project, origin_issue, origin_block, origin_generation)
 );
+-- An issue's work view reads the works that issue originates by origin_issue alone.
+create index canonical_works_origin_issue_idx on canonical_works (origin_issue);
 
 create table canonical_work_bindings (
     binding_id uuid primary key,
@@ -196,3 +192,5 @@ create table canonical_work_operations (
 );
 -- The scope gate finds an unregistered original's pending selection by membership.
 create index canonical_work_operations_work_ids_idx on canonical_work_operations using gin (work_ids);
+-- Each reservation operation reads a work's latest reservation of one kind, released ones included.
+create index canonical_work_reservations_latest_idx on canonical_work_reservations (work_id, kind, revision desc, reservation_id desc);

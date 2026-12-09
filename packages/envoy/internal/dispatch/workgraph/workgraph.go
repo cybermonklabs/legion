@@ -27,6 +27,19 @@ const (
 	StateActive           = "active"
 	StateConsumed         = "consumed"
 	StateReleased         = "released"
+	OperationSelection    = "selection"
+	OperationReservation  = "reservation"
+	OperationTransition   = "transition"
+	StatusPending         = "pending"
+	StatusCommitted       = "committed"
+	StatusRefused         = "refused"
+	ConsentSource         = "source"
+	ConsentManager        = "manager"
+	ActionAcquire         = "acquire"
+	ActionConsume         = "consume"
+	ActionRelease         = "release"
+	DispositionCancel     = "cancel"
+	DispositionTransfer   = "transfer"
 )
 
 var (
@@ -36,7 +49,7 @@ var (
 	ErrReservationConflict = errors.New("canonical work already has a live reservation")
 	ErrBindingConflict     = errors.New("canonical work or view already has an active binding")
 	ErrOperationConflict   = errors.New("canonical work operation key has another payload")
-	ErrManagerLive         = errors.New("canonical work holder has not acknowledged handover")
+	ErrConsentRequired     = errors.New("canonical work holder has not acknowledged handover")
 	ErrUnauthorized        = errors.New("canonical work source authority required")
 )
 

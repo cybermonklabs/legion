@@ -169,7 +169,6 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	}
 	switch value := env.get("DISPATCH_CANONICAL_WORKFLOWS_ENABLED"); value {
 	case "", "false":
-		boot.CanonicalWorkflowsEnabled = false
 	case "true":
 		boot.CanonicalWorkflowsEnabled = true
 	default:

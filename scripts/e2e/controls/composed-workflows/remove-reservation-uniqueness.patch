@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261209063000_canonical_work_graph.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261209063000_canonical_work_graph.up.sql
+@@ -135,7 +135,6 @@
+     created_at timestamptz not null default now(),
+     updated_at timestamptz not null default now()
+ );
+-create unique index canonical_work_reservations_live_idx on canonical_work_reservations (work_id, kind) where state in ('active', 'consumed');
+ 
+ create table canonical_work_selections (
+     composition_issue text primary key,
+--- a/packages/envoy/internal/dispatch/workgraph/operations.go
++++ b/packages/envoy/internal/dispatch/workgraph/operations.go
+@@ -295,15 +295,6 @@
+ 	return &held, nil
+ }
+ 
+-// checkReservationAvailable is the live-holder guard; the partial unique index
+-// independently rejects a concurrent insert even if a caller omitted this check.
+-func checkReservationAvailable(held *Reservation) error {
+-	if held != nil && (held.State == StateActive || held.State == StateConsumed) {
+-		return ErrReservationConflict
+-	}
+-	return nil
+-}
+-
+ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, works map[string]Work, facts *factBatch) (Reservation, error) {
+ 	if err := validateReservation(in); err != nil {
+ 		return Reservation{}, err
+@@ -341,9 +332,6 @@
+ 	}
+ 	var written Reservation
+ 	if in.Action == ActionAcquire {
+-		if err := checkReservationAvailable(held); err != nil {
+-			return Reservation{}, err
+-		}
+ 		written, err = readRecord[Reservation](ctx, tx, `insert into canonical_work_reservations
+ 			(reservation_id, work_id, kind, holder_session, holder_claim, holder_claim_issue, allocation, revision, state)
+ 			values ($1, $2, $3, $4, $5, $6, $7, $8, 'active') on conflict do nothing

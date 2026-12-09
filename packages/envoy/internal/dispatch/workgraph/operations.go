@@ -33,7 +33,7 @@ func CommitSelection(ctx context.Context, tx pgx.Tx, in SelectionInput) (Operati
 		return Operation{}, err
 	}
 	in.Operation = op
-	if replay, err := beginOperation(ctx, tx, &in.Operation, "selection"); replay != nil || err != nil {
+	if replay, err := beginOperation(ctx, tx, &in.Operation, OperationSelection); replay != nil || err != nil {
 		if replay != nil {
 			return *replay, nil
 		}
@@ -113,19 +113,16 @@ func CommitSelection(ctx context.Context, tx pgx.Tx, in SelectionInput) (Operati
 		in.Operation.SourceWriters[registration.WorkID] = registration.SourceWriter
 	}
 	for _, reservation := range in.Reservations {
-		if reservation.Action != "release" {
+		if reservation.Action != ActionRelease {
 			continue
 		}
 		held, err := latestReservation(ctx, tx, reservation.WorkID, reservation.Kind)
 		if err != nil {
 			return Operation{}, err
 		}
-		if held != nil && held.State != StateReleased {
-			participants = append(participants, Consent{WorkID: reservation.WorkID, Kind: reservation.Kind,
-				Session: held.HolderSession, Claim: held.HolderClaim, ClaimIssue: held.HolderClaimIssue, Revision: held.Revision})
-		}
+		participants = append(participants, holderConsent(held)...)
 	}
-	if pending, err := collectConsent(ctx, tx, &in.Operation, works, participants, "selection"); pending != nil || err != nil {
+	if pending, err := collectConsent(ctx, tx, &in.Operation, works, participants, OperationSelection); pending != nil || err != nil {
 		if pending != nil {
 			return *pending, err
 		}
@@ -203,7 +200,7 @@ func CommitSelection(ctx context.Context, tx pgx.Tx, in SelectionInput) (Operati
 	if err := flushFacts(ctx, tx, facts); err != nil {
 		return Operation{}, err
 	}
-	return finishOperation(ctx, tx, in.Operation, "selection", "committed", 200, "", selection)
+	return finishOperation(ctx, tx, in.Operation, OperationSelection, StatusCommitted, 200, "", selection)
 }
 
 // ApplyReservation applies one exact-revision reservation change and its durable
@@ -217,7 +214,7 @@ func ApplyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput) (Oper
 		return Operation{}, err
 	}
 	in.Operation = op
-	if replay, err := beginOperation(ctx, tx, &in.Operation, "reservation"); replay != nil || err != nil {
+	if replay, err := beginOperation(ctx, tx, &in.Operation, OperationReservation); replay != nil || err != nil {
 		if replay != nil {
 			return *replay, nil
 		}
@@ -227,21 +224,14 @@ func ApplyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput) (Oper
 	if err != nil {
 		return Operation{}, err
 	}
-	var participants []Consent
-	if in.Action == "release" {
-		held, err := latestReservation(ctx, tx, in.WorkID, in.Kind)
-		if err != nil {
-			return Operation{}, err
-		}
-		if held != nil && held.State != StateReleased {
-			participants = append(participants, Consent{WorkID: in.WorkID, Kind: in.Kind,
-				Session: held.HolderSession, Claim: held.HolderClaim, ClaimIssue: held.HolderClaimIssue, Revision: held.Revision})
-		}
-	}
 	// Refuse stale requests before storing a pending preparation.
 	held, err := latestReservation(ctx, tx, in.WorkID, in.Kind)
 	if err != nil {
 		return Operation{}, err
+	}
+	var participants []Consent
+	if in.Action == ActionRelease {
+		participants = holderConsent(held)
 	}
 	revision := int64(0)
 	if held != nil {
@@ -257,7 +247,7 @@ func ApplyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput) (Oper
 	if err := authorizeReservation(in.Operation.Actor, works[in.WorkID], binding, held, in.Action); err != nil {
 		return Operation{}, err
 	}
-	if pending, err := collectConsent(ctx, tx, &in.Operation, works, participants, "reservation"); pending != nil || err != nil {
+	if pending, err := collectConsent(ctx, tx, &in.Operation, works, participants, OperationReservation); pending != nil || err != nil {
 		if pending != nil {
 			return *pending, err
 		}
@@ -267,7 +257,7 @@ func ApplyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput) (Oper
 	if err != nil {
 		return Operation{}, err
 	}
-	return finishOperation(ctx, tx, in.Operation, "reservation", "committed", 200, "", reservation)
+	return finishOperation(ctx, tx, in.Operation, OperationReservation, StatusCommitted, 200, "", reservation)
 }
 
 func validateReservation(in ReservationInput) error {
@@ -278,15 +268,15 @@ func validateReservation(in ReservationInput) error {
 		return invalid("reservation kind must be management or execution")
 	}
 	switch in.Action {
-	case "acquire":
+	case ActionAcquire:
 		if in.HolderSession == "" || in.HolderClaim == "" || in.HolderClaimIssue == "" {
 			return invalid("acquire requires the holder's session, claim-owner issue and opaque claim reference")
 		}
-	case "consume":
+	case ActionConsume:
 		if in.Kind != ReservationExecution || in.StepRef == "" || in.HolderSession == "" || in.HolderClaim == "" || in.HolderClaimIssue == "" {
 			return invalid("consume requires an execution reservation and its actual holder session, qualified claim reference and step_ref")
 		}
-	case "release":
+	case ActionRelease:
 	default:
 		return invalid("reservation operation must be acquire, consume or release; acknowledgements name a pending operation")
 	}
@@ -344,13 +334,13 @@ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, works
 		return Reservation{}, err
 	}
 	if in.Kind == ReservationManagement {
-		if in.Action == "acquire" && binding.ManagerSession != "" &&
+		if in.Action == ActionAcquire && binding.ManagerSession != "" &&
 			(binding.ManagerSession != in.HolderSession || binding.ManagerClaim != in.HolderClaim || binding.ManagerClaimIssue != in.HolderClaimIssue) {
-			return Reservation{}, ErrManagerLive
+			return Reservation{}, ErrConsentRequired
 		}
 	}
 	var written Reservation
-	if in.Action == "acquire" {
+	if in.Action == ActionAcquire {
 		if err := checkReservationAvailable(held); err != nil {
 			return Reservation{}, err
 		}
@@ -368,12 +358,12 @@ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, works
 		}
 		written = *held
 		switch in.Action {
-		case "consume":
+		case ActionConsume:
 			if held.State != StateActive || held.HolderSession != in.HolderSession || held.HolderClaim != in.HolderClaim || held.HolderClaimIssue != in.HolderClaimIssue {
 				return Reservation{}, ErrReservationConflict
 			}
 			written.State, written.StepRef = StateConsumed, in.StepRef
-		case "release":
+		case ActionRelease:
 			written.State = StateReleased
 		}
 		written, err = readRecord[Reservation](ctx, tx, `update canonical_work_reservations set
@@ -384,9 +374,9 @@ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, works
 	if err != nil {
 		return Reservation{}, err
 	}
-	if in.Kind == ReservationManagement && (in.Action == "acquire" || in.Action == "release") {
+	if in.Kind == ReservationManagement && (in.Action == ActionAcquire || in.Action == ActionRelease) {
 		session, claim, claimIssue := written.HolderSession, written.HolderClaim, written.HolderClaimIssue
-		if in.Action == "release" {
+		if in.Action == ActionRelease {
 			session, claim, claimIssue = "", "", ""
 		}
 		updated, err := readRecord[Binding](ctx, tx, `update canonical_work_bindings set
@@ -423,7 +413,7 @@ func ApplyTransition(ctx context.Context, tx pgx.Tx, in TransitionInput) (Operat
 		return Operation{}, err
 	}
 	in.Operation = op
-	if replay, err := beginOperation(ctx, tx, &in.Operation, "transition"); replay != nil || err != nil {
+	if replay, err := beginOperation(ctx, tx, &in.Operation, OperationTransition); replay != nil || err != nil {
 		if replay != nil {
 			return *replay, nil
 		}
@@ -441,17 +431,7 @@ func ApplyTransition(ctx context.Context, tx pgx.Tx, in TransitionInput) (Operat
 			return Operation{}, err
 		}
 	}
-	ids := []string{in.WorkID}
-	for id := range in.ExpectedManagementRevisions {
-		ids = append(ids, id)
-	}
-	if in.ContainingWorkflowID != nil {
-		ids = append(ids, *in.ContainingWorkflowID)
-	}
-	if in.Disposition != nil && in.Disposition.DestinationWorkID != nil {
-		ids = append(ids, *in.Disposition.DestinationWorkID)
-	}
-	works, err := lockWorks(ctx, tx, ids, nil)
+	works, err := lockWorks(ctx, tx, in.Operation.workIDs, nil)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -490,7 +470,7 @@ func ApplyTransition(ctx context.Context, tx pgx.Tx, in TransitionInput) (Operat
 	}
 	participants := managerConsent(binding)
 	if in.ManagerSession != "" {
-		participants = append(participants, Consent{WorkID: in.WorkID, Kind: "manager",
+		participants = append(participants, Consent{WorkID: in.WorkID, Kind: ConsentManager,
 			Session: in.ManagerSession, Claim: in.ManagerClaim, ClaimIssue: in.ManagerClaimIssue, Revision: binding.ManagementRevision})
 	}
 	if in.ContainingWorkflowID != nil {
@@ -513,14 +493,14 @@ func ApplyTransition(ctx context.Context, tx pgx.Tx, in TransitionInput) (Operat
 		}
 		participants = append(participants, required...)
 	}
-	if pending, err := collectConsent(ctx, tx, &in.Operation, works, participants, "transition"); pending != nil || err != nil {
+	if pending, err := collectConsent(ctx, tx, &in.Operation, works, participants, OperationTransition); pending != nil || err != nil {
 		if pending != nil {
 			return *pending, err
 		}
 		return Operation{}, err
 	}
 	if in.Disposition != nil {
-		return finishOperation(ctx, tx, in.Operation, "transition", "pending", 202, "", in.Disposition)
+		return finishOperation(ctx, tx, in.Operation, OperationTransition, StatusPending, 202, "", in.Disposition)
 	}
 	updated, err := readRecord[Binding](ctx, tx, `update canonical_work_bindings set manager_session = $2,
 		manager_claim = $3, manager_claim_issue = $4, containing_workflow_id = $5, assigned_allocation = $6,
@@ -536,7 +516,7 @@ func ApplyTransition(ctx context.Context, tx pgx.Tx, in TransitionInput) (Operat
 	if err := writeFact(ctx, tx, in.WorkID, "canonical_binding", updated, in.Operation.Actor, in.Operation.SourceEvent, nil); err != nil {
 		return Operation{}, err
 	}
-	return finishOperation(ctx, tx, in.Operation, "transition", "committed", 200, "", updated)
+	return finishOperation(ctx, tx, in.Operation, OperationTransition, StatusCommitted, 200, "", updated)
 }
 
 func transitionManagementReservation(ctx context.Context, tx pgx.Tx, in TransitionInput, facts *factBatch) error {
@@ -582,7 +562,7 @@ func transitionManagementReservation(ctx context.Context, tx pgx.Tx, in Transiti
 }
 
 func checkDisposition(ctx context.Context, tx pgx.Tx, disposition Disposition, expected int64, works map[string]Work) error {
-	if disposition.Kind != "cancel" && disposition.Kind != "transfer" {
+	if disposition.Kind != DispositionCancel && disposition.Kind != DispositionTransfer {
 		return invalid("disposition kind must be cancel or transfer")
 	}
 	if strings.TrimSpace(disposition.Reason) == "" {
@@ -591,7 +571,7 @@ func checkDisposition(ctx context.Context, tx pgx.Tx, disposition Disposition, e
 	if err := checkArray(disposition.ArchivalRefs, true); err != nil {
 		return err
 	}
-	if disposition.Kind == "transfer" {
+	if disposition.Kind == DispositionTransfer {
 		if disposition.DestinationWorkID == nil {
 			return invalid("transfer requires its destination workflow")
 		}
@@ -608,14 +588,11 @@ func checkDisposition(ctx context.Context, tx pgx.Tx, disposition Disposition, e
 	if binding == nil {
 		return ErrNotFound
 	}
-	if err := checkRevision(expected, binding.ManagementRevision); err != nil {
-		return err
-	}
-	return nil
+	return checkRevision(expected, binding.ManagementRevision)
 }
 
 func commitDisposition(ctx context.Context, tx pgx.Tx, disposition Disposition, issue string, revision int64, op OperationInput, facts *factBatch) (Disposition, error) {
-	if disposition.Kind == "cancel" {
+	if disposition.Kind == DispositionCancel {
 		var live bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from canonical_work_reservations
 			where work_id = $1 and state in ('active', 'consumed'))`, disposition.WorkID).Scan(&live); err != nil {
@@ -634,7 +611,7 @@ func commitDisposition(ctx context.Context, tx pgx.Tx, disposition Disposition, 
 		return Disposition{}, err
 	}
 	var binding Binding
-	if disposition.Kind == "cancel" {
+	if disposition.Kind == DispositionCancel {
 		binding, err = readRecord[Binding](ctx, tx, `update canonical_work_bindings set active = false,
 			management_revision = management_revision + 1, updated_at = now()
 			where work_id = $1 and active returning to_jsonb(canonical_work_bindings)`, disposition.WorkID)
@@ -676,7 +653,7 @@ func authorizeReservation(actor Actor, work Work, binding *Binding, held *Reserv
 	if authorizeSource(actor, work, binding) == nil {
 		return nil
 	}
-	if action != "acquire" && held != nil && actor.Session == held.HolderSession &&
+	if action != ActionAcquire && held != nil && actor.Session == held.HolderSession &&
 		slices.Contains(actor.Claims, ClaimReference{Issue: held.HolderClaimIssue, Reference: held.HolderClaim}) && checkActor(actor) == nil {
 		return nil
 	}
@@ -696,15 +673,12 @@ func dispositionConsent(ctx context.Context, q Queryer, disposition Disposition)
 		}
 		participants = append(participants, managerConsent(destination)...)
 	}
-	if disposition.Kind == "cancel" {
+	if disposition.Kind == DispositionCancel {
 		held, err := latestReservation(ctx, q, disposition.WorkID, ReservationExecution)
 		if err != nil {
 			return nil, err
 		}
-		if held != nil && held.State != StateReleased {
-			participants = append(participants, Consent{WorkID: disposition.WorkID, Kind: ReservationExecution,
-				Session: held.HolderSession, Claim: held.HolderClaim, ClaimIssue: held.HolderClaimIssue, Revision: held.Revision})
-		}
+		participants = append(participants, holderConsent(held)...)
 	}
 	return participants, nil
 }

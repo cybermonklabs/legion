@@ -67,12 +67,6 @@
 --    procedure must reconcile external side effects and confirm that the restored
 --    state suits the chosen binaries. If backups or approval are missing, remain
 --    stopped and use compatible fix-forward.
---
--- Isolated verification: TestCanonicalMigrationWayBackKeepsRetainedWork covers the
--- supported way back with original work/attempt rows retained.
--- TestRollbackCannotExposeABoundViewToOldAdmission covers the forbidden old-writer
--- ordering in an isolated deployment fixture. The verification task owns these proofs
--- and exact-route evidence; proving this migration needs no live rollback or restore.
 do $$
 begin
     lock table canonical_works, canonical_work_bindings, canonical_work_reservations,

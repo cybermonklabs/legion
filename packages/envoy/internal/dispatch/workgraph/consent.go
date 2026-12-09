@@ -2,6 +2,7 @@ package workgraph
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,12 +22,11 @@ import (
 // caller cannot replace its source preparation after another participant agrees.
 func Intent(input any) (OperationInput, error) {
 	var op OperationInput
-	var ids []string
 	var expected any
 	var kind string
 	switch in := input.(type) {
 	case SelectionInput:
-		op, kind = in.Operation, "selection"
+		op, kind = in.Operation, OperationSelection
 		op.workID, op.compositionIssue = in.CompositionWorkID, in.CompositionIssue
 		op.scopeIssues = []string{in.CompositionIssue}
 		var versions []struct {
@@ -40,65 +40,37 @@ func Intent(input any) (OperationInput, error) {
 				op.scopeIssues = append(op.scopeIssues, version.Issue)
 			}
 		}
-		ids = append(ids, in.CompositionWorkID)
-		ids = append(ids, in.SourceWorkIDs...)
 		for _, registration := range in.Registrations {
-			ids = append(ids, registration.WorkID)
 			op.scopeIssues = append(op.scopeIssues, registration.OriginIssue)
-		}
-		for id := range in.ExpectedManagementRevisions {
-			ids = append(ids, id)
 		}
 		expected = map[string]any{"composition_revision": in.ExpectedCompositionRevision, "management_revisions": in.ExpectedManagementRevisions}
 		for _, binding := range in.Bindings {
-			ids = append(ids, binding.WorkID)
 			op.scopeIssues = append(op.scopeIssues, binding.ViewIssue)
 			if binding.ManagerClaimIssue != "" {
 				op.scopeIssues = append(op.scopeIssues, binding.ManagerClaimIssue)
 			}
-			if binding.ContainingWorkflowID != nil {
-				ids = append(ids, *binding.ContainingWorkflowID)
-			}
 		}
 		for _, reservation := range in.Reservations {
-			ids = append(ids, reservation.WorkID)
 			if reservation.HolderClaimIssue != "" {
 				op.scopeIssues = append(op.scopeIssues, reservation.HolderClaimIssue)
 			}
 		}
-		for _, disposition := range in.Dispositions {
-			ids = append(ids, disposition.WorkID)
-			if disposition.DestinationWorkID != nil {
-				ids = append(ids, *disposition.DestinationWorkID)
-			}
-		}
 	case ReservationInput:
-		op, kind = in.Operation, "reservation"
+		op, kind = in.Operation, OperationReservation
 		op.workID = in.WorkID
 		op.reservationKind, op.reservationAction = in.Kind, in.Action
-		ids = []string{in.WorkID}
 		if in.HolderClaimIssue != "" {
 			op.scopeIssues = append(op.scopeIssues, in.HolderClaimIssue)
 		}
 		expected = map[string]int64{"reservation_revision": in.ExpectedRevision}
 	case TransitionInput:
-		op, kind = in.Operation, "transition"
+		op, kind = in.Operation, OperationTransition
 		op.workID, op.compositionIssue = in.WorkID, in.CompositionIssue
 		if in.CompositionIssue != "" {
 			op.scopeIssues = []string{in.CompositionIssue}
 		}
 		if in.ManagerClaimIssue != "" {
 			op.scopeIssues = append(op.scopeIssues, in.ManagerClaimIssue)
-		}
-		ids = []string{in.WorkID}
-		for id := range in.ExpectedManagementRevisions {
-			ids = append(ids, id)
-		}
-		if in.ContainingWorkflowID != nil {
-			ids = append(ids, *in.ContainingWorkflowID)
-		}
-		if in.Disposition != nil && in.Disposition.DestinationWorkID != nil {
-			ids = append(ids, *in.Disposition.DestinationWorkID)
 		}
 		expected = map[string]any{"management_revision": in.ExpectedManagementRevision,
 			"management_revisions": in.ExpectedManagementRevisions, "composition_revision": in.ExpectedCompositionRevision}
@@ -121,13 +93,12 @@ func Intent(input any) (OperationInput, error) {
 	}
 	slices.Sort(op.scopeIssues)
 	op.scopeIssues = slices.Compact(op.scopeIssues)
-	for _, id := range ids {
+	op.workIDs = DecisionWorkIDs(input)
+	for _, id := range op.workIDs {
 		if err := checkID(id); err != nil {
 			return OperationInput{}, err
 		}
 	}
-	slices.Sort(ids)
-	op.workIDs = slices.Compact(ids)
 	encoded, err := json.Marshal(struct {
 		Kind     string `json:"kind"`
 		Decision any    `json:"decision"`
@@ -153,6 +124,53 @@ func Intent(input any) (OperationInput, error) {
 	return op, err
 }
 
+// DecisionWorkIDs is every canonical work a decision names, sorted and without repeats: the
+// works Intent checks and its writer locks, and the works a caller resolves authority for.
+func DecisionWorkIDs(input any) []string {
+	var ids []string
+	switch in := input.(type) {
+	case SelectionInput:
+		ids = append(ids, in.CompositionWorkID)
+		ids = append(ids, in.SourceWorkIDs...)
+		for _, registration := range in.Registrations {
+			ids = append(ids, registration.WorkID)
+		}
+		for id := range in.ExpectedManagementRevisions {
+			ids = append(ids, id)
+		}
+		for _, binding := range in.Bindings {
+			ids = append(ids, binding.WorkID)
+			if binding.ContainingWorkflowID != nil {
+				ids = append(ids, *binding.ContainingWorkflowID)
+			}
+		}
+		for _, reservation := range in.Reservations {
+			ids = append(ids, reservation.WorkID)
+		}
+		for _, disposition := range in.Dispositions {
+			ids = append(ids, disposition.WorkID)
+			if disposition.DestinationWorkID != nil {
+				ids = append(ids, *disposition.DestinationWorkID)
+			}
+		}
+	case ReservationInput:
+		ids = append(ids, in.WorkID)
+	case TransitionInput:
+		ids = append(ids, in.WorkID)
+		for id := range in.ExpectedManagementRevisions {
+			ids = append(ids, id)
+		}
+		if in.ContainingWorkflowID != nil {
+			ids = append(ids, *in.ContainingWorkflowID)
+		}
+		if in.Disposition != nil && in.Disposition.DestinationWorkID != nil {
+			ids = append(ids, *in.Disposition.DestinationWorkID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
 func beginOperation(ctx context.Context, tx pgx.Tx, in *OperationInput, kind string) (*Operation, error) {
 	if err := checkOperationID(in.ID); err != nil {
 		return nil, err
@@ -176,7 +194,7 @@ func beginOperation(ctx context.Context, tx pgx.Tx, in *OperationInput, kind str
 	if held.ActorSession != in.Actor.Session {
 		return nil, ErrUnauthorized
 	}
-	if held.Status != "pending" {
+	if held.Status != StatusPending {
 		return &held, nil
 	}
 	in.required, in.acknowledgements = held.Required, held.Acknowledgements
@@ -184,28 +202,27 @@ func beginOperation(ctx context.Context, tx pgx.Tx, in *OperationInput, kind str
 	return nil, nil
 }
 
-func consentLess(a, b Consent) int {
-	if n := strings.Compare(a.WorkID, b.WorkID); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.Kind, b.Kind); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.Session, b.Session); n != 0 {
-		return n
-	}
-	if n := strings.Compare(a.ClaimIssue, b.ClaimIssue); n != 0 {
-		return n
-	}
-	return strings.Compare(a.Claim, b.Claim)
+func compareConsent(a, b Consent) int {
+	return cmp.Or(strings.Compare(a.WorkID, b.WorkID), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Session, b.Session),
+		strings.Compare(a.ClaimIssue, b.ClaimIssue), strings.Compare(a.Claim, b.Claim))
 }
 
 func managerConsent(binding *Binding) []Consent {
 	if binding == nil || binding.ManagerSession == "" {
 		return nil
 	}
-	return []Consent{{WorkID: binding.WorkID, Kind: "manager", Session: binding.ManagerSession,
+	return []Consent{{WorkID: binding.WorkID, Kind: ConsentManager, Session: binding.ManagerSession,
 		Claim: binding.ManagerClaim, ClaimIssue: binding.ManagerClaimIssue, Revision: binding.ManagementRevision}}
+}
+
+// holderConsent is the consent of held's live holder at its revision, and none for a released or
+// absent reservation.
+func holderConsent(held *Reservation) []Consent {
+	if held == nil || held.State == StateReleased {
+		return nil
+	}
+	return []Consent{{WorkID: held.WorkID, Kind: held.Kind, Session: held.HolderSession,
+		Claim: held.HolderClaim, ClaimIssue: held.HolderClaimIssue, Revision: held.Revision}}
 }
 
 // collectConsent runs only after all control rows have been locked and revisions
@@ -227,9 +244,9 @@ func collectConsent(ctx context.Context, tx pgx.Tx, op *OperationInput, works ma
 		if writer == "" {
 			return nil, ErrUnauthorized
 		}
-		required = append(required, Consent{WorkID: id, Kind: "source", Session: writer, Revision: revision})
+		required = append(required, Consent{WorkID: id, Kind: ConsentSource, Session: writer, Revision: revision})
 	}
-	slices.SortFunc(required, consentLess)
+	slices.SortFunc(required, compareConsent)
 	required = slices.Compact(required)
 	if op.required != nil && !slices.Equal(op.required, required) {
 		return nil, ErrRevisionConflict
@@ -243,10 +260,10 @@ func collectConsent(ctx context.Context, tx pgx.Tx, op *OperationInput, works ma
 			op.acknowledgements = append(op.acknowledgements, participant)
 		}
 	}
-	slices.SortFunc(op.acknowledgements, consentLess)
+	slices.SortFunc(op.acknowledgements, compareConsent)
 	for _, participant := range required {
 		if !slices.Contains(op.acknowledgements, participant) {
-			pending, err := finishOperation(ctx, tx, *op, kind, "pending", 202, "", nil)
+			pending, err := finishOperation(ctx, tx, *op, kind, StatusPending, 202, "", nil)
 			return &pending, err
 		}
 	}
@@ -257,7 +274,7 @@ func provesConsent(actor Actor, participant Consent, work Work) bool {
 	if actor.Session != participant.Session {
 		return false
 	}
-	if participant.Kind == "source" {
+	if participant.Kind == ConsentSource {
 		return slices.Contains(actor.Sources, work.OriginIssue)
 	}
 	return participant.Claim != "" && participant.ClaimIssue != "" &&
@@ -317,18 +334,16 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 		}
 		// Every work has a source participant, so this also fences new managers
 		// and execution holders against a changed binding or prepared definition.
-		if held.Status == "pending" && participant.Kind == "source" && (revision != participant.Revision ||
+		if held.Status == StatusPending && participant.Kind == ConsentSource && (revision != participant.Revision ||
 			(binding != nil && binding.SourceWriter != participant.Session)) {
 			return Operation{}, ErrRevisionConflict
 		}
-		if held.Status == "pending" && (participant.Kind == ReservationManagement || participant.Kind == ReservationExecution) {
+		if held.Status == StatusPending && (participant.Kind == ReservationManagement || participant.Kind == ReservationExecution) {
 			reservation, err := latestReservation(ctx, tx, participant.WorkID, participant.Kind)
 			if err != nil {
 				return Operation{}, err
 			}
-			if reservation == nil || reservation.State == StateReleased || reservation.Revision != participant.Revision ||
-				reservation.HolderSession != participant.Session || reservation.HolderClaim != participant.Claim ||
-				reservation.HolderClaimIssue != participant.ClaimIssue {
+			if holder := holderConsent(reservation); len(holder) == 0 || holder[0] != participant {
 				return Operation{}, ErrRevisionConflict
 			}
 		}
@@ -341,7 +356,7 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 	if len(matching) == 0 {
 		return Operation{}, ErrUnauthorized
 	}
-	if held.Status != "pending" {
+	if held.Status != StatusPending {
 		return held, nil
 	}
 	changed := false
@@ -354,16 +369,15 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 	if !changed {
 		return held, nil
 	}
-	slices.SortFunc(held.Acknowledgements, consentLess)
+	slices.SortFunc(held.Acknowledgements, compareConsent)
 	op := OperationInput{ID: held.OperationID, Actor: in.Actor, PreparedState: held.PreparedState, SourceEvent: in.SourceEvent,
 		payloadSHA256: held.PayloadSHA256, intent: held.Intent, workIDs: held.WorkIDs, scopeIssues: held.ScopeIssues,
-		existing: true,
-		expected: held.ExpectedRevisions, required: held.Required, acknowledgements: held.Acknowledgements}
+		expected: held.ExpectedRevisions, required: held.Required, acknowledgements: held.Acknowledgements, existing: true}
 	if err := tx.QueryRow(ctx, `select project_key from graph_nodes where kind = $1 and id = $2`,
 		KindOperationNode, held.OperationID).Scan(&op.project); err != nil {
 		return Operation{}, err
 	}
-	return finishOperation(ctx, tx, op, held.OperationKind, held.Status, held.HTTPStatus, held.ErrorCode, json.RawMessage(held.Receipt))
+	return finishOperation(ctx, tx, op, held.OperationKind, held.Status, held.HTTPStatus, held.ErrorCode, held.Receipt)
 }
 
 func finishOperation(ctx context.Context, tx pgx.Tx, in OperationInput, kind string, status string, httpStatus int, code string, receipt any) (Operation, error) {
@@ -411,14 +425,14 @@ func RecordRefusal(ctx context.Context, tx pgx.Tx, in OperationInput, kind strin
 	if err := authorizeOperationRefusal(ctx, tx, in, kind); err != nil {
 		return Operation{}, err
 	}
-	return finishOperation(ctx, tx, in, kind, "refused", httpStatus, code, receipt)
+	return finishOperation(ctx, tx, in, kind, StatusRefused, httpStatus, code, receipt)
 }
 
 func consentedActor(op OperationInput, works map[string]Work) Actor {
 	actor := op.Actor
 	actor.Sources = slices.Clone(actor.Sources)
 	for _, consent := range op.acknowledgements {
-		if consent.Kind == "source" && !slices.Contains(actor.Sources, works[consent.WorkID].OriginIssue) {
+		if consent.Kind == ConsentSource && !slices.Contains(actor.Sources, works[consent.WorkID].OriginIssue) {
 			actor.Sources = append(actor.Sources, works[consent.WorkID].OriginIssue)
 		}
 	}
@@ -448,7 +462,7 @@ func operationProject(ctx context.Context, q Queryer, in OperationInput, kind st
 	}
 	var project string
 	var err error
-	if kind == "selection" {
+	if kind == OperationSelection {
 		err = q.QueryRow(ctx, `select project_key from issues where key = $1`, in.compositionIssue).Scan(&project)
 	} else {
 		err = q.QueryRow(ctx, `select origin_project from canonical_works where work_id = $1`, in.workID).Scan(&project)
@@ -461,7 +475,7 @@ func operationProject(ctx context.Context, q Queryer, in OperationInput, kind st
 
 func authorizeOperationRefusal(ctx context.Context, q Queryer, in OperationInput, kind string) error {
 	work, err := readRecord[Work](ctx, q, `select to_jsonb(w) from canonical_works w where work_id = $1`, in.workID)
-	if errors.Is(err, ErrNotFound) && kind == "selection" {
+	if errors.Is(err, ErrNotFound) && kind == OperationSelection {
 		if !slices.Contains(in.Actor.Sources, in.compositionIssue) {
 			return ErrUnauthorized
 		}
@@ -474,7 +488,7 @@ func authorizeOperationRefusal(ctx context.Context, q Queryer, in OperationInput
 	if err != nil {
 		return err
 	}
-	if kind == "reservation" {
+	if kind == OperationReservation {
 		held, err := latestReservation(ctx, q, in.workID, in.reservationKind)
 		if err != nil {
 			return err

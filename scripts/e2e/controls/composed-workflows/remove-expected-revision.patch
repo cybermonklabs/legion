@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/workgraph/operations.go
++++ b/packages/envoy/internal/dispatch/workgraph/operations.go
+@@ -69,9 +69,6 @@
+ 	if err != nil {
+ 		return Operation{}, err
+ 	}
+-	if err := checkRevision(in.ExpectedCompositionRevision, revision); err != nil {
+-		return Operation{}, err
+-	}
+ 	for id := range works {
+ 		binding, err := activeBinding(ctx, tx, id)
+ 		if err != nil {

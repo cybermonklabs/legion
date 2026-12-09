@@ -176,15 +176,20 @@ func checkBindingAvailable(ctx context.Context, q Queryer, in BindWorkInput) err
 		if err := json.Unmarshal(data, &held); err != nil {
 			return err
 		}
-		if held.WorkID != in.WorkID || held.ViewIssue != in.ViewIssue ||
-			!sameOptionalID(held.ContainingWorkflowID, in.ContainingWorkflowID) ||
-			held.DefinitionDocument != in.DefinitionDocument || held.DefinitionVersion != in.DefinitionVersion ||
-			held.SourceWriter != in.SourceWriter || held.ManagerSession != in.ManagerSession ||
-			held.ManagerClaim != in.ManagerClaim || held.ManagerClaimIssue != in.ManagerClaimIssue || held.AssignedAllocation != in.AssignedAllocation {
+		if held.WorkID != in.WorkID || !sameBindingControl(held, in) ||
+			held.DefinitionDocument != in.DefinitionDocument || held.DefinitionVersion != in.DefinitionVersion {
 			return ErrBindingConflict
 		}
 	}
 	return rows.Err()
+}
+
+// sameBindingControl is whether held already names in's view, parent, progress writer, manager
+// and allocation: the fields of a binding only a prepared transition changes.
+func sameBindingControl(held Binding, in BindWorkInput) bool {
+	return held.ViewIssue == in.ViewIssue && sameOptionalID(held.ContainingWorkflowID, in.ContainingWorkflowID) &&
+		held.SourceWriter == in.SourceWriter && held.ManagerSession == in.ManagerSession &&
+		held.ManagerClaim == in.ManagerClaim && held.ManagerClaimIssue == in.ManagerClaimIssue && held.AssignedAllocation == in.AssignedAllocation
 }
 
 func activeBinding(ctx context.Context, q Queryer, workID string) (*Binding, error) {
@@ -401,9 +406,7 @@ func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected in
 	if err := checkRevision(expected, held.ManagementRevision); err != nil {
 		return err
 	}
-	if held.ViewIssue != in.ViewIssue || !sameOptionalID(held.ContainingWorkflowID, in.ContainingWorkflowID) ||
-		held.SourceWriter != in.SourceWriter || held.ManagerSession != in.ManagerSession ||
-		held.ManagerClaim != in.ManagerClaim || held.ManagerClaimIssue != in.ManagerClaimIssue || held.AssignedAllocation != in.AssignedAllocation {
+	if !sameBindingControl(*held, in) {
 		return ErrBindingConflict
 	}
 	if held.DefinitionDocument == in.DefinitionDocument && held.DefinitionVersion == in.DefinitionVersion {

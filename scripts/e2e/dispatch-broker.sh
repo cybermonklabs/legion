@@ -23,7 +23,7 @@
 #     selection, reservation, transition and operation read among them, which the rig's Dispatch
 #     serves with DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true; with a token of another project every
 #     write on the first project's objects is accepted too, but the daemon script's step record,
-#     its rating and its plan are refused 403 STEP_WRITER, its role holders 403
+#     its rating, its experiment and its plan are refused 403 STEP_WRITER, its role holders 403
 #     ROLE_HOLDER_FORBIDDEN and its canonical-work selection, reservation and transition 403
 #     WORK_UNAUTHORIZED, since that token's session is no daemon's, and an upload into another
 #     session's conversation 403 SESSION_SCOPE.

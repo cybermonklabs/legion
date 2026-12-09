@@ -37,7 +37,7 @@ func LookupOperation(ctx context.Context, q Queryer, operationID, actorLogin, pa
 // SelectionRegistrations reads the immutable source coordinates and writers from
 // the durable intent, including originals that a pending selection has not created.
 func SelectionRegistrations(operation Operation) ([]WorkRegistration, error) {
-	if operation.OperationKind != "selection" {
+	if operation.OperationKind != OperationSelection {
 		return nil, nil
 	}
 	var intent struct {
@@ -50,14 +50,17 @@ func SelectionRegistrations(operation Operation) ([]WorkRegistration, error) {
 }
 
 // ReadIssueWork reads a consistent snapshot in one statement, including works
-// originating on this issue even when their active view belongs to another one.
+// originating on this issue even when their active view belongs to another one:
+// the union of the works it originates and the works it views, each read through
+// an index (canonical_works_origin_issue_idx, canonical_work_bindings_active_view_idx).
 // Canonical control state is a present-only read; callers must not serve it at a
 // historical cut without a history projection.
 func ReadIssueWork(ctx context.Context, q Queryer, issueKey string) (IssueWork, error) {
 	return readRecord[IssueWork](ctx, q, `with works as materialized (
-		select w.* from canonical_works w
-		where origin_issue = $1 or exists (
-			select 1 from canonical_work_bindings b where b.work_id = w.work_id and b.active and b.view_issue = $1)
+		select w.* from canonical_works w where w.origin_issue = $1
+		union
+		select w.* from canonical_works w join canonical_work_bindings b on b.work_id = w.work_id
+		where b.active and b.view_issue = $1
 	)
 	select jsonb_build_object(
 		'works', coalesce((select jsonb_agg(to_jsonb(w) order by w.work_id) from works w), '[]'::jsonb),

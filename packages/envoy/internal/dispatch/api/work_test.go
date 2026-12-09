@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -539,14 +540,19 @@ func TestCanonicalConsentPinsOperationDigestClaimAndPreparedState(t *testing.T) 
 	canonicalStatus(t, pending, http.StatusAccepted)
 	op := decodeBody[model.WorkOperationReceipt](t, pending)
 	before := rig.structuralState(t)
-	for _, wrong := range []canonicalReservationInput{
-		{OperationID: "other-operation", Digest: op.PayloadSHA256, Action: "acknowledge", Kind: "manager", HolderClaim: rig.managerClaim, HolderClaimIssue: rig.source},
-		{OperationID: op.OperationID, Digest: strings.Repeat("0", 64), Action: "acknowledge", Kind: "manager", HolderClaim: rig.managerClaim, HolderClaimIssue: rig.source},
+	// An operation id no decision holds is a missing operation; a digest that is not the pending
+	// decision's is another intent under its id.
+	for _, wrong := range []struct {
+		input  canonicalReservationInput
+		status int
+		code   string
+	}{
+		{canonicalReservationInput{OperationID: "other-operation", Digest: op.PayloadSHA256, Action: "acknowledge", Kind: "manager", HolderClaim: rig.managerClaim, HolderClaimIssue: rig.source},
+			http.StatusNotFound, "WORK_NOT_FOUND"},
+		{canonicalReservationInput{OperationID: op.OperationID, Digest: strings.Repeat("0", 64), Action: "acknowledge", Kind: "manager", HolderClaim: rig.managerClaim, HolderClaimIssue: rig.source},
+			http.StatusConflict, "WORK_OPERATION_CONFLICT"},
 	} {
-		response := rig.send(t, "manager-a", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/reservations", wrong, uuid.NewString())
-		if response.Code != http.StatusNotFound && response.Code != http.StatusConflict {
-			t.Fatalf("wrong operation/digest=%d %s", response.Code, response.Body.String())
-		}
+		canonicalCode(t, rig.send(t, "manager-a", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/reservations", wrong.input, uuid.NewString()), wrong.status, wrong.code)
 		rig.unchanged(t, before)
 	}
 	canonicalCode(t, rig.acknowledge(t, "unrelated", op, "not-a-holder"), http.StatusForbidden, "WORK_UNAUTHORIZED")
@@ -603,19 +609,34 @@ func TestCanonicalSilentOrUnavailableHolderNeverSuppliesConsent(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			rig := newCanonicalRig(t, true)
 			rig.activate(t)
+			// The stand-in answers as Envoy's listener does: its session list (GET /v1/sessions) is a
+			// list of session rows, and a session's record (GET /v1/registry/{id}) is that row alone.
+			sessions := fmt.Sprintf(`[{"session_id":"manager-a","state":%q},{"session_id":"manager-b","state":%q}]`, state, state)
+			var asked atomic.Int32
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if state == "unavailable" {
+				asked.Add(1)
+				switch {
+				case state == "unavailable":
 					w.WriteHeader(http.StatusServiceUnavailable)
-					return
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+					_, _ = w.Write([]byte(sessions))
+				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
+					writeSessionRecord(t, w, sessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+				default:
+					w.WriteHeader(http.StatusNotFound)
 				}
-				WriteJSON(w, http.StatusOK, map[string]any{"session_id": "manager-a", "state": state})
 			}))
 			defer listener.Close()
 			other, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database, canonicalWorkflowsEnabled: true,
 				brokerTokens: stubBrokerTokens(t, rig.broker), documentClock: clocktest.Held(), envoyURL: listener.URL})
 			before := rig.structuralState(t)
+			earlier := asked.Load()
 			response := httptest.NewRecorder()
 			other.ServeHTTP(response, rig.request(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/transitions", rig.transition("silent-"+state), "silent-"+state))
+			// The canonical write reads no liveness, so it asks the listener nothing.
+			if during := asked.Load() - earlier; during != 0 {
+				t.Fatalf("%s: the canonical write asked the listener %d times, want none", state, during)
+			}
 			canonicalStatus(t, response, http.StatusAccepted)
 			op := decodeBody[model.WorkOperationReceipt](t, response)
 			if op.Status != "pending" {

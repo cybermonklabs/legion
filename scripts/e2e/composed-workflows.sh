@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Real-process reader proof and pinned-writer capture. Run in CI or a build Job, never an issue
-# pod. Reuses lib/live-daemon-proof.sh: loopback LEGION_TEST_PG_DSN (pgvector and CREATEDB),
-# Go, Bun after bun install, git, jj, jq, tar, awk, python3 and libpq are required. No model key,
-# live session database, Docker or OMP process is used. The library starts the real NATS server.
-# The only available case in the reader release is readers; unavailable requests fail outright.
+# Real-process reader and canonical-work index proof, and pinned-writer capture. Run in CI or a
+# build Job, never an issue pod. Reuses lib/live-daemon-proof.sh: loopback LEGION_TEST_PG_DSN
+# (pgvector and CREATEDB), Go, Bun after bun install, git, jj, jq, tar, awk, python3 and libpq are
+# required. No model key, live session database, Docker or OMP process is used. The library starts
+# the real NATS server; the index case starts the real secrets broker on LEGION_TEST_PG_DSN's server.
+# The available cases are readers and index, the default both; unavailable requests fail outright.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 pinned=4803fa099a4d9cf439f8814daa4d8f76bdf4ff65
-cases=readers
+cases=readers,index
 cases_given=
 writer=
 forms=
 control=
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
 usage() {
-  echo "usage: $0 [--cases readers] [--control remove-issue|drop-client-issue] [--evidence-dir DIR]" >&2
+  echo "usage: $0 [--cases readers,index] [--control remove-issue|drop-client-issue|remove-reservation-uniqueness|remove-expected-revision] [--evidence-dir DIR]" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   exit 2
 }
@@ -49,9 +50,9 @@ else
   declared_cases=,
   for item in "${selected_cases[@]}"; do
     case "$item" in
-      readers) ;;
-      index|identity|needs|unplanned-takeover|handover|subset|upgrade|views|child-wait-defaults|disposition)
-        refuse_input "case $item is not available in the reader release" ;;
+      readers|index) ;;
+      identity|needs|unplanned-takeover|handover|subset|upgrade|views|child-wait-defaults|disposition)
+        refuse_input "case $item is not available in this release" ;;
       *) refuse_input "unknown case $item" ;;
     esac
     [[ "$declared_cases" != *",$item,"* ]] || refuse_input "duplicate case $item"
@@ -83,10 +84,15 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 # case and require its specific behavioral failure; compilation or setup failure is not evidence.
 if [[ -n "$control" ]]; then
   case "$control" in
-    remove-issue) assertion='want since 17 and creatable_since 18' ;;
-    drop-client-issue) assertion='client dropped qualified workflow binding' ;;
+    remove-issue) assertion='want since 17 and creatable_since 18' control_case=readers ;;
+    drop-client-issue) assertion='client dropped qualified workflow binding' control_case=readers ;;
+    remove-reservation-uniqueness) assertion='index reservation race: second winner' control_case=index ;;
+    remove-expected-revision) assertion='index selection race: second winner' control_case=index ;;
     *) refuse_input "unknown control $control" ;;
   esac
+  # A control fails only its own case, so a run that selects another one is no evidence.
+  [[ "$declared_cases" == *",$control_case,"* ]] ||
+    refuse_input "control $control needs the $control_case case among --cases $cases"
   mkdir "$scratch/control"
   git -C "$root" archive HEAD | tar -x -C "$scratch/control"
   (cd "$scratch/control" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
@@ -99,15 +105,15 @@ if [[ -n "$control" ]]; then
   status=0
   bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
-  # Fixed text, never a source-file assertion. This is the test's actual value/creatability failure.
+  # Fixed text, never a source-file assertion. This is the test's actual behavioral failure: a
+  # value or creatability the reader case reads, or a race of the index case that a second write won.
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
+  # The patch's hash, then one line for each file it changes, as the control's copy holds it.
   sha256sum "$patch" >"$evidence/control-source.sha256"
-  if [[ "$control" == remove-issue ]]; then
-    sha256sum "$scratch/control/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" >>"$evidence/control-source.sha256"
-  else
-    sha256sum "$scratch/control/packages/daemon/internal/dispatch/client.go" >>"$evidence/control-source.sha256"
-  fi
+  git -C "$scratch/control" apply --numstat "$patch" | while IFS=$'\t' read -r _ _ changed; do
+    sha256sum "$scratch/control/$changed"
+  done >>"$evidence/control-source.sha256"
   jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$status" \
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
   echo "CONTROL $control: observed required behavioral failure (exit $status); evidence: $evidence"
@@ -160,7 +166,7 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
       server:"production_source Dispatch; previous_source Dispatch also creates and migrates the database before production_source migrates it forward, and gives the DOC_NEWER_CONTENT refusal"}
       else null end),
     cases:(if $writer == "" then $cases else "" end), forms:$forms, capture_writer:$writer,
-    command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR"
+    command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases " + $cases + " --evidence-dir DIR"
       else "bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR" end),
     credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
 proof_evidence=$evidence
@@ -198,6 +204,9 @@ set +e
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
+    # The index case's secrets broker (ciphertest.NewRig) keeps its store on the same isolated
+    # server, as scripts/e2e/dispatch-broker.sh's rig does; the case fails without it.
+    export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
     # A missing manifest row must fail its real value/creation test, not be hidden by an already
     # installed store's schema nodes. The process proof below independently reads the stored row.
     go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndWrittenFromNPlusOne$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"

@@ -36,7 +36,16 @@ var composedContentToken = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 //
 // board is a scratch Dispatch its caller already started. With nil, the rig starts the Dispatch
 // of the checkout under test, with only the options the pinned producer's scratch helper has too.
+// The daemon is of the project ACME and logs to daemon.log in the evidence (composedProjectRig).
 func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
+	t.Helper()
+	return composedProjectRig(t, board, "ACME", "daemon.log")
+}
+
+// composedProjectRig is composedRig with the daemon of project, whose log goes to daemonLog, a
+// file of the evidence directory: a case that writes as the secrets broker's daemon session names
+// that session's project.
+func composedProjectRig(t *testing.T, board *scratchDispatch, project, daemonLog string) *personHandoverRig {
 	t.Helper()
 	nats := os.Getenv(liveNATSURLEnv)
 	if nats == "" {
@@ -46,7 +55,7 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 		board = startScratchDispatchOn(t, scratchDispatchOptions{root: liveCLICheckout(t), natsURL: nats,
 			log: evidenceFile(t, filepath.Join(composedEvidence(t), "dispatch.log"))})
 	}
-	rig := newProjectRigOn(t, board, nats, "ACME", "acme/widgets", 4)
+	rig := newProjectRigOn(t, board, nats, project, "acme/widgets", 4)
 	repository := githubtest.GitRepository(t, "acme", "widgets", "main")
 	rig.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if repository.Handler(w, r) {
@@ -69,7 +78,7 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 	listener := httptest.NewServer(newNoticeListener())
 	t.Cleanup(listener.Close)
 	rig.cfg.EnvoyURL = listener.URL
-	rig.daemonLog = evidenceFile(t, filepath.Join(composedEvidence(t), "daemon.log"))
+	rig.daemonLog = evidenceFile(t, filepath.Join(composedEvidence(t), daemonLog))
 	rig.boot()
 	return rig
 }

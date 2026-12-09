@@ -1,7 +1,6 @@
 package workgraph
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 func TestMain(m *testing.M) {
@@ -231,37 +231,46 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 	if _, err := GetOperation(t.Context(), database.Pool, stale.Operation.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("rolled-back selection operation = %v, want not found", err)
 	}
-	// Two transactions leave the barrier with the same expected revision. Only one
-	// composition CAS commits; the losing transaction writes no receipt or binding.
-	start := make(chan struct{})
-	results := make(chan error, 2)
+	// Two transactions with the same expected revision queue behind the composition's work row,
+	// which the test holds, so both run their CAS before either commits. Only one composition CAS
+	// commits; the losing transaction writes no receipt or binding.
+	hold := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the composition's canonical_works row"},
+		`select 1 from canonical_works where work_id = $1::uuid for update`, composition.WorkID)
+	type result struct {
+		id  string
+		err error
+	}
+	results := make(chan result, 2)
 	for i := range 2 {
 		candidate := SelectionInput{Operation: operation(fmt.Sprintf("race-%d", i)), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
 			Registrations:               registrationsFor(composition),
 			ExpectedCompositionRevision: 1, SelectedVersions: json.RawMessage(`[]`)}
 		go func() {
-			results <- pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
-				<-start
-				_, err := CommitSelection(context.Background(), tx, candidate)
+			results <- result{id: candidate.Operation.ID, err: pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				_, err := CommitSelection(t.Context(), tx, candidate)
 				return err
-			})
+			})}
 		}()
 	}
-	close(start)
-	wins, conflicts := 0, 0
+	storetest.WaitForLockWaiters(t, hold.Tx, 2)
+	hold.Release()
+	wins, loser := 0, ""
 	for range 2 {
-		err := <-results
+		result := <-results
 		switch {
-		case err == nil:
+		case result.err == nil:
 			wins++
-		case errors.Is(err, ErrRevisionConflict):
-			conflicts++
+		case errors.Is(result.err, ErrRevisionConflict):
+			loser = result.id
 		default:
-			t.Fatal(err)
+			t.Fatal(result.err)
 		}
 	}
-	if wins != 1 || conflicts != 1 {
-		t.Fatalf("CAS race: %d wins, %d conflicts; want one each", wins, conflicts)
+	if wins != 1 || loser == "" {
+		t.Fatalf("CAS race: %d wins, loser %q; want one win and one conflict", wins, loser)
+	}
+	if _, err := GetOperation(t.Context(), database.Pool, loser); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the losing selection's receipt = %v, want none", err)
 	}
 	latest := issueWork(t, database, "ACME-3").Selection
 	if latest == nil || latest.CompositionRevision != 2 || !strings.Contains(string(latest.AgreedVerification), `"build"`) {
@@ -756,29 +765,22 @@ func TestDefinitionSelectionFencesStaleContendersAcrossCompositions(t *testing.T
 		index int
 		err   error
 	}
-	start := make(chan struct{})
-	ready := make(chan struct{}, len(requests))
+	// Both contenders queue behind the work's row, which the test holds, so each runs its definition
+	// fence before either commits.
+	hold := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the work's canonical_works row"},
+		`select 1 from canonical_works where work_id = $1::uuid for update`, work.WorkID)
 	results := make(chan result, len(requests))
 	ctx := t.Context()
 	for index, request := range requests {
 		go func() {
-			tx, err := database.Pool.Begin(ctx)
-			ready <- struct{}{}
-			if err == nil {
-				<-start
-				_, err = CommitSelection(ctx, tx, request)
-				if err == nil {
-					err = tx.Commit(ctx)
-				}
-				_ = tx.Rollback(ctx)
-			}
-			results <- result{index: index, err: err}
+			results <- result{index: index, err: pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := CommitSelection(ctx, tx, request)
+				return err
+			})}
 		}()
 	}
-	for range requests {
-		<-ready
-	}
-	close(start)
+	storetest.WaitForLockWaiters(t, hold.Tx, len(requests))
+	hold.Release()
 	winner, conflicts := -1, 0
 	for range requests {
 		result := <-results

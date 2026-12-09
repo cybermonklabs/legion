@@ -6,7 +6,9 @@ package daemon
 // previous Dispatch build creates and migrates the database, the build under test migrates it
 // forward and serves the daemon and CLI, then the previous release's unchanged CLI and daemon
 // client read from the current server, and last the previous Dispatch build runs again. It reuses
-// public admission and agent-boundary fixtures; it never seeds workflow progress.
+// public admission and agent-boundary fixtures; it never seeds workflow progress. The index case,
+// Dispatch's canonical-work routes on two processes of one database, is
+// composed_workflows_index_test.go's.
 
 import (
 	"context"
@@ -41,17 +43,19 @@ func TestComposedWorkflowsLive(t *testing.T) {
 	}
 	cases := os.Getenv("LEGION_E2E_COMPOSED_CASES")
 	if cases == "" {
-		cases = "readers"
+		cases = "readers,index"
 	}
+	available := map[string]func(*testing.T){"readers": composedReaders, "index": composedIndex}
+	names := strings.Split(cases, ",")
 	seen := map[string]bool{}
-	for _, name := range strings.Split(cases, ",") {
-		if name != "readers" || seen[name] {
+	for _, name := range names {
+		if available[name] == nil || seen[name] {
 			t.Fatalf("unknown, unavailable or duplicate composed-workflows case %q", name)
 		}
 		seen[name] = true
 	}
-	for _, name := range strings.Split(cases, ",") {
-		t.Run(name, composedReaders)
+	for _, name := range names {
+		t.Run(name, available[name])
 	}
 }
 
@@ -300,6 +304,7 @@ func composedReaders(t *testing.T) {
 	r.scratch.stop()
 	r.scratch.binary = previous
 	r.scratch.dir = filepath.Join(previousRoot, "packages", "envoy")
+	r.scratch.webDist = filepath.Join(previousRoot, "packages", "dispatch", "web", "dist")
 	r.scratch.start()
 	older := composedHTTP(t, r, "readers-previous-refusal.json", http.MethodGet, versionPath, nil, http.StatusConflict)
 	if !strings.Contains(string(older), "DOC_NEWER_CONTENT") {

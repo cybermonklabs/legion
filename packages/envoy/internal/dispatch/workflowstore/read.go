@@ -149,11 +149,17 @@ func NewestPlan(ctx context.Context, q Queryer, issue string) (*Plan, error) {
 }
 
 // PlanWriter answers the newest plan node's recorded writer at this generation,
-// or an empty session when the issue has no plan at that generation.
+// or an empty session when the issue has no plan at that generation. It reads the
+// `part_of` tuples into the issue as NewestPlan does, so it costs the issue's own plans alone.
 func PlanWriter(ctx context.Context, q Queryer, issue string, generation int64) (string, error) {
-	rows, err := q.Query(ctx, `select coalesce(made_by->>'id', '') from workflow_nodes
-		where kind = '`+KindPlan+`' and attributes->>'issue' = $1 and attributes->>'generation' = $2
-		order by made_at desc, id desc limit 1`, issue, fmt.Sprint(generation))
+	rows, err := q.Query(ctx, `
+		select coalesce(n.made_by->>'id', '')
+		from workflow_tuples t
+		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
+			and t.from_kind = '`+KindPlan+`' and t.asserted and n.attributes->>'generation' = $2
+		order by n.made_at desc, n.id desc limit 1
+	`, issue, fmt.Sprint(generation))
 	if err != nil {
 		return "", fmt.Errorf("read the plan writer of %s at generation %d: %w", issue, generation, err)
 	}
