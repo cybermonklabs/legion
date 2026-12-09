@@ -54,9 +54,9 @@ function renderBlockSpec(
 }
 
 /**
- * A node view drawn by its block's spec, with slots a React portal fills and ProseMirror never
- * reads back: `AnchoredBlockView`, and Dispatch's requirement block's view. A slot needs a node
- * view, as Dispatch's decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside
+ * A node view with host-owned chrome and optional slots a React portal fills and ProseMirror never
+ * reads back: `AnchoredBlockView`, and Dispatch's typed-block and requirement views. A slot needs a
+ * node view, as Dispatch's decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside
  * a spec-rendered node as a suspect edit and redraws the node from its state, which would wipe a
  * portal, so `ignoreMutation` excludes the slots and `stopEvent` keeps the keystrokes and clicks
  * in them out of the editor's keymaps. The slots stay mounted, and the portals in them with them,
