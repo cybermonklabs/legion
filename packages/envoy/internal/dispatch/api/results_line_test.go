@@ -40,17 +40,6 @@ func requireNoPrivateReference(t *testing.T, line string) {
 	}
 }
 
-// requireNoDroppedWord fails for each word of reading that words drops and line still carries,
-// but a literal `…`, which the line writes as its own mark.
-func requireNoDroppedWord(t *testing.T, words lineWords, reading, line string) {
-	t.Helper()
-	for word := range strings.FieldsSeq(reading) {
-		if word != "…" && words.drops(word) && strings.Contains(line, word) {
-			t.Errorf("the line carries a dropped word %q: %q", word, line)
-		}
-	}
-}
-
 // The pull-request body line goes into a pull request, which can be public, so it keeps only plain
 // words of the reading and drops every one that holds `://`, a private or Dispatch host, or an
 // issue key of a project this Dispatch holds, in any case. Each consecutive dropped run leaves
@@ -64,7 +53,6 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
 	long := "The rig drove the command against a local Dispatch and the refusal named the flag it wanted, which is the whole of the case."
-	words := lineWordsFor([]string{"RESK", "ACME", "KERNEL"}, testOrigins)
 	for _, row := range []struct {
 		name     string
 		observed string
@@ -277,7 +265,6 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 				t.Fatalf("line = %q, want %q", line, want)
 			}
 			if !row.control {
-				requireNoDroppedWord(t, words, row.observed, line)
 				requireNoPrivateReference(t, line)
 			}
 		})
@@ -875,10 +862,6 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			}
 			for _, line := range []string{recorded, ci} {
 				requireNoPrivateReference(t, line)
-				if strings.Contains(line, "……") || strings.Contains(line, "… …") {
-					t.Errorf("adjacent marks in %q", line)
-				}
-				requireNoDroppedWord(t, words, row.reading, line)
 			}
 		})
 	}

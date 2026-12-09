@@ -1287,6 +1287,9 @@ func (w lineWords) holdsHost(word string) bool {
 	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
 }
 
+// lineMark marks a cut and a dropped run alike, so tests of a bare or trailing mark cover both.
+const lineMark = "…"
+
 // keep is text's words joined by single blanks, with each run of consecutive dropped words
 // replaced by one `…`. Re-keeping Dispatch's own mark words preserves them and collapses adjacent
 // marks, without treating `…` as a plain word.
@@ -1295,10 +1298,9 @@ func (w lineWords) keep(text string) string {
 }
 
 // keepThrough is keep stopped once what it has kept is longer than budget runes. Each run of
-// consecutive dropped words leaves one `…`, counted as one rune plus its separating blank.
-// cut reads no more of a text than that (text.HeadWords reads its first budget runes and whether
-// there are more), so a word past that point can change no line, and judging it would cost work
-// that grows with the text and changes nothing.
+// consecutive dropped words leaves one `…`. cut reads no more of a text than that (text.HeadWords
+// reads its first budget runes and whether there are more), so a word past that point can change
+// no line, and judging it would cost work that grows with the text and changes nothing.
 func (w lineWords) keepThrough(text string, budget int) string {
 	var kept strings.Builder
 	runes := 0
@@ -1312,7 +1314,7 @@ func (w lineWords) keepThrough(text string, budget int) string {
 			if lastDropped {
 				continue
 			}
-			word = "…"
+			word = lineMark
 		}
 		lastDropped = dropped
 		if kept.Len() > 0 {
@@ -1389,26 +1391,29 @@ func checkResultLine(check resolvedCheck, result model.CheckResult, words lineWo
 
 // cut is kept, the words w kept of a text with one `…` per run of consecutive dropped words, cut
 // at a word boundary to checkResultReadingRunes (text.HeadWords). A cut adds `…` unless the head
-// already ends in a mark. HeadWords cuts inside a word when the budget's first runes hold no
-// blank, and what it keeps of that word can hold a key the whole word did not (`ACME-12xyz` cut to
-// `ACME-12`), so a cut text is kept by w once more. That judging preserves mark words and replaces
-// any newly dropped fragment with a mark, collapsing adjacent marks. Where it leaves the mark
-// alone, as it does where the only blank in the budget's first runes follows a leading mark, the
-// word boundary would lose the word after that mark, which w keeps, so cut falls at the limit
-// itself (text.HeadRunes) and judges that head again. cut is empty when only marks or nothing
-// remain, so a caller never prints a bare ellipsis.
+// already ends in a mark. Where the only blank in the budget's first runes follows a leading mark,
+// the word boundary would lose the word after that mark, which w keeps, so the cut falls at the
+// limit itself (text.HeadRunes). A cut at the limit falls inside a word, there or where the
+// budget's first runes hold no blank, and what it keeps of that word can hold a key the whole word
+// did not (`ACME-12xyz` cut to `ACME-12`), so a cut text is kept by w once more. cut is empty when
+// only marks or nothing remain, so a caller never prints a bare ellipsis.
 func (w lineWords) cut(kept string) string {
 	head, cut := text.HeadWords(kept, checkResultReadingRunes)
-	if cut {
-		if head = w.keep(head); head == "…" {
-			head = w.keep(text.HeadRunes(kept, checkResultReadingRunes))
+	if !cut {
+		if head == "" || head == lineMark {
+			return ""
 		}
+		return head
 	}
-	if head == "" || head == "…" {
+	if head == lineMark {
+		head = text.HeadRunes(kept, checkResultReadingRunes)
+	}
+	head = w.keep(head)
+	if head == "" || head == lineMark {
 		return ""
 	}
-	if cut && !strings.HasSuffix(head, "…") {
-		return head + "…"
+	if !strings.HasSuffix(head, lineMark) {
+		return head + lineMark
 	}
 	return head
 }

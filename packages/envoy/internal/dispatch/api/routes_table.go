@@ -512,7 +512,8 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
 
-// resultLineMarksText is what the results routes that answer line say of its `…` marks (lineWords).
+// resultLineMarksText is what the result record and its dry run, under /api/v1 and /api/v2, say of
+// the `…` marks of the line they answer (lineWords).
 const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
 
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
