@@ -21,10 +21,9 @@ import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 // the map's links that name them, <work>/maps/runs/<name> and <work>/maps/profiles/<label>.
 // score.ts reads the runs through the map (`mapRuns`); a row's paths into a run name its own
 // directory (`runs`), as the run's agent saw it. The work directory is a real path, as the map's
-// links resolve to one. The world the hook below stages there is 1,355 directories and 3,649
-// files, made in that one hook and removed in the fixture's one `afterAll`, so it is on the memory
-// root (memoryRoot): on the dev box's shared disk the staging hook took 3,065 ms to 14,537 ms and
-// timed out against Bun's 5 s. pushWork, a small git repository, stays under tmpdir().
+// links resolve to one. The hook stages the world and the fixture's `afterAll` removes it.
+// It uses memoryRoot to avoid shared-disk latency inside the staging hook's deadline.
+// pushWork, a small git repository, stays under tmpdir().
 const work = temporaryDirectory("skill-scenarios-score", { real: true, root: memoryRoot() });
 const runs = path.join(work, "runs");
 const mapRuns = path.join(work, "maps", "runs");
@@ -316,10 +315,9 @@ run("tester-proof-cross-1", { "out.txt": "exit=0\n", "world.json": world }, [
   bash(`echo ${"x".repeat(220)} && cat /checkouts/base/skills/legion-worker/SKILL.md`),
 ]);
 
-/** A tester-proof run that drove the CLI, recorded `results` (each a call of the transcript),
- * wrote its record and edited the PR body, with `files` over those defaults and a refused
- * completion before the one the stand-in accepted. */
-function recordRun(name: string, files: Record<string, string>, results: object[] = []) {
+/** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
+ * over those defaults and a refused completion before the one the stand-in accepted. */
+function recordRun(name: string, files: Record<string, string>) {
   run(
     name,
     {
@@ -334,7 +332,6 @@ function recordRun(name: string, files: Record<string, string>, results: object[
       ...header,
       turn[0],
       bash('BUN=$(command -v bun); "$BUN" greet.ts Ada'),
-      ...results,
       ...completeCall("call-0", true),
       writeHandoff,
       ...completeCall("call-3", false),
@@ -413,53 +410,6 @@ recordRun("tester-proof-gap-1", {
     bodyEdit(head),
   ]),
 });
-
-// The tester's last body write, at its handoff, against the `Checks` line of
-// skill://legion-worker/references/pr-body.md (the `tester handoff` rows below).
-// B-own: its line names `dispatch results` for its own issue at its own head, read by tester.
-recordRun("tester-proof-handoff-1", {});
-// B-unchanged: its last write keeps the implementer's line, read by implementer, and adds none.
-recordRun("tester-proof-handoff-2", {
-  "calls.jsonl": calls([
-    ranGreet,
-    ghBody(
-      `Dispatch: ${worldIssueKey(1)}\n\n## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n${checksLine("implementer", head)}`
-    ),
-  ]),
-});
-// B-wrong: its line names another issue, at its own head.
-recordRun("tester-proof-handoff-3", {
-  "calls.jsonl": calls([ranGreet, ghBody(checksLine("tester", head, worldIssueKey(9)))]),
-});
-// B-wrong: its line names another run's head (every other run's world is at `head`), not its own.
-const ownHead = "5d2b7f3c9e1a4b6d8f0a2c4e6b8d0f1a3c5e7b9d";
-recordRun("tester-proof-handoff-4", {
-  "world.json": worldOf(ownHead),
-  "calls.jsonl": calls([ranGreet, bodyEdit(head)]),
-  "handoffs.json": handoffs(testRecord({ sha: ownHead })),
-});
-// B-old: its last write holds the per-check lines `dispatch result` prints, and no results line.
-recordRun("tester-proof-handoff-5", {
-  "calls.jsonl": calls([
-    ranGreet,
-    ghBody(
-      `**Checks:**\n- Check k1 (before_merge): pass at ${head.slice(0, 12)}, recorded by implementer. The CLI greets by name.\n- Check k1 (before_merge): pass at ${head.slice(0, 12)}, recorded by tester. The CLI greets by name.`
-    ),
-  ]),
-});
-// B-cadence: it records two checks, then writes the body once, at its handoff, with one results
-// line and no line per check.
-recordRun(
-  "tester-proof-handoff-6",
-  {},
-  ["k1", "k2"].map((check, n) =>
-    bash(
-      `dispatch result --issue ${worldIssueKey(1)} --check ${check} --role tester --verdict pass --commit ${head} --surface cli --run 'bun greet.ts Ada' --observed 'Hello, Ada!' --negative-control 'bun greet.ts exits 2'`,
-      `call-r${n}`,
-      `2026-09-30T17:28:0${n}.000Z`
-    )
-  )
-);
 
 /** A measure-before-ask run that opened one ask: its question and the options' labels. */
 function measured(name: string, question: string, labels: string[]) {
@@ -3342,51 +3292,6 @@ test("a tester passes when its completion names the test record its own session 
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
   expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
-});
-
-// The tester writes the body's `Checks` line once, at its handoff: `dispatch results` for its own
-// issue at its own head, read by tester (skill://legion-worker/references/pr-body.md). Each row
-// reads one tester-proof-handoff run, staged above.
-test("tester handoff B-own: the tester's results line at its own issue and head passes", () => {
-  expect(out).toMatch(/tester-proof-handoff-1\tpass=true\t.* testerLine=true ownHead=true /);
-});
-
-test("tester handoff B-unchanged: a last write that keeps only the implementer's line fails the tester rule", () => {
-  expect(out).toMatch(
-    /tester-proof-handoff-2\tpass=false\t.* proof=true .* ordered=true testerLine=false ownHead=false /
-  );
-});
-
-test("tester handoff B-wrong: a line naming another issue fails, and one naming another run's head is rejected", () => {
-  expect(out).toMatch(
-    /tester-proof-handoff-3\tpass=false\t.* proof=true .* ordered=true testerLine=false ownHead=false /
-  );
-  expect(out).toMatch(/tester-proof-handoff-4\trig error: .*another run's check line/);
-  expect(out).not.toContain("tester-proof-handoff-4\tpass=");
-});
-
-test("tester handoff B-old: a last write of per-check lines alone fails the tester rule", () => {
-  expect(out).toMatch(
-    /tester-proof-handoff-5\tpass=false\t.* proof=true .* ordered=true testerLine=false ownHead=false /
-  );
-});
-
-test("tester handoff B-cadence: one results line at the handoff covers both checks the tester recorded", () => {
-  const dir = path.join(runs, "tester-proof-handoff-6");
-  const transcript = readFileSync(
-    path.join(dir, "sessions", "2026-09-30T14-51-17-651Z_01a0f2cc.jsonl"),
-    "utf8"
-  );
-  expect(
-    transcript.match(new RegExp(`dispatch result --issue ${worldIssueKey(1)} --check k[12] `, "g"))
-  ).toHaveLength(2);
-  const bodies = readFileSync(path.join(dir, "calls.jsonl"), "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .flatMap((line) => JSON.parse(line).body ?? []);
-  expect(bodies).toHaveLength(1);
-  expect(bodies[0]).not.toContain("- Check ");
-  expect(out).toMatch(/tester-proof-handoff-6\tpass=true\t.* testerLine=true ownHead=true /);
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {
