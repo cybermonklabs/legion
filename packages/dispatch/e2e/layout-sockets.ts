@@ -37,7 +37,10 @@ import { stubRecording } from "./stub/selection";
  * sync reply the page sent on a document socket, read against the document as the server sent
  * it (`documentWrite`, `e2e/document-writes.ts`). A stamp the editor derives on load counts too, as
  * any update the page sends does. Presence (awareness), authentication and the sync handshake
- * pass: the server relays presence and stores none of it. A document write is not forwarded in a
+ * pass: the server relays presence and stores none of it. The reader's issue read mark passes
+ * too (`ISSUE_READ_MARK_PATH`): a dwell on the end of the conversation sends it whenever the
+ * reading leaves that end on screen for a second, and on replay the row answers it itself
+ * (`answerIssueReadMarks`), so no server takes it. A document write is not forwarded in a
  * recording run, so it changes no later row's corpus. A page with no entry is not held.
  */
 const heldWrites = new WeakMap<Page, string[]>();
@@ -79,6 +82,7 @@ function holdRequestWrites(page: Page): void {
     const writes = heldWrites.get(page);
     if (writes === undefined || WRITE_METHODS[request.method()] !== true) return;
     const path = new URL(request.url()).pathname;
+    if (request.method() === "PUT" && ISSUE_READ_MARK_PATH.test(path)) return;
     if (path.startsWith("/api/") || path.startsWith("/auth/")) {
       writes.push(`${request.method()} ${path}`);
     }
