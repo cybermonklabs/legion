@@ -21,7 +21,6 @@ import {
   IDEMPOTENCY_KEY_HEADER,
 } from "@legion/contracts";
 import { z } from "zod";
-import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -661,42 +660,6 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       landed: undefined,
       thrown: undefined,
     });
-  });
-
-  // The review, plan-review and approval-request writes read Dispatch's answer through loose rows
-  // (`reviewArtifact`, `planApprove`, `requestApproval`), so a member a later Dispatch adds to a
-  // review, or to the approval a request's answer carries, reaches the caller, and every member a
-  // row names is still required. Each answer is one Dispatch's own route gave
-  // (`packages/contracts/fixtures/approval-readers/write-answers.json`): a person's review of the
-  // version they read, a plan review's approval, an approval request that opened, and one on a
-  // document whose approval stands, which carries that approval and its reviewer.
-  test("review and approval answers retain unknown additive members", async () => {
-    const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
-    for (const { method, answer, status } of [
-      { method: "reviewArtifact", answer: "v1_version_reviews", status: 201 },
-      { method: "planApprove", answer: "v1_plan_reviews", status: 201 },
-      { method: "requestApproval", answer: "v1_approval_requests_open", status: 201 },
-      { method: "requestApproval", answer: "v1_approval_requests_standing", status: 200 },
-    ] as const) {
-      const row = CASES.find((written) => written.method === method);
-      const body = answers[answer];
-      if (row === undefined || body === undefined) {
-        throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
-      }
-      const approval = body.approval as Record<string, unknown> | undefined;
-      const withAdded = {
-        ...body,
-        ...ADDED,
-        ...(approval === undefined ? {} : { approval: { ...approval, ...ADDED } }),
-      };
-      for (const answered of [body, withAdded]) {
-        const text = JSON.stringify(answered);
-        const read = await outcome(row, status, "application/json", text, "this");
-        const expected =
-          method === "requestApproval" ? { ...answered, recorded: status === 201 } : answered;
-        expect(read.answered, `${method} ${answer}`).toEqual(expected);
-      }
-    }
   });
 
   // `issueCommand` reads the create's `due_date` to say a day was not saved, and

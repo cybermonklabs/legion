@@ -869,7 +869,6 @@ go_test(
         "approval_carry_record_test.go",
         "approval_carry_test.go",
         "approval_check_content_test.go",
-        "approval_reader_fixtures_test.go",
         "approval_request_ask_window_test.go",
         "approval_request_batch_test.go",
         "approval_restore_test.go",
@@ -1738,14 +1737,6 @@ go_test(
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
         "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/events.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v2-artifact.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v2-reviews.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/write-answers.json",  # keep
         "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep

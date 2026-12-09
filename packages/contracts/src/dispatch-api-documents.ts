@@ -283,8 +283,8 @@ export const WrittenArtifactReviewEventPayloadSchema = z
 export type ArtifactReviewEventPayload = z.output<typeof WrittenArtifactReviewEventPayloadSchema>;
 
 /** What a reader of the bus makes of an `artifact.approved` or `artifact.changes_requested`
- *  payload: every field optional, because a frame is untrusted and a missing one must not
- *  discard the event, and the actor an inbound writer, whose extra fields ride along. */
+ *  payload: every field optional, and the reviewer's `kind` an open string, since a frame
+ *  retained from an earlier release may name a kind this one does not. */
 export const ArtifactReviewEventPayloadSchema = z.object({
   artifact_id: artifactReviewEventPayloadFields.artifact_id.optional(),
   name: artifactReviewEventPayloadFields.name.optional(),
