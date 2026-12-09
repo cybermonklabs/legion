@@ -3567,7 +3567,7 @@ For a file with no `-- replaces:` line that identity is the file's own; for one 
 A row the runner fills, which an earlier runner wrote, records no applied text, since nothing says which text ran.
 The runner adds the nullable columns itself to a table an earlier runner made, in the locked transaction that creates the table (`prepareVersionTable`), reading the columns first so that the `alter table` runs once per database:
 it takes `ACCESS EXCLUSIVE` on `schema_migrations`, and its wait is bounded by `pgmigrate.LockTimeout`, five seconds.
-A wait that outlasts it, behind a `pg_dump` or a census, rolls the transaction back and tries it again after a pause while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget, as a migration is tried (`pgmigrate.RetryVersionTableLockTimeouts`, `pgmigrate.LockTimeoutRetryBudget`); a holder that outlives the budget fails the boot with the lock-timeout error, not a refusal.
+A wait that outlasts it, behind a `pg_dump` or a census, rolls the transaction back and tries it again, up to `pgmigrate.LockTimeoutAttempts` times with a pause between, as a migration is tried (`pgmigrate.RetryVersionTableLockTimeouts`); a holder that outlives every attempt fails the boot with the lock-timeout error, not a refusal.
 Adding the columns is a catalog change that rewrites no row; where the same boot also widens the version column (above), once, for a table from before the timestamps, the one statement does both, and the widen rewrites the table's few hundred rows.
 Every statement the release before it sends on the table names its columns, so that release serves beside it while it rolls, and the rows it writes record no name.
 In the same transaction, before it applies anything, the runner reads every row and judges it against this build's file of the row's version (`pgmigrate.Reconcile`):
@@ -3690,92 +3690,26 @@ It does not bound a transaction: one that runs several statements, or one of the
 The longer wait blocks no read or write: while it waits, a concurrent build or drop holds only `SHARE UPDATE EXCLUSIVE` on its table, and the drop's last `ACCESS EXCLUSIVE` is on an index that no session can use any more.
 Its cost is that the build holds `SHARE UPDATE EXCLUSIVE` longer, which holds up an autovacuum, an `ANALYZE`, another index build or DDL on that table.
 It also delays the boot, and each wait is bounded, not the attempt: a build waits more than once (for the table's writers, then for older snapshots), and an attempt that follows a timed-out one first drops its leftover.
-A build or drop that gives up on its first wait spends more than the runner's three-minute budget (below) in that one wait, so that attempt is the start's last.
-A build or drop that succeeds spends none of the budget, however long it ran.
-The cut of the run's budget (`D`, below) does not cancel a build's wait on a `virtualxid`, which holds only `SHARE UPDATE EXCLUSIVE` and no reader: past `D` a build still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes).
-Nothing stops a build or drop at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and the build or drop goes on, up to the app container's startup probe of 30 minutes (`answersProbe(8766, 10, 180)` in `infra/gcp/dispatch_kube.go`).
+Three attempts that each give up on their first wait take 15 min 6 s with the pauses; waits that each run close to five minutes can pass Dispatch's startup probe of 30 minutes (180 tries 10 s apart, `infra/gcp/dispatch_kube.go`), and the kubelet then restarts the pod, as it did under five seconds.
 The pre-deploy census judges a non-transactional migration's lock holders against the same five minutes ("Pre-deploy census" below).
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
-The runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
-The pause doubles from two seconds up to ten (`pgmigrate.LockTimeoutRetryPause`, `pgmigrate.LockTimeoutRetryPauseMax`): 2 s after the first attempt, 4 s after the second, 8 s after the third and 10 s after each one after it.
-One migration run shares one three-minute retry budget across all its steps (`pgmigrate.Locking.ForRun`, `pgmigrate.LockTimeoutRetryBudget`), and only its attempts that end in a lock timeout, and the pauses between attempts, spend it: each such attempt spends the time it took, its statements and the diagnosis of its holders included, and each pause spends its own.
-An attempt that succeeds spends none of the budget, however long it runs, a concurrent index build's whole run included, so a migration's own run time spends none of it unless its attempt times out.
-After a timed-out attempt the runner tries the step again only while what the run has spent, plus the pause before the next attempt, fits within the three minutes, whatever the attempt's number, and it reads the budget again once the pause has run, with the pause's real time charged.
-A pause that wakes past the end of the budget ends the step with its last error, `after N attempts: …`, and starts no further attempt; a next attempt due exactly at the budget still runs.
-Once the run's budget is spent, the step's lock timeout ends the start, so no later step begins, and the next start or the next roll goes on from that step.
-The pod migrates before it listens, so it is not Ready while the runner tries, and the release before it serves every request:
-holders that follow one another back to back fail no request, and the first lull between them lets the migration in.
-
-Each attempt has a cut `D`: the moment it began plus what was left of the run's budget then (`pgmigrate.Locking.ForRun`, `budgetCut` in `internal/pgmigrate/lock.go`), so from `D` on the attempt would take the run past its budget.
-The watch measures the attempt as a whole, its statements' own run time included, against what was left.
-An attempt that runs past `D` and then succeeds spends nothing, as any successful attempt; one that `D` cuts, or that times out past `D`, spends its whole time, so it is the start's last.
-The broker's migration transaction, which no retry begins, gets its `D` the same way, from the moment it begins (`pgmigrate.Locking.BeforeStep` sets that cut).
-`D` exists for the reads that queue behind the migration's lock, and so that the start ends.
-So from `D` on the lock watch cancels only a wait that holds readers.
-From `D` on, the lock watch reads on its own short interval, `min(watchInterval, deadlineInterval)` (`deadlineInterval` is 100 ms in `internal/pgmigrate/lock.go`), and cancels the runner's own backend (`pg_cancel_backend`) in the same query (`cancelWaitQuery`) in two cases, as `pg_locks` shows them at that read, whether the wait was already running at `D` or started after `D`:
-
-- the backend waits for `ACCESS EXCLUSIVE` on a relation;
-
-- the backend waits for any lock while it holds a granted `ACCESS EXCLUSIVE` lock on a committed relation.
-  `20261125163550_asks_node` is this case: it holds `ACCESS EXCLUSIVE` on `asks` while it waits for `SHARE ROW EXCLUSIVE` on `graph_nodes`, for its foreign key.
-  A relation that the migration's own transaction creates does not count, though Postgres takes `ACCESS EXCLUSIVE` on it too, because no reader can wait on a relation that is not committed: the watch's session cannot see its uncommitted `pg_class` row, so the query's join to `pg_class` leaves its lock out.
-
-Every other wait keeps its own bound: its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build or drop.
-That covers a concurrent build's wait for older snapshots (a `virtualxid`) and a backfill's wait on a row lock while it holds no `ACCESS EXCLUSIVE` on a committed relation, a migration that creates a table and then waits on a row lock among them: such a wait holds no reader, so a cancel gains nothing, and it can stop the migration from ever applying.
-Past `D`, a concurrent build already running at `D` that `D` does not cancel still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes, which the census already judges a build's holders against).
-Where it then times out, it has spent the budget, its step gives up and no later step begins, so no later build adds waits of its own; where it succeeds, it spent none of the budget, and the run goes on.
-The watch never cancels another session.
-Postgres ends the cancelled statement with SQLSTATE `57014`, which `watchExec` reports as a `*pgmigrate.LockTimeoutError` marked `RunDeadline`, naming the lock, the holders and their diagnoses, and saying the next start tries again; the attempt spends its time, so the budget is spent, and `RetryLockTimeouts` gives up at once.
-A cancel whose answer the watch could not read (its query was sent and its read then ran out of its one-second bound, or the connection broke) counts as sent, so the `57014` still comes back as that error, naming the last wait the watch read.
-A `57014` of a `statement_timeout`, when the watch sent no cancel, is no deadline cut and comes back as the plain error it is.
-Each reading before `D` runs under a context whose deadline is `D` (its dial included), so a reading in flight at `D` does not hold the cut back.
-The bound after `D` holds while the watch can read: where its dial or its query fails after `D`, nothing cancels the wait, and the wait keeps its own bound.
-The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
-So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
-The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis (`pgmigrate.LockTimeout`, 5 s, plus `diagnosisCleanupTimeout`, 1 s) = 8 s (`deadlineCleanup`), plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
-For a concurrent build or drop, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
-A start that a cancel fails therefore fails by `D` + `deadlineInterval` + 8 s (the cut plus 8 s of cleanup, and the interval), plus `diagnosisCleanupTimeout` and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the key's release): `TestARunsBudgetCutCancelsALockWait` asserts that bound for an attempt begun with none of the budget spent, the budget + `deadlineInterval` + `deadlineCleanup`.
-
-So the budget bounds the time a start spends in attempts that time out and in the pauses between them, not the start.
-A start also takes its migrations' successful attempts, however long they run, and the attempt running when the budget runs out overruns it in one of two ways:
-
-- where its wait holds readers, the watch cuts it within `deadlineInterval` of `D`, and its retry returns within the 8 s of cleanup (`deadlineCleanup`);
-
-- where its waits hold none, it keeps each wait up to its own bound (its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build or drop), and the diagnosis after it follows (`pgmigrate.LockTimeout` plus `diagnosisCleanupTimeout`, 6 s).
-
-In both cases the rollback follows, and in Dispatch the advisory key's release.
-The deploy's Pulumi apply waits for the Deployment's roll up to its 600 s progress deadline (Kubernetes's default `progressDeadlineSeconds`, which Dispatch's Deployment in `infra/gcp/dispatch_kube.go` keeps): a release whose migrations run long must fit within it, since the runner does not enforce it.
-
-During a failed attempt, a read of a relation that a statement locked waits for the lock waits of that statement and of the statements after it in the attempt, each ended at its `lock_timeout`, and also for those statements' own execution and the transaction's commit or rollback.
-For `20261125163550_asks_node`, three lock waits can hold a read of `asks`:
-
-- `ACCESS EXCLUSIVE` on `asks`;
-
-- then `SHARE ROW EXCLUSIVE` on `graph_nodes`, for the foreign key, while it holds `asks`;
-
-- then `ACCESS EXCLUSIVE` on `ask_followers`.
-
-That is 3 × 500 ms (1.5 s), and its catalog-only statements and the rollback add milliseconds.
-Each wait is bounded, not the attempt: a read of `asks` waits through the later waits too.
-The holders' diagnosis (`pgmigrate.DiagnoseLockTimeout`) runs after the rollback and the advisory key's release (after `pgx.BeginFunc` and `inMigrationLockTx` return): Postgres's abort already releases a failed top-level transaction's relation locks before `ROLLBACK`, and deferring the diagnosis ensures its dial and reads also hold neither the aborted transaction, the attempt's pooled connection, nor Dispatch's session-level migration advisory lock (or an outer transaction's locks if `Exec` ever ran inside a savepoint).
-
-A build that failed, or one still running, may leave an INVALID index of the migration's own name, which the next attempt or next start drops and builds again; each of the drop's lock waits is bounded at the build's five minutes and watched the same way, so a drop queued behind a lock is a timed-out attempt like any other.
-Each timed-out attempt is logged at WARN with its number, what the run's timed-out attempts and pauses have spent of the budget with it (`spent`), and the budget.
-A migration that times out on its last attempt fails the boot; each of its own statement lock waits lasted at most five seconds, and each first-lock wait at most two seconds.
+The runner then rolls the transaction back or closes the owned connection, holds nothing for a doubling pause starting at two seconds (`pgmigrate.LockTimeoutRetryPause`: 2 s after the first attempt, 4 s after the second, `LockTimeoutRetryPause << (n-1)`) so queued requests run, and tries again, up to three attempts (`pgmigrate.LockTimeoutAttempts`, `pgmigrate.RetryLockTimeouts`).
+A build that failed, or one still running, may leave an INVALID index of the migration's own name, which the next attempt drops and builds again; each of the drop's lock waits is bounded at the build's five minutes and watched the same way, so a drop queued behind a lock is a timed-out attempt like any other.
+An attempt is several lock waits, the first lock's or the drop's and the migration's or build's, so three attempts bound no total: each timeout bounds each wait, not the migration.
+Each timed-out attempt is logged at WARN.
+A migration that times out on every attempt fails the boot; each of its own statement lock waits lasted at most five seconds, and each first-lock wait at most two seconds, so it has held its table's reads and writes for no single wait longer than that.
 Each wait of a concurrent build or of its drop lasted at most five minutes, and held up no read or write.
-The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes, the concurrent drop's five minutes, the runner's five seconds, or the cut of the run's three-minute retry budget), the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
+The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes, the concurrent drop's five minutes or the runner's five seconds), the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
 end the holder or let it finish and start the server again.
 That query can come back empty: a prepared transaction's locks carry no pid, so the join to `pg_stat_activity` drops them (LEGION-432).
 A migration that needs another bound sets its own `SET LOCAL lock_timeout`, which each attempt sets again after the first lock.
-On a holder Postgres does not cancel (a manual `VACUUM`, an `ANALYZE`, another session's DDL or index build, an anti-wraparound autovacuum) of a table the runner first-locks, each attempt waits two seconds on the first lock rather than five (or the migration's own bound).
-Within the three-minute retry budget, counted from a step's first attempt with none of the budget spent before it, the first lock waits two seconds an attempt in 17 windows: 0-2, 4-6, 10-12, 20-22, 32-34 s and so on, every 12 s through 176-178 s, so a holder that ends inside those three minutes is waited out.
-A migration's own `SET LOCAL lock_timeout` does not lengthen its wait on these holders, because it bounds the statements after the first lock and not the first lock.
+On a holder Postgres does not cancel (a manual `VACUUM`, an `ANALYZE`, another session's DDL or index build, an anti-wraparound autovacuum) of a table the runner first-locks, a boot now waits less than before the first lock.
+Before it, each attempt's statements waited five seconds on such a holder, or the migration's own bound, so at five seconds the runner waited in the windows 0-5 s, 7-12 s and 14-19 s and outwaited a holder that ended within about 19 s.
+The first lock waits two seconds an attempt, in the windows 0-2 s, 4-6 s and 10-12 s after the first attempt starts, so a holder that ends between 12 s and 19 s now fails the boot.
+A migration's own `SET LOCAL lock_timeout` no longer lengthens its wait on these holders, because it bounds the statements after the first lock and not the first lock.
 The secrets broker's runner applies every migration in one transaction, so it does not try again:
-rolling one attempt back would roll back the migrations before it too; it runs `pgmigrate.DiagnoseLockTimeout` once that transaction's `BeginFunc` has rolled back.
-On a holder Postgres does not cancel (above), its one attempt waits two seconds, the first lock's, where it waited five.
-Where a pause of its step on `broker_schema_migrations` wakes past the end of the run's budget, that step returns its last lock timeout and makes no further attempt, so the start fails before the transaction begins, and the next start applies the migrations.
-A step whose one attempt succeeds spends none of the budget, however long it waited.
-`pgmigrate.Locking.BeforeStep` gives the transaction its own cut as it begins; without it the transaction would run under the cut of the step's last attempt, which an attempt that succeeds after a long wait for the broker's migration lock leaves minutes behind.
+rolling one attempt back would roll back the migrations before it too.
+On a holder Postgres does not cancel (above), its one attempt now waits two seconds, the first lock's, where it waited five.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
 So Postgres reads a migration's text as the census reads it ("Pre-deploy census" below), whatever a session setting, a connection option or a database default says.
@@ -4532,9 +4466,9 @@ The build is a plain `create index` in the runner's transaction, not `concurrent
 Under the `Recreate` rollout of the release it shipped in, production ran one app pod, which migrates before it listens, so no writer ran while the build held `SHARE` on `block_refs` for one scan of the table.
 Production now runs two replicas under `strategy: RollingUpdate`, which overlaps the old and the new pods, so where a deployment applies this migration in a rolling update, the build holds off the old pods' writes to `block_refs` for that scan (below).
 The census admits it only while `block_refs` is under `CensusTableLimit` and refuses it above, and then the build must be rewritten in the concurrent form (`-- pgmigrate:non-transactional`, `create index concurrently if not exists`, alone in its file) before the deployment can move.
-The drop sets `lock_timeout` to `120s` for its own transaction, because it takes `ACCESS EXCLUSIVE` on `block_refs` for the instant it unlinks the index and waits for any read an earlier pod left running or still runs, which can outlast the runner's 5 s bound on each attempt.
-That bound holds on each try, and `store.Migrate` tries a migration again after a lock timeout while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget (`pgmigrate.RetryLockTimeouts`), cancelling a wait for `ACCESS EXCLUSIVE` still running once its attempt would take the run past that budget: so the drop gets one full 120 s wait and, if that times out, a second try cut once the budget is spent.
-Where two builds serve at once, the build holds off the earlier build's writes to `block_refs` for its scan, and the drop its reads and writes for as long as it waits, up to 120 s on a try.
+The drop sets `lock_timeout` to `120s` for its own transaction, because it takes `ACCESS EXCLUSIVE` on `block_refs` for the instant it unlinks the index and waits for any read an earlier pod left running or still runs, which can outlast the runner's three attempts of 5 s.
+That bound holds on each try, and `store.Migrate` tries a migration up to 3 times after a lock timeout (`pgmigrate.RetryLockTimeouts`), so the drop waits up to 120 s on each of those 3 tries.
+Where two builds serve at once, the build holds off the earlier build's writes to `block_refs` for its scan, and the drop its reads and writes for as long as it waits, up to 120 s on each of `store.Migrate`'s 3 tries.
 Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 The release before them reads `block_refs` by `to_kind` and `to_id` alone, which the new index serves, so it runs unchanged beside them.
 
@@ -4657,8 +4591,8 @@ Its census answers `0`: a trigger runs only on later writes and rewrites no row 
 The risk `20261101182454` carries is its lock.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `artifact_versions`, the 5.2 GiB table every document save writes and every search page still reads for its snippet:
 a read is not held, since `ACCESS SHARE` does not conflict with it, but every version write waits for the commit, and the migration waits for every version write already in flight.
-Every migration runs with `lock_timeout` at `pgmigrate.LockTimeout`, five seconds, and the runner tries one whose lock wait outlasts it again while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget (`pgmigrate.LockTimeoutRetryBudget`), pausing between attempts (two seconds, doubling up to ten) and holding nothing meanwhile.
-A holder that outlives every attempt fails the migration and the boot with it:
+Every migration runs with `lock_timeout` at `pgmigrate.LockTimeout`, five seconds, and the runner applies one whose lock wait outlasts it `pgmigrate.LockTimeoutAttempts` times, three, pausing with doubling pauses (two seconds then four seconds) between attempts and holding nothing meanwhile.
+A holder that outlives all three fails the migration and the boot with it:
 that pod never serves, the release before it keeps serving every request, and the deployment reports the new pod crash-looping.
 A retry is safe — the failed attempt's transaction rolled back, so nothing of it is in the database and no version record was written, and the next boot applies the migration again from the same state.
 
@@ -4777,7 +4711,7 @@ The four item tables are small (the census of 2026-10-30 gives `comments` 110 Mi
 The migration still holds each table's lock while it waits for the next, and a live writer that writes two of these tables in the other order closes a cycle with it:
 a comment write that goes on to write `asks`, as for `0066`, or a version write, whose insert takes `document_search` through `20261101182454`'s trigger and whose task-progress update then takes `issues`.
 So it sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout` (1 s by default), as `0066` does:
-it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget (`pgmigrate.LockTimeoutRetryBudget`), with pauses of two seconds doubling up to ten, then at the next boot.
+it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, `pgmigrate.LockTimeoutAttempts` times, three, with doubling pauses (two seconds then four seconds), then at the next boot.
 The cost is `0066`'s too: a holder that outlasts half a second on every attempt fails that boot, and so does an autovacuum of `asks`, `comments`, `issues`, `messages` or `document_search` that Postgres does not cancel for the runner's first lock, as for `0066`;
 the release before keeps serving, and a retry is safe because the failed attempt's transaction rolled back.
 Its census answers `0`: a trigger runs only on later writes and rewrites no row already stored.
@@ -5525,7 +5459,7 @@ The functions, which lock no table, are created first, and the triggers then tab
 the order the server's own writes take them in (an issue's write, then its document's, then `0140`'s enqueue into `embeddings`), as `20261101182522` takes its five in one order.
 The migration still holds each table's lock while it waits for the next, and a writer that takes two of these tables in another order closes a cycle with it.
 So it sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout` (1 s by default):
-against such a writer it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again while what the run's timed-out attempts and pauses have spent, plus the next pause, fits within the run's three-minute retry budget (`pgmigrate.LockTimeoutRetryBudget`), with pauses of two seconds doubling up to ten, then at the next boot.
+against such a writer it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, `pgmigrate.LockTimeoutAttempts` times, three, with doubling pauses (two seconds then four seconds), then at the next boot.
 Production runs one replica under `Recreate` (`packages/envoy/infra/README.md`), so no writer of this server's own runs during the migration there;
 the rule holds where two builds serve at once, where several processes run, and against a writer outside the server.
 The cost is `20261101182522`'s: a holder that outlasts half a second on every attempt fails that boot, and so does an autovacuum of one of the seven tables that Postgres does not cancel for the runner's first lock, as for `0066`, and a retry is safe because the failed attempt's transaction rolled back.
@@ -5543,8 +5477,8 @@ it takes `SHARE UPDATE EXCLUSIVE` on `embeddings`, which no read or write of the
 On a synthetic corpus of production's size, on the builds Job `scripts/coverage-scale.sh` runs (2026-11-18), the old indexes took 7.5 to 10.6 s (unembedded) and 3.9 to 5.8 s (embedded) to build, and the new ones store more in each entry, so their builds write more;
 under `Recreate` the old pod has stopped before the boot that builds them, so that time is downtime.
 Each drop takes `ACCESS EXCLUSIVE` on `embeddings` for the instant it unlinks its index, inside the runner's transaction, and reads no row of the table, so the census admits it whatever the size of `embeddings` (`catalogOnlyDrop`).
-Each sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s reasons: a read of `embeddings` the stopped pod left can still run when the drop asks for its lock, and under the runner's 5 s bound alone, reads that hold `embeddings` through every attempt of the run's three-minute budget (`pgmigrate.LockTimeoutRetryBudget`) would make the boot exit and start again.
-So each drop waits up to 120 s on a try (and any second try is cut once the run's three-minute retry budget is spent), and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `embeddings` for as long as it waits.
+Each sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s reasons: a read of `embeddings` the stopped pod left can still run when the drop asks for its lock, and under the runner's 5 s bound a read that outlasts about 21 s would make the boot exit and start again.
+So each drop waits up to 120 s on each of `store.Migrate`'s 3 tries, and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `embeddings` for as long as it waits.
 The four censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 A failed concurrent build leaves an INVALID index of the new name on `embeddings`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot;
 while it is invalid, the probe reads that half's rows another way and answers the same age, more slowly.
@@ -6084,8 +6018,6 @@ It refuses:
 
 - a census that fails or answers anything but one integer in one row;
 
-- a migration that takes ACCESS EXCLUSIVE on a relation on which the release that serves holds locks with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1% or more ("Relations read without a gap" below);
-
 - a database that records no version yet holds tables, on its first migration: the runner would apply every migration from `0001` over them.
 
 Every refusal a lock holder causes (an old transaction, one whose age the census cannot see, an autovacuum Postgres will not cancel, a table it could not read) carries each such holder's diagnosis, read when the census refused, since the holder has usually gone by the time anyone looks:
@@ -6146,260 +6078,6 @@ a data exception's quotes the row value that failed to cast, and a `reg*` cast's
 the advice about an earlier migration creating a missing name is given only for a name the census's own text spells.
 The census writes nothing.
 An argument `envoy-dispatch` does not know is refused with exit 2, never served, so an image that predates a subcommand cannot boot and migrate when a deployment asks it for one.
-
-#### Relations read without a gap
-
-The census refuses a pending migration that takes ACCESS EXCLUSIVE on a relation of the list in `internal/dispatch/store/held_tables.go` that the database holds (`pgmigrate.CensusOptions.Held`).
-The release that serves holds a lock on each of these relations with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1% or more, by the measurement of one of the two reads below (the longest holds, searches and backlink closures among them, run for 10 to 30 s, and even shorter reads leave too few gaps).
-A migration that takes ACCESS EXCLUSIVE on such a relation waits behind every read, and every read after it waits behind the migration.
-So each attempt waits up to its `lock_timeout`, and the runner's retry budget (`pgmigrate.LockTimeoutRetryBudget`, "Database migrations" above) helps only where the reads leave a gap.
-The rule covers every migration except the 424 files `main` held at `20f7ea15e3`, which the census exempts by name (`internal/dispatch/store/held_exempt.txt`).
-Every one of those 424 has applied in production, so a database that is behind, a test's database at version 52 among them, still catches up through them, while a migration added later with an old version is held to the list.
-The broker's census passes no list.
-
-The census reads the statements with Postgres's own parser (`exclusiveReader` in `internal/pgmigrate/exclusive.go`), and `TestTheCensusReadsAccessExclusiveAsPostgresTakesIt` holds that reading to the locks PostgreSQL 18.7 takes.
-These take ACCESS EXCLUSIVE:
-
-- `alter table`, `alter index`, `alter view` and `alter materialized view`, unless every subcommand takes a lighter lock.
-  The lighter ones are `set statistics`, a column's `set (…)` and `reset (…)`, `validate constraint`, `cluster on`, `set without cluster`, `enable trigger`, `disable trigger`, `add constraint … foreign key`, `attach partition` and `detach partition … concurrently` (on the partitioned table), and a `set (…)` or `reset (…)` of `fillfactor`, `toast_tuple_target`, `parallel_workers`, `log_autovacuum_min_duration`, `deduplicate_items` and the `autovacuum_…` and `vacuum_…` parameters.
-  `add column` takes ACCESS EXCLUSIVE, whatever the column.
-
-- `attach partition` on the partition and the default partition, `detach partition` on the partition, with `concurrently` too, and without it on the default partition, and `create table … partition of` on the partitioned table and its default partition.
-
-- `drop constraint` of a foreign key, `drop column` of a column a foreign key holds and `alter column … type` of a column a foreign key holds, also on the key's other table, whose triggers Postgres drops.
-
-- `create or replace view` of a view that exists, a rename of a table, a view, a column, a constraint, a trigger, a rule or a policy, and `alter … set schema`.
-
-- `drop table`, also on each table its foreign keys reference, `drop view`, `drop index` without `concurrently`, and `drop trigger`, `drop rule` and `drop policy` of one the table has.
-
-- `truncate`, `lock table` in `access exclusive` mode, which a `lock table` that names no mode takes, also on the relations a view reads, `create rule`, `create policy`, `alter policy`, and `cluster`, `vacuum full`, `reindex` and `refresh materialized view` without `concurrently` (boolean option values in `reindex (concurrently …)` and `vacuum (full …)` are read as Postgres's `defGetBoolean` reads them, failing closed on any unreadable value).
-
-A lock on an index is its table's: the planner locks every index of a table it plans a read of, so a read waits behind `drop index`, `reindex` or `alter index … set tablespace`.
-On PostgreSQL 18.7 a read of a table timed out behind an `alter index … set tablespace` of one of its indexes.
-`create index` with or without `concurrently`, `create trigger`, `create or replace function`, `create view`, `comment`, and an `insert`, `update`, `delete`, `merge` or `select` that calls no function outside `pg_catalog` and fires no trigger that a pending migration creates, replaces or enables, take none.
-The census cannot read which relations a `do` block, a `call`, a statement of an extension, a drop with `cascade`, a statement of a kind it does not know or a migration that does not parse take ACCESS EXCLUSIVE on.
-It does not follow the foreign keys of a table whose name needs quotes (one that `quote_ident` quotes, such as a name with upper case or a reserved word), so a `drop table` or a `truncate … cascade` of such a table is one of these too.
-It finds a foreign key in the catalog by the names a statement gives, as the catalog holds them before any pending migration applies, and does not follow a rename, a `set schema` or an add back to the catalog, so these are among them too (`pendingName` and `keyPartners` in `internal/pgmigrate/exclusive.go`):
-
-- a statement that takes ACCESS EXCLUSIVE on a relation under a name that a pending `… rename to` or `… set schema` gave a relation, whether or not the database holds a relation of that name: a `drop table` of a table that a pending migration renamed or moved, a `drop table` of a table under a name that pending renames swapped with another table's, and a `truncate … cascade` that reaches a table under such a name through a foreign key, among them;
-
-- a `drop constraint`, `drop column` or `alter column … type` of:
-  a constraint or a column that the database does not hold on its table under those names, except a `drop constraint if exists` or `drop column if exists` of a table that is neither in a partition or inheritance tree in the database (a partitioned table, a partition, or a parent or a child of inheritance) nor marked as a changed tree by a pending migration (the trees the census reads as changed, below), which then drops nothing and takes no lock beyond its own table's;
-  a constraint or a column that a pending statement gave its name, by `rename constraint`, `rename column`, `add constraint` with a name or `add column` (the column and each named constraint of it), even where the database holds another one of that name;
-  a table under a name that a pending rename or `set schema` gave;
-  a table that a foreign key a pending migration adds goes from, or, for `alter column … type` and a drop with `cascade`, to, since the census cannot tell which constraint and which column that key is on;
-  or a table that is in a partition or inheritance tree in the database or marked as a changed tree, whenever an earlier pending statement added any foreign key or ran `alter table … detach partition`.
-  Every case after the first applies with `if exists` or without it.
-  A table in a tree (or marked as a changed tree) gets no `if exists` exception, and fails closed after a pending foreign key or `detach partition` even on a column or constraint the database already holds, because a foreign key a pending statement adds to a partitioned table (by `add constraint` or by `add column … references`) gives each partition a copy of the key that stays on the partition after `detach partition`, and because `alter table only` of a partitioned table takes ACCESS EXCLUSIVE on its partitions even where it drops nothing.
-
-- a `drop table` or `drop foreign table` of a table that is in a partition or inheritance tree in the database or marked as a changed tree, whenever an earlier pending statement added any foreign key or ran `alter table … detach partition`, with `if exists` or without it.
-  The census reads a dropped table's keys by the table each key names, in the database and in the keys pending statements add, and a key a pending statement adds to a partitioned table also puts a copy on each partition, which it does not find there; once a pending `detach partition` detaches a partition holding such a copy, its `drop table` takes ACCESS EXCLUSIVE on the key's other table.
-  On PostgreSQL 18.7 a `drop table` of a partition that is still attached takes none there, but the census does not tell the two apart and refuses both.
-
-Of a table that a pending migration creates, which the database does not hold, a `drop constraint`, `drop column` or `alter column … type` is one of these only where a key that a pending migration adds goes from the table, or, for `alter column … type` and a drop with `cascade`, to it, or where the census marks the table as a changed tree; the census reads no lock of it otherwise.
-Postgres takes its locks on the relation the statement reaches and on the other table of each key it drops or rebuilds, whatever the names the census finds in the catalog.
-The way out is a later release: drop or change the object in a release after the one that renames, moves or adds it, adds the key, changes the tree or detaches the partition has deployed, when the census finds it in the catalog; for an `if exists` drop of a name that no release adds on a table in a tree (or marked as a changed tree), leave out the drop.
-Nor can it read the body of a function or of a trigger, so it treats these the same way:
-
-- a statement that calls a function outside `pg_catalog` where it runs, as `call f()` does: `select f()`, a function in a `from` list, a function in the expressions of an `insert`, `update`, `delete`, `merge` or `values`, and where DDL evaluates an expression now, a function in the default of an `add column`, in a generated expression, in an index expression, in a check constraint being validated, and in a `using` expression of `alter column … type`;
-
-- a statement that runs a function, or fires a trigger, that a pending migration creates, replaces or enables: this migration, or an earlier pending one.
-
-The census finds whether a write reaches such a trigger through the inheritance and partition trees of the catalog it reads, which no pending migration has changed yet.
-So it reads each tree that a pending migration changes as changed: a tree it creates or adds a partition or a child table to (`create table … partition by`, `… partition of` or `… inherits`, `attach partition` and `inherit`), and the tree of a table it runs `alter table only … enable trigger all` or `user` on, since Postgres gives a partition a copy of each row trigger of its parent, disabled where the parent's is, as it creates or attaches the partition.
-It holds every changed tree as one set: where such a trigger is on a table of any changed tree, it refuses every write of an event the trigger fires on to a table of any changed tree, whether or not the two tables are in one tree.
-Where a pending migration changed a tree under a changed session setting, which keeps the census from reading the tree's tables, it refuses every later write of an event such a trigger fires on.
-
-A schema-qualified function name is exact; an unqualified name resolves through the search path as Postgres resolves it, `pg_catalog` first unless the path names it, and the runner pins its search path.
-The census reads the catalog in its transaction to find whether the name resolves only to `pg_catalog` functions, and where it cannot tell it refuses.
-A statement that only defines code (`create function`, `create view`, `create trigger`), an index expression or a default that calls only `pg_catalog` functions, and a write that fires an existing enabled trigger stay admitted: the serving release fires those same triggers with each of its writes, so a strong lock in one would already stall production (a disabled trigger it does not fire, so `alter table … enable trigger` puts the trigger under the rule above).
-Because such a migration can take ACCESS EXCLUSIVE on any relation, the census fails closed: wherever the database holds any relation of the list, it refuses the migration once, naming the unread kinds and every listed relation the database holds, saying it cannot tell which of them the migration locks, asking for statements the census reads (written inline, not in a function, a trigger or a `do` block) and (in place of a drop with `cascade`) dropping each dependent object by name before dropping without `cascade`, and pointing to this section for the measurements.
-For each of the forms above that a pending rename, `set schema`, add, detach or tree check makes, the unread kind the refusal names says so and gives that way out (a later release, or leaving out a drop of a name no release adds).
-Where the database holds no relation of the list, it refuses nothing.
-A relation that an earlier pending migration creates is not in the database the census reads, and the census does not refuse a lock on it, except the forms above that it cannot read: a `drop constraint`, `drop column` or `alter column … type` of a table with a key that a pending migration adds or of a table marked as a changed tree, a `drop table` of a table marked as a changed tree after a pending foreign key or `detach partition`, and a statement under a name that a pending rename or `set schema` gave the relation.
-
-The census admits each of these unread, since it follows a pending function no further than a direct call and the trigger a write fires, and a foreign key only where it can match the key's tables to the statement's by name:
-
-- A pending function reached through an operator or a cast is admitted unread.
-
-- A pending function reached through a view or a rule is admitted unread, whether the view is read or a materialized view over it is refreshed concurrently.
-
-- A pending function reached through an existing column default or generated column is admitted unread.
-
-- A pending function reached through a check constraint or a domain check is admitted unread.
-
-- A pending function reached through a row-level policy is admitted unread.
-
-- A pending function reached through an existing expression index is admitted unread.
-
-- A pending migration that replaces a helper function that an existing trigger's function calls is admitted unread: the trigger and its function stay as they are, but the next write runs the new helper, and Postgres records no dependency for a call found only inside a function body's string, so the census cannot see that the trigger now reaches pending code.
-
-- A table a foreign key reaches from a table whose name needs quotes is admitted unread by the census's reading of the tables a migration locks (`pgmigrate.CensusTables`, "Pre-deploy census" above), which reads the statement's name without its quotes and the key's with them, so it does not follow the keys of such a table that a migration writes or drops.
-  A key that a pending migration adds is read from the migration's text, lower-cased and without quotes, so neither census finds a table of it whose name has upper case.
-  No table of Dispatch has a name that needs quotes.
-
-Such a placement of a lock-taking statement is not a pattern migrations use: the census reads the forms a migration author writes, which are a direct call of a function outside `pg_catalog`, a write that fires a trigger that a pending migration creates, replaces or enables, a `call` and a `do` block.
-
-The refusal names the statement's kind, the relation, the measurement that put the relation on the list, and the form to write instead:
-
-- for an added column, a table of its own, keyed by the listed table's key, which the reads join where they need the column;
-
-- for a changed view, the view under a new name, to which the reads move;
-
-- otherwise, a form that takes no ACCESS EXCLUSIVE on the relation.
-
-A relation comes off the list only in the pull request that makes its reads short, with each read that holds it taken again and the new numbers written into `internal/dispatch/store/held_tables.go` and into the tables and figures below.
-
-The list is derived in code from two reads of `pg_locks` and the runner's own constants:
-
-- On 2026-12-03 from 14:58:25Z to 15:10:44Z, while two pods of build `e778a6d640` served, 3,000 read-only samples of `pg_locks` on Dispatch's production database, a median 236 ms apart and at most 771 ms, counted the sessions holding a granted `AccessShareLock` on every relation of schema `public`, joined to the holders' transaction starts.
-  117 tables and views had a holder in at least one sample.
-
-- On 2026-12-06 from 11:49:48Z to 12:54:51Z, while build `7db24532` (`legion-envoy-v35.125.0`) served, 44,228 read-only samples of `pg_locks` on Dispatch's production database, a median 80 ms apart and at most 2,565 ms, read every relation lock of any mode on 17 tables, leaving out the sampler's own sessions, with the query below.
-  It counts a granted lock of any mode, not only an `AccessShareLock`, because ACCESS EXCLUSIVE conflicts with every mode: a table is free in a sample where no other session holds a granted lock of any mode on it.
-  16 of the 17 tables had a holder in at least one sample; `project_access` had none.
-
-- Under `pgmigrate.LockTimeoutRetryBudget` (3 min) and its pauses (`pgmigrate.LockTimeoutRetryPause`, 2 s, doubling up to `pgmigrate.LockTimeoutRetryPauseMax`, 10 s), a migration whose attempts each wait `pgmigrate.LockTimeout` (5 s) and time out gets `n = pgmigrate.AttemptsWithin(pgmigrate.LockTimeout) = 14` attempts (a migration that sets a shorter `lock_timeout` gets more, up to `pgmigrate.AttemptsWithin(0) = 20`).
-
-- Treating the samples as independent, a relation free in share `p` of samples is held at every one of `n` attempts with chance `(1 - p)^n`.
-  The census holds every relation whose chance is at least 1% by either read (`(1 - p)^n >= 0.01`), which sets the cut at `p < 1 - 0.01^(1/n)` — 28.03% at `n = 14`.
-  A relation both reads put on the list carries the 2026-12-03 sample's measurement, which a refusal quotes.
-
-By the 2026-12-03 sample, that rule puts 28 tables on the list (`internal/dispatch/store/held_tables.go`):
-
-| Relation | Free (`p`) | Longest gap | Oldest holder (p50 / p95 / max) |
-| --- | --- | --- | --- |
-| `artifacts` | 0.30% (9 / 3,000) | 459 ms | 10.7 s / 14.8 s / 17.8 s |
-| `issues` | 0.47% (14 / 3,000) | 459 ms | 10.5 s / 14.7 s / 17.8 s |
-| `comments` | 0.50% (15 / 3,000) | 240 ms | 10.6 s / 14.7 s / 17.8 s |
-| `asks` | 0.53% (16 / 3,000) | 459 ms | 10.6 s / 14.7 s / 17.8 s |
-| `graph_tuples` | 0.60% (18 / 3,000) | 459 ms | 10.7 s / 14.8 s / 17.8 s |
-| `graph_nodes` | 0.77% (23 / 3,000) | 459 ms | 10.6 s / 14.8 s / 17.8 s |
-| `message_blocks` | 0.87% (26 / 3,000) | 680 ms | 10.5 s / 14.7 s / 17.8 s |
-| `projects` | 1.17% (35 / 3,000) | 1,642 ms | 10.5 s / 14.7 s / 16.6 s |
-| `document_blocks` | 1.60% (48 / 3,000) | 912 ms | 10.6 s / 14.7 s / 17.8 s |
-| `artifact_versions` | 1.67% (50 / 3,000) | 1,348 ms | 10.6 s / 14.7 s / 16.6 s |
-| `messages` | 1.77% (53 / 3,000) | 1,810 ms | 10.5 s / 14.7 s / 17.8 s |
-| `events` | 3.53% (106 / 3,000) | 1,407 ms | 18.4 s / 110.3 s / 138.4 s |
-| `document_block_texts` | 4.00% (120 / 3,000) | 8,942 ms | 10.6 s / 14.7 s / 16.6 s |
-| `embeddings` | 4.53% (136 / 3,000) | 10,262 ms | 11.0 s / 14.9 s / 26.9 s |
-| `document_search` | 4.67% (140 / 3,000) | 9,778 ms | 10.7 s / 14.7 s / 16.6 s |
-| `comment_block_texts` | 4.77% (143 / 3,000) | 12,874 ms | 10.7 s / 14.7 s / 16.6 s |
-| `ask_block_texts` | 4.77% (143 / 3,000) | 12,874 ms | 10.7 s / 14.7 s / 16.6 s |
-| `refs` | 15.97% (479 / 3,000) | 2,133 ms | 1.5 s / 8.4 s / 17.8 s |
-| `block_refs` | 16.87% (506 / 3,000) | 2,106 ms | 1.5 s / 8.4 s / 17.8 s |
-| `comment_blocks` | 19.87% (596 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
-| `comment_block_refs` | 20.87% (626 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
-| `message_block_refs` | 21.30% (639 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
-| `ask_blocks` | 21.30% (639 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
-| `ask_block_refs` | 21.33% (640 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
-| `issue_components` | 25.40% (762 / 3,000) | 2,387 ms | 1.1 s / 7.1 s / 17.8 s |
-| `issue_links` | 25.40% (762 / 3,000) | 2,387 ms | 1.1 s / 7.1 s / 17.8 s |
-| `components` | 26.23% (787 / 3,000) | 2,387 ms | 1.0 s / 6.8 s / 17.8 s |
-| `issue_component_members` | 26.27% (788 / 3,000) | 2,387 ms | 1.0 s / 6.8 s / 17.8 s |
-
-Just above the cut in that sample are `priority_tuples` (34.13%, 1,024 / 3,000), which the 2026-12-06 read puts on the list (below), and, left off the list, `priority_nodes` (35.43%, 1,063 / 3,000), `issue_external_links` (38.50%, 1,155 / 3,000), `pull_request_heads` (40.10%, 1,203 / 3,000) and `design_gates` (40.27%, 1,208 / 3,000).
-By this sample, `graph_edges` (a view) was free in 66.50% of samples (1,995 / 3,000), with gaps up to 9.2 s, so it stays off the list.
-
-By the 2026-12-06 read, the rule puts two more tables on the list, which the 2026-12-03 sample left off (`priority_tuples` free of an `AccessShareLock` in 34.13% of its samples, `server_processes` in 43.70%):
-
-| Relation | Free (`p`) | Longest free run |
-| --- | --- | --- |
-| `priority_tuples` | 11.25% (4,977 / 44,228) | 2,709 ms |
-| `server_processes` | 18.66% (8,254 / 44,228) | 4,160 ms |
-
-So the list holds 30 tables.
-The other twelve tables that read finds below the cut are on the list by the 2026-12-03 sample, with its measurement: `artifacts`, `asks`, `comments`, `embeddings` and `issues`, never free; `graph_tuples` (0.01%, 5 / 44,228), `graph_nodes` (0.02%, 9 / 44,228), `projects` (0.07%, 31 / 44,228), `messages` (0.09%, 39 / 44,228), `document_blocks` (0.14%, 64 / 44,228), `artifact_versions` (0.17%, 73 / 44,228) and `issue_components` (5.59%, 2,473 / 44,228).
-Above the cut are `session_titles` (97.55%, 43,143 / 44,228) and `priority_members` (98.52%, 43,573 / 44,228).
-
-To measure as the 2026-12-03 sample did, take the `pg_locks` sample while the release serves its ordinary load.
-It reads `pg_locks` and `pg_stat_activity`, which lock no table, as the deployment's read-only login of the production database, across every relation of schema `public` (tables, views and indexes; keep tables and views, `c.relkind in ('r', 'p', 'v', 'm', 'f')`, when tabulating relations for the list).
-Each sample runs in its own read-only transaction (`BEGIN READ ONLY`, the query, `select pg_sleep(0.2)`, `COMMIT`, repeated 3,000 times, or under `\watch` with `default_transaction_read_only = on`) so `pg_stat_activity` refreshes at every sample.
-A login that holds `pg_read_all_stats` joins `pg_catalog.pg_stat_activity`; a read-only login that cannot read another role's `xact_start` joins `legion_read.activity()` in its place:
-
-```sql
-select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as t, c.relname, c.relkind, count(*) as holders,
-  round(extract(epoch from max(clock_timestamp() - a.xact_start))::numeric, 3) as oldest_s
-from pg_catalog.pg_locks l
-join pg_catalog.pg_class c on c.oid = l.relation
-left join legion_read.activity() a on a.pid = l.pid
-where l.locktype = 'relation' and l.mode = 'AccessShareLock' and l.granted
-  and l.database = (select oid from pg_catalog.pg_database where datname = current_database())
-  and l.pid <> pg_catalog.pg_backend_pid()
-  and c.relnamespace = 'public'::regnamespace
-group by c.relname, c.relkind
-union all
-select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '#sample', '-', 0, null;
-```
-
-The `#sample` marker row marks each sample even when nothing is held.
-For each relation, the share of samples with no row for it is the free share `p`, its longest run of such samples is the longest gap, and the oldest holder's age is read at p50, p95 and at most over the samples that hold it.
-
-To take the 2026-12-06 read again, run the query below under `psql`'s `\watch` while the release serves its ordinary load, as the deployment's read-only login, in `psql`'s default autocommit, so each sample is its own read-only transaction.
-Save it in a file of your own outside the repository, such as `lock-sample.sql`.
-Each sample reads one timestamp, every relation lock of any mode, granted or not, on the 17 tables, each with its session from `legion_read.activity()`, and each session of this database that holds a snapshot (`backend_xmin`).
-It leaves out its own session by process id and every sampler session by `application_name`, and its `tick` row marks the sample even when nothing is held.
-`\watch i=0.08` sets an 80 ms interval (`psql` 16 and later; an earlier `psql` writes `\watch 0.08`):
-
-```sql
-\set AUTOCOMMIT on
-\pset tuples_only on
-\pset format unaligned
-\pset fieldsep '\t'
-\pset footer off
-set default_transaction_read_only = on;
-with s as materialized (select statement_timestamp() as sampled_at),
-act as materialized (
-  select pid, datname, backend_type, usename::text as usename, application_name, state,
-         xact_start, backend_xmin::text as backend_xmin,
-         left(regexp_replace(coalesce(query, ''), '\s+', ' ', 'g'), 100) as query
-  from legion_read.activity()
-  where pid <> pg_backend_pid() and coalesce(application_name, '') <> 'dispatch-lock-sample'
-),
-locks as (
-  select 'lock'::text as kind, c.relname::text as relname, l.mode::text as mode, l.granted::text as granted,
-         l.pid, a.backend_type, a.usename, a.application_name, a.state,
-         extract(epoch from (select sampled_at from s) - a.xact_start)::numeric(12,3) as xact_age_s,
-         null::text as backend_xmin, a.query
-  from pg_locks l
-  join pg_class c on c.oid = l.relation
-  join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
-  join act a on a.pid = l.pid
-  where l.locktype = 'relation'
-    and l.database = (select oid from pg_database where datname = current_database())
-    and c.relname in ('artifact_versions', 'artifacts', 'asks', 'comments', 'document_blocks', 'graph_nodes', 'graph_tuples', 'messages', 'project_access', 'projects', 'issues', 'issue_components', 'server_processes', 'embeddings', 'priority_tuples', 'priority_members', 'session_titles')
-),
-snaps as (
-  select 'snapshot'::text, null::text, null::text, null::text, a.pid, a.backend_type, a.usename, a.application_name, a.state,
-         extract(epoch from (select sampled_at from s) - a.xact_start)::numeric(12,3), a.backend_xmin, a.query
-  from act a
-  where a.backend_xmin is not null and a.datname = current_database()
-)
-select (select sampled_at from s) as sampled_at, x.* from (
-  select 'tick'::text as kind, null::text as relname, null::text as mode, null::text as granted, null::int as pid,
-         null::text as backend_type, null::text as usename, null::text as application_name, null::text as state,
-         null::numeric(12,3) as xact_age_s, null::text as backend_xmin, null::text as query
-  union all select * from locks
-  union all select * from snaps
-) x
-\watch i=0.08
-```
-
-One session runs it for 303 s and writes its raw lines to a file of its own:
-
-```sh
-timeout -s INT 303 psql -X -q -v ON_ERROR_STOP=1 -f lock-sample.sql \
-  'host=<host> dbname=<database> user=<read-only-login> sslmode=require application_name=dispatch-lock-sample' > samples-01.tsv
-```
-
-The 2026-12-06 read ran thirteen such sessions, each started 300 s after the one before, which covered the 65 minutes from 11:49:48Z to 12:54:51Z, so two connections were open only while one session handed over to the next.
-Keep every raw line: each begins with its sample's timestamp (`sampled_at`), and the figures come from those timestamps afterwards.
-For each table, the samples are the `tick` rows, the share of them with no `lock` row of the table whose `granted` is `true` is its free share `p`, and the time from the first to the last sample of its longest run of such samples is its longest free run.
-
-A second way, to see which statements hold those relations, is the database log.
-The database log names each statement the server cancels at its `statement_timeout`, in an `ERROR:  canceling statement due to statement timeout` line, and gives the statement's text in a `STATEMENT:` line of the same entry.
-With the process id and the session's line number in `log_line_prefix` (`%p` and `%l`, as `[%p]: [%l-1]`), both lines of one entry carry the same pair.
-Pair each such `ERROR` line with the `STATEMENT` line of its process id and line number, count the cancelled statements and the paired ones, sort the paired ones by the comment that opens each query (`/* refs.Closure */` is a backlink closure), and count, for each relation, the paired statements whose text reads it.
 
 ### The node and tuple store census
 
