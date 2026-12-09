@@ -26,10 +26,8 @@
 -- it reads its statistics all the same: 300 items scored on it and on an index of the column
 -- answered the same scores.
 --
--- Why it ships after 20261208053027_pg_textsearch. The access method is pg_textsearch's, and a
--- pending create extension takes the census's size exemptions from every later pending migration
--- (cmd/dispatch/README.md, "Pre-deploy census"), so the extension's migration reaches production in
--- a release before this one.
+-- Why it sorts after 20261208053027_pg_textsearch. The access method is pg_textsearch's, and that
+-- migration creates the extension, so the runner applies it before this build.
 --
 -- What it costs at boot, why it is exempt from the census's size limit, and what a failed build
 -- leaves are 20261206023337_embeddings_cosine_message_block's: two passes over the table's heap
