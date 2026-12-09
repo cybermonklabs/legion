@@ -249,7 +249,9 @@ type grantUsedField struct {
 // session's. Row and Attrs both write exactly these, so a field added here reaches both, redacted
 // alike.
 func (e GrantUsed) fields() []grantUsedField {
-	fields := []grantUsedField{{"names", e.Names}, {"reason", e.Reason.String()}}
+	fields := make([]grantUsedField, 2, 4)
+	fields[0] = grantUsedField{"names", e.Names}
+	fields[1] = grantUsedField{"reason", e.Reason.String()}
 	if e.Session == nil {
 		return append(fields, grantUsedField{"airlock", true})
 	}
