@@ -239,6 +239,7 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 	v := newNativeJudgment()
 	built := map[bep.TargetID]int{}
 	own := 0
+	ownFailed := false
 	for _, b := range c.completed {
 		id := bep.TargetID{Label: b.Label, Configuration: b.Configuration, Aspect: b.Aspect}
 		built[id]++
@@ -254,6 +255,7 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 		case !b.Success:
 			// Presence of completed matters: proto3 omits success when it is false.
 			v.fail(where + " reports a failed target build")
+			ownFailed = ownFailed || b.Aspect == ""
 		}
 		if built[id] > 1 {
 			v.incomplete(where + " occurs more than once")
@@ -267,10 +269,15 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 			v.incomplete(fmt.Sprintf("missing announced TargetCompleted aspect %q", id.Aspect))
 		}
 	}
-	test := target.test || len(c.results) > 0 || len(c.summaries) > 0 || len(c.tests) > 0
-	if test {
+	executions := len(c.results) > 0 || len(c.summaries) > 0 || len(c.tests) > 0
+	switch {
+	case target.test && own == 1 && ownFailed && !executions:
+		// Bazel 8.9 announces test results and a summary only for a successful test build
+		// (TargetCompleteEvent.createFailed passes isTest=false), and the streamer discards
+		// the zero-run summary it aggregates for an unbuilt test. The failed build is final.
+	case target.test || executions:
 		judgeNativeTests(&v, c)
-	} else if !target.kindKnown {
+	case !target.kindKnown:
 		v.incomplete("missing TargetConfigured kind; cannot establish a build-only target")
 	}
 	slices.Sort(v.Reasons)
@@ -294,7 +301,7 @@ func judgeNativeTests(v *nativeJudgment, c *nativeConfigurationEvidence) {
 	type coordinates struct{ run, shard int32 }
 	type attempts struct{ count, highest int32 }
 	groups := map[coordinates]attempts{}
-	var highest int32
+	shardAttempts := map[int32]int32{}
 	for _, r := range c.results {
 		id := r.ID
 		where := fmt.Sprintf("TestResult run %d shard %d attempt %d", id.Run, id.Shard, id.Attempt)
@@ -318,7 +325,7 @@ func judgeNativeTests(v *nativeJudgment, c *nativeConfigurationEvidence) {
 		g.count++
 		g.highest = max(g.highest, id.Attempt)
 		groups[key] = g
-		highest = max(highest, id.Attempt)
+		shardAttempts[id.Shard]++
 	}
 	for id := range c.tests {
 		if !results[id] {
@@ -346,7 +353,14 @@ func judgeNativeTests(v *nativeJudgment, c *nativeConfigurationEvidence) {
 	if ts.RunCount < 1 || ts.ShardCount < 0 || ts.AttemptCount < 1 || ts.TotalRunCount < 1 {
 		v.incomplete("TestSummary has missing or invalid run/shard/attempt counts")
 	}
-	if int64(len(c.results)) != int64(ts.TotalRunCount) || int64(len(groups)) != int64(ts.RunCount)*int64(shards) || highest != ts.AttemptCount {
+	// Bazel adds each run's attempts to its shard's total and reports the largest total
+	// (TestResultAggregator.incrementalAnalyze, TestSummary.getNumAttempts), not the
+	// highest attempt number within one run.
+	var attemptCount int32
+	for _, n := range shardAttempts {
+		attemptCount = max(attemptCount, n)
+	}
+	if int64(len(c.results)) != int64(ts.TotalRunCount) || int64(len(groups)) != int64(ts.RunCount)*int64(shards) || attemptCount != ts.AttemptCount {
 		v.incomplete("TestResults do not cover TestSummary's runs, shards and attempts")
 	}
 	for key, g := range groups {

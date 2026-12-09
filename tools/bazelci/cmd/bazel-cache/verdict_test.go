@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,8 +238,9 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 			}
 		}
 		if nativeID(e, "testSummary") != nil {
+			// Bazel adds both runs' single attempts to the one shard's total: attempt_count 2.
 			p := e["testSummary"].(map[string]any)
-			p["runCount"], p["shardCount"] = 2, 0
+			p["runCount"], p["shardCount"], p["attemptCount"] = 2, 0, 2
 		}
 		return true
 	})
@@ -398,5 +400,298 @@ func TestNativeVerdictCommand(t *testing.T) {
 		if status != 1 || !strings.Contains(stderr.String(), "synthetic stdout failure") {
 			t.Fatalf("output error: exit %d, stderr %q", status, stderr.String())
 		}
+	})
+}
+
+type nativeWant struct {
+	outcome  string
+	complete bool
+}
+
+type nativeCase struct {
+	name   string
+	data   []byte
+	labels []string
+	want   nativeWant
+	// targets holds each requested target's verdict where it differs from want.
+	targets map[string]nativeWant
+	reason  string
+}
+
+func requireNativeCases(t *testing.T, cases []nativeCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, err := bep.ReadPrefix(bytes.NewReader(tc.data))
+			got := nativeVerdicts(s, err, tc.labels)
+			out, marshalErr := json.Marshal(got)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			if got.Outcome != tc.want.outcome || got.Complete != tc.want.complete {
+				t.Fatalf("outcome/complete = %s/%v, want %s/%v:\n%s", got.Outcome, got.Complete, tc.want.outcome, tc.want.complete, out)
+			}
+			if tc.reason != "" && !strings.Contains(string(out), tc.reason) {
+				t.Errorf("missing reason %q:\n%s", tc.reason, out)
+			}
+			if len(got.Targets) != len(tc.labels) {
+				t.Fatalf("got %d requested targets, want %d:\n%s", len(got.Targets), len(tc.labels), out)
+			}
+			for _, target := range got.Targets {
+				want, ok := tc.targets[target.Label]
+				if !ok {
+					want = tc.want
+				}
+				if target.Outcome != want.outcome || target.Complete != want.complete {
+					t.Errorf("%s outcome/complete = %s/%v, want %s/%v:\n%s", target.Label, target.Outcome, target.Complete, want.outcome, want.complete, out)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeTestBuildFailureCompleteness(t *testing.T) {
+	t.Parallel()
+	const label = "//:fail_test"
+	failure := nativeFixture(t, "failure")
+	// Synthetic, from the captured failing test's events: the shape Bazel 8.9.0's
+	// test_test_fails_to_build asserts (src/test/shell/integration/build_event_stream_test.sh).
+	// A configured test target's completion fails, the build ends BUILD_FAILURE with
+	// lastMessage, and no test result or summary is posted or announced. edit makes a control.
+	failedBuild := func(edit func(map[string]any) bool) []byte {
+		return alterNative(t, failure, func(e map[string]any) bool {
+			if nativeID(e, "testResult") != nil || nativeID(e, "testSummary") != nil {
+				return false
+			}
+			if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == label {
+				// Root-cause children are not test evidence; the failed event announces no test child.
+				delete(e, "children")
+				p := e["completed"].(map[string]any)
+				delete(p, "success")
+				p["failureDetail"] = map[string]any{"message": "synthetic compile failure"}
+			}
+			if nativeID(e, "buildFinished") != nil {
+				e["finished"].(map[string]any)["exitCode"] = map[string]any{"code": 1, "name": "BUILD_FAILURE"}
+			}
+			return edit == nil || edit(e)
+		})
+	}
+	upstream := failedBuild(nil)
+	for _, absent := range []string{"testResult", "testSummary"} {
+		if bytes.Contains(upstream, []byte(absent)) {
+			t.Fatalf("the upstream shape references %s:\n%s", absent, upstream)
+		}
+	}
+	if !bytes.Contains(upstream, []byte(`"BUILD_FAILURE"`)) || !bytes.Contains(upstream, []byte(`"lastMessage":true`)) {
+		t.Fatalf("the upstream shape lacks BUILD_FAILURE or lastMessage:\n%s", upstream)
+	}
+	s, err := bep.Read(bytes.NewReader(upstream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(s.Completed, func(c bep.Completed) bool { return c.Label == label })
+	if i < 0 {
+		t.Fatalf("no TargetCompleted of %s", label)
+	}
+	lines := bytes.SplitAfter(upstream, []byte("\n"))
+	next := s.Completed[i].Event + 1
+	cut := append(bytes.Join(lines[:next], nil), lines[next][:len(lines[next])/2]...)
+	ownCompletion := func(change func(e map[string]any)) func(map[string]any) bool {
+		return func(e map[string]any) bool {
+			if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == label {
+				change(e)
+			}
+			return true
+		}
+	}
+	fail, failOpen, open := nativeWant{nativeFail, true}, nativeWant{nativeFail, false}, nativeWant{nativeIncomplete, false}
+	requireNativeCases(t, []nativeCase{
+		{name: "synthetic upstream failed test build is a complete FAIL", data: upstream, labels: []string{label}, want: fail, reason: "reports a failed target build"},
+		{name: "missing invocation end", data: failedBuild(func(e map[string]any) bool {
+			delete(e, "lastMessage")
+			return true
+		}), labels: []string{label}, want: failOpen, targets: map[string]nativeWant{label: fail}, reason: "missing lastMessage"},
+		{name: "missing BuildFinished", data: failedBuild(func(e map[string]any) bool {
+			return nativeID(e, "buildFinished") == nil
+		}), labels: []string{label}, want: failOpen, targets: map[string]nativeWant{label: fail}, reason: "missing BuildFinished"},
+		{name: "cut after the failed build", data: cut, labels: []string{label}, want: failOpen, targets: map[string]nativeWant{label: fail}, reason: "BEP read:"},
+		{name: "another requested target", data: upstream, labels: []string{label, "//:missing"}, want: failOpen, targets: map[string]nativeWant{label: fail, "//:missing": open}, reason: "requested target has no native terminal evidence"},
+		{name: "another announced configuration", data: failedBuild(func(e map[string]any) bool {
+			if id := nativeID(e, "targetConfigured"); id != nil && id["label"] == label {
+				e["children"] = append(e["children"].([]any), map[string]any{"targetCompleted": map[string]any{"label": label, "configuration": map[string]any{"id": "other"}}})
+			}
+			return true
+		}), labels: []string{label}, want: failOpen, reason: "missing announced TargetCompleted"},
+		{name: "an announced test result is still required", data: failedBuild(ownCompletion(func(e map[string]any) {
+			id := nativeID(e, "targetCompleted")
+			e["children"] = []any{map[string]any{"testResult": map[string]any{"label": label, "configuration": id["configuration"], "run": 1, "shard": 1, "attempt": 1}}}
+		})), labels: []string{label}, want: failOpen, reason: "missing announced TestResult run 1 shard 1 attempt 1"},
+		{name: "a successful test build still needs its execution", data: failedBuild(func(e map[string]any) bool {
+			if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == label {
+				p := e["completed"].(map[string]any)
+				delete(p, "failureDetail")
+				p["success"] = true
+			}
+			if nativeID(e, "buildFinished") != nil {
+				e["finished"].(map[string]any)["exitCode"] = map[string]any{"name": "SUCCESS"}
+			}
+			return true
+		}), labels: []string{label}, want: open, reason: "expected one TestSummary"},
+		{name: "aborted preparation is not a failed build", data: failedBuild(ownCompletion(func(e map[string]any) {
+			delete(e, "completed")
+			e["aborted"] = map[string]any{"reason": "ANALYSIS_FAILURE"}
+		})), labels: []string{label}, want: open, reason: "aborted: ANALYSIS_FAILURE"},
+		{name: "a missing completed payload is not a failed build", data: failedBuild(ownCompletion(func(e map[string]any) {
+			delete(e, "completed")
+		})), labels: []string{label}, want: open, reason: "has no completed payload"},
+		{name: "an unestablished target kind stays incomplete", data: failedBuild(func(e map[string]any) bool {
+			if id := nativeID(e, "targetConfigured"); id != nil && id["label"] == label {
+				delete(e, "configured")
+			}
+			return true
+		}), labels: []string{label}, want: failOpen, reason: "cannot establish a build-only target"},
+	})
+}
+
+type nativeAttempts struct{ run, shard, attempts int32 }
+
+// nativeAttemptShape is a test's runs and shards, the attempts of each run and shard that has
+// results, and the TestSummary counts Bazel 8.9 writes for them, worked out by hand:
+// total_run_count is every attempt, and attempt_count is each shard's attempts summed across
+// runs, the largest of those totals (TestResultAggregator.incrementalAnalyze,
+// TestSummary.getNumAttempts and asStreamProto).
+type nativeAttemptShape struct {
+	runs, shards            int32
+	cells                   []nativeAttempts
+	totalRuns, attemptCount int32
+}
+
+func nativeResultID(config any, label string, run, shard, attempt int32) map[string]any {
+	return map[string]any{"testResult": map[string]any{"label": label, "configuration": config, "run": run, "shard": shard, "attempt": attempt}}
+}
+
+// nativeAttemptStream is synthetic: it rewrites the captured sharded test's events to shape. It
+// announces as Bazel 8.9 does: the target's completion announces the first attempt of every run
+// and shard (TargetCompleteEvent.getChildrenEvents), and a failed attempt announces its retry.
+// Each attempt before a run and shard's last fails; the last passes.
+func nativeAttemptStream(t *testing.T, shape nativeAttemptShape) []byte {
+	t.Helper()
+	const label = "//:sharded_test"
+	var out bytes.Buffer
+	encode := func(e map[string]any) {
+		if err := json.NewEncoder(&out).Encode(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	generated := false
+	for _, line := range bytes.Split(nativeFixture(t, "sharded"), []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var e map[string]any
+		if err := json.Unmarshal(line, &e); err != nil {
+			t.Fatal(err)
+		}
+		completed, result, summary := nativeID(e, "targetCompleted"), nativeID(e, "testResult"), nativeID(e, "testSummary")
+		switch {
+		case completed != nil && completed["label"] == label:
+			var children []any
+			for run := int32(1); run <= shape.runs; run++ {
+				for shard := int32(1); shard <= shape.shards; shard++ {
+					children = append(children, nativeResultID(completed["configuration"], label, run, shard, 1))
+				}
+			}
+			e["children"] = append(children, map[string]any{"testSummary": map[string]any{"label": label, "configuration": completed["configuration"]}})
+		case result != nil && generated:
+			continue
+		case result != nil:
+			generated = true
+			for _, cell := range shape.cells {
+				for attempt := int32(1); attempt <= cell.attempts; attempt++ {
+					var r map[string]any
+					if err := json.Unmarshal(line, &r); err != nil {
+						t.Fatal(err)
+					}
+					id := nativeID(r, "testResult")
+					id["run"], id["shard"], id["attempt"] = cell.run, cell.shard, attempt
+					p := r["testResult"].(map[string]any)
+					info := p["executionInfo"].(map[string]any)
+					if attempt < cell.attempts {
+						p["status"], info["exitCode"] = "FAILED", 1
+						r["children"] = []any{nativeResultID(id["configuration"], label, cell.run, cell.shard, attempt+1)}
+					} else {
+						p["status"] = "PASSED"
+						delete(info, "exitCode")
+						delete(r, "children")
+					}
+					encode(r)
+				}
+			}
+			continue
+		case summary != nil:
+			p := e["testSummary"].(map[string]any)
+			p["runCount"], p["totalRunCount"], p["attemptCount"], p["overallStatus"] = shape.runs, shape.totalRuns, shape.attemptCount, "PASSED"
+			delete(p, "shardCount")
+			if shape.shards > 1 {
+				p["shardCount"] = shape.shards
+			}
+			for _, cell := range shape.cells {
+				if cell.attempts > 1 {
+					p["overallStatus"] = "FLAKY"
+				}
+			}
+		}
+		encode(e)
+	}
+	return out.Bytes()
+}
+
+func TestNativeAttemptCountsAcrossRuns(t *testing.T) {
+	t.Parallel()
+	const label = "//:sharded_test"
+	twoRuns := nativeAttemptShape{runs: 2, shards: 1, cells: []nativeAttempts{{1, 1, 1}, {2, 1, 1}}, totalRuns: 2, attemptCount: 2}
+	runsAndShards := nativeAttemptShape{runs: 2, shards: 2, cells: []nativeAttempts{{1, 1, 1}, {1, 2, 1}, {2, 1, 1}, {2, 2, 1}}, totalRuns: 4, attemptCount: 2}
+	// Shard 1 holds 2+1 attempts and shard 2 holds 1+3, so attempt_count is 4 of 7.
+	retries := nativeAttemptShape{runs: 2, shards: 2, cells: []nativeAttempts{{1, 1, 2}, {1, 2, 1}, {2, 1, 1}, {2, 2, 3}}, totalRuns: 7, attemptCount: 4}
+	with := func(shape nativeAttemptShape, change func(*nativeAttemptShape)) nativeAttemptShape {
+		shape.cells = slices.Clone(shape.cells)
+		change(&shape)
+		return shape
+	}
+	// result rewrites, or with nil drops, the generated TestResult event of one run, shard and attempt.
+	result := func(shape nativeAttemptShape, run, shard, attempt float64, change func(id map[string]any)) []byte {
+		return alterNative(t, nativeAttemptStream(t, shape), func(e map[string]any) bool {
+			id := nativeID(e, "testResult")
+			if id == nil || id["run"] != run || id["shard"] != shard || id["attempt"] != attempt {
+				return true
+			}
+			if change == nil {
+				return false
+			}
+			change(id)
+			return true
+		})
+	}
+	pass, open := nativeWant{nativePass, true}, nativeWant{nativeIncomplete, false}
+	fail, failOpen := nativeWant{nativeFail, true}, nativeWant{nativeFail, false}
+	labels := []string{label}
+	requireNativeCases(t, []nativeCase{
+		{name: "captured one run and two shards", data: nativeFixture(t, "sharded"), labels: labels, want: pass},
+		{name: "captured one run with a retry", data: nativeFixture(t, "flaky"), labels: []string{"//:flaky_test"}, want: fail, reason: "attempt 1 reports FAILED"},
+		{name: "synthetic two unsharded runs with one attempt each", data: nativeAttemptStream(t, twoRuns), labels: labels, want: pass},
+		{name: "synthetic two runs of two shards with one attempt each", data: nativeAttemptStream(t, runsAndShards), labels: labels, want: pass},
+		{name: "synthetic three unsharded runs with a retry in one", data: nativeAttemptStream(t, nativeAttemptShape{runs: 3, shards: 1, cells: []nativeAttempts{{1, 1, 1}, {2, 1, 2}, {3, 1, 1}}, totalRuns: 4, attemptCount: 4}), labels: labels, want: fail, reason: "TestResult run 2 shard 1 attempt 1 reports FAILED"},
+		{name: "synthetic retries across runs and shards", data: nativeAttemptStream(t, retries), labels: labels, want: fail, reason: "TestResult run 2 shard 2 attempt 2 reports FAILED"},
+		{name: "synthetic one run's highest attempt is not the count across runs", data: nativeAttemptStream(t, with(twoRuns, func(s *nativeAttemptShape) { s.attemptCount = 1 })), labels: labels, want: open, reason: "do not cover TestSummary"},
+		{name: "synthetic total over all shards is not the count", data: nativeAttemptStream(t, with(runsAndShards, func(s *nativeAttemptShape) { s.attemptCount = 4 })), labels: labels, want: open, reason: "do not cover TestSummary"},
+		{name: "synthetic count above the largest shard total", data: nativeAttemptStream(t, with(retries, func(s *nativeAttemptShape) { s.attemptCount = 5 })), labels: labels, want: failOpen, reason: "do not cover TestSummary"},
+		{name: "synthetic missing run", data: nativeAttemptStream(t, with(twoRuns, func(s *nativeAttemptShape) {
+			s.cells, s.totalRuns, s.attemptCount = s.cells[:1], 1, 1
+		})), labels: labels, want: open, reason: "missing announced TestResult run 2 shard 1 attempt 1"},
+		{name: "synthetic missing run under counts that claim it", data: nativeAttemptStream(t, with(twoRuns, func(s *nativeAttemptShape) { s.cells = s.cells[:1] })), labels: labels, want: open, reason: "do not cover TestSummary"},
+		{name: "synthetic missing retry", data: result(retries, 2, 2, 3, nil), labels: labels, want: failOpen, reason: "missing announced TestResult run 2 shard 2 attempt 3"},
+		{name: "synthetic attempt gap", data: result(retries, 1, 1, 2, func(id map[string]any) { id["attempt"] = 3 }), labels: labels, want: failOpen, reason: "incomplete or out-of-range TestResults for run 1 shard 1"},
+		{name: "synthetic shard outside the summary", data: result(runsAndShards, 2, 2, 1, func(id map[string]any) { id["shard"] = 3 }), labels: labels, want: open, reason: "incomplete or out-of-range TestResults for run 2 shard 3"},
 	})
 }
