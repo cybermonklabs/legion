@@ -7,6 +7,7 @@ body: >-
     Embedding startup logs queue launches synchronously when an embedder is configured.
     The two-process regression keeps its registration-order, coverage and vector checks without a scheduling hold.
     The connection-budget row reserves every process slot before its shared envoy-dispatch build, so no later start changes the environment the build memo keys on and builds the binary again.
+    The embedding and connection-budget tests await ordinary log facts through the shared test-wait helper.
 time: 2026-12-08T19:06:34Z
 custom:
     Issue: INFRA-6318

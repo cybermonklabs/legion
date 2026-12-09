@@ -146,7 +146,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	phase = time.Now()
 	processes[0].waitHealthy(t)
 	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchLegionStateDurable) {
-		processes[0].waitForLog(t, 30*time.Second, bound, "name="+durable)
+		processes[0].awaitLog(t, bound, "name="+durable)
 	}
 	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
 	processes[1] = start(1, app)
@@ -156,10 +156,10 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	phase = time.Now()
 	for _, process := range processes {
 		process.waitHealthy(t)
-		process.waitForLog(t, 10*time.Second, "dispatch: pools scaled to the test connection budget", "budget="+strconv.Itoa(budget))
+		process.awaitLog(t, "dispatch: pools scaled to the test connection budget", "budget="+strconv.Itoa(budget))
 	}
 	for _, durable := range deliveryDurables {
-		processes[1].waitForLog(t, 30*time.Second, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
+		processes[1].awaitLog(t, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
 	}
 	t.Logf("all %d processes passed health and budget checks and process 1 reached delivery standby in %v after all starts", len(processes), time.Since(phase).Round(time.Millisecond))
 

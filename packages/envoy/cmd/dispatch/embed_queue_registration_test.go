@@ -102,7 +102,7 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	// Wait for both positive refusals, then delete the peer immediately. The synchronous
 	// queue-launch lines show an early launch even if neither queue goroutine runs here.
 	for _, name := range names {
-		named[name].waitForLog(t, 2*time.Minute, registryRefusalLine)
+		named[name].awaitLog(t, registryRefusalLine)
 	}
 	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, peer); err != nil {
 		t.Fatalf("deregister the refusing peer: %v", err)
@@ -111,8 +111,8 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	passes := map[string]map[string]string{}
 	for _, name := range names {
 		process := named[name]
-		process.waitForLog(t, 30*time.Second, registeredLine)
-		process.waitForLog(t, 30*time.Second, coveragePassLine)
+		process.awaitLog(t, registeredLine)
+		process.awaitLog(t, coveragePassLine)
 		process.awaitLog(t, embeddingQueueLaunchLine)
 		pass, registered := process.logLines(coveragePassLine)[0], process.logLines(registeredLine)[0]
 		output := process.Output.String()
