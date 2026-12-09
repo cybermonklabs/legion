@@ -18,7 +18,8 @@ const BoardRankAlone Setting = "board_rank_alone"
 // Settings are the values the check of project_rank_orders.rank_order accepts beside null. The
 // release before this one stores and reads priority_first and board_rank_alone. The delivery-rank
 // cutover (api.DeliveryRankCutover) stores one_board_order, which that release does not read, so
-// a process of it answers no decision once the cutover ran. This release reads none of them.
+// a process of it answers no decision once the cutover ran. This release ranks by none of them:
+// only the cutover reads the column, to find whether it is made and which rows it still changes.
 var Settings = []Setting{"priority_first", BoardRankAlone, "one_board_order"}
 
 // Base is one issue's own rank: its place in the one board order across all projects. Private
