@@ -7,4 +7,4 @@ body: |-
   continue to insert owed rows.
 time: 2026-12-09T04:31:10Z
 custom:
-    Issue: computed-reference-insertion
+    Issue: pr8339
