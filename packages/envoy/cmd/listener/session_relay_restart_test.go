@@ -237,6 +237,7 @@ func startBurstStandIn(t *testing.T, url string, capacity int) *burstStandIn {
 // verdict.
 func registerBurst(t *testing.T, port int, sessionIDs []string) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	work := make(chan string)
 	type answer struct {
 		sessionID string
@@ -248,16 +249,18 @@ func registerBurst(t *testing.T, port int, sessionIDs []string) {
 	for range 4 {
 		wg.Go(func() {
 			for sessionID := range work {
-				refused, err := registerConsumerSession(port, sessionID)
+				refused, err := registerConsumerSession(ctx, port, sessionID)
 				answers <- answer{sessionID, refused, err}
 			}
 		})
 	}
-	for _, sessionID := range sessionIDs {
-		work <- sessionID
-	}
-	close(work)
-	wg.Wait()
+	testwait.Returns(t, "every burst registration worker to finish", func() {
+		for _, sessionID := range sessionIDs {
+			work <- sessionID
+		}
+		close(work)
+		wg.Wait()
+	})
 	close(answers)
 	for answer := range answers {
 		if !answer.refused {
@@ -268,7 +271,7 @@ func registerBurst(t *testing.T, port int, sessionIDs []string) {
 		}
 		t.Logf("%v; registering again", answer.err)
 		testwait.Until(t, "the listener to answer the registration of "+answer.sessionID+" it refused with a 503", func() (string, bool) {
-			refused, err := registerConsumerSession(port, answer.sessionID)
+			refused, err := registerConsumerSession(ctx, port, answer.sessionID)
 			if !refused && err != nil {
 				t.Fatal(err)
 			}
@@ -277,11 +280,12 @@ func registerBurst(t *testing.T, port int, sessionIDs []string) {
 	}
 }
 
-// registerConsumerSession registers sessionID with the listener on port in consumer mode. It
-// reports a 503 that may pass of itself (retriedRefusal) as refused with that answer, and any
-// other answer that is not 200 with consumer delivery, another 503 included, as an error.
-func registerConsumerSession(port int, sessionID string) (refused bool, err error) {
-	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1")))
+// registerConsumerSession registers sessionID with the listener on port in consumer mode, with
+// the request and its body read sharing ctx's give-up. It reports a 503 that may pass of itself
+// (retriedRefusal) as refused with that answer, and any other answer that is not 200 with consumer
+// delivery, another 503 included, as an error.
+func registerConsumerSession(ctx context.Context, port int, sessionID string) (refused bool, err error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1")))
 	if err != nil {
 		return false, err
 	}
@@ -473,8 +477,19 @@ func TestSessionConsumerBurstOfRestartsDeliversEveryBacklog(t *testing.T) {
 			late = false
 		}
 	}
-	output := restarted.Output.String()
 	for sessionID, sent := range copies {
+		output := testwait.Until(t, "the captured pause or ack-floor restart line for "+sessionID, func() (string, bool) {
+			output := restarted.Output.String()
+			select {
+			case <-restarted.Exited:
+				output = restarted.Output.String()
+				if relayCopyCause(output, sessionID) == "" {
+					t.Fatalf("%s received %d copies (%+v) and the restarted listener logged no pause or restart at the ack floor for it: a copy with no cause is a duplicate", sessionID, len(sent), sent)
+				}
+			default:
+			}
+			return output, relayCopyCause(output, sessionID) != ""
+		})
 		cause := relayCopyCause(output, sessionID)
 		if cause == "" {
 			t.Fatalf("%s received %d copies (%+v) and the restarted listener logged no pause or restart at the ack floor for it: a copy with no cause is a duplicate", sessionID, len(sent), sent)

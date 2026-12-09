@@ -2085,6 +2085,7 @@ func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 	}
 	frames := standIn.receive(t, held)
 	requireFrames(t, frames, items...)
+	delays := recordRelayNaks(t, rig, frames)
 	for _, sent := range frames {
 		withHeldRelayFrame(t, rig, sent, func(frame *relayFrame) {
 			if !frame.sentAt.Equal(now) {
@@ -2101,6 +2102,8 @@ func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 	}
 	defer pull.Stop()
 	rig.relays.setOwned(false)
+	requireWholeRelayHandOver(t, rig, sessionID, held)
+	requireImmediateRelayNaks(t, delays, len(frames))
 	for i, want := range stored {
 		msg, err := pull.Next(ctx)
 		if err != nil {

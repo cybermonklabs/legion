@@ -371,7 +371,7 @@ func postRenameWebhook(t *testing.T, listener *listenerProcess, event, delivery,
 	t.Helper()
 	mac := hmac.New(sha256.New, []byte(renameSecret))
 	mac.Write([]byte(body))
-	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", strings.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build the %s delivery %s: %v", event, delivery, err)
 	}

@@ -188,6 +188,7 @@ func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T)
 	surplus := []string{"healthz-repair-surplus-a", "healthz-repair-surplus-b"}
 	rig := newHealthzRepairRig(t, consumer)
 
+	rig.seed(t, holder, lost)
 	// A listener whose copy has completed no whole read: the view refuses, which /healthz names,
 	// and the repair's field names no read.
 	restarted := unreadRegistry(t, rig.client, rig.clock, rig.deps.clock)
@@ -202,7 +203,6 @@ func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T)
 	unread.requireNoRepairSamples(t)
 
 	reports := reportsOver(rig.deps)
-	rig.seed(t, holder, lost)
 	started := rig.deps.registry.RoleClaimRepair()
 	answer = reports.health(t, "after the start's whole read")
 	requireHealthy(t, answer, "the start's read completed and nothing is late")

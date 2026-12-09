@@ -325,29 +325,30 @@ func (r *grantGuardRig) requireHeldBy(t *testing.T, role, instance, why string) 
 	}
 }
 
-// unreadRegistry opens another listener's registry over client's account and stops its role claim
-// watcher before that watcher's first read of the bucket completes, as a listener restart leaves
-// it for as long as that read takes: the view refuses (refuseRoleClaimView's refilling watcher
-// stands in its place) and no whole read of the role claims has completed. Open returns as soon as
-// the watcher has started, and its first read needs several round trips to the server before it
-// can complete, so the stop lands first; an open whose read completed first all the same is
-// stopped and opened again.
+// unreadRegistry opens another listener's registry over client's account and holds its role claim
+// watcher's first apply, as a listener restart leaves it while its first read is still under way:
+// the view refuses and no whole read of the role claims has completed. The role bucket must
+// already hold at least one claim so that the first apply reaches the gate. Cleanup releases the
+// apply before stopping the watchers, so the consume goroutine is never left blocked.
 func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock, timers clock.Clock) *store.Registry {
 	t.Helper()
-	const opens = 10
-	for range opens {
-		registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(timers))
-		if err != nil {
-			t.Fatalf("open the restarted listener's registry: %v", err)
-		}
-		t.Cleanup(registry.StopWatch)
-		refuseRoleClaimView(t, registry)
-		if registry.RoleClaimRepair().Completed == 0 {
-			return registry
-		}
+	applying, release := make(chan struct{}, 1), make(chan struct{})
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now),
+		store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(timers),
+		store.WithRoleClaimWatch(kvwatch.WithBeforeApply(func(kvwatch.Read) {
+			select {
+			case applying <- struct{}{}:
+			default:
+			}
+			<-release
+		})))
+	if err != nil {
+		t.Fatalf("open the restarted listener's registry: %v", err)
 	}
-	t.Fatalf("each of %d registries completed its first read of the role claims before its watcher was stopped", opens)
-	return nil
+	t.Cleanup(registry.StopWatch)
+	t.Cleanup(func() { close(release) })
+	testwait.Receive(t, "the restarted role-claim watcher's first apply, which needs a stored claim", applying)
+	return registry
 }
 
 // c-grant-guard. A role held under the claimant's own session id, whose holder's renewal is older

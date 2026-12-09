@@ -75,9 +75,10 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 			listener := startListenerProcess(t, binary, uri, tc.machineID, tc.env...)
 			listener.waitHealthy(t)
 			base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
+			ctx := testwait.Context(t)
 			call := func(bearer string) int {
 				t.Helper()
-				request := mustRequest(t, http.MethodGet, base+"/v1/sessions")
+				request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(ctx)
 				request.Header.Set("Authorization", "Bearer "+bearer)
 				status, _ := do(t, request)
 				return status
@@ -93,7 +94,7 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 				t.Fatalf("the shared token: status %d, want 200", status)
 			}
 
-			_, metrics := do(t, mustRequest(t, http.MethodGet, base+"/metrics"))
+			_, metrics := do(t, mustRequest(t, http.MethodGet, base+"/metrics").WithContext(ctx))
 			for _, want := range []string{
 				`envoy_listener_requests_total{credential="oidc",path="/v1/sessions"} ` + strconv.Itoa(tc.wantOIDC),
 				`envoy_listener_requests_total{credential="shared_token",path="/v1/sessions"} 1`,

@@ -87,12 +87,13 @@ func (taken takenRole) requireNoHandoff(t *testing.T, stopped, next string) {
 	}
 }
 
-// requireReachedNext waits for eventID while the claims copy stays as the row placed it. A
-// catch-up before receipt would let a stale-read defect pass. The exact count is checked before
-// catch-up too; awaitEach includes every received event in its missing-event diagnostic.
+// requireReachedNext waits for eventID and the handover's later session marker while the claims
+// copy stays as the row placed it. A catch-up before that barrier would let a stale-read defect
+// pass. The exact count is checked before catch-up too.
 func (taken takenRole) requireReachedNext(t *testing.T, next, eventID string) {
 	t.Helper()
 	taken.heardNext.awaitEach(t, "the session "+next+" that took the role to receive "+eventID, eventID)
+	taken.awaitHandoverReceived(t, taken.role, next, taken.heardNext)
 	if n := taken.heardNext.count(eventID); n != 1 {
 		t.Errorf("the session %s that took the role received the role message %s %d times, want once", next, eventID, n)
 	}

@@ -847,10 +847,8 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					t.Fatalf("the lapsed claim after the delivery = %q, %v; want %s still holding it", held, err, tc.holder)
 				}
 			}
-			// The durable has caught up with the stream once nothing on its filter waits to be
-			// delivered and nothing it delivered waits for its ack. The kept copy is stored by then,
-			// so a copy on its filter would have been delivered, and the durable's handler hands on
-			// what it is delivered before it acknowledges it.
+			// A pending count may still be zero before NATS signals the durable about a stored
+			// message. Its actual filters prove that the kept subject cannot reach it at all.
 			ctx := testwait.Context(t)
 			info := testwait.Until(t, "the durable to have nothing pending and nothing unacknowledged once the copy is kept", func() (*natsgo.ConsumerInfo, bool) {
 				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
@@ -859,6 +857,18 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				}
 				return info, info.NumPending == 0 && info.NumAckPending == 0
 			})
+			filters := info.Config.FilterSubjects
+			if info.Config.FilterSubject != "" {
+				filters = append(slices.Clone(filters), info.Config.FilterSubject)
+			}
+			if len(filters) == 0 {
+				t.Fatalf("the durable has no subject filter, so it captures the kept copy on %s: %+v", bus.KeptRoleSubject(tc.role), info)
+			}
+			for _, filter := range filters {
+				if bus.SubjectContains(filter, bus.KeptRoleSubject(tc.role)) {
+					t.Fatalf("the durable's filter %s captures the kept copy on %s: %+v", filter, bus.KeptRoleSubject(tc.role), info)
+				}
+			}
 			select {
 			case back := <-delivered:
 				t.Fatalf("the durable delivered event %s on %s: a kept copy is on no consumer's filter (the durable's state: %+v)", back.EventID, back.Topic, info)

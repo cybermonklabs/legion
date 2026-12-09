@@ -55,8 +55,8 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 		"HTTPS_PROXY="+proxy)
 	listener.waitHealthy(t)
 	// Until a token reaches the listener, its background loop alone reads either issuer, one
-	// attempt a round. A third attempt at each says the loop's second round has failed, and passed
-	// its failure to the log the last check below reads.
+	// attempt a round. A third attempt at each says the loop has retried; output capture is
+	// waited for separately before reading its log stamps below.
 	awaitReads(t, "the listener's third discovery attempt at the cluster's issuer", cluster.DiscoveryRequests, 3)
 	awaitReads(t, "the listener's third discovery attempt at Google's issuer, through its proxy", googleAttempts, 3)
 	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
@@ -104,6 +104,20 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	// runs; a listener that logged every failed round would write several lines within seconds.
 	// The listener's own stamps say when it wrote each line (the log package's, which keep whole
 	// seconds), so two lines of one issuer are at least a minute apart less that second.
+	for _, issuer := range []string{cluster.URL(), oidc.GoogleIssuer} {
+		testwait.Until(t, "the captured failed-discovery line for "+issuer, func() (string, bool) {
+			output := listener.Output.String()
+			select {
+			case <-listener.Exited:
+				output = listener.Output.String()
+				if len(lineStamps(t, output, discoveryFailedLine, "issuer="+issuer)) == 0 {
+					t.Fatalf("the listener logged no failed discovery of %s:\n%s", issuer, output)
+				}
+			default:
+			}
+			return output, len(lineStamps(t, output, discoveryFailedLine, "issuer="+issuer)) > 0
+		})
+	}
 	output := listener.Output.String()
 	for _, issuer := range []string{cluster.URL(), oidc.GoogleIssuer} {
 		stamps := lineStamps(t, output, discoveryFailedLine, "issuer="+issuer)

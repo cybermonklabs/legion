@@ -858,8 +858,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 					t.Fatalf("create comment: status %d, body %s", response.Code, response.Body.String())
 				}
 				comment := decodeRigBody[rigComment](t, response)
-				testwait.Eventually(t, "the listener answers the comment's first send", func() bool {
-					return len(rig.sends.answered()) > before
+				testwait.Until(t, "the listener answers the comment's first send", func() ([]watchedSend, bool) {
+					answered := rig.sends.answered()
+					return answered, len(answered) > before
 				})
 				if err := testwait.Receive(t, "the delete of "+role+"'s claim, made before the mention's send reached the listener", released); err != nil {
 					t.Fatalf("delete role claim before send: %v", err)
@@ -877,9 +878,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 						t.Fatalf("read the mention attempt: %v", err)
 					}
 				}
-				testwait.Eventually(t, "the mention gives back its claim or settles", func() bool {
+				testwait.Until(t, "the mention gives back its claim or settles", func() (string, bool) {
 					readAttempt()
-					return free || state != "pending"
+					return fmt.Sprintf("state %s, error %v, claim free=%t", state, failure, free), free || state != "pending"
 				})
 				if state != "pending" || !free || failure != nil {
 					t.Fatalf("after the refusal: state %s, claim free=%t, error %v; want the original attempt pending and unclaimed", state, free, failure)

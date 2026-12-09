@@ -59,10 +59,11 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 	}
 	release()
 	answer := crashPublished{EventID: item.EventID}
-	// The released forward reporting its late store is a fact that must happen, and nothing here
-	// measures how long it takes, so the shared wait's bound is its only one.
-	testwait.Eventually(t, "the held forward reported", func() bool {
-		return strings.Contains(rig.harness.logs.String(), roles.ErrForwardStoredTooLate.Error())
+	// The rig's clock stands still between explicit moves, so no later wall-clock age can
+	// supply the late-store outcome if the move above did not cross the fence.
+	testwait.Until(t, "the held forward reported", func() (string, bool) {
+		logs := rig.harness.logs.String()
+		return logs, strings.Contains(logs, roles.ErrForwardStoredTooLate.Error())
 	})
 	if logs := rig.harness.logs.String(); strings.Contains(logs, `"listener role forwarded"`) &&
 		strings.Contains(logs, answer.EventID) && !strings.Contains(logs, roles.ErrForwardStoredTooLate.Error()) {

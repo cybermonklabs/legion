@@ -975,6 +975,10 @@ func TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent(t *testing.T) {
 		_, err := bucket.Put(sessionID, []byte(`{"machine_id":7}`))
 		return err
 	})
+	testwait.Until(t, "the first give-back's WARN to reach the log", func() ([]map[string]any, bool) {
+		lines := edgeLogLines(rig.harness.logs.String(), "WARN", gaveBack)
+		return lines, len(lines) >= 1
+	})
 	if lines := edgeLogLines(rig.harness.logs.String(), "WARN", gaveBack); len(lines) != 1 {
 		t.Fatalf("UNKNOWN: the first give-back logged %d WARN lines, want 1:\n%s", len(lines), rig.harness.logs.String())
 	}
@@ -995,8 +999,8 @@ func TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent(t *testing.T) {
 		t.Errorf("the line that ends the run counts %v give-backs, want at least 1", ends[0]["given_back"])
 	}
 
-	// A second outage, the entry still taking no mark: its first give-back starts a new run. The
-	// event is delivered again only after its give-back, which logs at once.
+	// A second outage, the entry still taking no mark: its first give-back starts a new run.
+	// Redelivery follows the NAK, not the logger write, which is waited for separately below.
 	rig.repositories.failWith(http.StatusServiceUnavailable)
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.2")
@@ -1010,6 +1014,10 @@ func TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent(t *testing.T) {
 	testwait.Until(t, "the server to redeliver the second outage's event", func() (string, bool) {
 		redelivered := event.consumer().NumRedelivered
 		return fmt.Sprintf("%d redelivered", redelivered), redelivered >= 1
+	})
+	testwait.Until(t, "the second outage's give-back WARN to reach the log", func() ([]map[string]any, bool) {
+		lines := edgeLogLines(rig.harness.logs.String(), "WARN", gaveBack)
+		return lines, len(lines) >= 2
 	})
 	if lines := edgeLogLines(rig.harness.logs.String(), "WARN", gaveBack); len(lines) != 2 {
 		t.Fatalf("a give-back of a second outage, after a fresh answer ended the first, logged %d WARN lines in all, want 2:\n%s", len(lines), rig.harness.logs.String())

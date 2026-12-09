@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // measuredPrefix begins each line Measured logs, which Run counts.
@@ -23,12 +25,16 @@ func Child(env string) bool { return os.Getenv(env) != "" }
 
 // Run runs the test binary again for t's test alone, with env set, and logs what that run printed.
 // It fails t unless that run passed and logged exactly want measurements (Measured), so a run that
-// measured nothing is no pass.
+// measured nothing is no pass. Child completion shares the test's give-up, with no separate bound.
 func Run(t *testing.T, env string, want int) {
 	t.Helper()
-	child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
+	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
 	child.Env = append(os.Environ(), env+"=1")
-	output, err := child.CombinedOutput()
+	var output []byte
+	var err error
+	testwait.Returns(t, "the isolated run of "+t.Name()+" to finish", func() {
+		output, err = child.CombinedOutput()
+	})
 	t.Logf("the run of this test alone:\n%s", output)
 	if err != nil {
 		t.Fatalf("the run of this test alone failed: %v", err)

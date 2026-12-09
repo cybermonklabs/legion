@@ -43,7 +43,7 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 
 	const holder = "ses_infra_holder"
 	standIn := rig.observe(t, holder)
-	if _, err := registerConsumerSession(shared.port, holder); err != nil {
+	if _, err := registerConsumerSession(testwait.Context(t), shared.port, holder); err != nil {
 		t.Fatal(err)
 	}
 	postListener(t, shared.port, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+otherProjectRole+`"}`)

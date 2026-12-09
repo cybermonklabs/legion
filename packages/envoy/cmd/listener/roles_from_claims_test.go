@@ -136,9 +136,21 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 		target = "ses_claims_target"
 	)
 	client := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t,
+	seeding, sessions := setupSessionsTest(t,
 		map[string][]string{stale: {contracts.RoleTopicPrefix + "reviewer"}, holder: nil, target: nil},
 		[]string{stale, holder, bare, target})
+	// Seed through the shared fixture, then read through a registry whose scheduled repair
+	// is held. Only the incremental watch can apply the claims written after its first read.
+	seeding.EndWatch(testwait.Context(t))
+	reads := &kvwatchtest.Waits{}
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
+		store.WithTimerClock(heldToTheGiveUp(t)), store.WithRequestWait(untilGiveUp(t)),
+		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After)))
+	if err != nil {
+		t.Fatalf("open the registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	waitForRegistry(t, registry)
 	// The claims go in as another listener's claim would, straight to the role bucket, so no record
 	// gains a topic on the way.
 	roles, err := client.JS().KeyValue(bus.RoleClaimBucket)
@@ -150,10 +162,11 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 			t.Fatalf("store %s's claim naming %s: %v", role, session, err)
 		}
 	}
-	testwait.Eventually(t, "the claims to reach the registry's view", func() bool {
+	testwait.Until(t, "the claims to reach the registry's view", func() (string, bool) {
 		a, errA := registry.RolesHeldBy(holder)
 		b, errB := registry.RolesHeldBy(bare)
-		return errA == nil && errB == nil && slices.Equal(a, []string{"reviewer"}) && slices.Equal(b, []string{"planner"})
+		return fmt.Sprintf("%s: %v (%v); %s: %v (%v)", holder, a, errA, bare, b, errB),
+			errA == nil && errB == nil && slices.Equal(a, []string{"reviewer"}) && slices.Equal(b, []string{"planner"})
 	})
 	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
 	want := map[string][]string{stale: {}, holder: {"reviewer"}, bare: {"planner"}}
