@@ -65,6 +65,7 @@ import {
 } from "./controller-p0-intake";
 import {
   activeShellExpansions,
+  canExpandToNoWord,
   type HereInput,
   keepsReadableStdin,
   literalWord,
@@ -805,10 +806,9 @@ function simpleCommands(text: string, kept = text): string[][] {
 }
 /** The existing flat command reading, also used for unread fragments at the scanner's nesting
  * bound. Those fragments keep their bodies because their readers are unknown. A command whose
- * command word is unquoted parameter expansions alone (PARAMETERS_ONLY), or one list expansion
- * alone in double quotes (QUOTED_LIST), is also read from the next command word on, since that
- * word can expand to no word and the shell then runs the next one, and so on after each such word
- * in a row; a command substitution is already a segment of its own. */
+ * command word can expand to no word (the shell scanner's canExpandToNoWord) is also read from
+ * the next command word on, since the shell can then run it, and so on after each such word in a
+ * row; a command substitution is already a segment of its own. */
 function commandSegments(text: string): string[][] {
   return text.split(/\n|;|&&|\|\||\||&|\$\(|`|\(|\)/).flatMap((segment) => {
     const spelled = segment.split(/\s+/).filter((word) => word !== "");
@@ -817,18 +817,12 @@ function commandSegments(text: string): string[][] {
     let at = commandAt(words);
     while (at < words.length) {
       commands.push(words.slice(at));
-      const word = spelled[at] ?? "";
-      if (!PARAMETERS_ONLY.test(word) && !QUOTED_LIST.test(word)) break;
+      if (!canExpandToNoWord(spelled[at] ?? "")) break;
       at += 1 + commandAt(words.slice(at + 1));
     }
     return commands;
   });
 }
-/** An unquoted word of parameter expansions alone, as the flat reading spells it. */
-const PARAMETERS_ONLY = /^(?:\$(?:[A-Za-z_]\w*|[0-9@*#?$!-]|\{[^{}]*\}))+$/;
-/** One list expansion alone in double quotes, such as "$@", "${@:1}" or "${a[@]}", as the flat
- * reading spells it: the parameters of the shell scanner's LIST_PARAMETER. */
-const QUOTED_LIST = /^"\$(?:@|\{(?:!|#?(?:@|[A-Za-z_]\w*(?:\[@\]|@)))[^{}]*\})"$/;
 /** The later places of a command word: a word at `at` that can expand to no word (ShellWord's
  * expansionsOnly), and each such word after it, may do so, and the shell then runs a later word
  * as the command. Each later place is past the runners after such a word
