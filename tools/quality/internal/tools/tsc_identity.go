@@ -151,13 +151,17 @@ func tscCheckOutput(out output) ([]tscDiagnostic, []string, error) {
 	return diagnostics, files, nil
 }
 
-func tscDigest(ctx context.Context, file string, buffer []byte) ([sha256.Size]byte, error) {
-	var sum [sha256.Size]byte
+func tscDigest(ctx context.Context, file string, buffer []byte) (sum [sha256.Size]byte, err error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return sum, err
 	}
-	defer f.Close()
+	// A close error fails the digest unless an earlier error already did.
+	defer func() {
+		if closeErr := f.Close(); err == nil && closeErr != nil {
+			sum, err = [sha256.Size]byte{}, closeErr
+		}
+	}()
 	info, err := f.Stat()
 	if err != nil {
 		return sum, err

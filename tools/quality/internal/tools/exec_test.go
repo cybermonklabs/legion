@@ -252,7 +252,11 @@ func TestCaptureTailMatchesLastLines(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer f.Close()
+			t.Cleanup(func() {
+				if err := f.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 			for _, n := range []int{1, 2, 20} {
 				t.Run(fmt.Sprintf("%d lines", n), func(t *testing.T) {
 					got, err := readCaptureTail(f, n)
@@ -274,7 +278,11 @@ func TestCaptureTailPreservesTheWritePosition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	if _, err := f.WriteString("first\nsecond\nthird\n"); err != nil {
 		t.Fatal(err)
 	}
