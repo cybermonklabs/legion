@@ -309,6 +309,10 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = b.listing
+		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
+			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
+			// An empty page supplies no new status-change authority for a listed issue.
+			body = []json.RawMessage{}
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
 		case r.Method == http.MethodPatch && !v2 && issue != nil:

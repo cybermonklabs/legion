@@ -5,8 +5,11 @@ body: |-
     status write among them. The echo of that earlier write, when it reaches the child's record
     after the close, no longer replaces the close. A boot whose Dispatch listing shows such a
     status, after the echo's own event was lost from the stream, reads who made the status from
-    the child's Dispatch event log and keeps the close too. A person's proven status move still
-    applies, including a move away from and back to the last observed Dispatch status; a later
+    the child's Dispatch event log and keeps the close too. Boot and retry listings recover that
+    source while the child is still in the workflow, even when the listed status matches or no
+    marked write is open, so an independent checks close stays committed while the prepared
+    listing waits for stream delivery. A person's proven status move still applies after that
+    wait, including a move away from and back to the last observed Dispatch status; a later
     comment, ordinary edit or same-status write alone does not replace the close. Once the child's
     record has applied Dispatch's echo of the close, a newer reopen in the Dispatch mirror holds
     the parent, even before the reopen's event reaches the child's record. A move to backlog or

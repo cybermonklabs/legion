@@ -69,11 +69,16 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote the event. DaemonActor tells its
-	// own status write from a user or an untyped actor: a pending hand-over fence is consumed only
-	// by its daemon-authored todo event.
+	// ActorSession is the id of a non-daemon session that wrote a delivered event.
+	// A listing recovers no ActorSession.
 	ActorSession string
-	DaemonActor  bool
+	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
+	// or a listing's recovered status-change actor at S <= Seq. S can precede a title edit at
+	// the listing's Seq by another author. True means the source is the issue's daemon session,
+	// which tells the daemon's own status write from a user's or an untyped actor's: a pending
+	// hand-over fence is consumed only by its daemon-authored todo event. It supplies neither
+	// PersonActor nor authority to confirm never-merged work.
+	DaemonActor bool
 	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
 	// nonempty id as decoded, or the operator's own write through its grant (api's
 	// recordOwnStatusWrite). It is empty for a session, for Dispatch's own system actor, for an

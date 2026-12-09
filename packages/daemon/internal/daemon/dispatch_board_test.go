@@ -420,9 +420,8 @@ const liveEventPage = 200
 // A sequence or a limit it cannot read, and after with before or order=desc, are refused 400
 // INVALID_QUERY, and a read by event ids or with types left out is a call no live proof makes.
 // Every other issue, and every key a path names no issue by, is served the empty log whatever the
-// query, as every board served every log before a test could retain one: the outbox's read of
-// whether its message is already posted finds none, so every message the daemon decides to post is
-// posted.
+// query: the outbox's read of whether its message is already posted finds none, so every message
+// the daemon decides to post is posted.
 func (b *liveDispatch) serveEvents(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	log := slices.Clone(b.events[key])

@@ -118,15 +118,16 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	})
 	p.note("seeded: %s done as the root of its own tree, under %s, done in Dispatch at sequence 1", p.child, p.key)
 	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1), releaseClose: func() {}}
-	appliers := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+	r.appliers = make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
 	recordOutboxWrites(t, r.st.Pool())
-	r.boot(func(o *overrides) {
+	r.tune = func(o *overrides) {
 		o.controllerTicks = make(chan time.Time)
 		o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-			appliers <- apply
+			r.appliers <- apply
 		}
-	})
-	r.apply = <-appliers
+	}
+	r.boot(r.tune)
+	r.apply = <-r.appliers
 	return r
 }
 
@@ -135,13 +136,6 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *testing.T) {
 	// Not parallel: this proof owns the stream and daemon log supplied by its runner.
 	r := newClosedRootChildLive(t)
-	r.appliers = make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
-	r.tune = func(o *overrides) {
-		o.controllerTicks = make(chan time.Time)
-		o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-			r.appliers <- apply
-		}
-	}
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")

@@ -47,6 +47,10 @@
 # close rather than executing the close handler.
 # That run gets a 5m test deadline: it restarts a seeded fixture and waits for no merge or
 # held close.
+# Three more runs prepare a verifying child's testing listing before its real checks close:
+# boot and HTTP-503 retry listings held behind another event, and a person's history-only round
+# trip under that same hold. The first two keep the close and parent's work through release and
+# the done echo; the person's fresh move must apply and hold the parent.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -67,14 +71,15 @@
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
-# one built driver binary runs the eleven tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
+# one built driver binary runs the fourteen tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
 # test's broker, daemon and driver logs under released-child/, close-before-echo/,
 # testing-echo-before-close/, late-testing-echo/, reopen-before-close-echo/, closed-root-child/,
 # restart-late-testing-echo/, restart-caught-up-listing/, restart-person-move/,
-# restart-person-roundtrip/ and equal-sequence-todo/. It needs no kube context, no tmux, no agent
-# and no GitHub, so it runs in a Legion pod, in CI and on a devbox alike. Nine negative controls
-# each change the daemon and run the whole script. With record.ChildOpen
+# restart-person-roundtrip/, equal-sequence-todo/, held-boot-listing/, held-retry-listing/ and
+# held-listing-person/. It needs no kube context, no tmux, no agent and no GitHub, so it runs in a
+# Legion pod, in CI and on a devbox alike. Ten negative controls each change the daemon and run
+# the whole script; the separate retry and held-person controls are in docs/parent-waits.md. With record.ChildOpen
 # (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
 # message reaches the implementer's role topic after the release. With the ChildOpen branch whose
@@ -97,6 +102,12 @@
 # condition (packages/daemon/internal/admit/admit.go) must fail the equal-sequence-todo run at
 # the child-state assertion starting "equal-sequence todo listing re-admitted the committed
 # close of own-tree child", before that test checks the parent's work.
+# Restoring the old listedWrite read gate (packages/daemon/internal/daemon/listed_writes.go)
+# must fail held-boot-listing at its original-snapshot child assertion after the real close and
+# release, not while waiting for a history read that the old gate skips.
+# The held retry also runs alone with the DaemonActor-copy control, keeping its real initial
+# HTTP 503 and retry preparation. Unconditional close preservation that ignores both DaemonActor
+# and StatusMoveSeq must fail held-listing-person at its fresh-person-move assertion.
 # The record unit test TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent,
 # not this script, holds the rule that a newer backlog or triage parks a recorded child.
 # The run around the driver is lib/live-daemon-proof.sh's.
@@ -219,6 +230,30 @@ begin equal-sequence-todo
   live_daemon_proof 'parent waits equal sequence todo' parent-waits-equal-todo \
     TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive \
     "$parent_waits_evidence/equal-sequence-todo" 5m "$parent_waits_driver"
+)
+pass
+
+begin held-boot-listing
+(
+  live_daemon_proof 'parent waits held boot listing' parent-waits-held-boot \
+    TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive \
+    "$parent_waits_evidence/held-boot-listing" '' "$parent_waits_driver"
+)
+pass
+
+begin held-retry-listing
+(
+  live_daemon_proof 'parent waits held retry listing' parent-waits-held-retry \
+    TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive \
+    "$parent_waits_evidence/held-retry-listing" '' "$parent_waits_driver"
+)
+pass
+
+begin held-listing-person
+(
+  live_daemon_proof 'parent waits held listing person move' parent-waits-held-person \
+    TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive \
+    "$parent_waits_evidence/held-listing-person" '' "$parent_waits_driver"
 )
 pass
 run_end

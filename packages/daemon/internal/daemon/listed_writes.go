@@ -66,22 +66,19 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // there, the fact has none. A change committed after the listing is never taken: the listing does
 // not show it, and its own event comes to the consumer in its turn.
 //
-// It reads the log only for a listing the engine acts on (admit's applyListed): one newer than the
-// record that shows another status than the record's, and only where the issue holds an identity
-// the record has not passed or matched (record.Store.OpenStatusWrites), or where the record holds
-// a close committed (phase done with the done status). Such a listing can show the echo of a phase
-// status the daemon wrote before the close, whose event the stream may no longer hold for the
-// consumer to deliver: the consumer then stands caught up and admission applies the listing at
-// once (admit's Reconcile). So a boot reads no log for an issue in the workflow whose next change
-// wrote nothing since its record. Its error is the read's: a page of the log the client cannot
-// read, or a log the daemon read and cannot decode at or below the listing's sequence, is a
-// *dispatch.EventLogError that names the event, and every other is the client's
-// (listedWriteLeftOut says what the listing does with each).
+// A newer listing of an issue still in the workflow reads the log even when its status matches
+// the record or no marked write is open: the record can commit a close before admission applies
+// the prepared fact. Outside the workflow, only a different listed status needs the source, and
+// only for a committed done/done record or an open marked-write identity
+// (record.Store.OpenStatusWrites). Equal or older sequenced listings read no log. The read stays
+// outside intake transactions. Its error is the read's: a page the client cannot read, or a log
+// the daemon cannot decode at or below the listing's sequence, is a *dispatch.EventLogError;
+// listedWriteLeftOut says what the listing does with each failure.
 func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
-	if !recorded.Behind(listed.Seq) || listed.Status == recorded.Status {
+	if !recorded.Behind(listed.Seq) || !record.InWorkflow(recorded) && listed.Status == recorded.Status {
 		return nil, nil
 	}
-	if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
+	if !record.InWorkflow(recorded) && (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) {
 		var open bool
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error

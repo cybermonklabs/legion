@@ -188,11 +188,11 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 // status change of the issue's Dispatch event log after the record's sequence and at or below the
 // listing's (listedWrite), with that change's sequence, so admission and the engine take a listed
 // todo that is a next change's own todo write as they take that write's event: with no move, and
-// the identity matched at the write's sequence (workflow's ownNextChangeWrite). It reads the log
-// once, and for an issue in the workflow only where it holds an open identity
-// (record.Store.OpenStatusWrites); TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange
-// holds the read of a record that holds a close committed. Each case runs the whole boot reconcile,
-// with a fake Dispatch:
+// the identity matched at the write's sequence (workflow's ownNextChangeWrite). Every newer listing
+// of an issue in the workflow reads the bounded log, even without an open identity, because a close
+// can commit before the prepared fact applies. TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange
+// holds the read of a record that already holds a close committed. Each case runs the whole boot
+// reconcile, with a fake Dispatch:
 //
 //   - the marked write is the newest status change (a comment after it): the identity is matched at
 //     the write's sequence and the child stays at its generation in planning;
@@ -203,8 +203,8 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 //     read past the listing, the later change named no write and the listed todo re-entered the
 //     child (TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite in internal/admit drives the
 //     prepared fact through admission and the person's move after it);
-//   - no identity, and an identity already matched: the log is not read, and the listing takes
-//     main's path, a re-entry and an edit;
+//   - no identity, and an identity already matched: the log is still read, and the listing keeps
+//     the existing consumer behavior, a re-entry and an edit respectively;
 //   - a page the client cannot read (an *dispatch.EventLogError) and a log the daemon cannot decode:
 //     the child is left out of admission's decision, its record and its identity as they stand, with
 //     one ERROR line naming it, the event's place in the log and its sequence, and the listing goes
@@ -265,10 +265,10 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "person", "backlog", "")}, reads: 1, matched: 2, child: kept(2)},
 		{name: "the promotion's in_progress after the listing", identity: openIdentity, status: "todo", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", "")}, reads: 1, matched: 2, child: kept(2)},
-		{name: "no identity: no read", identity: noIdentity, status: "todo", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 0, matched: -1, child: reentered},
-		{name: "a matched identity: no read", identity: matchedIdentity, status: "todo", seq: 3,
-			log: []json.RawMessage{commentEvent(3)}, reads: 0, matched: 2, child: kept(3)},
+		{name: "no identity still reads the status source", identity: noIdentity, status: "todo", seq: 2,
+			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: reentered},
+		{name: "a matched identity still reads the status source", identity: matchedIdentity, status: "todo", seq: 3,
+			log: []json.RawMessage{commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
 		{name: "a page the client cannot read", identity: openIdentity, status: "todo", seq: 3,
 			readErr: &dispatch.EventLogError{Event: 2, Seq: 3, Err: errors.New("page issue events for " + writeChild + ": non-ascending sequence 3 after 3")},
 			reads:   1, matched: 0, child: untouched, leftOut: &unreadableLog{event: 2, seq: 3, cause: "non-ascending sequence 3 after 3"}},
