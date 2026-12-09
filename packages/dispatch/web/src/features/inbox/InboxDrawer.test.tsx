@@ -6,6 +6,7 @@ import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { pickIn } from "../../__tests__/issue-picks";
+import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -133,7 +134,7 @@ test("Snooze inside the drawer folds the row into Later, same as the Inbox page"
   const user = userEvent.setup();
   mocks.views.inbox.serve([issueAsk()]);
   // Dispatch holds the moment once it takes the snooze, as its view's next read finds.
-  const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(async (id, until) => {
+  const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     mocks.views.inbox.serve(
       mocks.views.inbox
         .served()
@@ -175,7 +176,7 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   const withOptions = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   mocks.views.inbox.serve([withOptions]);
   const getAsk = mockAskReads([withOptions]);
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     mocks.views.inbox.serve([]);
     return {
       ...withOptions,

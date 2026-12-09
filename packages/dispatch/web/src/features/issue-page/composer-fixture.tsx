@@ -6,7 +6,6 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -407,11 +406,13 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
     spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
-    spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-      blocks: [],
-      indexed: false,
-      item: graphNode({ id, kind: "comment" }),
-    })),
+    // The editor's read of a comment's body, which a save is held to: its body as `reads` holds
+    // it, not indexed, under ETag "0".
+    spyOn(api, "getCommentBody").mockImplementation(async (id) => {
+      const comment = reads.comments.find((row) => row.id === id);
+      if (comment === undefined) throw new Error(`no comment ${id} in the reads`);
+      return { answer: { blocks: [], body: comment.body, id, indexed: false }, etag: '"0"' };
+    }),
   ];
   return {
     commentsRead,

@@ -211,9 +211,9 @@ type inboxListedAsk struct {
 // inbox view's rows when it names one.
 func (s *server) readInbox(ctx context.Context, caller model.Actor, read inboxRead) (inboxListing, error) {
 	// ?assignee= filters on the person the ask waits on (askedOfPersonExpression), not on the
-	// issue's assignee: an ask handed to somebody is in that person's list and out of the
-	// assignee's, and an ask on an issue nobody holds is in the list of the person its project
-	// defaults to. askReadFrom joins all three tables that expression reads - the ask's issue as
+	// issue's assignee: an ask with an explicit recipient is in that person's list, while an ask
+	// with no explicit recipient on an unassigned issue follows the project default.
+	// askReadFrom joins all three tables that expression reads - the ask's issue as
 	// i, its own document as ar and their project as p - so this read joins none of them itself
 	// and reads the document's columns off the shared join. `unassigned` is left standing for
 	// the caller that sends it: every question reaches a person now, so it answers nothing.
