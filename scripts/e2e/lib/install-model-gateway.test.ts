@@ -274,7 +274,8 @@ describe("the model gateway key command", () => {
     // Real time throughout: the deadline under test is the key command's own wall clock, in another
     // process, which no fake timer reaches. The second caller starts 300 ms after the first, so it
     // can take the lock the first releases when its mint is stopped with only a few hundred
-    // milliseconds left: too little to mint.
+    // milliseconds left: too little to mint. Its note is either the flock timeout's ("waited N ms
+    // for another call's mint") or the one for a lock taken with under a mint's 2000 ms left.
     const calls = await Promise.all([
       call(keyCommand, join(run, "pane-1"), mints, { sleep: 12 }),
       Bun.sleep(300).then(() => call(keyCommand, join(run, "pane-2"), mints, { sleep: 12 })),
@@ -287,7 +288,9 @@ describe("the model gateway key command", () => {
     }
     const notes = unserved("--notes", dest, since, "outlast").stdout;
     expect(notes).toContain(": timeout: the mint ran past the call's 9500 ms");
-    expect(notes).toContain("for another call's mint");
+    expect(notes).toMatch(
+      /waited \d+ ms for another call's mint|ms old after it took the lock, with \d+ ms of its 9500 ms left/
+    );
   }, 30_000);
 
   test("exempts the installer's preflight mint from the deadline, for hawk-token's first-run build", () => {
