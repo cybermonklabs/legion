@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // builds is the directory Run made for this test process's binaries, empty outside Run.
@@ -68,9 +69,9 @@ func Run(run func() int) int {
 	return code
 }
 
-// Build builds the main package in the test's working directory, its own command's, into a binary
-// named name, with the build tags tags when any are given (a test of two builds builds one binary
-// with a tag and one without).
+// Build builds the main package of the test's own directory (testcheckout.Dir), its own
+// command's, into a binary named name, with the build tags tags when any are given (a test of two
+// builds builds one binary with a tag and one without).
 func Build(t testing.TB, name string, tags ...string) string {
 	t.Helper()
 	var flags []string
@@ -95,9 +96,9 @@ func StampedCommand(name, commit string) Command {
 }
 
 // Command is a binary to build: Name is what the binary is called, Dir the directory go build
-// runs in (the test's working directory when empty), Target what it builds ("." when empty), Flags
-// the flags before the target, and Env the whole environment of the go command (the process's
-// when nil).
+// runs in (the checkout's directory of the test's own package, testcheckout.Dir, when empty; a
+// relative Dir is from it), Target what it builds ("." when empty), Flags the flags before the
+// target, and Env the whole environment of the go command (the process's when nil).
 type Command struct {
 	Name   string
 	Dir    string
@@ -187,11 +188,16 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 		return c, "", nil, fmt.Errorf("the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, " +
 			"which make the directory the binary is written into")
 	}
-	dir, err := filepath.Abs(c.Dir)
-	if err != nil {
-		return c, "", nil, fmt.Errorf("the directory %q: %w", c.Dir, err)
+	if !filepath.IsAbs(c.Dir) {
+		// The checkout's directory of the test's own package, and a relative Dir from it: under Bazel
+		// the working directory is the package's directory of the runfiles tree, which holds no module
+		// (testcheckout), so filepath.Abs would name that one.
+		source, err := testcheckout.Find()
+		if err != nil {
+			return c, "", nil, err
+		}
+		c.Dir = filepath.Join(source, c.Dir)
 	}
-	c.Dir = dir
 	if c.Env == nil {
 		c.Env = os.Environ()
 	}
@@ -240,7 +246,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v\n%s", err, out)
+		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out)
 	}
 	return binary, ""
 }
