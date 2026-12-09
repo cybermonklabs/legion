@@ -2,12 +2,13 @@
 // (doneByChecksRig): the walk of step_records_rig_test.go, over a real Dispatch whose events are on
 // and whose App reads a GitHub stand-in of the rig's own (doneByChecksGitHub), which the daemon reads
 // too. A run makes the issues its options name (doneByChecksOptions), each on a pull request of its
-// own, and the rig's own steps take each pull request's number and head, so an issue's next change
-// walks on a second pull request. Every wait of the rig is on a row the daemon or Dispatch wrote,
-// and its log line names that row. TestTheDoneByChecksRigDrivesAnIssueToItsMerge is the rig's own
-// acceptance: one issue of the default steps driven to its merge, then a pass and a fail of its
-// after-merge check recorded, each read back from Dispatch. It asserts nothing of when the issue
-// closes.
+// own. The rig's steps take each pull request's number and head, so an issue's next change walks
+// on a second pull request. The GitHub stand-in also supplies independently attributed repairs
+// and directed ancestry, so a later containing merge can be read without replacing the primary
+// merge/head. Every wait is on a row the daemon or Dispatch wrote, and its log line names that row.
+// TestTheDoneByChecksRigDrivesAnIssueToItsMerge is the rig's own acceptance: one issue of the
+// default steps driven to its merge, then a pass and a fail of its after-merge check recorded,
+// each read back from Dispatch. It asserts nothing of when the issue closes.
 package daemon
 
 import (
@@ -409,11 +410,13 @@ func (r *doneByChecksRig) walkToMerging(number int, head string) {
 // walkToMergingPassingBefore walks the walk's issue, a root, to merging on its pull request number
 // at head as walkToMerging does, with a pass of its check before the merge
 // (doneByChecksBeforeCheck) at head recorded once it reaches reviewing, before its review.
-func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) {
+// It answers that pass's real result ID, which a caller can retract through Dispatch.
+func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) string {
 	r.t.Helper()
 	r.walkToReviewing(head)
-	r.recordCheck(doneByChecksBeforeCheck, "pass", head)
+	result := r.recordCheck(doneByChecksBeforeCheck, "pass", head)
 	r.walkReviewingToMerging(number, head)
+	return result
 }
 
 // walkToReviewing walks the walk's issue, a root, from its first step to reviewing at head: its
@@ -566,12 +569,20 @@ func (r *doneByChecksRig) mergeOf(issue string, number int, commit string) time.
 // its commit), and ends its turn. It answers the merge fact's time, and the daemon's status and
 // body for the completion, which lands in verifying once the merge has moved the issue there.
 func (r *doneByChecksRig) mergeAndComplete(number int, commit string) (time.Time, int, string) {
+	r.t.Helper()
+	return r.mergeAndCompleteAfter(number, commit, func() {})
+}
+
+// mergeAndCompleteAfter is mergeAndComplete with beforeFact run after GitHub merged and before
+// the daemon learns that merge: an independent repair can merge in that window.
+func (r *doneByChecksRig) mergeAndCompleteAfter(number int, commit string, beforeFact func()) (time.Time, int, string) {
 	t := r.t
 	t.Helper()
 	merger := r.worker(claim.RoleMerger)
 	r.taskOf(merger)
 	t.Logf("the merger took its task: %s in session %s", merger.token, merger.session)
 	r.standIn.merge(number, commit)
+	beforeFact()
 	at := r.mergeFact(number)
 	pull, _ := r.standIn.pullRequest(number)
 	status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merged #" + strconv.Itoa(number), Commit: pull.head})
@@ -1101,8 +1112,8 @@ func (r *doneByChecksRig) storedWait(issue string) record.StoredWait {
 // production check (taskWithin bound), with that look open and its start row done, and starts the
 // turn that works it. It answers the check's opening the task names (check_opened_at) and the look
 // id the task gives (lookIDOf), which the look's report names, both read from the task and never
-// from the store.
-func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) (time.Time, string) {
+// from the store. It also answers the task's text for assertions about its production target.
+func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) (time.Time, string, string) {
 	t := r.t
 	t.Helper()
 	prompt := r.taskWithin(c, bound)
@@ -1130,7 +1141,7 @@ func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration)
 	}
 	t.Logf("look %d of %s's production check (generation %d, merge %s, opened %s) started: its start row done, its task delivered to %s",
 		look, r.key, check.Generation, check.MergeSHA, opened.UTC().Format(time.RFC3339Nano), c.token)
-	return opened, lookID
+	return opened, lookID, prompt.Message
 }
 
 // reportLook is c's report of verdict on look of the walk's issue's production check, which opened
