@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -46,7 +47,8 @@ func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
 // that bound puts a fake of its own on deps.clock before its first request and moves it.
 func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	t.Helper()
-	sessions, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	sessions, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -408,7 +410,7 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	connect := func() *bus.Client {
-		client, err := bus.Connect([]string{uri}, bus.WithReplicas(1))
+		client, err := bus.Connect([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -621,14 +623,15 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		t.Fatalf("connect: %v", err)
 	}
 	closed.Close()
-	latest, err := natsgo.Connect(testnats.URL(t))
+	latestClient, err := bus.Connect([]string{testnats.URL(t)}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(latest.Close)
+	t.Cleanup(latestClient.Close)
+	latest := latestClient.Conn
 
 	firstStore := l.deps.legionAgents.store()
-	latestStore, err := legionagents.Open(testwait.Context(t), latest, legionagents.WithReplicas(1))
+	latestStore, err := legionagents.Open(testwait.Context(t), latest, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the registry bucket on the latest connection: %v", err)
 	}

@@ -140,7 +140,7 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 				case test.replaced:
 					watcher := cacheWatcherConsumer(t, js, stream)
 					deleted[bucket] = watcher
-					if err := js.DeleteConsumer(t.Context(), stream, watcher); err != nil {
+					if err := js.DeleteConsumer(testnats.Context(t), stream, watcher); err != nil {
 						t.Fatalf("delete %s's watcher consumer %s: %v", bucket, watcher, err)
 					}
 				}
@@ -375,7 +375,7 @@ func TestTheShutdownTestReadsTheMainConnectionAtTheDrain(t *testing.T) {
 // (consumerInfos).
 func streamConsumerInfos(t *testing.T, js jetstream.JetStream, name string) []*jetstream.ConsumerInfo {
 	t.Helper()
-	stream, err := js.Stream(t.Context(), name)
+	stream, err := js.Stream(testnats.Context(t), name)
 	if err != nil {
 		t.Fatalf("read stream %s: %v", name, err)
 	}
@@ -387,7 +387,7 @@ func streamConsumerInfos(t *testing.T, js jetstream.JetStream, name string) []*j
 // channel and says nothing), so a listing that read nothing is never taken for an empty stream.
 func consumerInfos(t *testing.T, stream jetstream.Stream) []*jetstream.ConsumerInfo {
 	t.Helper()
-	lister := stream.ListConsumers(t.Context())
+	lister := stream.ListConsumers(testnats.Context(t))
 	var infos []*jetstream.ConsumerInfo
 	for info := range lister.Info() {
 		infos = append(infos, info)

@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -89,7 +90,8 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		for _, store := range []string{"interest row", "known-session record"} {
 			t.Run(row.name+", in its "+store, func(t *testing.T) {
 				url := testnats.URL(t)
-				client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))...)
+				refresh := clocktest.New(time.Now())
+				client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithStreamSubjectsRefreshClock(refresh))...)
 				if err != nil {
 					t.Fatalf("connect the listener: %v", err)
 				}
@@ -118,6 +120,8 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 						t.Fatalf("open JetStream: %v", err)
 					}
 					bustest.NarrowStream(t, js, func(subject string) bool { return subject != "notifications.team.>" })
+					armed := refresh.AwaitArmed(t, "the listener's stream-subject refresh period", 1)
+					refresh.Set(armed[0])
 					testwait.Until(t, "the listener to read the narrowed stream as not capturing "+row.subject, func() (bool, bool) {
 						captured := client.DeployedStreamCaptures(row.subject)
 						return captured, !captured

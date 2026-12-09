@@ -43,7 +43,7 @@ func listenerSettings(t *testing.T, urls []string, values map[string]string) con
 // startListenerStream is a listener start's connect, which reconciles the stream as main's does.
 func startListenerStream(t *testing.T, cfg config.Service) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream(cfg.NATSURLs, listenerStreamOptions(cfg)...)
+	client, err := bus.ConnectOwningStream(cfg.NATSURLs, heldClient(t, listenerStreamOptions(cfg)...)...)
 	if err != nil {
 		t.Fatalf("start the listener's stream with %d replicas and byte limit %d: %v", cfg.NATSReplicas, cfg.StreamMaxBytes, err)
 	}

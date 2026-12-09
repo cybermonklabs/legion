@@ -451,14 +451,12 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // consumer.
 //
 // The read under test, the Rewatch's watch on a connection of the row's own, waits on four things
-// in turn: the server's answer to the watch's create, which nats.go waits 5 s for (the JetStream
-// request wait, bus.KeyValue.WatchKeys); each release of the stand-in; the end of its scan,
-// nats.go's nil after the last record; then its read of the bucket's stream, which the watcher
-// makes once the scan has ended (kvwatch's completeRead) and waits 10 s for (bus.RequestTimeout).
-// Both limits run on the machine's clock, the second since no bus client owns the connection, and
-// no hold falls in front of either answer: the create has been answered before the watch installs
-// the read, and the stream read is sent only once the scan has ended. The row's waits name these
-// in turn. The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
+// in turn: the server's answer to the watch's create; each release of the stand-in; the end of its
+// scan, nats.go's nil after the last record; then its read of the bucket's stream, which the watcher
+// makes once the scan has ended (kvwatch's completeRead). The replacement connection has a held
+// bus owner and answered request policy, so neither management request ends before the shared
+// give-up. The row's waits name these in turn. The scan's idle wait
+// (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
 // role watch arms it through a watcherWaits the row never fires (kvwatch.WithScanIdleAfterFunc). A
 // hold does not count toward that wait, since the watcher takes an entry as the scan's last from
 // the moment the stand-in returns, but a scan whose records stopped coming would time out, and the
@@ -519,8 +517,12 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		map[string][]string{holder: nil, target: nil},
 		[]string{holder, target})
 	seeding.EndWatch(testwait.Context(t))
-	rewatchConn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(rewatchConn.Close)
+	rewatchClient, err := bus.Connect([]string{testnats.URL(t)}, heldClient(t)...)
+	if err != nil {
+		t.Fatalf("connect the replacement bus: %v", err)
+	}
+	t.Cleanup(rewatchClient.Close)
+	rewatchConn := rewatchClient.Conn
 	applies := newApplyHolds(t, 1, entries-1)
 	reads, idleWaits := &kvwatchtest.Waits{}, &watcherWaits{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithTimerClock(heldToTheGiveUp(t)),

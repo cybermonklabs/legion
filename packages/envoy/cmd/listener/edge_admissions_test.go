@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -22,15 +23,19 @@ func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 	sessions := rig.harness.sessions
 	admissions := &rig.deps.consumers.admissions
 	relays := &sessionRelays{delivery: rig.deps.consumers, sessions: sessions}
+	clock := clocktest.New(time.Unix(0, 0))
 	const live, deregistered, unwritten = "ses_admitted_live", "ses_admitted_deregistered", "ses_admitted_unwritten"
 	for _, sessionID := range []string{live, deregistered} {
 		if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 	}
+	admissions.mu.Lock()
+	admissions.admitted = map[string]edgeAdmission{}
 	for _, sessionID := range []string{live, deregistered, unwritten} {
-		admissions.admit(sessionID, []string{"PRIV"})
+		admissions.admitted[sessionID] = edgeAdmission{projects: []string{"PRIV"}, at: clock.Now()}
 	}
+	admissions.mu.Unlock()
 	if err := sessions.Delete(context.Background(), deregistered); err != nil {
 		t.Fatalf("deregister %s: %v", deregistered, err)
 	}
@@ -52,10 +57,11 @@ func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 		}
 	}
 
-	relays.pruneAdmissions(time.Now())
+	relays.pruneAdmissions(clock.Now())
 	requireAdmitted("after a pass within the grace (control)", map[string]bool{live: true, deregistered: true, unwritten: true})
 
-	relays.pruneAdmissions(time.Now().Add(2 * edgeAdmissionGrace))
+	clock.Advance(2 * edgeAdmissionGrace)
+	relays.pruneAdmissions(clock.Now())
 	requireAdmitted("after a pass past the grace", map[string]bool{live: true, deregistered: false, unwritten: false})
 
 	admissions.admit(deregistered, []string{"PRIV"})

@@ -636,7 +636,7 @@ func TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict(t *testing.T) {
 	token := rig.personToken(sessionID, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sessionID, privIssues), http.StatusOK, "the first registration")
 	holdInterestCache(t, rig.deps.registry)
-	other, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithTimerClock(heldToTheGiveUp(t)))
+	other, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
 	}
@@ -798,7 +798,9 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 	const reader, gone, stopped = "ses_edge_read_reader", "ses_edge_read_gone", "ses_edge_read_stopped"
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	known, err := session.OpenKnownSessions(t.Context(), rig.harness.client.Conn)
+	known, err := session.OpenKnownSessions(t.Context(), rig.harness.client.Conn,
+		session.WithKnownSessionOpenWait(untilGiveUp(t)), session.WithKnownSessionServeWait(untilGiveUp(t)),
+		session.WithKnownSessionClock(rig.harness.sessionClock.Now))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}

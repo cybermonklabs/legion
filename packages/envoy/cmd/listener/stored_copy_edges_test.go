@@ -129,7 +129,7 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 // under 72 hours again, so the row holds the keeper off.
 func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 	t.Parallel()
-	rig, _ := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
+	rig, _ := newSenderLimitRigOnServer(t, heldClient(t, bus.WithKeepInterval(backgroundReadsHeld))...)
 	js := testJetStream(t, rig.harness.client.Conn)
 	const sender = "ses_forgotten_id"
 	subject := "notifications.team.forgotten-" + id.New()

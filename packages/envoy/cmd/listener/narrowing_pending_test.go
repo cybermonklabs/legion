@@ -49,16 +49,17 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	)
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, newer)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithPromptReconnect())...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	readDeployedCaptureAfterReconnect(t, client, true, pairFoo, pairBar, stored)
 	rig := newSessionConsumerRigOn(t, client, url)
+	holdRouteBounds(rig.deps)
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
-	js, err := raw.JetStream()
+	js, err := raw.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

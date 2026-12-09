@@ -298,6 +298,7 @@ func (r *taskRelay) open(conn *nats.Conn) error {
 	}
 	clk := r.relays.cfg.clk()
 	w := kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(r.logger.Slog()), kvwatch.WithScheduledRead(r.readInterval),
+		kvwatch.WithRequestWait(r.openWait),
 		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return clk.AfterFunc(d, f) }))
 	r.mu.Lock()
 	if r.stopped {

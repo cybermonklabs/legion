@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,8 +37,12 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 	// subscribe writes an interest through another listener's registry and waits for this
 	// listener's cache to list it, failing as round's write when it never does.
 	subscribe := func(round int) {
-		writer := testnats.Connect(t, uri)
-		registry, err := store.Open(t.Context(), writer, store.WithTimerClock(heldToTheGiveUp(t)))
+		writer, err := bus.Connect([]string{uri}, heldClient(t)...)
+		if err != nil {
+			t.Fatalf("restart %d: connect as another listener: %v", round, err)
+		}
+		t.Cleanup(writer.Close)
+		registry, err := store.Open(t.Context(), writer.Conn, store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 		if err != nil {
 			t.Fatalf("restart %d: open the interest registry as another listener: %v", round, err)
 		}

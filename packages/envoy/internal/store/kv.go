@@ -251,13 +251,13 @@ func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
 }
 
-// WithTimerClock sets the clock of the registry's startup role scan and claim tries.
-// The scan's resettable idle bound and conditional reconnect deadline run on it; a scan on a
-// connected connection with no reconnect keeps only the idle bound. Claim tries
-// (claimTriesContext) read their caller's deadline and arm their own deadline on this clock,
-// which must be the clock that armed the caller's deadline. The default is clock.Real().
-// A test can hold or drive these bounds without changing their durations. WithClock remains
-// the separate time the registry records and judges windows by.
+// WithTimerClock sets the clock of the registry's startup role scan, claim tries and cleanup.
+// The scan's resettable idle bound and conditional reconnect deadline run on it. Claim tries
+// (claimTriesContext) and their detached cleanup (claimCleanupContext) read their caller's deadline
+// and arm their own deadlines on this clock, which must be the clock that armed the caller's
+// deadline. Cleanup without a caller deadline arms claimCleanupWindow on it instead. The default
+// is clock.Real(). A test can hold or drive these bounds without changing their durations.
+// WithClock remains the separate time the registry records and judges windows by.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
 }

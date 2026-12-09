@@ -326,7 +326,7 @@ func TestAClearAfterAHandoverLeavesTheMarkOfALaterWithheldEvent(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "the registration")
 	ctx := t.Context()
 	relayA := rig.relays
-	relayB := &sessionRelays{sessions: rig.deps.sessions, logger: rig.harness.config.logger}
+	relayB := &sessionRelays{sessions: rig.deps.sessions, logger: rig.harness.config.logger, clock: newRelayBounds()}
 	first, err := relayA.noteRepositoryGap(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("relay A's mark of the first withheld event: %v", err)
@@ -550,7 +550,7 @@ func TestAMarkAnotherRelayWritesDuringARunReachesTheRunsNextFrame(t *testing.T) 
 		consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.issue.PRIV.>")), http.StatusOK, "the registration")
 	first, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
 	requireFrames(t, standIn.receive(t, 1), first)
-	other := &sessionRelays{sessions: rig.deps.sessions, logger: rig.harness.config.logger}
+	other := &sessionRelays{sessions: rig.deps.sessions, logger: rig.harness.config.logger, clock: newRelayBounds()}
 	mark, err := other.noteRepositoryGap(t.Context(), sessionID)
 	if err != nil {
 		t.Fatalf("the other relay's mark: %v", err)
@@ -586,7 +586,8 @@ func TestARelayRunCarriesAMarkOnceWhileItsCopyTrailsTheClear(t *testing.T) {
 	first, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
 	requireFrames(t, standIn.receive(t, 1), first)
 
-	other, err := session.OpenSessionRegistry(t.Context(), rig.harness.client.Conn, session.WithSessionReplicas(1))
+	other, err := session.OpenSessionRegistry(t.Context(), rig.harness.client.Conn, session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(rig.harness.sessionClock.Now))
 	if err != nil {
 		t.Fatalf("open the other listener's session registry: %v", err)
 	}
@@ -642,7 +643,8 @@ func TestARegistrationKeepsAGapMarkAnotherListenerSetSinceItsRead(t *testing.T) 
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the registration")
 
 	rig.deps.sessions.StopWatch()
-	other, err := session.OpenSessionRegistry(t.Context(), rig.harness.client.Conn, session.WithSessionReplicas(1))
+	other, err := session.OpenSessionRegistry(t.Context(), rig.harness.client.Conn, session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(rig.harness.sessionClock.Now))
 	if err != nil {
 		t.Fatalf("open the other listener's session registry: %v", err)
 	}
@@ -1416,6 +1418,7 @@ func refusableReader(refusing *atomic.Bool) (reader *edgeRepositories, logs *cmd
 		body := fmt.Sprintf(`{"project":%q,"repositories":["acme/pub"]}`, request.URL.Query().Get("project"))
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 	})}
+	reader.clock = clocktest.Held()
 	reader.now = clock.Now
 	return reader, logs, clock
 }

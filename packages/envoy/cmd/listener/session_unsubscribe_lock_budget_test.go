@@ -46,7 +46,7 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.deps.clock = fake
 	rig.deps.consumers.clock = fake
-	observer, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	observer, err := bus.ConnectSessionConsumers([]string{url}, 0, nil, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}

@@ -487,7 +487,12 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 func TestRewatchRestartsStoppedWatcher(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	s := openStore(t, conn)
+	// Exercise the same explicit answered-request policy across the replacement connection.
+	wait := time.Duration(1<<63 - 1)
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		wait = time.Until(end)
+	}
+	s := openStore(t, conn, WithRequestWait(wait))
 
 	url := conn.ConnectedUrl()
 	conn.Close()

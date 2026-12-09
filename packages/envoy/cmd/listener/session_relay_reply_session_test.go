@@ -792,12 +792,12 @@ func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
 // both closed when the test ends. name labels the pair in any failure.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect %s: %v", name, err)
 	}
 	t.Cleanup(client.Close)
-	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)
 	}
@@ -814,7 +814,7 @@ func TestANakReMarkWhoseWriteFailsStillOwesAFreshMark(t *testing.T) {
 	ctx := testwait.Context(t)
 	run := func(sessionID string, failWrite bool) string {
 		client, reg := openOwningStreamRegistry(t, sessionID)
-		m := &sessionRelays{sessions: reg, logger: logging.New("test")}
+		m := &sessionRelays{sessions: reg, logger: logging.New("test"), clock: newRelayBounds()}
 		if err := reg.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
@@ -854,7 +854,7 @@ func TestARepositoryGapSentForgetsOnlyTheMarkTheFrameCarried(t *testing.T) {
 	run := func(sessionID string, failWrite bool) (owed, stored, mark string) {
 		_, reg := openOwningStreamRegistry(t, sessionID)
 		failingClient, failing := openOwningStreamRegistry(t, sessionID+"-failing")
-		m := &sessionRelays{sessions: reg, logger: logging.New("test")}
+		m := &sessionRelays{sessions: reg, logger: logging.New("test"), clock: newRelayBounds()}
 		if err := reg.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}

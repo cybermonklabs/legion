@@ -13,10 +13,10 @@ package main
 //   - two envoy-listener processes in edge mode, serving the one project PRIV: replica A holds the
 //     session's registration, so its consumer and its relay, and replica B serves its relay socket;
 //   - broker tokens from the real broker (internal/cipher/ciphertest, BROKER_TEST_DATABASE_URL)
-//     whose access tokens live 30 s, traded from a device login a person approved, with the
-//     broker's project check answered by projectaccesstest, whose client reads a clock the row
-//     moves (relayLiveRig.accessClock). Rows 7, 9 and 10 alone need an answer the test changes,
-//     and take it from ciphertokentest's stand-in.
+//     whose access tokens live past the shared give-up except in the two deliberately expiring
+//     rows, traded from a device login a person approved, with the broker's project check answered
+//     by projectaccesstest, whose client reads a clock the row moves (relayLiveRig.accessClock).
+//     Rows 7, 9 and 10 alone need an answer the test changes, and take it from ciphertokentest's stand-in.
 //
 // The binary is built with its sockets' check every relayLiveCheck (relaySocketCheckBuild) and its
 // verifier's reuse of a live answer cut to relayLiveCacheTTL (ciphertoken's
@@ -83,7 +83,7 @@ const (
 	// trade with: restricted members, each named on PRIV's access list.
 	relayLivePerson      = "ada@example.com"
 	relayLiveOtherPerson = "bob@example.com"
-	// relayLiveTokenLife is BROKER_ACCESS_TOKEN_SECONDS for every row.
+	// relayLiveTokenLife is BROKER_ACCESS_TOKEN_SECONDS for the deliberately expiring rows.
 	relayLiveTokenLife = 30 * time.Second
 	// relayLiveCheck is the sockets' check interval the binary is built with
 	// (relaySocketCheckBuild), and relayLiveCacheTTL how long its verifier reuses a live answer
@@ -119,6 +119,8 @@ type relayLiveOptions struct {
 	stub bool
 	// edgeProjects is ENVOY_EDGE_PROJECTS, relayLiveProject by default, comma-separated.
 	edgeProjects string
+	// expires gives the broker's tokens relayLiveTokenLife; other rows keep them live past give-up.
+	expires bool
 }
 
 func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
@@ -156,7 +158,14 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		rig.accessClock = &listenerClock{now: time.Now()}
 		access := projectaccess.New(rig.access.URL, rig.access.Account, nil)
 		access.UseClock(rig.accessClock.Now)
-		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife), ciphertest.WithProjectAccess(access))
+		lifetime := untilGiveUp(t)
+		if options.expires {
+			lifetime = relayLiveTokenLife
+		} else if lifetime <= time.Duration(1<<63-1)-time.Second {
+			// The broker stamps exp to whole seconds; leave that rounding outside the guard too.
+			lifetime += time.Second
+		}
+		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime), ciphertest.WithProjectAccess(access))
 		target, accountToken = rig.broker.URL, rig.broker.ListenerToken
 	}
 	address, err := url.Parse(target)
@@ -259,8 +268,8 @@ type tradeAnswer struct {
 }
 
 // trade trades the session's device login for a token of the session listing relayLiveProject,
-// renewing the login's own token first: it lives relayLiveTokenLife, so the trade presents a fresh
-// one however long the row ran since the last.
+// renewing the login's own token first, so the trade presents a fresh one however long the row
+// ran since the last, including a row that deliberately lets tokens expire.
 func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	t.Helper()
 	renewed, err := s.login.Refresh(t, s.key, s.machine)
@@ -938,7 +947,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 // past the expiry, and the row's wait for the close gives up naming it.
 func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	t.Parallel()
-	rig := newRelayLiveRig(t, relayLiveOptions{})
+	rig := newRelayLiveRig(t, relayLiveOptions{expires: true})
 	s := rig.login(t, "ses_live_expired", relayLivePerson)
 	token := rig.mustTrade(t, s)
 	client := rig.open(t, s, token.token)
@@ -998,12 +1007,10 @@ func TestAnOpenSocketClosesWhenItsTokenIsRevoked(t *testing.T) {
 // machine trades for no other token.
 //
 // Control, in the same row: the other person's socket, whose login stands, stays open through two
-// checks of its own token after the close (awaitTwoChecks). Its token lives 30 s, so a 4401
-// credential_expired close of it is its own expiry where the listener's line for it says the
-// close began not before that token's exp (relayCloseLine.requireExpired), and the row then
-// trades the person a fresh token, opens again and waits again; any other close fails the row at
-// once. And the check loop removed, the socket stays open past the revoke, and the row's wait for
-// the close gives up naming it.
+// checks of its own token after the close (awaitTwoChecks). Its token lives past the shared
+// give-up; the expiry check and reopen remain for any close at that token's own exp. Any other
+// close fails the row at once. And the check loop removed, the socket stays open past the revoke,
+// and the row's wait for the close gives up naming it.
 func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -1058,7 +1065,7 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 // list, is traded a fresh token and opens the socket again.
 func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newRelayLiveRig(t, relayLiveOptions{})
+	rig := newRelayLiveRig(t, relayLiveOptions{expires: true})
 	removed := rig.login(t, "ses_live_removed", relayLivePerson)
 	kept := rig.login(t, "ses_live_kept", relayLiveOtherPerson)
 	removedToken, keptToken := rig.mustTrade(t, removed), rig.mustTrade(t, kept)
