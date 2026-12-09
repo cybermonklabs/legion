@@ -26,7 +26,7 @@ _LANE_DATA = glob(["**"]) + [
     "//skills:tree",
 ]
 
-# Job pi-shared: the test script's first command (`bun run test:main`:
+# Job pi-shared (unit pi-shared/pi-shared): the test script's first command (`bun run test:main`:
 # every test file but src/jj-attribution.test.ts).
 bun_test(
     name = "bun_test",
@@ -39,7 +39,7 @@ bun_test(
     script = "test:main",
 )
 
-# Job pi-shared: the test script's second command (`bun run test:jj`:
+# Job pi-shared (unit pi-shared/pi-shared): the test script's second command (`bun run test:jj`:
 # src/jj-attribution.test.ts alone, at --timeout 520000, which the package's `"//"` note sizes).
 # It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout is
 # above that guard, so a hung row ends at the guard the note sizes.
@@ -52,7 +52,7 @@ bun_test(
     script = "test:jj",
 )
 
-# Job pi-shared: the typecheck (`bun run typecheck`: contracts'
+# Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: contracts'
 # gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
@@ -115,7 +115,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",
