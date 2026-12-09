@@ -446,6 +446,12 @@ both plugins are in one of those states; otherwise legion is not released and
 worker_image_attest does not attest the image on main, so neither links a plugin version
 npm lacks.
 
+The step's `pair_member <build result> <skip> <release outcome> <released version> <tag prefix>`
+answers the version npm carries for one package, or nothing when its release did not publish.
+The step's own dispatch decides which of the three states a run is in; `release-push.sh
+pair-version` turns that answer into a version, and reads the newest tag for a package that
+released nothing in this run.
+
 ## Why legion is released only once both plugins are on npm
 
 legion: what legion_build built and smoke-tested, once legion_names found no private name in

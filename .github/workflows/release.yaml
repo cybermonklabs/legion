@@ -1075,11 +1075,7 @@ jobs:
           PI_LEGION_VERSION: ${{ needs.pi_legion_build.outputs.version }}
           PI_LEGION_RELEASED: ${{ steps.pi_legion_release.outcome }}
         run: |
-          # pair_member <build result> <skip> <release outcome> <released version> <tag prefix>:
-          # the version npm carries for the package, or nothing when its release did not publish.
-          # This step's own dispatch is which of the three a run is in; release-push.sh
-          # pair-version turns that answer into a version, reading the newest tag for a package
-          # that released nothing in this run.
+          # pair_member <build result> <skip> <release outcome> <released version> <tag prefix>
           pair_member() {
             local released=''
             [ "$1" = success ] || return 0
