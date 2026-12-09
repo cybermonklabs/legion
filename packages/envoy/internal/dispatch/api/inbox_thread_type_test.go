@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,11 +117,48 @@ func TestAThreadRowCarriesTheTypeOfTheItemItsThreadStartsFrom(t *testing.T) {
 	read(myRepliesStateDismissed)
 }
 
+// The two routes that narrow the Inbox's list writes by the thread types its Type filter draws:
+// Mark all read's, and the dismissal's by the list's narrowing.
+const (
+	inboxReadByTypeRoute    = "/api/v1/me/inbox/read-by-type"
+	inboxDismissByTypeRoute = "/api/v1/me/inbox/dismiss-by-type"
+)
+
+// writeByType is one write of route through at, from login, narrowed by narrowing: mark names the
+// body's read mark, read_through or dismiss_through.
+func writeByType(
+	t *testing.T, handler http.Handler, route, mark, login string, at time.Time, narrowing map[string]any,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{mark: at.UTC().Format(time.RFC3339Nano)}
+	for name, value := range narrowing {
+		body[name] = value
+	}
+	response := dispatchRequest(t, handler, http.MethodPost, route, body, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("POST %s %#v: status=%d body=%s", route, body, response.Code, response.Body.String())
+	}
+	return response
+}
+
+// markedByType is one Mark all read by type, and how many threads it answers it marked.
+func markedByType(t *testing.T, handler http.Handler, login string, at time.Time, narrowing map[string]any) int {
+	t.Helper()
+	return markedBy(t, writeByType(t, handler, inboxReadByTypeRoute, "read_through", login, at, narrowing))
+}
+
+// dismissedByType is one dismissal by type, and how many threads it answers it changed.
+func dismissedByType(t *testing.T, handler http.Handler, login string, at time.Time, narrowing map[string]any) int {
+	t.Helper()
+	return dismissedBy(t, writeByType(t, handler, inboxDismissByTypeRoute, "dismiss_through", login, at, narrowing))
+}
+
 // A list the Inbox narrows by type - the /replies address, Comment and Message - holds no ask's
 // thread, so its Mark all read and its Select all's dismissal by the narrowing take none: the ask
 // threads the list hides stay unread and in the Inbox. A narrowing to one ask type takes that
 // type's threads alone, and the Dismissed view's restore by the narrowing puts back only the
-// types it names.
+// types it names. Both go through the routes by type: the routes by kind take no type (api/server.go,
+// decodeJSON), so a build that serves no route by type answers 404 rather than writing every kind.
 func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	t.Parallel()
 	seed := seedThreadTypes(t)
@@ -133,20 +172,20 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 		return threads
 	}
 
-	if marked := markedThrough(t, seed.handler, "alice", time.Now(), replies); marked != 2 {
+	if marked := markedByType(t, seed.handler, "alice", time.Now(), replies); marked != 2 {
 		t.Fatalf("Mark all read under Comment and Message marked %d threads, want the comment and the message thread", marked)
 	}
 	if got, want := unread(), sorted(seed.question, seed.approval, seed.decision, seed.agent); !slices.Equal(got, want) {
 		t.Fatalf("after Mark all read under Comment and Message, unread = %v, want the three ask threads and the agent thread %v", got, want)
 	}
-	if marked := markedThrough(t, seed.handler, "alice", time.Now(), map[string]any{"type": []string{"decision"}}); marked != 1 {
+	if marked := markedByType(t, seed.handler, "alice", time.Now(), map[string]any{"type": []string{"decision"}}); marked != 1 {
 		t.Fatalf("Mark all read under Decision marked %d threads, want the decision's", marked)
 	}
 	if got, want := unread(), sorted(seed.question, seed.approval, seed.agent); !slices.Equal(got, want) {
 		t.Fatalf("after Mark all read under Decision, unread = %v, want %v", got, want)
 	}
 
-	if dismissed := dismissThrough(t, seed.handler, "alice", time.Now(), replies); dismissed != 2 {
+	if dismissed := dismissedByType(t, seed.handler, "alice", time.Now(), replies); dismissed != 2 {
 		t.Fatalf("a dismissal under Comment and Message took %d threads, want the comment and the message thread", dismissed)
 	}
 	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateInbox),
@@ -159,10 +198,46 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	}
 
 	restore := map[string]any{"type": []string{"message"}, "restore": true}
-	if restored := dismissThrough(t, seed.handler, "alice", time.Now(), restore); restored != 1 {
+	if restored := dismissedByType(t, seed.handler, "alice", time.Now(), restore); restored != 1 {
 		t.Fatalf("a restore under Message put back %d threads, want the message thread", restored)
 	}
 	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateDismissed), []string{seed.comment}; !slices.Equal(got, want) {
 		t.Fatalf("after the restore under Message, the Dismissed view holds %v, want the comment thread %v", got, want)
+	}
+}
+
+// Each route by type refuses, by status and code, a body that names no type - none at all, an empty
+// list - and a type the Inbox draws no thread row as: reply, which is a kind, and the empty one. Each
+// needs its read mark, and a session, for whom the Inbox is nobody's, is refused.
+func TestAWriteByTypeRefusesWhatItCannotNarrow(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for route, mark := range map[string]string{
+		inboxReadByTypeRoute:    "read_through",
+		inboxDismissByTypeRoute: "dismiss_through",
+	} {
+		for name, refusal := range map[string]struct {
+			body map[string]any
+			code string
+		}{
+			"no mark":      {map[string]any{"type": []string{"comment"}}, "INVALID_STATE"},
+			"no type":      {map[string]any{mark: now}, "INVALID_QUERY"},
+			"empty list":   {map[string]any{mark: now, "type": []string{}}, "INVALID_QUERY"},
+			"a kind":       {map[string]any{mark: now, "type": []string{"reply"}}, "INVALID_QUERY"},
+			"empty type":   {map[string]any{mark: now, "type": []string{""}}, "INVALID_QUERY"},
+			"unknown type": {map[string]any{mark: now, "type": []string{"comment", "ask"}}, "INVALID_QUERY"},
+		} {
+			t.Run(route+" "+name, func(t *testing.T) {
+				response := dispatchRequest(t, handler, http.MethodPost, route, refusal.body, "alice")
+				if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"`+refusal.code+`"`) {
+					t.Fatalf("status=%d body=%s, want 400 %s", response.Code, response.Body.String(), refusal.code)
+				}
+			})
+		}
+		bearer := sessionRequest(t, handler, http.MethodPost, route, map[string]any{mark: now, "type": []string{"comment"}})
+		if bearer.Code != http.StatusForbidden {
+			t.Fatalf("a session's POST %s: status=%d body=%s, want 403", route, bearer.Code, bearer.Body.String())
+		}
 	}
 }

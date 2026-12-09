@@ -281,6 +281,16 @@ type inboxDismissRequest struct {
 	inboxThreadFilters
 }
 
+// inboxTypedDismissRequest is the body of POST /api/v1/me/inbox/dismiss-by-type: the list's
+// narrowing by type (inboxTypedThreadFilters, api/inbox_read.go) with the mark to change through,
+// and restore. It names no rows: a press that names its rows names them by id, whatever their type,
+// on the route by kind.
+type inboxTypedDismissRequest struct {
+	DismissThrough *string `json:"dismiss_through"`
+	Restore        bool    `json:"restore"`
+	inboxTypedThreadFilters
+}
+
 // inboxDismissSeenReply is one of those objects for a Reply row and inboxDismissSeenAgent one
 // for an Agent row, the two shapes the contract spells (InboxDismissSeenReply and
 // InboxDismissSeenAgent, packages/contracts/src/dispatch-api.ts). A Reply row carries version
@@ -629,14 +639,8 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 	scope := inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
 	if !named {
 		// Without named rows the request is the list's own filters, and it needs the mark they are
-		// matched against, read as every mark on these routes is read (RFC3339, no further ahead of
-		// the server clock than a minute) and carried on as the caller's own text.
-		if input.DismissThrough == nil {
-			writeError(w, r, apicode.InvalidState, "dismiss_through is required")
-			return
-		}
-		if _, err := parseAgentStateCutoff(s.clock().Now(), "dismiss_through", input.DismissThrough); err != nil {
-			s.writeHandlerError(w, r, err)
+		// matched against (inboxDismissMark).
+		if !s.inboxDismissMark(w, r, input.DismissThrough) {
 			return
 		}
 		scope, err = parseInboxReadScope(input.inboxThreadFilters)
@@ -645,7 +649,54 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	dismissed, events, err := s.dismissInboxThreads(r.Context(), actor, inboxDismissPlanOf(input), rows, scope)
+	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(input), rows, scope)
+}
+
+// dismissInboxByType answers POST /api/v1/me/inbox/dismiss-by-type: the dismissal, or the restore,
+// by the list's narrowing alone, narrowed by thread type.
+func (s *server) dismissInboxByType(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	var input inboxTypedDismissRequest
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !s.inboxDismissMark(w, r, input.DismissThrough) {
+		return
+	}
+	scope, err := parseInboxTypedScope(input.inboxTypedThreadFilters)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	plan := inboxDismissPlanOf(inboxDismissRequest{DismissThrough: input.DismissThrough, Restore: input.Restore})
+	s.dismissInboxUnder(w, r, actor, plan, inboxDismissRows{}, scope)
+}
+
+// inboxDismissMark checks the mark a dismissal by the list's narrowing matches its rows against,
+// read as every mark on these routes is read (RFC3339, no further ahead of the server clock than a
+// minute) and carried on as the caller's own text, or writes the refusal and answers false.
+func (s *server) inboxDismissMark(w http.ResponseWriter, r *http.Request, through *string) bool {
+	if through == nil {
+		writeError(w, r, apicode.InvalidState, "dismiss_through is required")
+		return false
+	}
+	if _, err := parseAgentStateCutoff(s.clock().Now(), "dismiss_through", through); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// dismissInboxUnder is the rest of both dismiss routes once each has read its body: the write, and
+// its answer.
+func (s *server) dismissInboxUnder(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
+) {
+	dismissed, events, err := s.dismissInboxThreads(r.Context(), actor, plan, rows, scope)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

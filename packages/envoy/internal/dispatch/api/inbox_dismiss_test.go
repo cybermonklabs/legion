@@ -582,13 +582,9 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		// clock, which stands still, so the mark stays past it however slowly the run goes. The
 		// offset is written out and not derived from agentStateCutoffSkew, so a change to that
 		// constant fails this test.
-		"mark ahead":    {map[string]any{"dismiss_through": fake.Now().Add(time.Minute + time.Second).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
-		"both owners":   {map[string]any{"dismiss_through": now, "issue": issue.Key, "artifact": thread}, "INVALID_QUERY"},
-		"unknown kind":  {map[string]any{"dismiss_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
-		"kind and type": {map[string]any{"dismiss_through": now, "kind": []string{"reply"}, "type": []string{"comment"}}, "INVALID_QUERY"},
-		"unknown type":  {map[string]any{"dismiss_through": now, "type": []string{"reply"}}, "INVALID_QUERY"},
-		"threads with a type": {map[string]any{"threads": []string{replyRow}, "type": []string{"comment"},
-			"seen_replies": map[string]any{replyRow: replyDrawn}}, "INVALID_QUERY"},
+		"mark ahead":       {map[string]any{"dismiss_through": fake.Now().Add(time.Minute + time.Second).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
+		"both owners":      {map[string]any{"dismiss_through": now, "issue": issue.Key, "artifact": thread}, "INVALID_QUERY"},
+		"unknown kind":     {map[string]any{"dismiss_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
 		"unknown priority": {map[string]any{"dismiss_through": now, "priority": []string{"P9"}}, "INVALID_QUERY"},
 		"unreadable owner": {map[string]any{"dismiss_through": now, "artifact": "not-a-uuid"}, "INVALID_QUERY"},
 		// A row threads names and seen_replies leaves out: the whole map missing, which is the
