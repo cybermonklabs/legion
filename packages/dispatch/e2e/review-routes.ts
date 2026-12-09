@@ -148,7 +148,9 @@ export interface ReviewState {
   /** Opens the state from the settled page with key presses and clicks, and with server writes
    *  only where the state is about data that arrives (the live row, the approval request). */
   readonly open: (page: Page, context: { seed: ReviewSeed; writes: ReviewWrites }) => Promise<void>;
-  /** The element whose presence shows the state open, read before each scheme's scan. */
+  /** The element whose presence shows the state open, read before each scheme's scan.
+   *  A persistent state's witness must still match after Tab moves focus.
+   *  A focus-only witness is valid only when that Tab also closes the state. */
   readonly opened: (page: Page) => Locator;
   /** CSS selectors of the openers this state stands for: the one it presses, and others of the
    *  same component, each with a comment that says why it is the same. `{ none }` for a state
@@ -159,9 +161,8 @@ export interface ReviewState {
   /** Entries on which `covers` also counts, for a state of a part every one of them draws.
    *  Absent: its own entry only. */
   readonly coversOn?: "every-route" | readonly string[];
-  /** The state's popup closes when the focus leaves it (a field's picker, a link's hover card, a
-   *  select's list), so its witness is the focused element while the popup shows and
-   *  `openRouteState` checks that the focus is inside the witness. */
+  /** Requires focus inside the witness when the state opens.
+   *  `holdRouteState` verifies this before each scan or walk. */
   readonly focusInWitness?: true;
   /** The popup components this state opens, by their path under `web/src` (for example
    *  `features/ask-body/DeclineControl.tsx`), read by `review-state-components.test.ts`. */
@@ -664,6 +665,9 @@ function askCardActionStates(host: AskCardStateHost): readonly ReviewState[] {
         none: "Ask back is a menuitem with no popup mark; it changes the answer field in place.",
       },
       coversOn,
+      // Focus can leave the field without ending Ask back.
+      // Its presence is the lifetime witness. The flag preserves each scan's focus check.
+      focusInWitness: true,
       name: `${prefix}ask-back-open`,
       open: async (page) => {
         await enter?.(page);
@@ -942,6 +946,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     covers: {
       none: "Opened with the keys j and l, which move the selection and the focus and press no element.",
     },
+    focusInWitness: true,
     name: "reading-pane-open",
     // `j` selects the next row, which the column then shows (the address names what it shows,
     // `?item=`), and `l` hands the column's scroller the focus.
@@ -958,9 +963,8 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
       await page.keyboard.press("l");
       await expect(paneScroller(page)).toBeFocused();
     },
-    // The column is open while it draws its scroller, which it keeps as long as a row is
-    // selected: `open` checks the focus `l` gives it, and a Tab that moves that focus on closes
-    // nothing, so the witness is the scroller's presence rather than its focus.
+    // Moving focus does not close the pane.
+    // Its scroller remains the witness. The flag checks focus before each scan.
     opened: paneScroller,
     opens: [],
   },
@@ -968,6 +972,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     covers: {
       none: "Opened with a click on a row, Enter and typed text, none of which presses an opener.",
     },
+    focusInWitness: true,
     name: "answer-box-with-text",
     // The row is picked by its words, as `selectRow` (`e2e/inbox-pane.ts`) picks one by its id: a
     // click on its age. Enter then puts the focus in the column's answer box.
@@ -978,7 +983,9 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
       await page.keyboard.type(ANSWER_DRAFT);
       await expect(answerBox(page)).toHaveValue(ANSWER_DRAFT);
     },
-    opened: (page) => answerBox(page).and(page.locator(":focus")),
+    // useAskAnswerForm keeps this draft by ask ID, independent of focus.
+    // MentionField blur closes the picker, not the form.
+    opened: answerBox,
     opens: [],
   },
 

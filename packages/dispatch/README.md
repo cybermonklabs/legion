@@ -200,7 +200,7 @@ docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
 `e2e/review-routes.ts` supplies the routes for the axe scan, the focus walk and the visual review.
 Each reviewed entry declares its review states, or gives a reason in `states: { none: "…" }`.
 Each state names its opening actions, its open-state locator and the openers it covers.
-A persistent mode's witness matches while that mode is active, whether or not the witness has focus.
+A persistent state's witness matches while that state is open, whether or not the witness has focus.
 A state that presses no opener the scan reads (a key, typed text, a server write) gives `covers: { none: "…" }` instead, saying how it opens.
 Shared states run once on a representative page, with `coversOn` naming the other pages they cover.
 Each page's scan rejects a visible opener that no state covers, and a visible `data-picker-field` field once for each picker token its value lists (`references`, `slash-commands` and any other) that no state covers.
@@ -229,7 +229,8 @@ The rewrite badge draws its ring only for its own button's keyboard focus, inclu
 
 The scan and focus rows run in the full browser lane, not the pull-request selection.
 For a changed file, run the scan with `bun run e2e -- e2e/accessibility.e2e.ts --project=chromium`, the focus walk with `bun run e2e -- e2e/focus-not-obscured.e2e.ts --project=chromium`, and the instrument with `bun run e2e -- e2e/focus-obscured.stub.e2e.ts --project=stub`.
-Run the complete `e2e/ask-card-focus-boundaries.e2e.ts` file with `bun run e2e -- e2e/ask-card-focus-boundaries.e2e.ts --project=chromium --workers=1 --retries=0 --reporter=line,json`.
+Run both complete boundary files with `bun run e2e -- e2e/ask-card-focus-boundaries.e2e.ts e2e/inbox-focus-boundaries.e2e.ts --project=chromium --workers=1 --retries=0`.
+It names no `--reporter`, so the configuration's list, failure and shard reporters run.
 The `lane:dispatch_browser` label requests the full lane on the next push.
 `CONTRIBUTING.md` and `.github/ci-notes/ci.md` give the label rules.
 Run the whole browser suite in CI.
@@ -238,10 +239,10 @@ To read the evidence of a selection, save its rows and its run as JSON files of 
 After `bun run build:contracts && bun run build:web`, from this package, for the scan and then the same for `e2e/focus-not-obscured.e2e.ts` into `focus-list.json` and `focus-report.json`:
 
 ```bash
-PLAYWRIGHT_JSON_OUTPUT_NAME=scan-list.json bunx playwright test --config e2e/playwright.config.ts \
+PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/scan-list.json" bunx playwright test --config e2e/playwright.config.ts \
   --project=chromium --list --reporter=json e2e/accessibility.e2e.ts
-PLAYWRIGHT_JSON_OUTPUT_NAME=scan-report.json bunx playwright test --config e2e/playwright.config.ts \
-  --project=chromium --reporter=line,json e2e/accessibility.e2e.ts
+PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/scan-report.json" bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium --reporter=line,json,./e2e/failure-reporter.ts e2e/accessibility.e2e.ts
 ```
 
 Then read the evidence from this package:
