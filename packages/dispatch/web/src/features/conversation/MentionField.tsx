@@ -37,8 +37,8 @@ import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "..
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
 import {
+  listenListTyping,
   type NewlineKey,
-  textareaListInput,
   textareaListKey,
   textareaListNewline,
 } from "./textarea-list-tab";
@@ -97,8 +97,9 @@ export interface MentionFieldHandle {
  * the host's, as it always was, but for Tab and Shift+Tab in a list item, which go ahead of the
  * host (`textareaListKey`). After the host, the box's newline key (`newlineKey`) continues a
  * list (`textareaListNewline`), picker or no picker: the picker leaves Shift+Enter, and an Enter
- * with no row under it, to the box. Words typed before the inner marker of a line of two markers
- * go on the outer item's own line, as in the document editor (`textareaListInput`).
+ * with no row under it, to the box. Words typed, pasted, dropped or written with an input method
+ * before the inner marker of a line of two markers go on the outer item's own line, as in the
+ * document editor (`listenListTyping`).
  */
 export function MentionField({
   askAnswer = false,
@@ -340,8 +341,9 @@ export function MentionField({
   // The body field records each edit from the browser's own `beforeinput`: its type, which tells
   // `mapSpans` a cut or a paste, and the range it replaces. React's `onBeforeInput` is the
   // `textInput` event, which carries no type and which no deletion or cut fires. Typing in a list
-  // (`textareaListInput`) reads the same event, after the record: where it takes the typing, its
-  // own command's `beforeinput` records the edit it makes in its place.
+  // (`listenListTyping`) reads the same event, after the record: where it takes an input, or
+  // changes the words a composition or a drop wrote, its own command's `beforeinput` records the
+  // edit it makes.
   const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
     element.current = node;
     if (node === null) return;
@@ -354,15 +356,14 @@ export function MentionField({
         end = Math.min(node.value.length, end + 1);
       pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
     };
-    const listInput = (input: InputEvent) => textareaListInput(input, node);
     const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
     node.addEventListener("beforeinput", recordEdit);
-    node.addEventListener("beforeinput", listInput);
+    const stopListTyping = listenListTyping(node);
     node.addEventListener("keydown", pickerKeyDown);
     return () => {
       cancelListTabExit(node);
       node.removeEventListener("beforeinput", recordEdit);
-      node.removeEventListener("beforeinput", listInput);
+      stopListTyping();
       node.removeEventListener("keydown", pickerKeyDown);
       element.current = null;
     };

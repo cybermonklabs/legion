@@ -3,7 +3,7 @@ import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { EditorState, type ProseMirrorNode } from "@legion/proof-editor/testing";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
-import { listTabEdit, listTypingEdit, textareaListInput } from "./textarea-list-tab";
+import { listenListTyping, listTabEdit, listTypingEdit } from "./textarea-list-tab";
 import { applyEdit, standInExecCommand } from "./textarea-list-tab-fixture";
 
 const engine = createHeadlessProof();
@@ -166,17 +166,19 @@ for (const [before, item, after] of [
 // Tab on an item whose content opens with an empty item of its sublist, under an item with words,
 // leaves `- - ` on a line that continues that item's paragraph, where CommonMark reads the empty
 // item's marker as the moved item's words, while the document editor's moved item keeps its
-// empty paragraph and its sublist. Words typed where Tab leaves the caret, at the start of the
-// moved item's words, or anywhere before them on their line, go into that paragraph, and the
-// empty item moves to a line of its own after a blank line, inside the line's quotes, so GFM reads
-// the items of the Markdown the editor writes after its own Tab and the same typing. `|` marks
-// the start of the item's words in `before`, where Tab is pressed from the line's start on, where
-// Tab leaves the caret in `tabbed`, and the caret after the typing in `typed`.
-for (const [before, tabbed, typed, items] of [
+// empty paragraph and its sublist. Tab keeps the caret where it was, moved only with the text the
+// key changes. Words typed there, before the moved item's words on their line, or at their start,
+// go into that paragraph, and the empty item moves to a line of its own after a blank line,
+// inside the line's quotes, so GFM reads the items of the Markdown the editor writes after its own
+// Tab and the same typing. `|` marks the start of the item's words in `before`, where Tab is
+// pressed from the line's start on, the start of the moved item's words in `tabbed`, and the caret
+// after the typing in `typed`; `kept` holds where Tab leaves each of those carets.
+for (const [before, tabbed, typed, kept, items] of [
   [
     "- Alpha\n- |- \n- Charlie",
     "- Alpha\n  - |- \n- Charlie",
     "- Alpha\n  - Zed|\n\n    - \n- Charlie",
+    [10, 11, 12],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -188,6 +190,7 @@ for (const [before, tabbed, typed, items] of [
     "> - Alpha\n> - |- \n> - Charlie",
     "> - Alpha\n>   - |- \n> - Charlie",
     "> - Alpha\n>   - Zed|\n>\n>     - \n> - Charlie",
+    [10, 11, 14, 15, 16],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -199,6 +202,7 @@ for (const [before, tabbed, typed, items] of [
     "1. Alpha\n2. |- \n3. Charlie",
     "1. Alpha\n   1. |- \n3. Charlie",
     "1. Alpha\n   1. Zed|\n\n      - \n3. Charlie",
+    [12, 13, 14, 15],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -210,6 +214,7 @@ for (const [before, tabbed, typed, items] of [
     "- Alpha\n- |1. \n- Charlie",
     "- Alpha\n  - |1. \n- Charlie",
     "- Alpha\n  - Zed|\n\n    1. \n- Charlie",
+    [10, 11, 12],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -221,6 +226,7 @@ for (const [before, tabbed, typed, items] of [
     "- Alpha\n- |- \n  - Bravo\n- Charlie",
     "- Alpha\n  - |- \n    - Bravo\n- Charlie",
     "- Alpha\n  - Zed|\n\n    - \n    - Bravo\n- Charlie",
+    [10, 11, 12],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -236,12 +242,13 @@ for (const [before, tabbed, typed, items] of [
     const text = tabbed.replace("|", "");
     const place = tabbed.indexOf("|");
     const after = { caret: typed.indexOf("|"), text: typed.replace("|", "") };
-    for (let caret = seed.lastIndexOf("\n", words) + 1; caret <= words; caret++) {
+    const lineStart = seed.lastIndexOf("\n", words) + 1;
+    for (let caret = lineStart; caret <= words; caret++) {
       const tab = listTabEdit(seed, caret, false);
       expect(tab).toBeDefined();
       if (tab === undefined) throw new Error("No Tab edit");
       expect(applyEdit(seed, tab)).toBe(text);
-      expect(tab.map(caret)).toBe(place);
+      expect(tab.map(caret)).toBe(kept[caret - lineStart]);
       const edit = listTypingEdit(text, tab.map(caret), "Zed");
       expect(edit).toBeDefined();
       if (edit === undefined) throw new Error("No typing edit");
@@ -332,6 +339,61 @@ function typeInto(field: HTMLTextAreaElement, data: string, init: InputEventInit
   return !field.dispatchEvent(input);
 }
 
+/** The browser's own writing of `data` in place of `from`..the selection's end, which leaves the
+ *  caret after it. happy-dom's `setRangeText` puts the caret at the end of the whole text in its
+ *  "end" mode, so the caret is placed here. */
+function write(field: HTMLTextAreaElement, data: string, from = field.selectionStart): void {
+  field.setRangeText(data, from, field.selectionEnd);
+  field.setSelectionRange(from + data.length, from + data.length);
+}
+
+/** An input of `inputType` that puts `data` in at the selection, as the browser makes it: its
+ *  `beforeinput`, then, where no listener cancelled it, `data` in place of the selection. */
+function insert(field: HTMLTextAreaElement, inputType: string, data: string): void {
+  if (!typeInto(field, data, { inputType })) write(field, data);
+}
+
+/** A composition event fired on `field` as the browser fires it. happy-dom's `CompositionEvent`
+ *  is a plain `Event`, so the words it carries are set on it. */
+function compose(field: HTMLTextAreaElement, type: string, data = ""): void {
+  field.dispatchEvent(Object.assign(new Event(type), { data }));
+}
+
+/** An input method's composition of `data` at the selection, as Chrome makes it: its start, the
+ *  composition's own input, which cannot be cancelled, `data` in place of the selection, and its
+ *  end, which carries `data`. */
+function composeWords(field: HTMLTextAreaElement, data: string): void {
+  compose(field, "compositionstart");
+  field.dispatchEvent(
+    new InputEvent("beforeinput", { data, inputType: "insertCompositionText", isComposing: true })
+  );
+  write(field, data);
+  compose(field, "compositionend", data);
+}
+
+/** A drop of `data` at `at` of the box's text, as the browser makes it: the drop's `beforeinput`,
+ *  which leaves the selection where it was, as Firefox's does, then, where no listener cancelled
+ *  it, `data` written at `at` and selected, as Chrome leaves the dropped words, and the drop's
+ *  `input`. */
+function dropWords(field: HTMLTextAreaElement, data: string, at: number): void {
+  if (typeInto(field, data, { inputType: "insertFromDrop" })) return;
+  field.setRangeText(data, at, at);
+  field.setSelectionRange(at, at + data.length);
+  field.dispatchEvent(new InputEvent("input", { data, inputType: "insertFromDrop" }));
+}
+
+/** Each way the word `Zed` reaches the caret: one input, a key for each character, a paste, a
+ *  drop at the caret's place, and an input method. */
+const WAYS = {
+  composition: (field: HTMLTextAreaElement) => composeWords(field, "Zed"),
+  insertFromDrop: (field: HTMLTextAreaElement) => dropWords(field, "Zed", field.selectionStart),
+  insertFromPaste: (field: HTMLTextAreaElement) => insert(field, "insertFromPaste", "Zed"),
+  insertText: (field: HTMLTextAreaElement) => insert(field, "insertText", "Zed"),
+  keys: (field: HTMLTextAreaElement) => {
+    for (const key of "Zed") insert(field, "insertText", key);
+  },
+} as const;
+
 // The first character typed there, or before the outer item's words on their line, goes in at the
 // start of those words, with the inner marker's new line and indent, as one native insertText, and
 // the box takes it in place of the browser's own typing; the command's own `beforeinput` is the
@@ -347,8 +409,7 @@ for (const [before, command, after] of [
     const field = document.createElement("textarea");
     field.value = before.replace("|", "");
     field.setSelectionRange(before.indexOf("|"), before.indexOf("|"));
-    const listInput = (event: InputEvent) => textareaListInput(event, field);
-    field.addEventListener("beforeinput", listInput);
+    const stopListTyping = listenListTyping(field);
     const { commands, restore } = standInExecCommand(field);
     try {
       expect(typeInto(field, "Z")).toBe(true);
@@ -362,26 +423,196 @@ for (const [before, command, after] of [
       expect(commands).toHaveLength(1);
     } finally {
       restore();
-      field.removeEventListener("beforeinput", listInput);
+      stopListTyping();
+    }
+  });
+}
+
+// Words that reach the caret at the start of a line of two markers, or right before its inner
+// marker, go on the outer item's line whichever way they come: inserted as one input, typed key
+// by key, pasted, dropped, or written with an input method. The box reads a composition's words
+// once it ends, and a drop's once the browser has dropped them. Each makes one native insertText,
+// and the caret ends after the words, so the box holds the text the document editor writes for
+// the same words (the rows above that compare the two). `|` marks the caret before and after.
+for (const [before, after] of [
+  ["|- - Bravo", "- Zed|\n  - Bravo"],
+  ["- |- Bravo", "- Zed|\n  - Bravo"],
+  ["- Alpha\n|- - Bravo", "- Alpha\n- Zed|\n  - Bravo"],
+  ["- Alpha\n- |- Bravo", "- Alpha\n- Zed|\n  - Bravo"],
+] as const) {
+  for (const way of Object.keys(WAYS) as (keyof typeof WAYS)[]) {
+    test(`words that reach the caret by ${way} at the start of a line of two markers or before its inner marker go on the outer item's line: ${JSON.stringify(before)}`, () => {
+      const field = document.createElement("textarea");
+      field.value = before.replace("|", "");
+      field.setSelectionRange(before.indexOf("|"), before.indexOf("|"));
+      const stopListTyping = listenListTyping(field);
+      const { commands, restore } = standInExecCommand(field);
+      try {
+        WAYS[way](field);
+        expect(commands.map(([command]) => command)).toEqual(["insertText"]);
+        expect(field.value).toBe(after.replace("|", ""));
+        expect([field.selectionStart, field.selectionEnd]).toEqual([
+          after.indexOf("|"),
+          after.indexOf("|"),
+        ]);
+      } finally {
+        restore();
+        stopListTyping();
+      }
+    });
+  }
+}
+
+// Firefox and Safari give a paste's words in its `dataTransfer`, with no `data`; they go on the
+// outer item's line as Chrome's do.
+test("words pasted before the inner marker from the paste's dataTransfer go on the outer item's line", () => {
+  const field = document.createElement("textarea");
+  field.value = "- - Bravo";
+  field.setSelectionRange(2, 2);
+  const stopListTyping = listenListTyping(field);
+  const { commands, restore } = standInExecCommand(field);
+  try {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/plain", "Zed");
+    expect(typeInto(field, "", { dataTransfer, inputType: "insertFromPaste" })).toBe(true);
+    expect(commands).toEqual([["insertText", "Zed\n  "]]);
+    expect(field.value).toBe("- Zed\n  - Bravo");
+  } finally {
+    restore();
+    stopListTyping();
+  }
+});
+
+// The box reads a drop's words where the browser put them, whatever the selection was at the
+// drop's `beforeinput`: words dropped at the start of a line of two markers, or before its inner
+// marker, go on the outer item's line though the caret stood elsewhere, with one native insertText
+// after the browser's own drop, and the caret ends after them. `|` marks the caret before the drop
+// and after it, and `^` the place of the drop.
+for (const [before, after] of [
+  ["- Al|pha\n- ^- Bravo", "- Alpha\n- Zed|\n  - Bravo"],
+  ["- Alpha\n^- - Bravo|", "- Alpha\n- Zed|\n  - Bravo"],
+] as const) {
+  test(`words dropped at a line of two markers go on the outer item's line wherever the caret stood: ${JSON.stringify(before)}`, () => {
+    const field = document.createElement("textarea");
+    const text = before.replace("|", "").replace("^", "");
+    field.value = text;
+    const caret = before.replace("^", "").indexOf("|");
+    field.setSelectionRange(caret, caret);
+    const stopListTyping = listenListTyping(field);
+    const { commands, restore } = standInExecCommand(field);
+    try {
+      dropWords(field, "Zed", before.replace("|", "").indexOf("^"));
+      expect(commands.map(([command]) => command)).toEqual(["insertText"]);
+      expect(field.value).toBe(after.replace("|", ""));
+      expect([field.selectionStart, field.selectionEnd]).toEqual([
+        after.indexOf("|"),
+        after.indexOf("|"),
+      ]);
+    } finally {
+      restore();
+      stopListTyping();
+    }
+  });
+}
+
+// Where the text alone allows more than one place for the dropped words, as `- ` dropped beside
+// the markers of `- - Bravo` does at 8, 10 and 12, the selection the browser left over the dropped
+// words, or a caret right after them, decides. At 8 or 10 the words stand before the inner marker
+// and go on the outer item's line; at 12, after it, they stay the browser's own, and so do they
+// where the selection names no such place.
+for (const [left, made, after] of [
+  [[10, 12], 1, "- Alpha\n- - \n  - Bravo"],
+  [[12, 12], 1, "- Alpha\n- - \n  - Bravo"],
+  [[8, 10], 1, "- Alpha\n- - \n  - Bravo"],
+  [[12, 14], 0, "- Alpha\n- - - Bravo"],
+  [[5, 5], 0, "- Alpha\n- - - Bravo"],
+] as const) {
+  test(`the browser's selection after a drop places words the text allows in more than one place: ${left.join("..")}`, () => {
+    const field = document.createElement("textarea");
+    field.value = "- Alpha\n- - Bravo";
+    field.setSelectionRange(0, 0);
+    const stopListTyping = listenListTyping(field);
+    const { commands, restore } = standInExecCommand(field);
+    try {
+      expect(typeInto(field, "- ", { inputType: "insertFromDrop" })).toBe(false);
+      field.setRangeText("- ", 10, 10);
+      field.setSelectionRange(...left);
+      field.dispatchEvent(new InputEvent("input", { data: "- ", inputType: "insertFromDrop" }));
+      expect(commands).toHaveLength(made);
+      expect(field.value).toBe(after);
+    } finally {
+      restore();
+      stopListTyping();
+    }
+  });
+}
+
+// A drop stays as the browser dropped it where its words land elsewhere than a line of two
+// markers, though the caret stood at one, where the browser changed the words, as by a space it
+// adds, where the box lost the focus or another input came between the drop's `beforeinput` and
+// its `input`, in a box that takes no typing, where the edit would pass the box's maxLength, and
+// where another listener took the drop.
+for (const [state, written] of [
+  ["elsewhere", "- Alpha\n- - BravoZed"],
+  ["changed words", "- Alpha\n- Zed - Bravo"],
+  ["blur", "- Alpha\n- Zed- Bravo"],
+  ["another input", "- Alpha\n- Zed- Bravo"],
+  ["readOnly", "- Alpha\n- Zed- Bravo"],
+  ["maxLength", "- Alpha\n- Zed- Bravo"],
+  ["taken", "- Alpha\n- - Bravo"],
+] as const) {
+  test(`a drop before the inner marker leaves ${state} as the browser dropped it`, () => {
+    const field = document.createElement("textarea");
+    field.value = "- Alpha\n- - Bravo";
+    field.setSelectionRange(10, 10);
+    field.readOnly = state === "readOnly";
+    if (state === "maxLength") field.maxLength = "- Alpha\n- - Bravo".length + 3;
+    // Another listener of the box, ahead of list typing, that takes the drop.
+    const take = (event: Event) => event.preventDefault();
+    if (state === "taken") field.addEventListener("beforeinput", take);
+    const stopListTyping = listenListTyping(field);
+    const { commands, restore } = standInExecCommand(field);
+    try {
+      const taken = typeInto(field, "Zed", { inputType: "insertFromDrop" });
+      expect(taken).toBe(state === "taken");
+      if (state === "blur") field.dispatchEvent(new FocusEvent("blur"));
+      if (state === "another input") typeInto(field, "", { inputType: "deleteContentBackward" });
+      // The browser's own drop, which a taken drop does not make.
+      if (!taken) {
+        const at = state === "elsewhere" ? 17 : 10;
+        field.setRangeText(state === "changed words" ? "Zed " : "Zed", at, at);
+        field.dispatchEvent(new InputEvent("input", { data: "Zed", inputType: "insertFromDrop" }));
+      }
+      expect(commands).toEqual([]);
+      expect(field.value).toBe(written);
+    } finally {
+      restore();
+      stopListTyping();
+      field.removeEventListener("beforeinput", take);
     }
   });
 }
 
 // Typing there leaves alone an input of a box that takes no typing, of a composition, one another
-// listener took, one over a selection, an input of another kind, a typed blank, and one the box's
-// maxLength would cut, which the browser's own typing cuts to what fits.
-for (const state of [
-  "readOnly",
-  "disabled",
-  "held",
-  "composing",
-  "prevented",
-  "selection",
-  "paste",
-  "blank",
-  "maxLength",
+// listener took, one over a selection, a typed or pasted one, a replacement, which puts its words
+// in place of other words than the selection, words that start with a blank, typed or pasted, and
+// words the box's maxLength would cut, typed or pasted, which the browser's own input cuts to what
+// fits.
+for (const [state, inputType, data] of [
+  ["readOnly", "insertText", "Z"],
+  ["disabled", "insertText", "Z"],
+  ["held", "insertText", "Z"],
+  ["composing", "insertText", "Z"],
+  ["prevented", "insertText", "Z"],
+  ["selection", "insertText", "Z"],
+  ["selection", "insertFromPaste", "Zed"],
+  ["replacement", "insertReplacementText", "Z"],
+  ["blank", "insertText", " "],
+  ["blank", "insertFromPaste", " Zed"],
+  ["maxLength", "insertText", "Z"],
+  ["maxLength", "insertFromPaste", "Zed"],
 ] as const) {
-  test(`typing before the inner marker leaves ${state} input alone`, () => {
+  test(`typing before the inner marker leaves ${state} input alone: ${inputType}`, () => {
     const field = document.createElement("textarea");
     field.value = "- - Bravo";
     field.setSelectionRange(2, state === "selection" ? 4 : 2);
@@ -393,17 +624,15 @@ for (const state of [
       group.setAttribute("aria-disabled", "true");
       group.append(field);
     }
-    const event = new InputEvent("beforeinput", {
-      cancelable: true,
-      data: state === "blank" ? " " : "Z",
-      inputType: state === "paste" ? "insertFromPaste" : "insertText",
-      isComposing: state === "composing",
-    });
-    if (state === "prevented") event.preventDefault();
+    // Another listener of the box, ahead of list typing, that takes the input.
+    const take = (event: Event) => event.preventDefault();
+    if (state === "prevented") field.addEventListener("beforeinput", take);
+    const stopListTyping = listenListTyping(field);
     const { commands, restore } = standInExecCommand(field);
     try {
-      expect(textareaListInput(event, field)).toBe(false);
-      expect(event.defaultPrevented).toBe(state === "prevented");
+      expect(typeInto(field, data, { inputType, isComposing: state === "composing" })).toBe(
+        state === "prevented"
+      );
       expect(commands).toEqual([]);
       expect(field.value).toBe("- - Bravo");
       expect([field.selectionStart, field.selectionEnd]).toEqual([
@@ -412,6 +641,49 @@ for (const state of [
       ]);
     } finally {
       restore();
+      stopListTyping();
+      field.removeEventListener("beforeinput", take);
+    }
+  });
+}
+
+// A composition's words stay as the browser wrote them in a box that takes no typing, where the
+// composition started over a selection or wrote no words, where the box lost the focus during it,
+// where the text it left is not the one it started from with its words at its caret, as when the
+// input method wrote them in place of what stood before the caret, and where the edit would pass
+// the box's maxLength.
+for (const [state, written] of [
+  ["readOnly", "- Zed- Bravo"],
+  ["disabled", "- Zed- Bravo"],
+  ["selection", "- ZedBravo"],
+  ["empty", "- - Bravo"],
+  ["blur", "- Zed- Bravo"],
+  ["another text", "Zed- Bravo"],
+  ["maxLength", "- Zed- Bravo"],
+] as const) {
+  test(`a composition before the inner marker leaves ${state} alone`, () => {
+    const field = document.createElement("textarea");
+    field.value = "- - Bravo";
+    field.setSelectionRange(2, state === "selection" ? 4 : 2);
+    if (state === "maxLength") field.maxLength = "- - Bravo".length + 3;
+    const stopListTyping = listenListTyping(field);
+    const { commands, restore } = standInExecCommand(field);
+    try {
+      const data = state === "empty" ? "" : "Zed";
+      compose(field, "compositionstart");
+      if (state === "blur") field.dispatchEvent(new FocusEvent("blur"));
+      field.readOnly = state === "readOnly";
+      field.disabled = state === "disabled";
+      // The browser writes the words in place of the selection, or in place of the words before
+      // the caret.
+      write(field, data, state === "another text" ? 0 : field.selectionStart);
+      expect(field.value).toBe(written);
+      compose(field, "compositionend", data);
+      expect(commands).toEqual([]);
+      expect(field.value).toBe(written);
+    } finally {
+      restore();
+      stopListTyping();
     }
   });
 }

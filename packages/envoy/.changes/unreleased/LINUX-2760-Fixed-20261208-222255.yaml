@@ -10,16 +10,16 @@ body: |-
   an autolink, a bare web address, a reference link written `[words][]` or `[words]`, a
   character reference such as `&amp;`, an escape, or a code span whose code the split would
   change, the key splits at the nearer edge of it, where it added a plain new line, and Tab and
-  Shift+Tab leave the cursor, or an end of a selection, at that edge. An end of a selection
-  inside the delimiters of formatting, such as the `**` of bold or a link's `](address)`, counts
-  as the edge of the formatted words on that side, as in a document, where it counted as inside
-  them and Shift+Tab could move an item the document leaves. Where the new item's words, or the
-  words Tab and Shift+Tab put the cursor before or in the opening delimiters of, start with bold,
-  italic, strikethrough, a link written `[words](address)` or a reference link written
-  `[words][label]`, the cursor goes inside that formatting, so the words typed there take it, as
-  in a document. On a line of two markers, such as `- - Bravo`, the cursor past the start of the
-  second marker is in the inner item, and the newline key, Tab and Shift+Tab act on that item, an
-  empty one included, as in a document. At the start of the words, or before them, the new item
+  Shift+Tab read the cursor, or an end of a selection, at that edge to choose the items they move.
+  An end of a selection inside the delimiters of formatting, such as the `**` of bold or a link's
+  `](address)`, counts as the edge of the formatted words on that side, as in a document, where it
+  counted as inside them and Shift+Tab could move an item the document leaves. Where the new
+  item's words start with bold, italic, strikethrough, a link written `[words](address)` or a
+  reference link written `[words][label]`, the cursor goes inside that formatting, so the words
+  typed there take it, as in a document. On a line of two markers, such as `- - Bravo`, the cursor
+  past the start of the second marker is in the inner item, and the newline key, Tab and
+  Shift+Tab act on that item, an empty one included, as in a document. At the start of the words,
+  or before them, the new item
   takes all the words, a task's box with them, and the item left above is empty; where that
   leaves a line of three or more `-` or `*` markers, which Markdown reads as a rule, the
   innermost list takes the other of `-` and `*`. On the empty last item of a sublist, the newline
@@ -57,12 +57,13 @@ body: |-
   Shift+Tab in a writing box also keeps the blocks that follow a moved item in its parent item,
   such as another sublist or a paragraph, in the moved item, as a document does.
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
-  start of its line or in its marker or task box, leave the caret at the start of the item's
-  words, as a document does, also when the key moves nothing.
-  In a writing box, words typed right before the second marker of a line of two markers, such as
-  after the first `- ` of `- - Bravo`, go on the first item's own line, and the second marker
-  moves to a line of its own under them, after a blank line where Markdown would otherwise not
-  read it as an item, as in a document, where they went in front of the second marker.
+  start of its line or in its marker or task box, move that item, as a document does, and leave
+  the caret, and each end of a selection, where it was, moved only with the text the key changes.
+  In a writing box, words typed, pasted, dropped or written with an input method right before the
+  second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the
+  first item's own line, and the second marker moves to a line of its own under them, after a
+  blank line where Markdown would otherwise not read it as an item, as in a document, where they
+  went in front of the second marker.
   In a document, Enter in a checked task starts the next item as an unchecked task, as a writing
   box's newline key does, and the check stays on the words it was on.
   In a document, Enter on an empty task at the end of a sublist now moves it out one level as an

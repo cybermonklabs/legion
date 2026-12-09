@@ -10,7 +10,7 @@ import {
   markdownItems,
 } from "../web/src/__tests__/markdown-list-items";
 import { getSentMessages } from "./agents";
-import { createIssue, getArtifactText, getAsk, listComments } from "./api";
+import { createComment, createIssue, getArtifactText, getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
 import { barAction, documentEditor, openSpec, placeCaretIn, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
@@ -697,6 +697,106 @@ test("comment: words an input method composes at the start of a line of two mark
   }
 });
 
+// SLOW(>=2s): Opens a real comment and pastes a word from the clipboard with the paste key at the
+// start of a line of two markers and before its inner marker. Pasted words are words put in at the
+// caret too, so they go on the outer item's line as typed words do, as one native insertText: the
+// caret ends after them, and one undo restores the text before the paste.
+test("comment: words pasted at the start of a line of two markers or before its inner marker go on the outer item's line", async ({
+  context,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const { field } = await openBox(page, world, "comment");
+  const before = "- Alpha\n- - Bravo";
+  const typed = "- Alpha\n- Zed\n  - Bravo";
+  await page.evaluate(() => navigator.clipboard.writeText("Zed"));
+  for (const at of ["- Alpha\n".length, "- Alpha\n- ".length]) {
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("ControlOrMeta+V");
+    await expect(field).toHaveValue(typed);
+    expect(gfmItems(await field.inputValue())).toEqual([
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", "Zed", 2, null],
+    ]);
+    await expectCaret(field, "- Alpha\n- Zed".length);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+    await expect(field).toBeFocused();
+  }
+});
+
+// SLOW(>=2s): Opens a real comment and drags the word of a comment on the page, selected, with the
+// mouse to the start of a line of two markers and to the place before its inner marker. Dropped
+// words are words put in at the caret too, so they go on the outer item's line as typed words do.
+// The box reads them once the browser has dropped them, so the browser's drop is one undo step
+// and the box's change a second: the first undo gives the browser's own dropped text, and the
+// next the text before the drop. The word is dragged out of text no one can edit, so the drop
+// copies it and leaves the comment as it was.
+test("comment: words dropped at the start of a line of two markers or before its inner marker go on the outer item's line", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await createComment(world.host, { body: "Zed" });
+  const { field } = await openBox(page, world, "comment");
+  const word = page.getByRole("list", { name: "Conversation turns" }).getByText("Zed", {
+    exact: true,
+  });
+  await expect(word).toHaveCount(1);
+  const before = "- Alpha\n- - Bravo";
+  const typed = "- Alpha\n- Zed\n  - Bravo";
+  for (const at of ["- Alpha\n".length, "- Alpha\n- ".length]) {
+    await field.fill(before);
+    await field.scrollIntoViewIfNeeded();
+    await expect(word).toBeInViewport();
+    // The place `at` of the box's text on the screen, from the box's own font, padding, border,
+    // line height and scroll: half a line down its line, and one pixel past the width of the text
+    // before it on that line, inside the next character's first half, so the drop lands at `at`.
+    const place = await field.evaluate((element, offset) => {
+      if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+      const style = getComputedStyle(element);
+      const measure = document.createElement("canvas").getContext("2d");
+      if (measure === null) throw new Error("No canvas to measure the text with");
+      measure.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const text = element.value.slice(0, offset);
+      const lineHeight =
+        style.lineHeight === "normal"
+          ? Number.parseFloat(style.fontSize) * 1.2
+          : Number.parseFloat(style.lineHeight);
+      const box = element.getBoundingClientRect();
+      const left = box.left + element.clientLeft + Number.parseFloat(style.paddingLeft);
+      const top = box.top + element.clientTop + Number.parseFloat(style.paddingTop);
+      const beforeOnLine = measure.measureText(text.slice(text.lastIndexOf("\n") + 1)).width;
+      return {
+        x: left - element.scrollLeft + beforeOnLine + 1,
+        y: top - element.scrollTop + lineHeight * (text.split("\n").length - 0.5),
+      };
+    }, at);
+    await word.selectText();
+    const from = await word.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    });
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(place.x, place.y, { steps: 5 });
+    await page.mouse.up();
+    await expect(field).toHaveValue(typed);
+    expect(gfmItems(await field.inputValue())).toEqual([
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", "Zed", 2, null],
+    ]);
+    await expect(word).toHaveText("Zed");
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(`${before.slice(0, at)}Zed${before.slice(at)}`);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  }
+});
+
 // SLOW(>=2s): Opens a real spec and a real comment, presses Enter on the empty last task of a
 // sublist in each one, types the moved item's words, and compares the items GFM reads in the
 // Markdown the document stores and in the box's text. Markdown reads no empty task back as a
@@ -1024,6 +1124,36 @@ test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page })
   await field.press("Shift+Tab");
   await expect(field).toHaveValue(source);
   await expectCaret(field, source.length);
+});
+
+// SLOW(>=2s): Opens a real comment and presses Tab, Shift+Tab and Enter with the caret before an
+// item's bold words, inside an autolink and inside a numbered marker. Tab and Shift+Tab move the
+// item the caret stands in and keep the caret where it was, moved only by the indent the key adds
+// or takes away. The newline key there still puts its caret where the document editor's stands:
+// past the opening delimiters of the new item's words, before an autolink the split leaves whole,
+// and at the start of the new item's words. `|` marks the caret before and after each key.
+test("comment: Tab and Shift+Tab keep the caret where it was, and the newline key puts it where the editor's stands", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  for (const [key, before, after] of [
+    ["Tab", "- Alpha\n- |**Bravo**", "- Alpha\n  - |**Bravo**"],
+    ["Shift+Tab", "- Alpha\n  - |**Bravo**", "- Alpha\n- |**Bravo**"],
+    ["Enter", "- Alpha\n- |**Bravo**", "- Alpha\n- \n- **|Bravo**"],
+    ["Tab", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n  - a <ht|tps://example.com>"],
+    ["Shift+Tab", "- Alpha\n  - a <ht|tps://example.com>", "- Alpha\n- a <ht|tps://example.com>"],
+    ["Enter", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n- a \n- |<https://example.com>"],
+    ["Tab", "1. Alpha\n2|. Bravo", "1. Alpha\n   1|. Bravo"],
+    ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n1|. Bravo"],
+    ["Enter", "1. Alpha\n2|. Bravo", "1. Alpha\n2. \n3. |Bravo"],
+  ] as const) {
+    await field.fill(before.replace("|", ""));
+    await caret(field, before.indexOf("|"));
+    await field.press(key);
+    await expect(field).toHaveValue(after.replace("|", ""));
+    await expectCaret(field, after.indexOf("|"));
+  }
 });
 
 // SLOW(>=2s): Opens a real comment and moves a selection of two list items in and out.

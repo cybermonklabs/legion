@@ -700,11 +700,12 @@ for (const { text, first, last, presses } of [
 }
 
 // The editor has no place inside a picture, so an end of a selection inside one stands at its
-// nearer edge: before a picture that opens an item's words, which holds none of them, and after a
-// picture that ends them, which holds none of the words after it. So a selection from Two's words
-// to inside the start of Three's picture moves Two alone, as one to inside the end of One's moves
-// Two alone, and the end stays at that edge after the key. One that ends inside the end of
-// Three's picture holds Three's words and moves Three too.
+// nearer edge for the moves: before a picture that opens an item's words, which holds none of
+// them, and after a picture that ends them, which holds none of the words after it. So a selection
+// from Two's words to inside the start of Three's picture moves Two alone, as one to inside the
+// end of One's moves Two alone. One that ends inside the end of Three's picture holds Three's words
+// and moves Three too. After the key each end stays where the person put it, moved only with the
+// text the key changes.
 for (const [before, from, to, outdent, after, items, ends] of [
   [
     "- One\n- Two\n- ![alt](https://example.com/a.png) Three",
@@ -717,7 +718,7 @@ for (const [before, from, to, outdent, after, items, ends] of [
       ["Two", "One"],
       [" Three", null],
     ],
-    [10, 16],
+    [10, 23],
   ],
   [
     "- One\n- Two\n- ![alt](https://example.com/a.png) Three",
@@ -730,7 +731,7 @@ for (const [before, from, to, outdent, after, items, ends] of [
       ["Two", "One"],
       [" Three", "One"],
     ],
-    [10, 51],
+    [10, 49],
   ],
   [
     "- P\n  - One ![alt](https://example.com/a.png)\n  - Two",
@@ -743,7 +744,7 @@ for (const [before, from, to, outdent, after, items, ends] of [
       ["One ", "P"],
       ["Two", null],
     ],
-    [45, 51],
+    [40, 51],
   ],
 ] satisfies readonly (readonly [
   string,
@@ -754,7 +755,7 @@ for (const [before, from, to, outdent, after, items, ends] of [
   MarkdownItems,
   readonly [number, number],
 ])[]) {
-  test(`a selection ending inside a picture ends at its nearer edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
+  test(`a selection ending inside a picture moves the items up to its nearer edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
     const edit = listSelectionTabEdit(before, from, to, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
     const moved = applyEdit(before, edit);
@@ -765,10 +766,10 @@ for (const [before, from, to, outdent, after, items, ends] of [
 }
 
 // The editor holds a character reference as the one character it stands for, so an end of a
-// selection inside one stands at its nearer edge, before it where both are as near, and stays
-// there after the key. A selection from inside the end of Bravo's `&amp;` to Charlie's words holds
-// none of Bravo's words and lifts Charlie alone; one from inside its start holds Bravo's `&` and
-// lifts Bravo too.
+// selection inside one stands at its nearer edge, before it where both are as near, for the moves,
+// and stays where the person put it after the key. A selection from inside the end of Bravo's
+// `&amp;` to Charlie's words holds none of Bravo's words and lifts Charlie alone; one from inside
+// its start holds Bravo's `&` and lifts Bravo too.
 for (const [before, from, to, after, items, ends] of [
   [
     "- Alpha\n  - Bravo &amp;\n  - Charlie",
@@ -780,7 +781,7 @@ for (const [before, from, to, after, items, ends] of [
       ["Bravo &", "Alpha"],
       ["Charlie", null],
     ],
-    [23, 28],
+    [22, 28],
   ],
   [
     "- Alpha\n  - Bravo &amp;\n  - Charlie",
@@ -792,7 +793,7 @@ for (const [before, from, to, after, items, ends] of [
       ["Bravo &", null],
       ["Charlie", null],
     ],
-    [16, 26],
+    [17, 26],
   ],
 ] satisfies readonly (readonly [
   string,
@@ -802,7 +803,7 @@ for (const [before, from, to, after, items, ends] of [
   MarkdownItems,
   readonly [number, number],
 ])[]) {
-  test(`a selection end inside a character reference stands at its nearer edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
+  test(`a selection end inside a character reference moves the items up to its nearer edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
     const edit = listSelectionTabEdit(before, from, to, true);
     if (edit === undefined) throw new Error("The key was not taken");
     const moved = applyEdit(before, edit);
