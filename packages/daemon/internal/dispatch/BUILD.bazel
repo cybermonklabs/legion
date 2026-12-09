@@ -8,6 +8,7 @@ go_library(
         "keyed_generated.go",
         "types.go",
         "wire.go",
+        "work.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/dispatch",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -37,6 +38,7 @@ go_test(
         "priority_test.go",
         "resolved_test.go",
         "unreachable_test.go",
+        "work_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep

@@ -210,6 +210,10 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 		"DISPATCH_APP_CLIENT_ID=Iv1.rig",
 		"DISPATCH_APP_PEM_B64=" + rigAppKey(t),
 		"DISPATCH_GITHUB_API_BASE=" + github.URL,
+		// Canonical-work entry on, so the daemon script's canonical-work writes reach their
+		// handlers (daemonWorkScript); a deployed Dispatch's default is off. No other row of the
+		// rig reads the setting: only the canonical-work routes do.
+		"DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true",
 	}})
 	r.proxy.forward(r.dispatch.base)
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
@@ -1802,10 +1806,13 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 // daemonRefs are the objects the daemon's script reads that its run with a token of P made, or
 // that the role's did: the document it uploads, read back as an approval, the role's handoff
 // record, the role's document that its plugin's doc-edit gave a second version, whose two
-// versions the script reads the changes between, and the ask the role's plugin opened, which the
-// script reads by its id.
+// versions the script reads the changes between, the ask the role's plugin opened, which the
+// script reads by its id, and the two originals its canonical-work selection registered on the
+// daemon's issue, by their WorkIDs, which the reservation and the transition of every run name:
+// the plan's workflow, which the selection composes, and the plan's one task.
 type daemonRefs struct {
 	document, handoff, edited, ask string
+	composition, task              string
 }
 
 // daemonStep is the step record the rig's daemon writes on the issue key: a retro's start at
@@ -1828,7 +1835,7 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its eighteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
@@ -1836,7 +1843,8 @@ func daemonPlan() dispatch.PlanWrite {
 // writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
 // each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
 // record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it, and
-// PutPlan writes a fresh default plan of the run. PutProjectController publishes P's controller
+// PutPlan writes a fresh default plan of the run, which the six canonical-work calls after it are
+// built from (daemonWorkScript). PutProjectController publishes P's controller
 // as the daemon's boot with none registered publishes it, no session at revision 0
 // (TestBrokerDaemonPublishesProjectController); a credential that is no daemon's sends the same
 // clear, whose revision Dispatch ignores. SetAcceptanceStatus is sign_off's acceptance of the
@@ -1908,7 +1916,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutStepExperiment", false, func() error {
 		return client.PutStepExperiment(ctx, issueKey, stepID, step, dispatch.StepExperiment{Experiment: "memory", Variant: "off"})
 	})
-	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
+	planID, plan := uuid.NewString(), daemonPlan()
+	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, planID, plan) })
+	writes = append(writes, r.daemonWorkScript(client, run, refs, planID, plan)...)
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
 	call("IssueRow", true, readIssue)
 	call("SetAcceptanceStatus", false, func() error {
@@ -1933,6 +1943,125 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	return writes
 }
 
+// daemonWorkScript is the canonical-work part of daemonScript, made just after its PutPlan wrote
+// plan under planID on the daemon's issue of P: one call of each of the client's six
+// canonical-work methods, on the rig's Dispatch, which starts with canonical-work entry on, each
+// built from that plan and from what the script reads back. WorkCapabilities reads the entry the
+// setting grants. IssueWork reads the issue's control state before the selection, for the
+// composition's revision, and again after it, for the originals' WorkIDs and revisions.
+// PostWorkSelection selects the plan's workflow as the issue's composition and binds the plan's
+// one task to the issue as its view, the daemon's own session its source writer and no manager.
+// PostWorkReservation acquires that task's execution reservation for a worker's claim on the
+// issue, and PostWorkTransition puts the task under the composition workflow. Each write is
+// prepared on the plan the script wrote. WorkOperation reads the selection's receipt back by its
+// operation id. The daemon's token holds legion-status and proves the session that wrote the plan,
+// so Dispatch takes the daemon for the source of both originals, every consent a write needs is
+// the daemon's own, and each write commits at once, 200, as committedWork requires. A token of
+// another session is no source of them, and Dispatch refuses each write 403 WORK_UNAUTHORIZED.
+func (r *dispatchBrokerRig) daemonWorkScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, planID string, plan dispatch.PlanWrite) []rigWrite {
+	r.t.Helper()
+	ctx := context.Background()
+	issueKey := r.pDaemon
+	var writes []rigWrite
+	call := func(name string, read bool, do func() error) {
+		r.t.Helper()
+		writes = append(writes, r.daemonCall(name, read, do))
+	}
+	var view dispatch.IssueWork
+	readWork := func() error {
+		var err error
+		view, err = client.IssueWork(ctx, issueKey)
+		return err
+	}
+	// management is the management revision of the original id's active binding in the view the
+	// script read last, 0 for an original the view binds nowhere.
+	management := func(id string) int64 {
+		for _, binding := range view.Bindings {
+			if binding.WorkID == id {
+				return binding.ManagementRevision
+			}
+		}
+		return 0
+	}
+	prepared := json.RawMessage(`{"plan":"` + planID + `"}`)
+
+	call("WorkCapabilities", true, func() error {
+		if entry := client.WorkCapabilities(ctx); !entry.Granted() {
+			return entry.Unavailable()
+		}
+		return nil
+	})
+	call("IssueWork", true, readWork)
+	var compositionRevision int64
+	if view.Selection != nil {
+		compositionRevision = view.Selection.CompositionRevision
+	}
+	revisions := map[string]int64{}
+	for _, binding := range view.Bindings {
+		revisions[binding.WorkID] = binding.ManagementRevision
+	}
+	// generation is the plan's generation as the canonical-work coordinates spell one, Dispatch's
+	// int64, where the plan's own write spells it uint64.
+	generation := int64(plan.Generation)
+	task := dispatch.WorkSource{Kind: dispatch.WorkKindTask, Issue: issueKey, Block: plan.Tasks[0].ID, Generation: generation}
+	selection := "rig-" + run + "-selection-" + uuid.NewString()
+	call("PostWorkSelection", false, func() error {
+		return committedWork(client.PostWorkSelection(ctx, "rig-"+run+"-selection", dispatch.WorkSelection{
+			OperationID: selection, PreparedState: prepared,
+			Composition:      dispatch.WorkSource{Kind: dispatch.WorkKindWorkflow, Issue: issueKey, Generation: generation},
+			CompositionIssue: issueKey, ExpectedCompositionRevision: compositionRevision, ExpectedManagementRevisions: revisions,
+			Bindings: []dispatch.WorkBindingInput{{Source: task, ViewIssue: issueKey, SourceWriter: dispatch.DaemonSession(rigP)}},
+		}))
+	})
+	call("IssueWork", true, readWork)
+	// The P run's view names the originals its selection registered; the Q run's selection is
+	// refused, so it writes on those same originals.
+	for _, work := range view.Works {
+		if work.OriginGeneration != generation {
+			continue
+		}
+		switch {
+		case refs.composition == "" && work.Kind == dispatch.WorkKindWorkflow:
+			refs.composition = work.WorkID
+		case refs.task == "" && work.Kind == dispatch.WorkKindTask && work.OriginBlock == task.Block:
+			refs.task = work.WorkID
+		}
+	}
+	var execution int64
+	for _, reservation := range view.Reservations {
+		if reservation.WorkID == refs.task && reservation.Kind == "execution" {
+			execution = reservation.Revision
+		}
+	}
+	call("PostWorkReservation", false, func() error {
+		return committedWork(client.PostWorkReservation(ctx, "rig-"+run+"-reservation", refs.task, dispatch.WorkReservation{
+			OperationID: "rig-" + run + "-reservation-" + uuid.NewString(), PreparedState: prepared,
+			Kind: "execution", Action: "acquire", ExpectedRevision: execution,
+			HolderSession: "rig-" + run + "-worker", HolderClaim: "rig-" + run + "-worker-claim", HolderClaimIssue: issueKey,
+		}))
+	})
+	call("PostWorkTransition", false, func() error {
+		parent := refs.composition
+		return committedWork(client.PostWorkTransition(ctx, "rig-"+run+"-transition", refs.task, dispatch.WorkTransition{
+			OperationID: "rig-" + run + "-transition-" + uuid.NewString(), PreparedState: prepared,
+			ExpectedManagementRevision: management(refs.task), ExpectedManagementRevisions: map[string]int64{parent: management(parent)},
+			ContainingWorkflowID: &parent,
+		}))
+	})
+	call("WorkOperation", true, func() error { return committedWork(client.WorkOperation(ctx, selection)) })
+	return writes
+}
+
+// committedWork is err, the error of a canonical-work call of the rig's daemon, or, where there is
+// none, an error naming the receipt where Dispatch did not commit the operation: every consent
+// the daemon's own writes need is its own (daemonWorkScript), so each commits at once.
+func committedWork(receipt dispatch.WorkReceipt, err error) error {
+	if err == nil && receipt.Status != dispatch.WorkCommitted {
+		return fmt.Errorf("Dispatch answered the operation %s %s, want it committed", receipt.OperationID, receipt.Status)
+	}
+	return err
+}
+
 // TestARoleWritesEveryKindWithItsOwnToken is K4: with a role's broker token for P, one write of
 // each kind R8 names, through the dispatch command and through the pi-envoy plugin's client, on
 // an issue of P - handoff-write, result, comment, message, comment --reply-to-ask on an ask the
@@ -1950,7 +2079,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating and its
 // plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
-// other-project-worker is no daemon's session. The table names each request that names no issue,
+// other-project-worker is no daemon's session; its canonical-work selection, reservation and
+// transition are refused 403 WORK_UNAUTHORIZED, because it is no source writer of P's originals
+// and its token holds no legion-status. The table names each request that names no issue,
 // which this control cannot tell apart: the conversation file's upload to the caller's own session
 // among them. Its upload to the role of P's session, another session's conversation, is refused
 // 403 SESSION_SCOPE, which the control shows too.
@@ -2047,6 +2178,12 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	// The control's five records rows, and the code each is refused with: only a Legion daemon's
 	// session writes them, and other-project-worker is none.
 	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN"}
+	// The control's three canonical-work writes, and the code each is refused with: Dispatch takes
+	// a canonical-work write only from the source writer of the originals it changes, the session of
+	// P's daemon proven by a token that holds legion-status, and other-project-worker is neither.
+	// Their paths name a WorkID or no object at all, which names reads no issue of, so they are
+	// read here before the check of what a write names.
+	refusedWork := map[string]string{"PostWorkSelection": "WORK_UNAUTHORIZED", "PostWorkReservation": "WORK_UNAUTHORIZED", "PostWorkTransition": "WORK_UNAUTHORIZED"}
 	for _, write := range withQ {
 		if write.read {
 			continue
@@ -2061,6 +2198,18 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			for _, record := range write.records {
 				if r.namesP(record) {
 					t.Errorf("the control's %s through %s addressed %s %s", write.write, write.client, record.Method, record.Route)
+				}
+			}
+			continue
+		}
+		if code, refused := refusedWork[write.write]; refused && write.client == "the daemon's client" {
+			mutations := write.mutations()
+			if len(mutations) == 0 {
+				t.Errorf("the control's %s through %s sent no write (%s; the proxy recorded %+v), want it sent and refused 403 %s", write.write, write.client, write.outcome, write.records, code)
+			}
+			for _, record := range mutations {
+				if record.Status != http.StatusForbidden || record.Code != code {
+					t.Errorf("the control's %s through %s: %s %s was answered %d %s, want 403 %s, since %s is no source writer of %s's originals", write.write, write.client, record.Method, record.Route, record.Status, record.Code, code, other.session, rigP)
 				}
 			}
 			continue

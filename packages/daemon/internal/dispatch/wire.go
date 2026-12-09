@@ -332,3 +332,11 @@ type planWrite struct {
 	PlanWrite
 	Actor actor `json:"actor"`
 }
+
+// workCapabilitiesResponse is GET /api/v2/work-capabilities' answer as the capability read
+// decodes it (HTTPClient.WorkCapabilities): each member a pointer, so that an answer missing one,
+// or naming it null, reads apart from protocol version 0 or entry off, and grants nothing.
+type workCapabilitiesResponse struct {
+	ProtocolVersion *int  `json:"protocol_version"`
+	Enabled         *bool `json:"enabled"`
+}
