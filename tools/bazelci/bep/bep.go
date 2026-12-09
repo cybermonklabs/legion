@@ -35,6 +35,10 @@ type Stream struct {
 	TestResults   []TestResult
 	TestSummaries []TestSummary
 	Finished      *Finished
+	// AnnouncedTargets and AnnouncedTests are the native child ids, including events that
+	// have not arrived. A prefix reader must not mistake an absent child for a success.
+	AnnouncedTargets []TargetID
+	AnnouncedTests   []ResultID
 	// ActionsStart is BuildMetrics.timingMetrics.actionsExecutionStartInMs: elapsed time
 	// from invocation start to first action, including any overlapping analysis.
 	// Nil means the stream does not measure it.
@@ -59,12 +63,20 @@ type Configured struct {
 	TargetKind string
 	TestSize   string
 	Tags       []string
+	HasPayload bool
 }
 
 // Aborted is the payload of an event whose action did not complete.
 type Aborted struct {
 	Reason      string
 	Description string
+}
+
+// TargetID identifies the build of a target or aspect in one configuration.
+type TargetID struct {
+	Label         string
+	Configuration string
+	Aspect        string
 }
 
 // Completed is TargetCompleted: Success, or Aborted when the target did not complete.
@@ -75,6 +87,7 @@ type Completed struct {
 	Aspect        string
 	Success       bool
 	Aborted       *Aborted
+	HasPayload    bool
 }
 
 // TestSummary is TestSummary.
@@ -88,6 +101,8 @@ type TestSummary struct {
 	AttemptCount   int32
 	ShardCount     int32
 	TotalNumCached int32
+	HasPayload     bool
+	Aborted        *Aborted
 }
 
 // Finished is BuildFinished.
@@ -96,6 +111,8 @@ type Finished struct {
 	OverallSuccess bool
 	ExitCode       int32
 	ExitName       string
+	HasPayload     bool
+	HasExitCode    bool
 }
 
 // ResultID is BuildEventId.TestResultId whole: Bazel's own run, shard and attempt numbers (from
@@ -119,8 +136,10 @@ type ExecutionInfo struct {
 
 // TestResult is one TestResult event: one run, shard and attempt of a test.
 type TestResult struct {
-	Event int
-	ID    ResultID
+	Event      int
+	ID         ResultID
+	HasPayload bool
+	Aborted    *Aborted
 	// Status is the TestStatus name; NO_STATUS where the event has none.
 	Status        string
 	StatusDetails string
@@ -259,33 +278,36 @@ func (c *configurationJSON) id() string {
 	return c.ID
 }
 
+type eventIDJSON struct {
+	Started          *struct{} `json:"started"`
+	TargetConfigured *struct {
+		Label  string `json:"label"`
+		Aspect string `json:"aspect"`
+	} `json:"targetConfigured"`
+	TargetCompleted *struct {
+		Label         string             `json:"label"`
+		Configuration *configurationJSON `json:"configuration"`
+		Aspect        string             `json:"aspect"`
+	} `json:"targetCompleted"`
+	TestResult *struct {
+		Label         string             `json:"label"`
+		Configuration *configurationJSON `json:"configuration"`
+		Run           int32              `json:"run"`
+		Shard         int32              `json:"shard"`
+		Attempt       int32              `json:"attempt"`
+	} `json:"testResult"`
+	TestSummary *struct {
+		Label         string             `json:"label"`
+		Configuration *configurationJSON `json:"configuration"`
+	} `json:"testSummary"`
+	BuildFinished *struct{} `json:"buildFinished"`
+	BuildMetrics  *struct{} `json:"buildMetrics"`
+}
+
 type eventJSON struct {
-	ID struct {
-		Started          *struct{} `json:"started"`
-		TargetConfigured *struct {
-			Label  string `json:"label"`
-			Aspect string `json:"aspect"`
-		} `json:"targetConfigured"`
-		TargetCompleted *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-			Aspect        string             `json:"aspect"`
-		} `json:"targetCompleted"`
-		TestResult *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-			Run           int32              `json:"run"`
-			Shard         int32              `json:"shard"`
-			Attempt       int32              `json:"attempt"`
-		} `json:"testResult"`
-		TestSummary *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-		} `json:"testSummary"`
-		BuildFinished *struct{} `json:"buildFinished"`
-		BuildMetrics  *struct{} `json:"buildMetrics"`
-	} `json:"id"`
-	Started *struct {
+	ID       *eventIDJSON  `json:"id"`
+	Children []eventIDJSON `json:"children"`
+	Started  *struct {
 		UUID             string `json:"uuid"`
 		Command          string `json:"command"`
 		BuildToolVersion string `json:"buildToolVersion"`
@@ -357,15 +379,29 @@ func ReadFile(path string) (*Stream, error) {
 	return s, nil
 }
 
-// Read reads a build-event stream: one JSON event per line.
+// Read reads a build-event stream: one JSON event per line. On any error it returns no Stream.
 func Read(r io.Reader) (*Stream, error) {
+	s, err := ReadPrefix(r)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// ReadPrefix returns the fully validated events before the first parse or read error,
+// together with that error. It never skips a bad event. EOF after a complete final JSON
+// object needs no newline. A nil error alone does not establish a complete invocation.
+func ReadPrefix(r io.Reader) (*Stream, error) {
 	s := &Stream{}
 	in := bufio.NewReader(r)
 	for {
 		line, err := in.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
+			if s.LastMessage {
+				return s, fmt.Errorf("event %d: an event after lastMessage", s.Events)
+			}
 			if perr := s.event(line); perr != nil {
-				return nil, fmt.Errorf("event %d: %w", s.Events, perr)
+				return s, fmt.Errorf("event %d: %w", s.Events, perr)
 			}
 			s.Events++
 		}
@@ -373,7 +409,7 @@ func Read(r io.Reader) (*Stream, error) {
 			return s, nil
 		}
 		if err != nil {
-			return nil, err
+			return s, err
 		}
 	}
 }
@@ -383,10 +419,10 @@ func (s *Stream) event(line []byte) error {
 	if err := json.Unmarshal(line, &e); err != nil {
 		return err
 	}
-	n := s.Events
-	if e.LastMessage {
-		s.LastMessage = true
+	if e.ID == nil {
+		return errors.New("a build event with no id")
 	}
+	n := s.Events
 	id := e.ID
 	switch {
 	case id.Started != nil:
@@ -398,13 +434,13 @@ func (s *Stream) event(line []byte) error {
 		}
 		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion}
 	case id.TargetConfigured != nil:
-		c := Configured{Event: n, Label: id.TargetConfigured.Label, Aspect: id.TargetConfigured.Aspect}
+		c := Configured{Event: n, Label: id.TargetConfigured.Label, Aspect: id.TargetConfigured.Aspect, HasPayload: e.Configured != nil}
 		if e.Configured != nil {
 			c.TargetKind, c.TestSize, c.Tags = e.Configured.TargetKind, e.Configured.TestSize, e.Configured.Tag
 		}
 		s.Configured = append(s.Configured, c)
 	case id.TargetCompleted != nil:
-		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect}
+		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect, HasPayload: e.Completed != nil}
 		if e.Completed != nil {
 			c.Success = e.Completed.Success
 		}
@@ -414,7 +450,10 @@ func (s *Stream) event(line []byte) error {
 		s.Completed = append(s.Completed, c)
 	case id.TestResult != nil:
 		tid := id.TestResult
-		r := TestResult{Event: n, ID: ResultID{Label: tid.Label, Configuration: tid.Configuration.id(), Run: tid.Run, Shard: tid.Shard, Attempt: tid.Attempt}, Status: "NO_STATUS"}
+		r := TestResult{Event: n, ID: ResultID{Label: tid.Label, Configuration: tid.Configuration.id(), Run: tid.Run, Shard: tid.Shard, Attempt: tid.Attempt}, Status: "NO_STATUS", HasPayload: e.TestResult != nil}
+		if e.Aborted != nil {
+			r.Aborted = &Aborted{Reason: e.Aborted.Reason, Description: e.Aborted.Description}
+		}
 		if p := e.TestResult; p != nil {
 			if p.Status != "" {
 				r.Status = p.Status
@@ -433,16 +472,23 @@ func (s *Stream) event(line []byte) error {
 		}
 		s.TestResults = append(s.TestResults, r)
 	case id.TestSummary != nil:
-		t := TestSummary{Event: n, Label: id.TestSummary.Label, Configuration: id.TestSummary.Configuration.id()}
+		t := TestSummary{Event: n, Label: id.TestSummary.Label, Configuration: id.TestSummary.Configuration.id(), HasPayload: e.TestSummary != nil}
+		if e.Aborted != nil {
+			t.Aborted = &Aborted{Reason: e.Aborted.Reason, Description: e.Aborted.Description}
+		}
 		if p := e.TestSummary; p != nil {
 			t.OverallStatus, t.TotalRunCount, t.RunCount, t.AttemptCount, t.ShardCount, t.TotalNumCached = p.OverallStatus, p.TotalRunCount, p.RunCount, p.AttemptCount, p.ShardCount, p.TotalNumCached
 		}
 		s.TestSummaries = append(s.TestSummaries, t)
 	case id.BuildFinished != nil:
-		f := &Finished{Event: n}
+		if s.Finished != nil {
+			return fmt.Errorf("a second BuildFinished, after event %d", s.Finished.Event)
+		}
+		f := &Finished{Event: n, HasPayload: e.Finished != nil}
 		if p := e.Finished; p != nil {
 			f.OverallSuccess = p.OverallSuccess
 			if p.ExitCode != nil {
+				f.HasExitCode = true
 				f.ExitName, f.ExitCode = p.ExitCode.Name, p.ExitCode.Code
 			}
 		}
@@ -457,6 +503,17 @@ func (s *Stream) event(line []byte) error {
 			d := time.Duration(millis) * time.Millisecond
 			s.ActionsStart = &d
 		}
+	}
+	for _, child := range e.Children {
+		if c := child.TargetCompleted; c != nil {
+			s.AnnouncedTargets = append(s.AnnouncedTargets, TargetID{Label: c.Label, Configuration: c.Configuration.id(), Aspect: c.Aspect})
+		}
+		if r := child.TestResult; r != nil {
+			s.AnnouncedTests = append(s.AnnouncedTests, ResultID{Label: r.Label, Configuration: r.Configuration.id(), Run: r.Run, Shard: r.Shard, Attempt: r.Attempt})
+		}
+	}
+	if e.LastMessage {
+		s.LastMessage = true
 	}
 	return nil
 }

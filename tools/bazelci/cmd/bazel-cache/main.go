@@ -8,13 +8,16 @@
 //     ran or a cache served it, and compares the targets that were not served with a list
 //     (ran.go); with --diff it instead compares the spawn input keys of a baseline run's
 //     invocations with the current run's (ran_diff.go);
+//   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
+//     check failures even when later evidence is incomplete (verdict.go);
 //   - bundle collects one invocation's build events, compact log, reports and disk cache into
 //     its results and cache directories with bep.Bundle (bundle.go);
 //   - daily reads the invocation directories of a daily audit-mode run and compares each test
 //     spawn with the entry the cache holds for its inputs (daily.go).
 //
 // Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
-// difference or a missing comparison), 2 a usage error.
+// difference or a missing comparison), 2 a usage error. verdict reports PASS, FAIL and INCOMPLETE
+// in JSON and exits 0 for each; a CLI error is never itself a check verdict.
 package main
 
 import (
@@ -70,7 +73,7 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "bazel-cache",
-		Short:         "Write a CI run's cache entries into the bucket, read which targets ran, collect an invocation's artifacts, and compare a daily run with the cache",
+		Short:         "Write CI cache entries, read native verdicts and target execution, collect artifacts, and compare a daily run with the cache",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          usageArgs(cobra.NoArgs),
@@ -82,6 +85,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newUpload(stdout), newRan(stdout), newBundle(stdout), newDaily(stdout))
+	root.AddCommand(newUpload(stdout), newRan(stdout), newVerdict(stdout), newBundle(stdout), newDaily(stdout))
 	return root
 }

@@ -14,6 +14,7 @@ go_test(
         "state_test.go",
         "untrusted_test.go",
         "upload_test.go",
+        "verdict_test.go",
         "zip_test.go",
     ],
     data = [
@@ -51,6 +52,7 @@ go_library(
         "ran.go",
         "ran_diff.go",
         "upload.go",
+        "verdict.go",
         "zip.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-cache",

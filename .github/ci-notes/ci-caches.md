@@ -893,6 +893,27 @@ A job whose build needs an external repository the shared entry lacks downloads 
 `bazel-superseded` needs `bazel-units`, `bazel-repository` and `bazel`, and pipes the per-platform repository bases and per-job disk bases to `.github/scripts/cache-superseded.sh commit-batch bazel-`.
 For the shared keys (`bazel-repository-<os>-<arch>`), the trailing `-` separates architectures; for the disk keys (`bazel-disk-<os>-<arch>-[<job>]`), the brackets stop one job's id from starting another's (such as `envoy-go` and `envoy-go-race`).
 
+### Native evidence readers
+
+`tools/bazelci/bep.Read` and `ReadFile` return no usable stream on a parse or read error.
+The artifact-pair readers, `Bundle`, `bazel-cache ran`, uploads and daily comparisons keep that strict behavior, including refusal of a cut compact log or files from two invocations.
+`bep.ReadPrefix` instead returns fully validated earlier events together with the first error, without skipping an invalid event.
+It is for retaining native failure evidence, not accepting partial cache artifacts.
+
+`bazel-cache verdict --requested LABELS BEP` reads one native BEP file without an execution log, reports or credentials.
+`LABELS` is the consumer's explicit, already-expanded selection artifact: one label per line, exactly as the native events name it; blank lines and lines starting with `#` are ignored.
+The JSON stdout object gives an overall `outcome`, evidence `complete` flag, `reasons` and the requested `targets`, each with its configuration outcomes and reasons.
+All reported outcomes (`PASS`, `FAIL`, `INCOMPLETE`) exit 0; command/output errors exit 1 and usage errors exit 2.
+A caller must read the JSON outcome, never interpret an arbitrary nonzero command exit as a proven check failure.
+
+A confirmed failed test attempt or target build remains `FAIL` after a passing retry, a missing requested target or a truncated suffix.
+Native failed/timed-out/flaky test statuses and nonzero check-action exits are failure evidence; an invocation's nonzero `BuildFinished` alone is not.
+Missing or aborted payloads, unknown statuses without other failure evidence, missing configurations, test runs/shards/attempts or invocation end leave evidence incomplete.
+A test needs its summary and all native attempt identities, not just a successful build or shard.
+An empty requested file does not prove that selection completed.
+Reasons use native statuses and identities, not diagnostic matching.
+This reader does not apply declared-input semantics outside BEP, prove full check selection, or establish hook timing, process cleanup or memory bounds.
+
 ### Why the caches are at /tmp/legion-bazel
 
 The fills run on a bare runner, and the jobs `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` restore in a `container:`, so the path must be one string that both see alike.
