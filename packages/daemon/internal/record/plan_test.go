@@ -742,6 +742,160 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 	}
 }
 
+// A tree return preserves native defaults even when their rows match converted defaults.
+// Converted started members reset on every return, but pass, roots, history and other trees do not.
+func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
+	st := migratedStore(t)
+	ctx, records := context.Background(), NewStore()
+	const native, converted, noPlan, outside = "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212"
+	counts := ReturnCounts{Pass: 4, Rounds: 3, ConflictRounds: 2,
+		BackwardMoves: map[string]int{"reviewing-implementing": 3}, CapTold: 3}
+	root := issueFixture(planIssue)
+	root.Parent = nil
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, root, root.Phase)
+		for _, key := range []string{native, converted, noPlan, outside} {
+			member := issueFixture(key)
+			member.Tree, member.Parent = root.Key, ParentOf(root.Key)
+			at := member.Phase
+			if key == noPlan {
+				at = phase.Admitted
+			}
+			if key == outside {
+				member.Tree, member.Parent = key, nil
+			}
+			seedAt(t, tx, member, at)
+		}
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: noPlan, Role: claim.RoleImplementer}))
+		putPlan(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
+			[]PlanTask{{Issue: converted, Generation: 2, Task: "default", BlockText: "The project's default steps.",
+				StepsByDefault: true, State: TaskDone, Counts: counts}}, nil)
+		_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = any($1)`,
+			[]string{root.Key, converted, outside})
+		must(t, err)
+	})
+	const untouched = `select jsonb_agg(to_jsonb(t) order by issue, generation)::text from plan_tasks t
+		where issue = $1 or issue = $2 and generation = 2 or issue = $3`
+	for treeReturn := 1; treeReturn <= 2; treeReturn++ {
+		inTx(t, st, func(tx pgx.Tx) {
+			// The root opens another generation. Members stay at generation 3 and accrue again.
+			root.Generation++
+			seedAt(t, tx, root, root.Phase)
+			must(t, records.PutReturnCounts(ctx, tx, root.Key, root.Generation, "default", counts))
+			_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = $1`, root.Key)
+			must(t, err)
+			for _, key := range []string{native, converted, noPlan, outside} {
+				must(t, records.PutReturnCounts(ctx, tx, key, 3, "default", counts))
+			}
+			var equal bool
+			must(t, tx.QueryRow(ctx, `select (to_jsonb(n) - 'issue' - 'branch' - 'legacy_phase_counts') =
+				(to_jsonb(c) - 'issue' - 'branch' - 'legacy_phase_counts') from plan_tasks n cross join plan_tasks c
+				where n.issue = $1 and n.generation = 3 and c.issue = $2 and c.generation = 3`, native, converted).Scan(&equal))
+			if !equal {
+				t.Fatal("native and converted current default tasks differ beyond their identity and reset provenance")
+			}
+			var before, after string
+			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&before))
+
+			_, err = records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, forgetNothing)
+			must(t, err)
+
+			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&after))
+			if after != before {
+				t.Fatalf("tree return %d changed a root, historical or other-tree task:\n%s\nwant\n%s", treeReturn, after, before)
+			}
+			for _, key := range []string{native, converted, noPlan} {
+				want := counts
+				if key != native {
+					want = ReturnCounts{Pass: counts.Pass}
+				}
+				got, err := records.ReturnCounts(ctx, tx, key, 3, "default")
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("tree return %d: %s's counts = %+v, %v, want %+v", treeReturn, key, got, err, want)
+				}
+			}
+		})
+	}
+}
+
+// An issue's new generation keeps the task rows it leaves as history, under either counter rule.
+// Both a new default and a plan carried from its start begin with zero counts.
+// Their accrued counters follow the native rule on a later tree return.
+func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
+	ctx, records := context.Background(), NewStore()
+	for _, clear := range []struct {
+		name string
+		run  func(pgx.Tx, Issue) error
+	}{
+		{"ClearGeneration", func(tx pgx.Tx, issue Issue) error {
+			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{"ClearChangeGeneration", func(tx pgx.Tx, issue Issue) error {
+			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
+		}},
+	} {
+		for _, origin := range []struct {
+			name   string
+			legacy bool
+			carry  bool
+		}{
+			{name: "native default"},
+			{name: "converted started", legacy: true},
+			{name: "native default carried from its start", carry: true},
+			{name: "converted started carried from its start", legacy: true, carry: true},
+		} {
+			t.Run(clear.name+"/"+origin.name, func(t *testing.T) {
+				st := migratedStore(t)
+				issue := issueFixture(planIssue)
+				issue.Tree = "LEGION-200"
+				counts := ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
+					BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
+				inTx(t, st, func(tx pgx.Tx) {
+					seedAt(t, tx, issue, issue.Phase)
+					must(t, records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "default", counts))
+					_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = $2 where issue = $1`, issue.Key, origin.legacy)
+					must(t, err)
+					var before, after string
+					const historical = `select to_jsonb(t)::text from plan_tasks t where issue = $1 and generation = 3`
+					must(t, tx.QueryRow(ctx, historical, issue.Key).Scan(&before))
+
+					must(t, clear.run(tx, issue))
+					issue.Generation++
+					if origin.carry {
+						must(t, records.CarryPlan(ctx, tx, issue.Key, issue.Generation-1, issue.Generation, false))
+					}
+					seedAt(t, tx, issue, phase.Admitted)
+					seedAt(t, tx, issue, phase.Implementing)
+
+					must(t, tx.QueryRow(ctx, historical, issue.Key).Scan(&after))
+					if after != before {
+						t.Fatalf("the historical task after %s = %s, want %s", clear.name, after, before)
+					}
+					got, err := records.ReturnCounts(ctx, tx, issue.Key, issue.Generation, "default")
+					if err != nil || !reflect.DeepEqual(got, ReturnCounts{}) {
+						t.Fatalf("the new generation's counts = %+v, %v, want zero", got, err)
+					}
+					must(t, records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "default", counts))
+					root := issueFixture(issue.Tree)
+					root.Parent, root.Generation = nil, issue.Generation+1
+					seedAt(t, tx, root, phase.Admitted)
+					_, err = records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+					must(t, err)
+					got, err = records.ReturnCounts(ctx, tx, issue.Key, issue.Generation, "default")
+					if err != nil || !reflect.DeepEqual(got, counts) {
+						t.Fatalf("the new generation's counts after its tree returns = %+v, %v, want native counts %+v", got, err, counts)
+					}
+					must(t, tx.QueryRow(ctx, historical, issue.Key).Scan(&after))
+					if after != before {
+						t.Fatalf("the historical task after the tree return = %s, want %s", after, before)
+					}
+				})
+			})
+		}
+	}
+}
+
 // An owner's plan holds an issue for two more reasons: its owner stopped its task, and it waits
 // before its retro for the issues beneath it. Each is written and read back as any reason of a
 // hold is, each issue seeded with its task stopped or held at its retro for that reason (seedAt).
