@@ -1459,14 +1459,14 @@ No Docker, browser installation, cloud credential, production database or transc
 | `HELD_SOURCE_ROOT` | The complete candidate checkout, including the uncommitted proof sources and its Git metadata. |
 | `HELD_CAPTURE` | A new capture directory for this invocation; an existing `evidence.jsonl` is refused. |
 | `HELD_INPUTS` | Run-only absolute path to a successful build invocation's retained `inputs` directory; forbidden in build mode. |
-| `HELD_POSTGRES_URL` | Run-only URL of an owned disposable loopback PostgreSQL server with `CREATEDB`, explicit `sslmode=disable` and no database override. The named database itself is not emptied or migrated; `dev-broker.sh` owns each created database. |
+| `HELD_POSTGRES_URL` | Run-only URL of an owned disposable PostgreSQL server at a literal loopback IP, with `CREATEDB`, explicit `sslmode=disable` and no database override. The named database itself is not emptied or migrated; `dev-broker.sh` owns each created database. |
 | `HELD_HEAD_CAPTURE` | Required for a control run: the complete passing head run's capture, including its externally recorded zero `test-exit-code`. |
 | `BASELINE_SHA` | Explicit comparison commit, checked through `internal/testbaseline.Commit`; not inferred from a branch. |
 | `TMPDIR`, `HOME`, `GOCACHE`, `GOMODCACHE`, `GOTMPDIR` | The external run's scratch locations. `TMPDIR` must be absolute. |
 
 Use a private environment for a URL that contains a password, never a command argument, Job argument or shared input artifact.
 Never use a sessions database.
-The test's transparent database-wire observer requires a loopback, non-TLS test connection; it refuses a remote connection rather than downgrading its TLS.
+The test's transparent database-wire observer requires a literal loopback IP and explicit `sslmode=disable`; it refuses a remote connection rather than downgrading its TLS.
 It forwards authentication privately and retains no password, parameter body or backend cancellation key.
 The normal five-second held fallback, one-second wake bound, five-minute policy refresh and production clock remain unchanged in the head.
 
@@ -1523,6 +1523,10 @@ The existing `storetest.ClonePendingRecords` expands the signed batch fixture.
 SQL does not perform an ending state transition on behalf of a writer.
 The zero-row case observes an actual process sweeper's zero-row request update, not merely a successful process start.
 Each process has its own database-wire observer, so another broker cannot satisfy its zero-row count or COMMIT gate.
+A replacement receiver gets a fresh observer, even after its predecessor has stopped, and subsequent held reads use that replacement's observer.
+Before any peer is used, its observer must confirm one current shared LISTEN connection after PostgreSQL commits the LISTEN transaction.
+Ordinary peers must also complete their own initial request sweep; retained predecessor writes or listener sockets cannot satisfy either readiness condition.
+An intentionally staged boot waits for its own LISTEN but not for the sweep that the scenario deliberately holds.
 Non-writer processes use the existing `BROKER_SWEEP_SECONDS=60` setting, with their initial request sweep observed before fixtures are staged.
 Before a measured writer operation, their next sweep selectors are gated and later released; the observer drops no SQL write.
 The intended boot writer reaches its first real sweep selector before the original held GETs start.

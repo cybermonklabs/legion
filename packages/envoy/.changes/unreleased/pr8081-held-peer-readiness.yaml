@@ -1,0 +1,11 @@
+kind: Fixed
+custom:
+  Issue: pr8081
+body: |-
+  Give replacement brokers fresh database-wire observers in the held-read process proof.
+  Require each peer's own current, committed shared LISTEN and completed initial sweep
+  before measured requests, without waiting for deliberately gated boot sweeps.
+  Keep replacement receiver reads attributed to the new observer, and cover retained
+  predecessor observations, implicit and explicit LISTEN rollbacks, successful commits
+  and staged sweeps in a targeted database-protocol regression. Bind observer listeners
+  through the shared loopback fixture.

@@ -26,6 +26,10 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/cipher/requestwake"
+	"github.com/sjawhar/envoy/internal/cipher/reread"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var heldReadRelation = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:"?[a-z_][a-z_0-9]*"?\s*\.\s*)?"?requests"?\b`)
@@ -118,7 +122,7 @@ type heldPGProxy struct {
 // request ID, and a simple Query classifies its own text.
 type heldPGClass struct {
 	read, secret, mutation, commit bool
-	sweep, listen, pendingExpiry   bool
+	sweep, pendingExpiry           bool
 }
 
 type heldPGStatement struct {
@@ -135,6 +139,7 @@ type heldPGConn struct {
 	mu             sync.Mutex
 	pid            uint32
 	listening      bool
+	listenPending  bool
 	changed        bool
 	prepared       map[string]heldPGClass
 	portals        map[string]heldPGStatement
@@ -155,7 +160,7 @@ func heldDatabaseProxy(t *testing.T, ctx context.Context, databaseURL string) *h
 	if port == "" {
 		port = "5432"
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal("cannot bind test database observer")
 	}
@@ -257,6 +262,113 @@ func (p *heldPGProxy) awaitSweep(t *testing.T, ctx context.Context) {
 	heldAwait(t, ctx, "this process's initial request sweep completion", func() bool {
 		return p.zeroRowCount() != 0
 	})
+}
+
+func (p *heldPGProxy) ready(staged bool) bool {
+	return len(p.listeners()) == 1 && (staged || p.zeroRowCount() != 0)
+}
+
+func (p *heldPGProxy) awaitReady(t *testing.T, ctx context.Context, staged bool) {
+	t.Helper()
+	heldAwait(t, ctx, "this process's shared LISTEN and initial request sweep", func() bool {
+		return p.ready(staged)
+	})
+}
+
+func TestHeldReplacementReadinessRejectsPredecessorObservations(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	databaseURL := storetest.URL(t, "sslmode=disable")
+	predecessor := heldDatabaseProxy(t, ctx, databaseURL)
+	stack := &heldStack{ctx: ctx, databaseURL: databaseURL, processes: []*heldProcess{{proxy: predecessor}}}
+	connect := func(proxy *heldPGProxy) *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, proxy.url)
+		if err != nil {
+			t.Fatal("cannot connect through the readiness observer")
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	listen := "listen " + requestwake.Channel + "; listen " + reread.Channel
+	sweep := func(conn *pgx.Conn) {
+		t.Helper()
+		heldSQL(t, ctx, conn, `update requests set state='expired' where state='pending' and pending_expires_at < $1`, time.Now())
+	}
+	old := connect(predecessor)
+	heldSQL(t, ctx, old, listen)
+	sweep(old)
+	predecessor.awaitReady(t, ctx, false)
+
+	// Keep the predecessor's real LISTEN socket and completed sweep observable.
+	// The replacement must still wait for both of its own observations.
+	replacement := stack.peerDatabase(t, predecessor)
+	if replacement.ready(false) || replacement.ready(true) {
+		t.Fatal("retained predecessor observations satisfied replacement readiness")
+	}
+	current := connect(replacement)
+	if _, err := current.Exec(ctx, listen+"; select 1/0"); err == nil {
+		t.Fatal("the deliberately refused LISTEN transaction succeeded")
+	}
+	if replacement.ready(true) {
+		t.Fatal("an uncommitted LISTEN satisfied replacement readiness")
+	}
+	heldSQL(t, ctx, current, "begin; "+listen+"; rollback")
+	if replacement.ready(true) {
+		t.Fatal("an explicitly rolled-back LISTEN satisfied replacement readiness")
+	}
+	heldSQL(t, ctx, current, "begin")
+	heldSQL(t, ctx, current, listen)
+	if replacement.ready(true) {
+		t.Fatal("a LISTEN in an open transaction satisfied replacement readiness")
+	}
+	heldSQL(t, ctx, current, "commit")
+	if !replacement.ready(true) {
+		t.Fatal("the replacement's explicitly committed LISTEN was not observed")
+	}
+	if replacement.ready(false) {
+		t.Fatal("the replacement's LISTEN borrowed the predecessor's completed sweep")
+	}
+	sweep(current)
+	replacement.awaitReady(t, ctx, false)
+	heldSQL(t, ctx, current, "begin; "+listen+"; rollback")
+	if !replacement.ready(false) {
+		t.Fatal("a later rollback discarded the replacement's committed LISTEN")
+	}
+	if err := current.Close(ctx); err != nil {
+		t.Fatal("cannot close the replacement's LISTEN connection")
+	}
+	testwait.Until(t, "the replacement's LISTEN socket to close", func() (int, bool) {
+		count := len(replacement.listeners())
+		return count, count == 0
+	})
+	if replacement.ready(false) || replacement.ready(true) {
+		t.Fatal("a completed sweep without a current LISTEN satisfied readiness")
+	}
+
+	// A deliberately staged boot retains its supplied observer and can become
+	// LISTEN-ready while its first real sweep selector is still held.
+	staged := heldDatabaseProxy(t, ctx, databaseURL)
+	gate := staged.armSweep()
+	defer gate.open()
+	staged = stack.peerDatabase(t, staged)
+	boot := connect(staged)
+	heldSQL(t, ctx, boot, listen)
+	finished := make(chan error, 1)
+	go func() {
+		_, err := boot.Exec(ctx, `select id from enrollments
+			where revoked_at is null and lease_expires_at <= now() and not enrollment_lease_live(lease_expires_at)`)
+		finished <- err
+	}()
+	heldReceive(t, ctx, "the staged boot's real sweep selector", gate.entered)
+	staged.awaitReady(t, ctx, true)
+	if staged.ready(false) {
+		t.Fatal("the staged selector was treated as a completed sweep")
+	}
+	gate.open()
+	if err := heldReceive(t, ctx, "the released boot sweep selector", finished); err != nil {
+		t.Fatal("the released boot sweep selector failed")
+	}
 }
 
 func (p *heldPGProxy) armRead(id string, after bool) *heldPGGate {
@@ -424,9 +536,6 @@ func (c *heldPGConn) clientFrames() {
 			}
 		}
 		if statement != nil {
-			if statement.listen {
-				c.listening = true
-			}
 			c.pending = append(c.pending, statement)
 		}
 		changed, pid := c.changed, c.pid
@@ -480,7 +589,6 @@ func heldClassify(sql string) heldPGClass {
 		sweep:         strings.Contains(lower, "lease_expires_at <= now() and not enrollment_lease_live(lease_expires_at)"),
 		mutation:      strings.Contains(lower, "update requests") || strings.Contains(lower, "insert into audit") || strings.Contains(lower, "update enrollments"),
 		commit:        lower == "commit",
-		listen:        strings.Contains(text, "listen "),
 		pendingExpiry: strings.Contains(text, "where state='pending' and pending_expires_at < $1")}
 }
 
@@ -524,7 +632,27 @@ func (c *heldPGConn) serverFrames() {
 				}
 			}
 		}
+		if kind == 'C' {
+			// Simple queries can contain several statements, so follow each
+			// actual command tag rather than the query's first pending statement.
+			switch string(payload) {
+			case "LISTEN\x00":
+				c.listenPending = true
+			case "COMMIT\x00":
+				c.listening = c.listening || c.listenPending
+				c.listenPending = false
+			case "ROLLBACK\x00":
+				c.listenPending = false
+			}
+		}
+		if kind == 'E' {
+			c.listenPending = false
+		}
 		if kind == 'Z' && len(payload) == 1 && payload[0] == 'I' {
+			// An implicit transaction commits at idle ReadyForQuery. Explicit
+			// COMMIT and ROLLBACK tags above settle their own LISTEN changes.
+			c.listening = c.listening || c.listenPending
+			c.listenPending = false
 			c.changed = false
 			// ErrorResponse aborts a pipeline: ReadyForQuery drains skipped executes.
 			c.pending = nil

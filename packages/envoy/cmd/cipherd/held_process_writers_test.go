@@ -185,6 +185,7 @@ func heldWriter(t *testing.T, root, inputs, name string, e *heldEvidence) {
 		ownerSettings := map[string]string{"BROKER_POD_OPERATORS": override,
 			"BROKER_SERVICE_LOGINS": s.env["BROKER_SERVICE_LOGINS"] + " held-person=" + heldPersonPodAccount}
 		s.receiver = s.peer(t, "resolved-owner-receiver", s.receiverDB, ownerSettings)
+		s.receiverDB = s.receiver.proxy
 		process = s.peer(t, "resolved-owner-writer", s.writerDB, ownerSettings)
 	} else {
 		session = s.session(t, process, "held-initial", sessionName, claim)
