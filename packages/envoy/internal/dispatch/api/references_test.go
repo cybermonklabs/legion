@@ -408,7 +408,9 @@ func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
 // A closure read that runs past referencesClosureBound answers 503 REFERENCES_TIMEOUT naming that
 // bound, and gives its connection back. refs is locked in another connection until the test ends,
 // so the read, which reads refs, waits however fast it would run, and only the bound can end it: a
-// read with no bound never answers, and the wait for the answer fails.
+// read with no bound never answers, and the wait for the answer fails. The server is given
+// referencesClosureBound, production's, in place of the test servers' own (testServerOptions'
+// referencesBound).
 //
 // What ended the read is told by the server's own statements on the read's connection, not by how
 // long it took (requireReadEndedAtItsBudget). The server runs on a clock that stands still until
@@ -437,7 +439,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
@@ -686,7 +688,9 @@ func startRead(t *testing.T, handler http.Handler, target string) <-chan *httpte
 // out statement. The read gives its connection back: the pool then holds exactly the connections
 // it held with events locked, the lock's own among them. That count is taken after CORE's
 // term-statistics refresh ends, so it cannot return a connection during the read. The control is
-// the first read, before the lock: the same request answers 200.
+// the first read, before the lock: the same request answers 200. The server is given
+// referencesClosureBound, production's, in place of the test servers' own (testServerOptions'
+// referencesBound).
 //
 // The lock on events, not the bound's length, ends the loader's statement: it holds the statement
 // until the statement_timeout the read set, which Postgres keeps on its own clock in another
@@ -699,7 +703,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	// No document settles during the test (pastTheRun), so no write of the server's own waits on
 	// events with a connection of the pool.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{

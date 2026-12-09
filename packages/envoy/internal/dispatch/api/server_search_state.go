@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverSearchState holds search and related-item state shared by the server's handlers.
+// serverSearchState holds search, related-item and reference-read state shared by the server's
+// handlers.
 type serverSearchState struct {
 	// searchLogKey is the key a search's request line hashes its request under
 	// (searchRequestKey): 32 bytes from crypto/rand that register makes once, kept here and never
@@ -90,6 +91,13 @@ type serverSearchState struct {
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
 	// server never read.
 	nearCopyRowID func() string
+	// referencesBound overrides the bound an issue's references read runs under
+	// (referencesClosureAllowance); zero, which every server the deployment builds leaves it,
+	// means referencesClosureBound, production's 2 s. Only a test sets it: a test server that sets
+	// none runs under testReferencesClosureBound (testServerOptions' referencesBound), so a read a
+	// loaded machine slows is not refused, and a test of the bound itself passes
+	// referencesClosureBound.
+	referencesBound time.Duration
 	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout of a
 	// search of the present runs under (searchFallbackAllowance); zero, which every server the
 	// deployment builds leaves it, means searchTimeoutFallbackBudget. A search at a cut keeps its

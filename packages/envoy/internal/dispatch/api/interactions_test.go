@@ -72,6 +72,9 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, ad
 	}
 	mux := http.NewServeMux()
 	srv := register(mux, t.Context(), deps)
+	// An issue's references read runs under the test servers' bound, as on a server
+	// buildTestServer builds (testReferencesClosureBound).
+	srv.referencesBound = testReferencesClosureBound
 	t.Cleanup(srv.waitBackground)
 	return mux, database, deps, srv
 }

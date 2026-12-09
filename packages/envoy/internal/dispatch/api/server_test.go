@@ -307,6 +307,10 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// referencesBound is the bound an issue's references read runs under
+	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
+	// passes referencesClosureBound, production's 2 s.
+	referencesBound time.Duration
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
@@ -388,6 +392,17 @@ type testServerOptions struct {
 // try took under half a second, which a test whose take-over answers on the second try relies on,
 // and the second, 500 ms later, never does, so a window run out costs about a quarter second.
 const testTakeoverWindow = 750 * time.Millisecond
+
+// testReferencesClosureBound is the bound an issue's references read runs under on a test server
+// that sets none (buildTestServer; newInteractionServer and jitOnRoutes, which register theirs
+// apart from it, set it too). Production's referencesClosureBound, 2 s, measures the machine as
+// much as the read: beside the package's other tests on a shared CI database, a read in
+// TestBodyModeReachesEveryReferenceTextOfAComment took 3,247 ms and was refused 503
+// REFERENCES_TIMEOUT while a write of the same test spent 3,268 ms in the database (CI run
+// 48287483289). A product bound a test does not mean to race takes a value past any run
+// (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md),
+// so a read that hangs is ended by the test binary's deadline, not by this bound.
+const testReferencesClosureBound = pastTheRun
 
 // testServerURL is the public origin every test server serves under: what a link a handler
 // writes names, and what a DPoP proof's 'htu' is checked against (broker_token_test.go).
@@ -631,6 +646,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.claimWalkStatement = options.claimWalkStatement
