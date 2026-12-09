@@ -8,6 +8,8 @@ body: >-
     The two-process regression keeps its registration-order, coverage and vector checks without a scheduling hold.
     The connection-budget row reserves every process slot before its shared envoy-dispatch build, so no later start changes the environment the build memo keys on and builds the binary again.
     The embedding and connection-budget tests await ordinary log facts through the shared test-wait helper.
+    testwait.Holds takes an optional source of changes and asks again at each change it signals, at its poll otherwise, and refuses a second source.
+    The Legion intake rig's waitFor and runUntil pass Holds the rig's own changes (log lines, deferred and made calls, hand-backs, wakes and stored publishes), and still poll for NATS, Postgres and intake state the rig cannot signal.
 time: 2026-12-08T19:06:34Z
 custom:
     Issue: INFRA-6318

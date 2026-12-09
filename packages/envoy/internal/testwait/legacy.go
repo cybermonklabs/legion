@@ -84,11 +84,22 @@ func WithinPolling(t *testing.T, bound, poll time.Duration, what string, conditi
 }
 
 // Holds reports whether condition held before bound passed, asking it every poll, and fails
-// nothing itself.
+// nothing itself. A caller whose condition reads a source that signals its own changes passes
+// changed, which answers the channel the source's next change closes: Holds then asks again at that
+// change or at poll, whichever comes first, so it returns at the change that makes condition hold,
+// and a change the source does not signal is still read at poll's pace. More than one changed is a
+// caller's mistake, which Holds refuses with a panic rather than wait on one source alone.
 // Callers not yet moved, internal/testnats's waits on a server's own fact among them, still use
 // this; it goes with its last caller.
-func Holds(bound, poll time.Duration, condition func() bool) bool {
-	return waitUntil(time.Now().Add(bound), poll, condition)
+func Holds(bound, poll time.Duration, condition func() bool, changed ...func() <-chan struct{}) bool {
+	if len(changed) > 1 {
+		panic(fmt.Sprintf("testwait.Holds takes one source of changes at most, not %d", len(changed)))
+	}
+	deadline := time.Now().Add(bound)
+	if len(changed) == 0 {
+		return waitUntil(deadline, poll, condition)
+	}
+	return waitUntilChanged(deadline, poll, condition, changed[0])
 }
 
 // waitUntil asks condition every poll until it holds or deadline passes, reporting which. It
@@ -101,6 +112,40 @@ func waitUntil(deadline time.Time, poll time.Duration, condition func() bool) bo
 			return true
 		}
 		time.Sleep(poll)
+	}
+	return condition()
+}
+
+// waitUntilChanged is waitUntil for a condition whose source signals its changes: changed answers
+// the channel the source's next change closes. It takes that channel before each question, so a
+// change that comes while condition answers false, or after, closes the channel it then waits on.
+// It waits for that close or for poll, whichever comes first, and for no longer than what is left
+// until deadline; a nil channel never closes, so its wait is poll's. Each question first reads the
+// clock, so signals that keep coming still end at deadline, and it asks once more after the
+// deadline, as waitUntil does. One timer, armed at the first false answer, serves every wait and
+// is stopped as it returns.
+func waitUntilChanged(deadline time.Time, poll time.Duration, condition func() bool, changed func() <-chan struct{}) bool {
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for time.Now().Before(deadline) {
+		next := changed()
+		if condition() {
+			return true
+		}
+		wait := min(poll, time.Until(deadline))
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			timer.Reset(wait)
+		}
+		select {
+		case <-next:
+		case <-timer.C:
+		}
 	}
 	return condition()
 }
