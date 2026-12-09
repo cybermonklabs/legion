@@ -222,14 +222,16 @@ def go_tests() -> dict:
 
 
 def flag_value(args: list, flag: str):
-    """The value of a go test flag (`-test.run`, `-test.skip`) in a target's args, Bazel's `$$`
-    read as `$`, or None."""
+    """The last value of a go test flag (`-test.run`, `-test.skip`) in a target's args, as two
+    words or `flag=value`, Bazel's `$$` read as `$`, or None when absent. Go test replaces an
+    earlier assignment with a later one; an empty value is kept."""
+    value = None
     for i, arg in enumerate(args):
         if arg == flag and i + 1 < len(args):
-            return args[i + 1].replace("$$", "$")
-        if arg.startswith(flag + "="):
-            return arg.split("=", 1)[1].replace("$$", "$")
-    return None
+            value = args[i + 1].replace("$$", "$")
+        elif arg.startswith(flag + "="):
+            value = arg.split("=", 1)[1].replace("$$", "$")
+    return value
 
 
 def alternatives(pattern: str) -> list:

@@ -16,6 +16,20 @@
 # deep), it is fetched from origin, one commit deep and without blobs: the diff of two trees needs
 # no blob.
 #
+# CI_COMPARISON_KIND=none, with no base argument, is the explicit no-base fact of a local plan
+# with no base, which //.github/scripts:shellcheck_check passes in place of the base. With no base
+# the files the change adds or edits are unknown, and reading the whole class instead would be
+# another scope. So the check fetches nothing and reads no file: once the class census passes, it
+# prints a line that starts `INCOMPLETE:` and names the missing base, prints no pass, and exits 0.
+# Bazel's test result has only pass and fail, so the target passes, and under Bazel the check also
+# writes that line, its incomplete marker, into a *.part file of
+# TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR, the test's annotations: `bazel-shards run` reads it and
+# ranks the run incomplete, below another check's failure and above a pass (the run section of
+# tools/bazelci/cmd/bazel-shards/main.go). Outside Bazel the variable is unset, and the check
+# writes no marker; no other path writes one. A census that fails still fails, before any
+# incomplete line or marker. CI_COMPARISON_KIND of another value, or the fact beside a base
+# argument, exits 2.
+#
 # One ShellCheck process per file: one process holds the memory of every file it read, and the
 # largest shell files take gigabytes alone. So a file of 400 KiB or more runs alone, one after
 # another. The rest run from a per-file queue, starting the next file as soon as a slot is free,
@@ -24,17 +38,34 @@
 # on a file prints an error naming the file and the status.
 #
 # Usage: .github/scripts/check-shellcheck.sh <base commit>
+#        CI_COMPARISON_KIND=none .github/scripts/check-shellcheck.sh
 # ShellCheck is the one first on PATH (the target holds the pinned one, bazel/tools/defs.bzl).
 set -euo pipefail
 
-base=${1:?usage: check-shellcheck.sh <base commit>}
+if [ -n "${CI_COMPARISON_KIND+set}" ]; then
+  if [ "$CI_COMPARISON_KIND" != none ] || [ $# -ne 0 ]; then
+    echo "::error file=.github/scripts/check-shellcheck.sh::CI_COMPARISON_KIND is '$CI_COMPARISON_KIND' with $# base argument(s): a plan with no base passes none and no base, and a plan with a base passes the base alone" >&2
+    exit 2
+  fi
+  base=
+else
+  base=${1:?usage: check-shellcheck.sh <base commit>}
+fi
 cd "$(dirname "$0")/../.."
 
-if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
   git fetch --no-tags --depth=1 --filter=blob:none origin "$base"
 fi
 [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] ||
   { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 1; }
+if [ -z "$base" ]; then
+  incomplete="INCOMPLETE: ShellCheck read no file: this run has no base (CI_COMPARISON_KIND=none), so the shell-class files the change adds or edits are unknown"
+  echo "$incomplete"
+  if [ -n "${TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR:-}" ]; then
+    printf '%s\n' "$incomplete" > "$TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR/check-shellcheck-incomplete.part"
+  fi
+  exit 0
+fi
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -64,11 +95,18 @@ fi
 git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$scratch/shell-files"
 echo "ShellCheck $(shellcheck --version | sed -n 's/^version: //p') reads $(tr -cd '\0' < "$scratch/shell-files" | wc -c) shell-class files"
 
+# A process substitution loses du's status, even after valid rows. Partition only a complete
+# inventory, so an unreadable selected path cannot silently leave a smaller passing scan.
+if ! du -0b --files0-from="$scratch/shell-files" > "$scratch/sizes"; then
+  echo "::error::ShellCheck size inventory failed; refusing an incomplete file population" >&2
+  exit 1
+fi
+
 : > "$scratch/alone"
 : > "$scratch/together"
 while IFS=$'\t' read -r -d '' size file; do
   if [ "$size" -ge 409600 ]; then printf '%s\0' "$file" >> "$scratch/alone"; else printf '%s\0' "$file" >> "$scratch/together"; fi
-done < <(du -0b --files0-from="$scratch/shell-files")
+done < "$scratch/sizes"
 read -r jobs < <(awk '/^MemAvailable:/ { j = int($2 / 4194304); print (j < 1 ? 1 : j) }' /proc/meminfo)
 jobs=$((jobs > $(nproc) ? $(nproc) : jobs))
 

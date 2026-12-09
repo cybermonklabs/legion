@@ -3,8 +3,8 @@
 TOOLS names each tool a test of this repository runs that the runner image does not carry, and
 what a target that runs it holds: a ci_tool, deb_package or playwright_chromium repository of
 MODULE.bazel (bazel/tools/repositories.bzl, bazel/deb, bazel/playwright), the Go SDK Bazel
-fetched for go.work (go_sdk_tool below), or a binary this repository builds (bazel-cache,
-go-licenses, the Envoy stack's natsd and listener). The macros of bazel/go, bazel/sh and bazel/bun take a
+fetched for go.work (go_sdk_tool below), or a binary this repository builds (bazel-cache and
+the Envoy stack's natsd and listener). The macros of bazel/go, bazel/sh and bazel/bun take a
 `tools` list and add tool_attributes' data and env to the target, so the tool's bytes are inputs of
 the target and a raise of its pin reaches every test that runs it. The env holds runfiles paths,
 which //bazel/tools:with_tools, the run-under command of every test (.bazelrc), makes absolute
@@ -21,10 +21,16 @@ before the test starts:
   on its node_modules (a step_test, a harness_test or a bun_test with checkout): with_tools places
   the install of @bun_deps (bazel/bun/repositories.bzl) in the checkout where the checkout has
   none, as bazel/bun/runner.sh places it in its copy, so no job installs the workspace's packages.
+  The tool also holds the lock, Bun version, patches, SDK tarballs and projected root/workspace
+  fields through bazel/bun/inputs.bzl, just as the Bun runner does.
+  Its LEGION_RENAME_ONLY executable publishes complete workspace installs before the root,
+  without a cross-mount copy fallback.
 A target's env wins over a --test_env of the same name, so .bazelrc passes none of these.
 
 go_tools gives a go_test that names no `tools` the tools of its module's tests.
 """
+
+load("//bazel/bun:inputs.bzl", "bun_install_inputs")
 
 # Each tool: `path`, the executables first on PATH; `files` and `dirs`, the variables above.
 TOOLS = {
@@ -32,8 +38,19 @@ TOOLS = {
     "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
     "bazel_shards": struct(files = {"LEGION_TEST_BAZEL_SHARDS": "//tools/bazelci/cmd/bazel-shards"}),
+    "browser_inputs": struct(
+        files = {
+            "BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs",
+            "BROWSER_PGDG_KEY": "@browser_pgdg_key//:key",
+        },
+        dirs = {"BROWSER_DEB_ARCHIVES_ROOT": "@browser_deb_archives//:root"},
+    ),
+    "browser_inputs_binary": struct(files = {"BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs"}),
     "bun": struct(path = ["@bun//:bun"]),
-    "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
+    "bun_checkout": struct(files = {
+        "LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json",
+        "LEGION_RENAME_ONLY": "//tools/cmd/rename-only",
+    }),
     "changie": struct(path = ["@changie//:changie"]),
     "chromium": struct(dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium//:browsers"}),
     "claude": struct(files = {"LEGION_TEST_CLAUDE": "@claude_code//:claude"}),
@@ -41,7 +58,6 @@ TOOLS = {
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
     "go": struct(path = ["//bazel/tools:go"]),
-    "go_licenses": struct(files = {"GO_LICENSES_BIN": "//tools:go_licenses"}),
     "helm": struct(path = ["@helm//:helm"]),
     "jj": struct(path = ["@jj//:jj"]),
     "lean": struct(path = ["@lean_toolchain//:lake"]),
@@ -49,6 +65,20 @@ TOOLS = {
     "node": struct(path = ["@node//:node"]),
     "omp": struct(files = {"LEGION_TEST_OMP": "@omp//:omp"}),
     "patch": struct(path = ["@patch//:patch"]),
+    "pgvector_textsearch_inputs_amd64": struct(
+        files = {
+            "BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs",
+            "BROWSER_PGDG_KEY": "@browser_pgdg_key//:key",
+        },
+        dirs = {"BROWSER_DEB_ARCHIVES_ROOT": "@pgvector_textsearch_deb_archives_amd64//:root"},
+    ),
+    "pgvector_textsearch_inputs_arm64": struct(
+        files = {
+            "BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs",
+            "BROWSER_PGDG_KEY": "@browser_pgdg_key//:key",
+        },
+        dirs = {"BROWSER_DEB_ARCHIVES_ROOT": "@pgvector_textsearch_deb_archives_arm64//:root"},
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "pulumi": struct(path = ["@pulumi//:pulumi"], files = {"ENVOY_INFRA_DOCKER_PLUGIN": "@pulumi_docker//:tarball"}),
     "quint": struct(path = ["@quint//:quint"], dirs = {"QUINT_HOME": "@quint_evaluator//:root"}),
@@ -96,6 +126,8 @@ def tool_attributes(tools):
         path.extend(getattr(tool, "path", []))
         files.update(getattr(tool, "files", {}))
         dirs.update(getattr(tool, "dirs", {}))
+        if name == "bun_checkout":
+            data.extend(bun_install_inputs(native.package_name()))
     env = {}
     if path:
         env["LEGION_TOOL_PATH"] = " ".join(["$(rlocationpaths %s)" % label for label in path])
@@ -107,10 +139,8 @@ def tool_attributes(tools):
         env[variable] = "$(rlocationpath %s)" % label
     if dirs:
         env["LEGION_TOOL_DIRS"] = " ".join(sorted(dirs.keys()))
-    for label in path + files.values() + dirs.values():
-        if label not in data:
-            data.append(label)
-    return struct(data = data, env = env)
+    data.extend(path + files.values() + dirs.values())
+    return struct(data = {native.package_relative_label(label): label for label in data}.values(), env = env)
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk

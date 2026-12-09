@@ -3,6 +3,7 @@
 package report
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -130,7 +131,7 @@ func hasStatus(r Report, status string) bool {
 
 // Unread lists each class of a changed path that no tool reads, as "class: reason". Each side's
 // paths are classed in one batch: a change against the empty tree adds every tracked path.
-func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
+func Unread(ctx context.Context, env run.Env, changes []gitx.Change) ([]string, error) {
 	paths := map[string][]string{}
 	for _, ch := range changes {
 		side := "head"
@@ -144,7 +145,7 @@ func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 		if len(paths[side]) == 0 {
 			continue
 		}
-		classes, err := env.Classes(side, paths[side])
+		classes, err := env.Classes(ctx, side, paths[side])
 		if err != nil {
 			return nil, err
 		}

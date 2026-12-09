@@ -29,19 +29,21 @@ type Env struct {
 	Deadline   time.Duration
 
 	// Classes is the census class of each of paths at side ("base" or "head"), read for the whole
-	// batch in one git process; a path git cannot classify has no class (""). Every reader of a
-	// class asks it for a batch, so a change of n files costs a process per side, not n.
-	Classes func(side string, paths []string) (map[string]string, error)
+	// batch in one git process, which ends with ctx; a path git cannot classify has no class ("").
+	// Every reader of a class asks it for a batch, so a change of n files costs a process per side,
+	// not n.
+	Classes func(ctx context.Context, side string, paths []string) (map[string]string, error)
 	// ConfigSource is the path of a copy of the configuration file name: the base's, else the
-	// head's, with headCopy true; err names a file neither side holds. Execute asks it for each
-	// of a tool's Configs before Plan, to fill Row.ConfigNew and to fail the row on err.
-	ConfigSource func(name string) (path string, headCopy bool, err error)
+	// head's, with headCopy true; err names a file neither side holds. Its git reads end with ctx.
+	// Execute asks it for each of a tool's Configs before Plan, to fill Row.ConfigNew and to fail
+	// the row on err.
+	ConfigSource func(ctx context.Context, name string) (path string, headCopy bool, err error)
 }
 
 // Config is the path ConfigSource gives name. A tool asks it only for its own Configs, whose
 // error Execute has already turned into a FAILED row before the tool's Plan.
-func (e Env) Config(name string) (string, error) {
-	p, _, err := e.ConfigSource(name)
+func (e Env) Config(ctx context.Context, name string) (string, error) {
+	p, _, err := e.ConfigSource(ctx, name)
 	return p, err
 }
 
@@ -137,7 +139,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Status, row.Reason, row.Delta = StatusFailed, reason, diag.Delta{}
 		return row
 	}
-	baseFiles, headFiles, whole, err := Select(t, env, changes)
+	baseFiles, headFiles, whole, err := Select(ctx, t, env, changes)
 	if err != nil {
 		return failed(err.Error())
 	}
@@ -147,7 +149,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	}
 	row.Deleted = deleted(changes, baseFiles)
 	for _, name := range t.Configs() {
-		_, headCopy, err := env.ConfigSource(name)
+		_, headCopy, err := env.ConfigSource(ctx, name)
 		if err != nil {
 			return failed(err.Error())
 		}
@@ -202,7 +204,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			return failed(reason)
 		}
 		row.Inputs[i] = res.Inputs
-		kept, err := keep(env, t.Name(), side.Name, res.Findings)
+		kept, err := keep(ctx, env, t.Name(), side.Name, res.Findings)
 		if err != nil {
 			return failed(side.Name + ": " + err.Error())
 		}
@@ -309,14 +311,14 @@ func root(ctx context.Context, env Env, tool string, side Side, plan Plan, whole
 }
 
 // keep is the findings whose path is a repository path whose class at side is one of the tool's.
-func keep(env Env, tool, side string, findings []diag.Finding) ([]diag.Finding, error) {
+func keep(ctx context.Context, env Env, tool, side string, findings []diag.Finding) ([]diag.Finding, error) {
 	var paths []string
 	for _, f := range findings {
 		if inRepo(f.Path) {
 			paths = append(paths, f.Path)
 		}
 	}
-	classes, err := env.Classes(side, paths)
+	classes, err := env.Classes(ctx, side, paths)
 	if err != nil {
 		return nil, err
 	}

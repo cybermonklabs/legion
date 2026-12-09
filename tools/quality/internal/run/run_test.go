@@ -85,8 +85,8 @@ func shellTool() *fakeTool {
 }
 
 // classesBy is an Env.Classes that answers each path of a batch with of.
-func classesBy(of func(side, path string) string) func(string, []string) (map[string]string, error) {
-	return func(side string, paths []string) (map[string]string, error) {
+func classesBy(of func(side, path string) string) func(context.Context, string, []string) (map[string]string, error) {
+	return func(_ context.Context, side string, paths []string) (map[string]string, error) {
 		out := make(map[string]string, len(paths))
 		for _, p := range paths {
 			out[p] = of(side, p)
@@ -96,7 +96,7 @@ func classesBy(of func(side, path string) string) func(string, []string) (map[st
 }
 
 // noConfig is the ConfigSource of an Env that holds no configuration file.
-func noConfig(name string) (string, bool, error) {
+func noConfig(_ context.Context, name string) (string, bool, error) {
 	return "", false, fmt.Errorf("the fake Env holds no configuration file %s", name)
 }
 
@@ -204,7 +204,7 @@ func TestNotSelectedToolSaysWhy(t *testing.T) {
 
 func TestSelectRenameSelectsBothPaths(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"a/old.sh": "shell", "b/new.sh": "shell"})
-	base, head, whole, err := Select(shellTool(), env, []gitx.Change{{Status: 'R', Path: "b/new.sh", OldPath: "a/old.sh"}})
+	base, head, whole, err := Select(context.Background(), shellTool(), env, []gitx.Change{{Status: 'R', Path: "b/new.sh", OldPath: "a/old.sh"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestSelectRenameSelectsBothPaths(t *testing.T) {
 
 func TestSelectDeleteSelectsTheBaseSide(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"gone.sh": "shell"})
-	base, head, _, err := Select(shellTool(), env, []gitx.Change{{Status: 'D', Path: "gone.sh"}})
+	base, head, _, err := Select(context.Background(), shellTool(), env, []gitx.Change{{Status: 'D', Path: "gone.sh"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestSelectDeleteSelectsTheBaseSide(t *testing.T) {
 
 func TestSelectNoClassChangeSelectsNothing(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"a.sql": "sql", "b.md": "markdown", "c": ""})
-	base, head, whole, err := Select(shellTool(), env, []gitx.Change{{Status: 'M', Path: "a.sql"}, {Status: 'A', Path: "b.md"}, {Status: 'A', Path: "c"}})
+	base, head, whole, err := Select(context.Background(), shellTool(), env, []gitx.Change{{Status: 'M', Path: "a.sql"}, {Status: 'A', Path: "b.md"}, {Status: 'A', Path: "c"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestSelectReadsEachSidesClass(t *testing.T) {
 		}
 		return "sql"
 	})
-	base, head, _, err := Select(shellTool(), env, []gitx.Change{{Status: 'M', Path: "x"}})
+	base, head, _, err := Select(context.Background(), shellTool(), env, []gitx.Change{{Status: 'M', Path: "x"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestTriggerSetsWhole(t *testing.T) {
 	tool := &fakeTool{name: "tsc", pin: "5.9.3", triggers: []string{"package.json", "tsconfig*.json"}}
 	env := fakeEnv(t, map[string]string{"packages/x/tsconfig.build.json": "json"})
 	changes := []gitx.Change{{Status: 'M', Path: "packages/x/tsconfig.build.json"}}
-	base, head, whole, err := Select(tool, env, changes)
+	base, head, whole, err := Select(context.Background(), tool, env, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestTriggerSetsWhole(t *testing.T) {
 		t.Fatalf("a trigger change ran %v, want both sides", tool.calls)
 	}
 	// A renamed path's old name is a changed path too.
-	_, _, whole, err = Select(tool, env, []gitx.Change{{Status: 'R', Path: "packages/x/other.txt", OldPath: "packages/x/package.json"}})
+	_, _, whole, err = Select(context.Background(), tool, env, []gitx.Change{{Status: 'R', Path: "packages/x/other.txt", OldPath: "packages/x/package.json"}})
 	if err != nil || !whole {
 		t.Fatalf("a rename away from package.json: whole %v, %v; want whole", whole, err)
 	}
@@ -517,8 +517,8 @@ const (
 func fakeRyl(t *testing.T) *fakeTool {
 	return &fakeTool{
 		name: "ryl", pin: "0.30.0", configs: []string{".ryl.toml"},
-		run: func(_ context.Context, env Env, side Side, _ Plan) (Result, error) {
-			path, err := env.Config(".ryl.toml")
+		run: func(ctx context.Context, env Env, side Side, _ Plan) (Result, error) {
+			path, err := env.Config(ctx, ".ryl.toml")
 			if err != nil {
 				return Result{}, &Unreadable{Reason: err.Error()}
 			}
@@ -582,7 +582,7 @@ func TestConfigurationNewInTheHeadIsUsedAndNamed(t *testing.T) {
 	env, changes := gitEnv(t,
 		map[string]string{".gitattributes": yamlClass, "a.yaml": "on: yes\n"},
 		map[string]string{".ryl.toml": truthyOn, "a.yaml": "on: yes\nb: 1\n"}, nil)
-	path, headCopy, err := env.ConfigSource(".ryl.toml")
+	path, headCopy, err := env.ConfigSource(context.Background(), ".ryl.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

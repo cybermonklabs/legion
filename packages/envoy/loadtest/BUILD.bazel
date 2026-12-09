@@ -230,6 +230,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
     ],
     embed = [":loadtest_lib"],
     # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
@@ -280,6 +281,9 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    # The sampler row neither builds the listener nor starts the Go command.
+    data = glob(["testdata/**"]),
+    env = {},
     tags = [
         "exclusive",
         "no-sandbox",
@@ -341,15 +345,6 @@ filegroup(
         "replay.sh",
         "stack.sh",
     ],
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
-# refusals, holders in another PID namespace; no stack).
-# keep
-harness_test(
-    name = "common_test",
-    src = "common.test.sh",
-    data = [":common_scripts"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh

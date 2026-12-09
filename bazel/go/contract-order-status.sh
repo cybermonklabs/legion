@@ -11,8 +11,11 @@
 # build with this script. The order is assigned before it is printed: a failure inside echo's own
 # command substitution would leave echo's exit 0, and the unit would link an empty order, which
 # reads the entries by id, unstamped.
+# scripts/daemon-contract-order.test.sh tests the adapter.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# The assignment stands alone so that set -e ends this script when the order script fails: inside
+# an argument of printf or echo, its failure would leave the key with an empty value and exit 0.
 order=$(bash scripts/daemon-contract-order.sh --stamp HEAD)
-echo "STABLE_DAEMON_CONTRACT_ORDER $order"
+printf 'STABLE_DAEMON_CONTRACT_ORDER %s\n' "$order"

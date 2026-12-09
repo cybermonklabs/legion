@@ -17,7 +17,9 @@ harness_test(
     data = [
         "daemon-contract.sh",
         ":stage1_go_srcs",
-        "//:bun_frozen_install_inputs",
+        # The skeleton reads only these plugins' identity before writing synthetic manifests.
+        "//packages/pi-envoy:package_fields",
+        "//packages/pi-legion:package_fields",
         "//:go_work",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/daemon/internal/api:all_files",
@@ -41,12 +43,15 @@ go_srcs(
     deps = ["//packages/daemon/cmd/legion"],
 )
 
-# Job test (unit test/test): the daemon contract order script's test (`bash
-# scripts/daemon-contract-order.test.sh`). Every case reads a scratch git repository of its own.
+# Job test (unit test/test): the daemon contract order script's test. Its cases read scratch git
+# repositories and run a copy of bazel/go/contract-order-status.sh beside the order script.
 harness_test(
     name = "daemon_contract_order_test",
     src = "daemon-contract-order.test.sh",
-    data = ["daemon-contract-order.sh"],
+    data = [
+        "daemon-contract-order.sh",
+        "//bazel/go:contract-order-status.sh",
+    ],
 )
 
 # Job test (unit test/test): the red-at-base tool's test (`bash
@@ -109,6 +114,7 @@ bun_test(
     data = [
         "e2e/README.md",
         "semantic-line-breaks.ts",
+        ":e2e_files",
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
@@ -190,6 +196,7 @@ filegroup(
     ],
     visibility = [
         "//packages/claude-envoy:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
@@ -228,7 +235,7 @@ filegroup(
 # files .github/scripts/check-ci-images.sh reads image references out of), the scripts the image
 # targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
 # //packages/envoy:smoke_image), and the notices script
-# //.github/scripts:go_release_notices runs and //tools:go_licenses builds with.
+# //bazel/go:release_notices runs and //tools:go_licenses builds with.
 # keep
 exports_files(
     [
@@ -246,6 +253,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//bazel/go:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "//tools:__pkg__",

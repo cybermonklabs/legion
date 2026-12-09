@@ -3,10 +3,9 @@
 // Package smoke contains container-level smoke tests for the Envoy listener.
 // Verifies critical endpoints work end-to-end with a real NATS server via testcontainers.
 //
-// ENVOY_SMOKE_IMAGE names the already-built listener image to run. This test never builds one:
-// a build inside `go test` spends the test's deadline (LEGION-361). Unset,
-// the test fails immediately and prints the build command, so a lane that loses its build step
-// — a rename, a typo, a new workflow — goes red instead of quietly building again.
+// Bazel supplies an image archive, loaded on this runner before the tests use its immutable
+// identity. Other callers supply ENVOY_SMOKE_IMAGE for an already-built image. Neither route
+// builds inside the test's deadline.
 package smoke
 
 import (
@@ -15,12 +14,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/sjawhar/envoy/internal/imageoutput"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
@@ -153,25 +153,24 @@ func TestSmoke(t *testing.T) {
 	})
 }
 
-// startSmokeStack starts a NATS container on the server the hub runs and the listener image
-// ENVOY_SMOKE_IMAGE names beside it, on a Docker network of their own, and returns the NATS
-// container and the listener's base URL once its /healthz says healthy. An unset
-// ENVOY_SMOKE_IMAGE fails the test with the build command: this test never builds the image.
+var loadSmokeImage = sync.OnceValues(func() (string, error) {
+	return imageoutput.FromEnv("ENVOY_SMOKE_IMAGE")
+})
+
+func smokeImage(t *testing.T) string {
+	t.Helper()
+	image, err := loadSmokeImage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return image
+}
+
+// startSmokeStack starts NATS and the loaded listener image on their own Docker network and
+// returns the listener's base URL once /healthz says healthy.
 func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	t.Helper()
-	image := os.Getenv("ENVOY_SMOKE_IMAGE")
-	if image == "" {
-		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n" +
-			"From the repository root:\n" +
-			"  img=$(docker buildx build --load -q " +
-			"-f packages/envoy/docker/Dockerfile .)\n" +
-			"then, in packages/envoy:\n" +
-			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
-			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
-			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
-			"image that had since changed. In CI the build is a target of its own; see the " +
-			"configuration x86-64-smoke-image of .github/ci/configurations.json.")
-	}
+	image := smokeImage(t)
 
 	ctx := context.Background()
 

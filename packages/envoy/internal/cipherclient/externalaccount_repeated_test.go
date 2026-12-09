@@ -393,6 +393,42 @@ func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
 	})
 }
 
+// googleAuthSourceFiles reads the declared inputs under Bazel, or finds the pinned module
+// through go list for an ordinary go test.
+func googleAuthSourceFiles(t *testing.T) (filetype, workloadCert string) {
+	t.Helper()
+	filetype, filetypeSet := os.LookupEnv("GOOGLE_AUTH_CREDSFILE_SOURCE")
+	workloadCert, workloadCertSet := os.LookupEnv("GOOGLE_AUTH_WORKLOAD_CERT_SOURCE")
+	runfiles := os.Getenv("TEST_SRCDIR")
+	if runfiles == "" {
+		runfiles = os.Getenv("RUNFILES_DIR")
+	}
+	if filetypeSet || workloadCertSet || runfiles != "" {
+		if filetype == "" || workloadCert == "" {
+			t.Fatal("both GOOGLE_AUTH_CREDSFILE_SOURCE and GOOGLE_AUTH_WORKLOAD_CERT_SOURCE must name the pinned auth source files")
+		}
+		if runfiles != "" && !filepath.IsAbs(filetype) {
+			filetype = filepath.Join(runfiles, filetype)
+		}
+		if runfiles != "" && !filepath.IsAbs(workloadCert) {
+			workloadCert = filepath.Join(runfiles, workloadCert)
+		}
+		return filetype, workloadCert
+	}
+	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
+	list.Dir = testcheckout.Dir(t)
+	out, err := list.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		t.Fatalf("go list -m cloud.google.com/go/auth: %v: %s", err, exit.Stderr)
+	}
+	dir := strings.TrimSpace(string(out))
+	if err != nil || dir == "" {
+		t.Fatalf("go list -m cloud.google.com/go/auth named no directory (%v)", err)
+	}
+	return filepath.Join(dir, "internal/credsfile/filetype.go"), filepath.Join(dir, "internal/transport/cert/workload_cert.go")
+}
+
 // TestTheMirroredTypesAreGooglesLibrarys: credentialFields and certificateConfig, from which
 // repeatsKey reads which objects are structs and which are maps, have the shape of the types
 // Google's library decodes a credentials file and a certificate configuration into, read from the
@@ -404,21 +440,15 @@ func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
 // the check does not know, each fail it.
 func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 	t.Parallel()
-	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
-	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
-	if err != nil {
-		t.Fatalf("go list -m cloud.google.com/go/auth: %v", err)
-	}
-	dir := strings.TrimSpace(string(out))
+	filetype, workloadCert := googleAuthSourceFiles(t)
 	for _, row := range []struct {
 		file, root string
 		mirror     reflect.Type
 	}{
-		{"internal/credsfile/filetype.go", "ExternalAccountFile", credentialFieldsType},
-		{"internal/transport/cert/workload_cert.go", "certificateConfig", certificateConfigType},
+		{filetype, "ExternalAccountFile", credentialFieldsType},
+		{workloadCert, "certificateConfig", certificateConfigType},
 	} {
-		types := structTypes(t, filepath.Join(dir, row.file))
+		types := structTypes(t, row.file)
 		if reason := mirrorFailure(astShape(types[row.root], types), reflectShape(row.mirror)); reason != "" {
 			t.Errorf("%s in %s %s", row.root, row.file, reason)
 		}
@@ -447,7 +477,7 @@ func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 			fieldTagged(t, types["ExternalAccountFile"], "type").Type = ast.NewIdent("credentialKind")
 		}, "names a type this check does not know: credentialKind"},
 	} {
-		types := structTypes(t, filepath.Join(dir, "internal/credsfile/filetype.go"))
+		types := structTypes(t, filetype)
 		control.edit(types)
 		if got := mirrorFailure(astShape(types["ExternalAccountFile"], types), reflectShape(credentialFieldsType)); !strings.Contains(got, control.want) {
 			t.Errorf("control: with %s, the check says %q; want it to say %q", control.name, got, control.want)

@@ -58,11 +58,12 @@ func (l CheckLook) newerThan(other CheckLook) bool {
 // number the start row that delivers the retro's task carries. A claim serves it as it serves a
 // production check's look (Claim.ServingRetro, beside ServingCheck), so a completion from the
 // claim that names no check (api/handoff.go, checkOpenedAt) is the retro's report and not a phase
-// completion. The zero value is a task, or a claim, of no such retro: every phase task, a look's,
-// an operator's own, a resume. It is comparable, so the one rule that picks what a claim is
-// serving reads it as it reads the run, the entry and the look (serving). Machine.queue copies it
-// from the request onto the delivery, and the retire of a confirmed delivery leaves it on the
-// claim (Claim.ServingRetroRun), as it leaves the look.
+// completion, but for one that carries no rating once the record holds that retro's own report,
+// which is no report of that retro. The zero value is a task, or a claim, of no such retro: every
+// phase task, a look's, an operator's own, a resume. It is comparable, so the one rule that picks
+// what a claim is serving reads it as it reads the run, the entry and the look (serving).
+// Machine.queue copies it from the request onto the delivery, and the retire of a confirmed
+// delivery leaves it on the claim (Claim.ServingRetroRun), as it leaves the look.
 type RetroRun uint64
 
 // retroWakeTaskPrefix starts the delivery id of the task of a retro's wake of a tree root's
@@ -148,9 +149,10 @@ type Delivery struct {
 	LookID string
 	// RetroRun is the run of the retro of no phase, after the close or beside the merge, this task
 	// is of, from the start row that queued it (record.SuperviseRequest.RetroRun). It says a turn's
-	// completion that names no check is that retro's report: the API routes on the run the claim's
-	// worker took (Claim.ServingRetro). The zero value is a task of no retro: every phase task, a
-	// look's, an operator's own, a resume.
+	// completion that names no check is that retro's report, but for one that carries no rating
+	// once the record holds that retro's own report: the API routes on the run the claim's worker
+	// took (Claim.ServingRetro). The zero value is a task of no retro: every phase task, a look's,
+	// an operator's own, a resume.
 	RetroRun RetroRun
 	// PlanTask is the id of the plan task whose step this task starts, or whose retro beside the
 	// merge it is, from the start row that queued it (RequestDeliver.PlanTask,
@@ -1381,11 +1383,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// Every role of an issue works one jj workspace, so a phase task that adopts its working copy
-	// waits while another claim of the issue is in a turn or sending, while any claim of the issue
-	// reports background work running, or while this claim's own agent says it is in a turn
-	// (adoptionHeld).
-	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that one working copy too, and
 	// the branch moved whether or not this daemon mints the role's identity.
@@ -2498,13 +2495,10 @@ func (m *Machine) adopts(d Delivery) bool {
 	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
 }
 
-// issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose
-// prompt is on its way to one, when there is such a claim. The answer is the state those claims'
-// machines keep (Deps.IssueInTurn reads StateWorking, which a turn's start sets and its end
-// clears, and the send in flight those machines publish beside it) rather than a second record of
-// who is in a turn kept beside them: the machines' own state is the only account that moves with
-// everything that ends a turn — the agent's own end of it, a process found dead, a suspension, a
-// close — where a record of turn times would have to be told of each of those again.
+// issueInTurn names another claim whose turn or send holds this claim's adoption, if any.
+// Deps.IssueInTurn identifies the holding turns and sends from the machines' own state,
+// rather than a second record of who is in a turn. That state moves with everything that
+// ends a turn, including an agent's end, a process found dead, a suspension or a close.
 func (m *Machine) issueInTurn() (claim.Token, bool) {
 	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
 		return "", false

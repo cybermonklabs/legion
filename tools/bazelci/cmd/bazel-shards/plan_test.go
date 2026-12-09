@@ -152,7 +152,7 @@ func sampleConfigurations(t *testing.T, root string) (configs, cold string, answ
 		{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{},
 			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/embedder", Patterns: []string{"//web:embedder"}}, {From: "dispatch-browser-pr/embedder", Patterns: []string{"//web:embedder"}}}},
 		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{}, GitReads: []string{"order"},
-			PatternSets: []configurations.PatternSet{{From: "lint/go-notices", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
+			PatternSets: []configurations.PatternSet{{From: "lint/steps", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
 	}}
 	configs = filepath.Join(root, "configurations.json")
 	writeJSON(t, configs, file)
@@ -622,6 +622,122 @@ func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 	}
 }
 
+// Dedicated entries keep their configurations whole without changing numbered shard placement.
+// Entries and groups are sorted, empty entries are omitted, and costs and restores follow the
+// labels in both the in-memory plan and its serialized form.
+func TestPlanDedicatedShardEntries(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	shard := func(name, architecture, entry string) configurations.Configuration {
+		return configurations.Configuration{
+			Name: name, Architecture: architecture, Job: "shard", Entry: entry,
+			Command: "build", Flags: []string{"--test_timeout=900"},
+			PatternSets: []configurations.PatternSet{{From: name + "/unit", Patterns: []string{"//" + name + "/..."}}},
+		}
+	}
+	base := configurations.File{Configurations: []configurations.Configuration{
+		shard("x", "x86-64", ""), shard("y", "arm64", ""),
+	}}
+	file := configurations.File{Configurations: append(slices.Clone(base.Configurations),
+		shard("notices", "arm64", "arm64-release-notices"),
+		shard("builds-extra", "arm64", "arm64-release-builds"),
+		shard("builds", "arm64", "arm64-release-builds"),
+		shard("x-builds", "x86-64", "x86-release-builds"),
+		shard("empty", "arm64", "arm64-empty"),
+	)}
+	file.Configurations[3].Restores = []string{"airlock-fuzz"}
+	file.Configurations[4].Restores = []string{"airlock-fuzz"}
+	file.Configurations[4].PatternSets[0].TargetTag = "release-cross-build"
+	file.Configurations[6].PatternSets[0].FullRunsOnly = true
+	answers := map[string][]target{}
+	for _, c := range file.Configurations {
+		for _, label := range map[string][]string{
+			"x": {"//x:a", "//x:b"}, "y": {"//y:a", "//y:b", "//y:c", "//y:d", "//y:e"},
+			"builds": {"//release:c", "//release:b", "//release:a"}, "builds-extra": {"//release:extra"},
+			"notices": {"//bazel/go:release_notices"}, "x-builds": {"//x:build"},
+		}[c.Name] {
+			answers[c.Expression()] = append(answers[c.Expression()], target{Label: label})
+		}
+	}
+	run := func(file configurations.File) *shardPlan {
+		t.Helper()
+		configs := filepath.Join(t.TempDir(), "configurations.json")
+		writeJSON(t, configs, file)
+		checked, err := configurations.Read(configs, writeWorkflow(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		costs, err := readColdSeconds(evenColdSeconds(t, file), checked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := plan(checked, planOptions{
+			root: root, base: "HEAD^", registryMode: "head", cold: costs,
+			shards: map[string]int{"x86-64": 2, "arm64": 5}, policy: runPolicy{pullRequest: true},
+		}, deps{query: (&fakeQuery{answers: answers}).query}, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.QuerySeconds = 0
+		return p
+	}
+	numbered := run(base).Shard
+	p := run(file)
+	var names []string
+	var keptNumbered []entry
+	for _, e := range p.Shard {
+		names = append(names, e.Entry)
+		if slices.ContainsFunc(numbered, func(n entry) bool { return n.Entry == e.Entry }) {
+			keptNumbered = append(keptNumbered, e)
+		}
+		if e.RunsOn != runners[e.Architecture] {
+			t.Errorf("%s runs on %s, want %s", e.Entry, e.RunsOn, runners[e.Architecture])
+		}
+	}
+	wantNames := []string{"x86-64-1", "x86-64-2", "x86-release-builds",
+		"arm64-1", "arm64-2", "arm64-3", "arm64-4", "arm64-5", "arm64-release-builds", "arm64-release-notices"}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("entries = %v; want %v", names, wantNames)
+	}
+	if !reflect.DeepEqual(keptNumbered, numbered) {
+		t.Errorf("numbered entries changed:\n%+v\nwant\n%+v", keptNumbered, numbered)
+	}
+	builds := p.Shard[8]
+	if len(builds.Groups) != 2 {
+		t.Fatalf("dedicated groups = %+v; want two configurations", builds.Groups)
+	}
+	if got := []string{builds.Groups[0].Configuration, builds.Groups[1].Configuration}; !slices.Equal(got, []string{"builds", "builds-extra"}) {
+		t.Errorf("dedicated groups = %v; want builds, builds-extra", got)
+	}
+	if builds.ColdSeconds != 240 || !slices.Equal(builds.Restores, []string{"airlock-fuzz"}) {
+		t.Errorf("dedicated entry = %+v; want 240 cold seconds and airlock-fuzz once", builds)
+	}
+	if p.Shard[9].ColdSeconds != 60 || len(p.Shard[9].Restores) != 0 || p.LabelCount != 13 || p.Unlisted != 13 {
+		t.Errorf("notices entry = %+v, counts = %d/%d; want 60 cold seconds, no restores and 13/13 labels", p.Shard[9], p.LabelCount, p.Unlisted)
+	}
+	slices.Reverse(file.Configurations)
+	for _, targets := range answers {
+		slices.Reverse(targets)
+	}
+	if again := run(file); !reflect.DeepEqual(again, p) {
+		t.Errorf("reversed inputs changed placement:\n%+v\nwant\n%+v", again.Shard, p.Shard)
+	}
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	if err := writePlan(out, p); err != nil {
+		t.Fatal(err)
+	}
+	written, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range p.Shard {
+		p.Shard[i].ColdSeconds = 0
+	}
+	p.LabelCount, p.Unlisted = 0, 0
+	if !reflect.DeepEqual(written, p) {
+		t.Errorf("serialized plan = %+v; want %+v", written, p)
+	}
+}
+
 // TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem: a shard entry carries the restores its
 // groups' configurations declare, once however many of its groups declare them, and an entry
 // none of whose groups declares one holds no restores field, so its matrix entry asks for
@@ -942,6 +1058,410 @@ func TestPlanRequiresDeclaredBaseAndMode(t *testing.T) {
 	}
 }
 
+// TestPlanNoBaseIsALocalPlanAlone: --no-base is refused beside --base, given even empty, and
+// beside the name of every event CI plans, before any query and without writing a plan; each of
+// those events with no --base keeps its refusal of a plan with no base.
+func TestPlanNoBaseIsALocalPlanAlone(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	configs, cold, _ := sampleConfigurations(t, root)
+	event := filepath.Join(t.TempDir(), "event.json")
+	writeJSON(t, event, map[string]any{"pull_request": map[string]any{"labels": []any{}}})
+	refused := [][]string{
+		{"--no-base", "--base", "HEAD^"},
+		{"--no-base", "--base", ""},
+		{"--no-base=false"},
+	}
+	for _, name := range []string{"pull_request", "pull_request_review", "merge_group", "schedule", "workflow_dispatch"} {
+		refused = append(refused,
+			[]string{"--no-base", "--event-name", name, "--event-path", event},
+			[]string{"--event-name", name, "--event-path", event})
+	}
+	for _, flags := range refused {
+		out := filepath.Join(t.TempDir(), "shard-plan.json")
+		args := []string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--registry-mode", "head", "--out", out}
+		q := &fakeQuery{}
+		var stdout, stderr bytes.Buffer
+		if status := runWith(append(args, flags...), &stdout, &stderr, deps{query: q.query}); status != 2 || q.calls != 0 {
+			t.Errorf("flags %q: exit %d after %d queries, want 2 before any: %s", flags, status, q.calls, &stderr)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Errorf("flags %q wrote a plan: %v", flags, err)
+		}
+	}
+}
+
+// baseReadingConfigurations is a configuration file shaped as .github/ci/configurations.json's
+// base-reading part: arm64-base, arm64-registry (with the registry's two other inputs),
+// x86-64-base, whose two checks the cold seconds below place in two shard entries, and lint-base;
+// arm64-reads, which reads the base under a name that says nothing of it; and x86-64-database and
+// arm64-literal, which read no base of the plan, the one with "base" in its name and the other
+// with a fixed CI_BASE_SHA of its own. It returns the file's path, a cold-seconds file and each
+// configuration's query answer.
+func baseReadingConfigurations(t *testing.T, root string) (configs, cold string, file configurations.File, answers map[string][]target) {
+	t.Helper()
+	reads := func(name, arch, job string, flags []string, patterns ...string) configurations.Configuration {
+		return configurations.Configuration{Name: name, Architecture: arch, Job: job, Command: "test", Flags: flags,
+			PatternSets: []configurations.PatternSet{{From: name + "/checks", Patterns: patterns}}}
+	}
+	file = configurations.File{Configurations: []configurations.Configuration{
+		reads("arm64-base", "arm64", "shard", []string{"--test_timeout=60,300,900,1800", baseFlag}, "//scripts:images_package"),
+		reads("arm64-registry", "arm64", "shard", []string{"--test_timeout=900", baseFlag, "--test_env=REGISTRY_MODE", "--test_env=REGISTRY_HEAD_SHA"}, "//registry:registry_test"),
+		reads("x86-64-base", "x86-64", "shard", []string{"--test_timeout=60,300,900,1800", baseFlag}, "//pmdoc:differential", "//migrations:check"),
+		reads("lint-base", "arm64", "lint", []string{baseFlag}, "//scripts:contract", "//scripts:shellcheck", "//scripts:boundary", "//dispatch:clones"),
+		reads("arm64-reads", "arm64", "shard", []string{"--test_timeout=900", baseFlag}, "//reads:base_test"),
+		reads("x86-64-database", "x86-64", "shard", []string{"--test_timeout=900"}, "//database:store_test"),
+		reads("arm64-literal", "arm64", "shard", []string{"--test_timeout=900", baseFlag + "=" + strings.Repeat("c", 40)}, "//literal:fixed_test"),
+		reads("lint", "arm64", "lint", []string{}, "//scripts:tree"),
+	}}
+	answers = map[string][]target{}
+	for _, c := range file.Configurations {
+		var got []target
+		for _, pattern := range c.Patterns() {
+			got = append(got, target{Label: pattern})
+		}
+		answers[c.Expression()] = got
+	}
+	configs = filepath.Join(root, "configurations.json")
+	writeJSON(t, configs, file)
+	rows := []string{"x86-64-base\t//pmdoc:differential\t600", "x86-64-base\t//migrations:check\t500", "x86-64-database\t//database:store_test\t10"}
+	for _, c := range file.Configurations {
+		rows = append(rows, c.Name+"\t//cold:no_query_gives_it\t60")
+	}
+	return configs, writeColdSeconds(t, t.TempDir(), rows...), file, answers
+}
+
+// TestPlanWithNoBaseMarksEveryBaseReadingConfiguration: a local plan with --no-base holds every
+// configuration and label its plan with a base holds, those that read the base among them. It
+// holds no ci_base_sha, holds the no-base fact as its comparison, and names exactly the
+// configurations whose flags pass --test_env=CI_BASE_SHA, whatever their names. Each of their
+// groups, x86-64-base's in both shard entries it is split over, is marked with the fact and passes
+// --test_env=CI_COMPARISON_KIND=none where its configuration passes the base; every other group
+// keeps its configuration's flags and no mark. The GitHub environment and an ambient CI_BASE_SHA
+// change nothing of it, and the plan with a base holds none of the no-base fields.
+func TestPlanWithNoBaseMarksEveryBaseReadingConfiguration(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	configs, cold, file, answers := baseReadingConfigurations(t, root)
+	write := func(base ...string) (string, *shardPlan) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "shard-plan.json")
+		args := append([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--registry-mode", "head", "--out", out}, base...)
+		var stdout, stderr bytes.Buffer
+		if status := runWith(args, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+			t.Fatalf("%q: exit %d: %s", base, status, &stderr)
+		}
+		p, err := readPlan(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.QuerySeconds = 0
+		return out, p
+	}
+	out, p := write("--no-base")
+	wantNamed := []string{"arm64-base", "arm64-reads", "arm64-registry", "lint-base", "x86-64-base"}
+	if !slices.Equal(p.NoBaseConfigurations, wantNamed) {
+		t.Errorf("no_base_configurations %q, want %q", p.NoBaseConfigurations, wantNamed)
+	}
+	if p.CIBaseSHA != "" || !reflect.DeepEqual(p.Comparison, &comparison{Kind: "none"}) {
+		t.Errorf("ci_base_sha %q, comparison %+v; want none and the no-base fact", p.CIBaseSHA, p.Comparison)
+	}
+	var fields map[string]json.RawMessage
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["ci_base_sha"]; ok {
+		t.Errorf("the plan with no base holds ci_base_sha %s", fields["ci_base_sha"])
+	}
+	if !jsonEqual(t, fields["comparison"], `{"kind":"none","commit":null}`) {
+		t.Errorf("comparison is %s, want {\"kind\":\"none\",\"commit\":null}", fields["comparison"])
+	}
+
+	planned := map[string]bool{}
+	entriesOf := map[string]int{}
+	for _, e := range p.entries() {
+		for _, g := range e.Groups {
+			planned[g.Configuration] = true
+			entriesOf[g.Configuration]++
+			at := slices.IndexFunc(file.Configurations, func(c configurations.Configuration) bool { return c.Name == g.Configuration })
+			c := file.Configurations[at]
+			want := slices.Clone(c.Flags)
+			if slices.Contains(wantNamed, c.Name) {
+				want[slices.Index(want, baseFlag)] = noBaseFlag
+				if !reflect.DeepEqual(g.Comparison, &comparison{Kind: "none"}) {
+					t.Errorf("%s's group in %s carries %+v, want the no-base fact", g.Configuration, e.Entry, g.Comparison)
+				}
+			} else if g.Comparison != nil {
+				t.Errorf("%s's group in %s, which reads no base, carries %+v", g.Configuration, e.Entry, g.Comparison)
+			}
+			if !slices.Equal(g.Flags, want) {
+				t.Errorf("%s's group in %s passes %q, want %q", g.Configuration, e.Entry, g.Flags, want)
+			}
+		}
+	}
+	for _, c := range file.Configurations {
+		if !planned[c.Name] {
+			t.Errorf("the plan with no base leaves out %s", c.Name)
+		}
+	}
+	if entriesOf["x86-64-base"] != 2 {
+		t.Errorf("x86-64-base is in %d shard entries, want its two checks split over two", entriesOf["x86-64-base"])
+	}
+
+	// The plan with a base places the same labels, holds ci_base_sha, and none of the no-base
+	// fields; and the configurations' flags are its groups'.
+	_, based := write("--base", "HEAD^")
+	pairs := func(p *shardPlan) map[placed]bool {
+		set := map[placed]bool{}
+		for _, at := range everyPlaced(p) {
+			set[at] = true
+		}
+		return set
+	}
+	if !reflect.DeepEqual(pairs(p), pairs(based)) {
+		t.Errorf("the plan with no base places\n%v\nand the plan with a base\n%v", pairs(p), pairs(based))
+	}
+	if !fullCommit.MatchString(based.CIBaseSHA) || based.Comparison != nil || based.NoBaseConfigurations != nil {
+		t.Errorf("the plan with a base holds ci_base_sha %q, comparison %+v, no_base_configurations %q", based.CIBaseSHA, based.Comparison, based.NoBaseConfigurations)
+	}
+	for _, e := range based.entries() {
+		for _, g := range e.Groups {
+			at := slices.IndexFunc(file.Configurations, func(c configurations.Configuration) bool { return c.Name == g.Configuration })
+			if g.Comparison != nil || !slices.Equal(g.Flags, file.Configurations[at].Flags) {
+				t.Errorf("the plan with a base changed %s's group: flags %q, comparison %+v", g.Configuration, g.Flags, g.Comparison)
+			}
+		}
+	}
+
+	// No GitHub variable, and no CI_BASE_SHA of the planning shell, reaches the plan.
+	event := filepath.Join(t.TempDir(), "event.json")
+	writeJSON(t, event, map[string]any{"pull_request": map[string]any{"number": 7, "labels": []any{}}})
+	for name, value := range map[string]string{"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": event, "GITHUB_BASE_REF": "main", "GITHUB_SHA": based.CIBaseSHA, "CI_BASE_SHA": based.CIBaseSHA} {
+		t.Setenv(name, value)
+	}
+	if _, again := write("--no-base"); !reflect.DeepEqual(again, p) {
+		t.Errorf("under a GitHub environment the plan with no base is\n%+v\nwant\n%+v", again, p)
+	}
+}
+
+// jsonEqual says whether raw holds the JSON value want holds.
+func jsonEqual(t *testing.T, raw json.RawMessage, want string) bool {
+	t.Helper()
+	var a, b any
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return false
+	}
+	if err := json.Unmarshal([]byte(want), &b); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// TestReadPlanHoldsTheComparisonToItself: a plan with a base and no comparison, as every plan
+// before --no-base, reads as it did, and so does one whose comparison of kind commit is its
+// ci_base_sha; run and report-skips refuse, before reading a label file, every plan whose
+// comparison state disagrees with itself.
+func TestReadPlanHoldsTheComparisonToItself(t *testing.T) {
+	dir := t.TempDir()
+	base := strings.Repeat("b", 40)
+	reader := func(configuration string, flags ...string) group {
+		return group{Configuration: configuration, Command: "test", StartupFlags: []string{}, Flags: flags, Labels: []string{"//" + configuration + ":t_test"}}
+	}
+	p := &shardPlan{Head: strings.Repeat("a", 40), Comparison: noComparison(), NoBaseConfigurations: []string{"arm64-base", "lint-base"}, RegistryMode: "head",
+		Shard: []entry{
+			{Entry: "arm64-1", Architecture: "arm64", RunsOn: "ubuntu-24.04-arm", Groups: []group{reader("arm64-base", "--test_timeout=900", noBaseFlag), reader("arm64", "--test_timeout=900")}},
+			{Entry: "arm64-2", Architecture: "arm64", RunsOn: "ubuntu-24.04-arm", Groups: []group{reader("arm64-base", "--test_timeout=900", noBaseFlag)}},
+		},
+		Browser: []entry{},
+		Lint:    []entry{{Entry: "lint", Architecture: "arm64", RunsOn: "ubuntu-24.04-arm", Groups: []group{reader("lint-base", noBaseFlag)}}},
+	}
+	for _, e := range p.entries() {
+		for j := range e.Groups {
+			if slices.Contains(e.Groups[j].Flags, noBaseFlag) {
+				e.Groups[j].Comparison = noComparison()
+			}
+		}
+	}
+	written := filepath.Join(dir, "shard-plan.json")
+	if err := writePlan(written, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPlan(written); err != nil {
+		t.Fatalf("the plan with no base as plan writes it: %v", err)
+	}
+	raw, err := os.ReadFile(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// noBase is a fresh copy of the plan as written; based the same plan with a base, as plan
+	// wrote every plan before --no-base.
+	noBase := func() map[string]any {
+		var v map[string]any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	based := func() map[string]any {
+		v := noBase()
+		delete(v, "comparison")
+		delete(v, "no_base_configurations")
+		v["ci_base_sha"] = base
+		for _, job := range []string{"shard", "lint"} {
+			for _, e := range v[job].([]any) {
+				for _, g := range e.(map[string]any)["groups"].([]any) {
+					g := g.(map[string]any)
+					delete(g, "comparison")
+					flags := g["flags"].([]any)
+					for n, f := range flags {
+						if f == noBaseFlag {
+							flags[n] = baseFlag
+						}
+					}
+				}
+			}
+		}
+		return v
+	}
+	group := func(v map[string]any, job string, entry, n int) map[string]any {
+		return v[job].([]any)[entry].(map[string]any)["groups"].([]any)[n].(map[string]any)
+	}
+	n := 0
+	for _, tc := range []struct {
+		name   string
+		plan   func() map[string]any
+		refuse bool
+	}{
+		{name: "a plan with a base and no comparison", plan: based},
+		{name: "a plan whose comparison of kind commit is its ci_base_sha", plan: func() map[string]any {
+			v := based()
+			v["comparison"] = map[string]any{"kind": "commit", "commit": base}
+			return v
+		}},
+		{name: "no comparison and no ci_base_sha", refuse: true, plan: func() map[string]any {
+			v := based()
+			delete(v, "ci_base_sha")
+			return v
+		}},
+		{name: "no comparison and an empty ci_base_sha", refuse: true, plan: func() map[string]any {
+			v := based()
+			v["ci_base_sha"] = ""
+			return v
+		}},
+		{name: "no comparison and a ci_base_sha that is no whole commit", refuse: true, plan: func() map[string]any {
+			v := based()
+			v["ci_base_sha"] = "HEAD^"
+			return v
+		}},
+		{name: "kind none beside a ci_base_sha", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			v["ci_base_sha"] = base
+			return v
+		}},
+		{name: "kind none with a commit", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			v["comparison"] = map[string]any{"kind": "none", "commit": base}
+			return v
+		}},
+		{name: "kind none whose null commit is left out", plan: func() map[string]any {
+			v := noBase()
+			v["comparison"] = map[string]any{"kind": "none"}
+			return v
+		}},
+		{name: "a comparison of another kind", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			v["comparison"] = map[string]any{"kind": "local", "commit": nil}
+			return v
+		}},
+		{name: "a comparison with a field no reader knows", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			v["comparison"] = map[string]any{"kind": "none", "commit": nil, "base": ""}
+			return v
+		}},
+		{name: "kind commit that is not ci_base_sha", refuse: true, plan: func() map[string]any {
+			v := based()
+			v["comparison"] = map[string]any{"kind": "commit", "commit": strings.Repeat("c", 40)}
+			return v
+		}},
+		{name: "kind commit with no commit", refuse: true, plan: func() map[string]any {
+			v := based()
+			v["comparison"] = map[string]any{"kind": "commit", "commit": nil}
+			return v
+		}},
+		{name: "a group marked with no base in a plan with a base", refuse: true, plan: func() map[string]any {
+			v := based()
+			group(v, "shard", 0, 0)["comparison"] = map[string]any{"kind": "none", "commit": nil}
+			return v
+		}},
+		{name: "a group of a plan with a base that passes CI_COMPARISON_KIND", refuse: true, plan: func() map[string]any {
+			v := based()
+			group(v, "shard", 0, 1)["flags"] = []any{"--test_timeout=900", noBaseFlag}
+			return v
+		}},
+		{name: "a marked group that does not pass the fact", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			group(v, "lint", 0, 0)["flags"] = []any{}
+			return v
+		}},
+		{name: "a marked group that passes the base", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			group(v, "lint", 0, 0)["flags"] = []any{noBaseFlag, baseFlag}
+			return v
+		}},
+		{name: "an unmarked group of a plan with no base that passes the base", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			group(v, "shard", 0, 1)["flags"] = []any{"--test_timeout=900", baseFlag}
+			return v
+		}},
+		{name: "an unmarked group that passes the fact", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			group(v, "shard", 0, 1)["flags"] = []any{"--test_timeout=900", noBaseFlag}
+			return v
+		}},
+		{name: "a group that passes CI_COMPARISON_KIND from the job's environment", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			group(v, "lint", 0, 0)["flags"] = []any{noBaseFlag, "--test_env=CI_COMPARISON_KIND"}
+			return v
+		}},
+		{name: "a marked group whose comparison is of kind commit", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			group(v, "lint", 0, 0)["comparison"] = map[string]any{"kind": "commit", "commit": base}
+			return v
+		}},
+		{name: "no_base_configurations that leave out a marked configuration", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			v["no_base_configurations"] = []any{"arm64-base"}
+			return v
+		}},
+		{name: "no_base_configurations that name one no group carries", refuse: true, plan: func() map[string]any {
+			v := noBase()
+			v["no_base_configurations"] = []any{"arm64", "arm64-base", "lint-base"}
+			return v
+		}},
+		{name: "no_base_configurations in a plan with a base", refuse: true, plan: func() map[string]any {
+			v := based()
+			v["no_base_configurations"] = []any{"arm64-base"}
+			return v
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A copy beside the written plan, whose labels_file paths name the labels it wrote.
+			n++
+			path := filepath.Join(dir, fmt.Sprintf("case-%d.json", n))
+			writeJSON(t, path, tc.plan())
+			_, err := readPlan(path)
+			if tc.refuse && err == nil {
+				t.Errorf("readPlan read it")
+			}
+			if !tc.refuse && err != nil {
+				t.Errorf("readPlan refused it: %v", err)
+			}
+		})
+	}
+}
+
 // TestShardPlanRoundTrip: the plan a run writes, label files included, reads back as the same
 // plan, and writing what was read gives the same bytes.
 func TestShardPlanRoundTrip(t *testing.T) {
@@ -1194,6 +1714,7 @@ func TestConfigurationCommandsRequireWorkflow(t *testing.T) {
 	for _, args := range [][]string{
 		{"plan", "--configurations", "configurations.json", "--cold-seconds", "cold.tsv", "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD", "--registry-mode", "head", "--out", "plan.json"},
 		{"report-skips", "--plan", "plan.json", "--configurations", "configurations.json", "--results", "results"},
+		{"browser-legs", "--configurations", "configurations.json"},
 	} {
 		t.Run(args[0], func(t *testing.T) {
 			q := &fakeQuery{}
@@ -1204,4 +1725,121 @@ func TestConfigurationCommandsRequireWorkflow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func browserLegsFixture() string {
+	return `{"configurations":[
+		{"name":"x86-64-browser-full","architecture":"x86-64","job":"shard","command":"test",
+		 "flags":["--test_timeout=1800"],"pattern_sets":[{"from":"dispatch-browser/shard","patterns":[
+		 "//packages/dispatch:e2e_full_shard_3","//packages/dispatch:e2e_full_shard_1",
+		 "//.github/ci/jobs:dispatch-browser_steps","//packages/dispatch:e2e_full_shard_2"]}]},
+		{"name":"browser-alone","architecture":"x86-64","job":"browser","browser_job":"alone",
+		 "command":"test","flags":[],"pattern_sets":[{"from":"dispatch-browser/alone","patterns":["//web:alone"]}]},
+		{"name":"browser-embedder","architecture":"x86-64","job":"browser","browser_job":"embedder",
+		 "command":"test","flags":[],"pattern_sets":[{"from":"dispatch-browser/embedder","patterns":["//web:embedder"]}]},
+		{"name":"browser-multiprocess","architecture":"x86-64","job":"browser","browser_job":"multiprocess",
+		 "command":"test","flags":[],"pattern_sets":[{"from":"dispatch-browser/multiprocess","patterns":["//web:multiprocess"]}]},
+		{"name":"browser-visual","architecture":"x86-64","job":"browser","browser_job":"visual",
+		 "command":"test","flags":[],"pattern_sets":[{"from":"dispatch-browser/visual","patterns":["//web:visual"]}]}
+	]}`
+}
+
+func TestBrowserLegsDerivesBothMatrices(t *testing.T) {
+	var file struct {
+		Configurations []json.RawMessage `json:"configurations"`
+	}
+	if err := json.Unmarshal([]byte(browserLegsFixture()), &file); err != nil {
+		t.Fatal(err)
+	}
+	extra := json.RawMessage(strings.Replace(string(file.Configurations[1]), "browser-alone", "z-another-alone", 1))
+	slices.Reverse(file.Configurations)
+	file.Configurations = append([]json.RawMessage{extra}, file.Configurations...)
+	reordered, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, raw, want string
+	}{
+		{"registry order differs from kind order", browserLegsFixture(),
+			"{\"shards\":[1,2,3],\"browsers\":[\"browser-alone\",\"browser-multiprocess\",\"browser-embedder\",\"browser-visual\"]}\n"},
+		{"reordered registry and another configuration of a known kind", string(reordered),
+			"{\"shards\":[1,2,3],\"browsers\":[\"z-another-alone\",\"browser-alone\",\"browser-multiprocess\",\"browser-embedder\",\"browser-visual\"]}\n"},
+		{"a kind with no configuration adds no entry", strings.Replace(browserLegsFixture(), `"browser_job":"visual"`, `"browser_job":"alone"`, 1),
+			"{\"shards\":[1,2,3],\"browsers\":[\"browser-alone\",\"browser-visual\",\"browser-multiprocess\",\"browser-embedder\"]}\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "configurations.json")
+			if err := os.WriteFile(path, []byte(test.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			status := runWith([]string{"browser-legs", "--configurations", path, "--workflow", writeWorkflow(t)}, &stdout, &stderr, deps{})
+			if status != 0 || stdout.String() != test.want || stderr.Len() != 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want %q", status, stdout.String(), stderr.String(), test.want)
+			}
+		})
+	}
+}
+
+func TestBrowserLegsRefusesInvalidInputs(t *testing.T) {
+	good := browserLegsFixture()
+	var file struct {
+		Configurations []json.RawMessage `json:"configurations"`
+	}
+	if err := json.Unmarshal([]byte(good), &file); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, raw, input string
+	}{
+		{"unknown mobile kind", strings.Replace(good, `"browser_job":"alone"`, `"browser_job":"mobile"`, 1), "mobile"},
+		{"empty browser population", `{"configurations":[` + string(file.Configurations[0]) + `]}`, ""},
+		{"malformed JSON", `{"configurations":[`, ""},
+		{"empty shard population", strings.Replace(good, "x86-64-browser-full", "other-shards", 1), ""},
+		{"missing shard", strings.Replace(good, "e2e_full_shard_3", "e2e_full_shard_4", 1), ""},
+		{"duplicate shard", strings.Replace(good, "e2e_full_shard_3", "e2e_full_shard_2", 1), ""},
+		{"zero shard", strings.Replace(good, "e2e_full_shard_3", "e2e_full_shard_0", 1), ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "configurations.json")
+			if err := os.WriteFile(path, []byte(test.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			status := runWith([]string{"browser-legs", "--configurations", path, "--workflow", writeWorkflow(t)}, &stdout, &stderr, deps{})
+			if status != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 2, no stdout and an error", status, stdout.String(), stderr.String())
+			}
+			if test.input != "" && !strings.Contains(stderr.String(), test.input) {
+				t.Fatalf("stderr %q does not identify input %q", stderr.String(), test.input)
+			}
+		})
+	}
+	t.Run("missing configuration file", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		path := filepath.Join(t.TempDir(), "missing.json")
+		status := runWith([]string{"browser-legs", "--configurations", path, "--workflow", writeWorkflow(t)}, &stdout, &stderr, deps{})
+		if status != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), path) {
+			t.Fatalf("exit %d, stdout %q, stderr %q", status, stdout.String(), stderr.String())
+		}
+	})
+	t.Run("output failure", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "configurations.json")
+		if err := os.WriteFile(path, []byte(good), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		closed, err := os.CreateTemp(t.TempDir(), "closed-output")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := closed.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		status := runWith([]string{"browser-legs", "--configurations", path, "--workflow", writeWorkflow(t)}, closed, &stderr, deps{})
+		if status != 1 || stderr.Len() == 0 {
+			t.Fatalf("exit %d, stderr %q; want output failure", status, stderr.String())
+		}
+	})
 }

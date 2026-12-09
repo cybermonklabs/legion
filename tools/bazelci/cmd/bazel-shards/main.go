@@ -8,7 +8,7 @@
 // ($BUILD_WORKING_DIRECTORY):
 //
 //	bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n>
-//	                  --shards-arm64 <n> --out <file> --base <commit>
+//	                  --shards-arm64 <n> --out <file> (--base <commit> | --no-base)
 //	                  --registry-mode <head|merged-range> [--event-name <event>]
 //	                  [--event-path <payload>] [--summary <file>]
 //	                  [--dispatch-mode <mode>] [--requested-job <job>] [--replaces-plan <file>]
@@ -17,12 +17,15 @@
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
 //	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
 //	                  [--root <checkout>] [--bazel <command>]
+//	                  (exits 1 where a group or its collection failed, else 3 where a target is
+//	                  incomplete, else 0)
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
 //	bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir>
 //	                  [--event-name <event>] [--dispatch-mode <mode>] [--requested-job <job>]
 //	                  [--replaces-plan <file> --replaces-run <id> --source <id>=<dir>...]
 //	                  [--root <checkout>]
+//	bazel-shards browser-legs --configurations <file> --workflow <file>
 //
 // # plan
 //
@@ -90,17 +93,17 @@
 // compatibility evidence (dispatch_admission, below) is complete in each run that queries,
 // whatever the run plans.
 //
-// The shard configurations' labels of one architecture, as (configuration, label) items, are
-// placed over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64 arm64
-// ones) longest processing time first: taken by their cold seconds, the most first, then by label,
-// then by configuration, each item goes to the entry with the fewest cold seconds so far, the
-// lowest-numbered of those that tie; an entry with no label is left out. An item's cold seconds
-// are its row of the cold-seconds file (below), else the median row of its configuration, else
-// the median row of its architecture; plan prints how many labels have no row. Each browser
-// configuration goes whole to its browser job (alone, multiprocess, embedder, visual), and each
-// lint configuration to the lint job. plan prints each entry's predicted cold Bazel seconds, its
-// labels' cold seconds summed, and with --summary appends them to that file as a Markdown table;
-// the shard plan holds none of these seconds.
+// Shard configurations without entry split their (configuration, label) items over their
+// architecture's numbered entries (--shards-x64 and --shards-arm64), longest processing time
+// first. Items sort by cold seconds descending, then label, then configuration; each goes to the
+// entry with the fewest seconds so far, the lowest-numbered on a tie. A configuration with entry
+// goes whole to that named entry, after its architecture's numbered entries in name order.
+// Configurations sharing an entry each supply one group. Empty entries are omitted.
+// Each label costs its cold-seconds row, else its configuration's median row, else its
+// architecture's median row; plan prints how many labels have no row. Browser configurations go
+// whole to their browser entry (alone, multiprocess, embedder, visual), and lint to its entry.
+// plan prints each entry's summed predicted cold Bazel seconds and appends them as a Markdown
+// table with --summary. The serialized plan holds none of these seconds.
 //
 // A request's entries are request_<source job>_<configuration>_<n>, each the one group of one
 // configuration: a shard configuration's own labels, sorted, each once, split over its
@@ -131,6 +134,21 @@
 // main, a dispatch's migration-base, else its merge base with main off main). A full commit is
 // written as it is; another name must resolve in the checkout. A run without a base never reaches
 // plan: the base helper keeps its existing failure for a dispatch of main with no migration-base.
+// A configuration reads the base where its flags pass --test_env=CI_BASE_SHA, and plan keeps no
+// list of the configurations that do.
+//
+// --no-base is a local plan's, with no base: it is refused beside --base, given even empty, and
+// beside any nonempty --event-name, so every event of CI keeps its base and a plan of one without
+// --base is refused as before; plan takes no event or base from the GitHub environment and has no
+// event name for a local run. Such a plan resolves and invents no base. It plans every
+// configuration a local plan plans, those that read the base among them, and in each group of a
+// configuration that reads the base it puts --test_env=CI_COMPARISON_KIND=none where the
+// configuration has --test_env=CI_BASE_SHA: the explicit no-base fact, a fixed value in the
+// tests' environment and keys, by which each check applies its own missing-base behaviour. The
+// plan holds comparison {"kind": "none", "commit": null} in place of ci_base_sha, names those
+// configurations in no_base_configurations, and marks each of their groups with the same
+// comparison, which a shard entry's part of a split configuration keeps.
+//
 // --registry-mode is the normalized check operation, not another base: merged-range for a merge
 // group and a dispatch of main, head for every other run. Only that check's configuration declares
 // its value.
@@ -157,6 +175,7 @@
 //	  "architecture": "arm64",     x86-64 or arm64: the runner the configuration runs on in every run
 //	  "job": "shard",              shard, browser or lint
 //	  "browser_job": "alone",      a browser configuration's job: alone, multiprocess, embedder or visual
+//	  "entry": "<name>",           optional, on a shard: the entry that runs it whole
 //	  "command": "test",           test, or build for targets that compile and run nothing
 //	  "startup_flags": [...],      Bazel startup options (optional)
 //	  "flags": [...],              the flags after --config=ci, which the job puts first
@@ -180,6 +199,14 @@
 // `timeout-minutes` in the supplied workflow, converted to seconds, so Bazel ends a hung test before
 // the runner ends the job. A shard configuration that states none, has a value at or above that
 // bound, or has a value that is no whole number is refused.
+//
+// A build pattern set may give target_tag, one exact Bazel target tag, to restrict its query to
+// generated outputs under wildcard packages. A new generated command is then requested without
+// adding its label, while normal binaries are excluded.
+//
+// A shard configuration may give entry, a lower-case letter/digit/dash name other than a
+// numbered <architecture>-<n> entry. Configurations may share a dedicated entry only on the same
+// architecture. Browser and lint configurations cannot declare entry.
 //
 // A configuration states what its tests need besides their targets and flags in fields it
 // declares, so no shared step or script names a configuration or a unit:
@@ -227,7 +254,9 @@
 //
 //	{
 //	  "head": "<the checked-out commit>",
-//	  "ci_base_sha": "<the base commit of a base-reading check>",
+//	  "ci_base_sha": "<the base commit of a base-reading check>",   absent with --no-base
+//	  "comparison": {"kind": "none", "commit": null},                with --no-base alone
+//	  "no_base_configurations": ["<name>", ...],                     with --no-base alone
 //	  "registry_mode": "<head or merged-range>",
 //	  "two_builds_previous": {"named": "<dispatch input or checkout pin>", "commit": "<40 hex>", "sha256": "<64 hex>"},
 //	  "dispatch_admission": {"schema_version": 1, "inputs": ["<repository path>", ...],
@@ -248,12 +277,19 @@
 // two_builds_previous records the effective previous build, from the dispatch input or the
 // checkout's pin. Older plans omit it unless --two-builds-previous was given. The plan of a
 // replacement of a unit but changes keeps both as the replaced plan has them, and the empty plan
-// of a deep or refused dispatch or of a request's refusal holds neither. Each entry is one job of
-// a matrix:
+// of a deep or refused dispatch or of a request's refusal holds neither.
+// A plan with a base holds neither comparison nor no_base_configurations, so it has the bytes
+// the plans before --no-base had and their readers read; run and report-skips read such a plan
+// as one with that base, which must be a whole commit. They refuse a comparison of another kind
+// than none or commit (the whole commit ci_base_sha names), a comparison of kind none beside a
+// ci_base_sha, and a plan whose no_base_configurations are not the configurations of the groups
+// marked with the no-base fact, or whose groups pass CI_COMPARISON_KIND or the base otherwise
+// than above. Each entry is one job of a matrix:
 //
 //	{
-//	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the browser job's name, or
-//	                               lint; request_<job>_<configuration>_<n> in a request
+//	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the entry name a shard
+//	                               configuration gives itself, the browser job's name, or lint;
+//	                               request_<job>_<configuration>_<n> in a request
 //	  "architecture": "x86-64",
 //	  "runs_on": "ubuntu-24.04",   the runner label: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64
 //	  "restores": [...],           a shard entry's: its groups' configurations' restores, once and sorted, absent for none
@@ -264,6 +300,7 @@
 //	    "flags": [...],            the configuration's flags, then a tag's --test_filter=<filter>
 //	    "run_under": "<path>",     absent for none
 //	    "git_reads": [...],        the configuration's git_reads, absent for none
+//	    "comparison": {"kind": "none", "commit": null},   with --no-base, on a base-reading configuration's group alone
 //	    "labels_file": "shard-plan-labels/x86-64-1/<name>.txt",
 //	    "count": <the number of labels>
 //	  }, ...]
@@ -281,9 +318,15 @@
 //
 //	bazel <startup_flags> <command> --config=ci <flags> --target_pattern_file=<plan directory>/<labels_file>
 //
-// with --config=audit after --config=ci where --audit is given (the daily audit mode), for a
-// run_under --run_under='//bazel/tools:with_tools <checkout>/<run_under>', since a second
-// --run_under replaces .bazelrc's, and for a test command --nozip_undeclared_test_outputs. Each
+// with --config=audit and final --disk_cache=, --noremote_accept_cached and (for tests)
+// --nocache_test_results after all configuration flags where --audit is given.
+// CI first stages real copies of the driver and collector outside Bazel outputs, retaining the
+// driver invocation's native files and UUID. Before each audited group, run synchronously cleans
+// the same output base without expunge, keeping fetched repositories and toolchain caches.
+// Shard groups also write timestamped available-memory and free-disk samples to live stderr
+// before work and every 15 seconds while groups run, and join the sampler before returning.
+// A run_under adds --run_under='//bazel/tools:with_tools <checkout>/<run_under>', since a second
+// --run_under replaces .bazelrc's; a test command adds --nozip_undeclared_test_outputs. Each
 // invocation writes its build events and its compact execution log into a directory of its own,
 // <keep>/<configuration>-0000/ (bep.json and execution-log.binpb.zst: the invocation token, the
 // group's configuration and its one command's ordinal), so no invocation replaces another's.
@@ -294,13 +337,33 @@
 // A job uploads those two parent directories once each. Its S3 request record belongs only at
 // the results root, not in any invocation. A collection error fails the job but leaves later
 // groups to run. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
-// which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA. It also
+// which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA, and no
+// CI_COMPARISON_KIND; in a plan with no base it holds CI_COMPARISON_KIND=none and no CI_BASE_SHA,
+// whatever the job's environment holds, and the groups that read the base pass the fact as
+// --test_env=CI_COMPARISON_KIND=none. It also
 // holds REGISTRY_MODE=<registry_mode> and REGISTRY_HEAD_SHA=<head>, forwarded only by the registry
 // check's configuration: intermediate commit history is an input even when final trees match. Where
 // two_builds_previous is present, run first writes its commit and sha256, one a line, into
 // packages/envoy/scripts/dispatch-previous-build-commit.txt, so the previous build's key follows
-// the commit. A group whose command fails leaves the others to run; run then names each failed
-// group and exits 1.
+// the commit. A group whose command fails leaves the others to run.
+//
+// Bazel's test result has only pass and fail, so a target that can say neither, as ShellCheck's
+// check of a plan with no base (.github/scripts/check-shellcheck.sh), passes and marks itself
+// incomplete beside its exit status, in its test annotations: a *.part file it writes into
+// TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR holding a line that starts with INCOMPLETE:, the rest of
+// the line its reason. Bazel joins the *.part files into the test's
+// test.outputs_manifest/ANNOTATIONS, which the TestResult names test.outputs_manifest__ANNOTATIONS
+// among its testActionOutput; it lies in the test's testlogs directory, so a served test's reaches
+// the runner too, as .github/actions/setup-bazel/remote-cache.sh's
+// --remote_download_regex=.*testlogs/.* downloads it. After each group's collection, whatever the
+// status of its command, run reads the copy in <results>/<token> of each annotations file the
+// group's build events name, for any target that writes one and from no list of targets, and
+// prints each incomplete target, one line each: its configuration, its label and its reason. A
+// result that names no annotations has no marker; an annotations file run cannot read, or whose
+// copy is no file, is a collection failure.
+// run then names each failed group and exits 1 where a group's command or collection failed;
+// else it exits 3 where a target is incomplete, which is no pass; else 0. A plan of CI always has
+// a base, so no CI run is incomplete.
 //
 // # tagged-tests
 //
@@ -386,11 +449,21 @@
 // `bazel run`, the go of the Go SDK Bazel fetched. The counter's jq is the runner's, which
 // setup-bazel's LEGION_RUNNER_TOOLS fingerprints.
 //
+// # browser-legs
+//
+// browser-legs reads the configurations with the same validity rules as plan, including the
+// shard timeout of --workflow, and prints {"shards":[1,...],"browsers":["<configuration>",...]}.
+// dispatch-browser.yaml's existing legs job uses these as its shard and browser matrices.
+// Shards are the full-lane shard target numbers of x86-64-browser-full, sorted and required to
+// be 1 to N. Browsers are every browser configuration, in browserJobs order and in configuration
+// file order within a kind. An empty matrix is refused. No target is queried or run.
+//
 // Exit codes: 0 done, a request's refusal for no target to run among them; 1 a refusal (a refused
 // replacement among them), a failure of git, the query, the download or a write, a group's Bazel
-// command that failed, or a report-skips report that failed; 2 a usage error, or an error of the
-// configuration file or the cold-seconds file, a dispatch flag its event or mode refuses and a
-// request of no source job among them.
+// command or collection that failed, or a report-skips report that failed; 2 a usage error, or an
+// error of the configuration file or the cold-seconds file, a dispatch flag its event or mode
+// refuses and a request of no source job among them; 3 run's incomplete result: no group's
+// command or collection failed, and a target marked itself incomplete.
 package main
 
 import (
@@ -420,10 +493,12 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file>] [--two-builds-previous <commit or tag>] [--github-output <file>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> (--base <commit> | --no-base) --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file>] [--two-builds-previous <commit or tag>] [--github-output <file>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
+	"                  (exits 1 where a group or its collection failed, else 3 where a target is incomplete, else 0)\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
-	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--event-name <event>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file> --replaces-run <id> --source <id>=<dir>...] [--root <checkout>]\n"
+	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--event-name <event>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file> --replaces-run <id> --source <id>=<dir>...] [--root <checkout>]\n" +
+	"       bazel-shards browser-legs --configurations <file> --workflow <file>\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	if len(args) == 0 {
@@ -439,6 +514,8 @@ func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 		return runTaggedTests(args[1:], stdout, stderr)
 	case "report-skips":
 		return runReportSkips(args[1:], stdout, stderr)
+	case "browser-legs":
+		return runBrowserLegs(args[1:], stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "bazel-shards: unknown command %q\n%s", args[0], usage)
 	return 2

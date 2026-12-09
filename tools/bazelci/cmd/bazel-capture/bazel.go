@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -538,4 +539,241 @@ func cutLog(r *recorder, src, dst string) error {
 	}
 	r.note("decompress %s (%d bytes), keep its first %d bytes: every entry before the last spawn entry (bytes %d to %d) and the first half of that entry; compress them again with github.com/klauspost/compress/zstd's default writer into execution-log.binpb.zst", src, len(data), cut, lastStart, lastEnd)
 	return os.WriteFile(dst, buf.Bytes(), 0o644)
+}
+
+// newRepairOne adds only the bounded identity/audit controls; it does not regenerate older
+// captures or start a remote service. The repaired driver is a real executable outside outputs.
+// The raw capture stays under <scratch>/repair-one/raw; testdata takes its public derivation
+// (derive.go).
+func newRepairOne(o *options, stderr io.Writer) *cobra.Command {
+	var driver string
+	cmd := &cobra.Command{
+		Use:   "repair-one",
+		Short: "Capture two configured sharded tests and warm local/disk audit controls",
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if driver == "" || o.bazel == "" {
+				return usageError{errors.New("--shards-driver and --bazel are required")}
+			}
+			if err := o.resolve(); err != nil {
+				return err
+			}
+			return o.captureRepairOne(cmd.Context(), stderr, driver)
+		},
+	}
+	cmd.Flags().StringVar(&driver, "shards-driver", "", "the repaired bazel-shards executable, staged outside Bazel outputs")
+	return cmd
+}
+
+func (o *options) captureRepairOne(ctx context.Context, stderr io.Writer, driver string) error {
+	public := filepath.Join(o.testdata, "bazel", "repair-one")
+	if _, err := os.Stat(public); !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s must not exist: captures never replace earlier evidence", public)
+	}
+	work := filepath.Join(o.scratch, "repair-one")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		return err
+	}
+	out := filepath.Join(work, "raw")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	ws := filepath.Join(work, "capture-ws")
+	for _, name := range []string{"capture-ws", "capture-ext"} {
+		if err := copyTree(filepath.Join(o.testdata, name), filepath.Join(work, name)); err != nil {
+			return err
+		}
+	}
+	r := &recorder{stderr: stderr}
+	r.note("copy capture-ws and capture-ext to %s; all following events and logs are real Bazel output", work)
+	bazel := func(args ...string) command {
+		c := o.bazelCommandIn(ws, args...)
+		for i, arg := range c.args {
+			if arg == "--host_jvm_args=-Xmx1536m" {
+				c.args[i] = "--host_jvm_args=-Xmx768m"
+			}
+		}
+		c.args = append(c.args[:1], append([]string{"--batch"}, c.args[1:]...)...)
+		return c
+	}
+	// Read the production audit options, without importing the repository's run_under target.
+	rc, err := os.ReadFile(filepath.Join(o.testdata, "..", "..", "..", ".bazelrc"))
+	if err != nil {
+		return err
+	}
+	var auditRC strings.Builder
+	auditRC.WriteString("build:ci --verbose_failures\n")
+	for _, line := range strings.Split(string(rc), "\n") {
+		if strings.HasPrefix(line, "build:audit ") || strings.HasPrefix(line, "test:audit ") {
+			auditRC.WriteString(line + "\n")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".bazelrc"), []byte(auditRC.String()), 0o644); err != nil {
+		return err
+	}
+	switchPath := filepath.Join(work, "undeclared-switch")
+	build, err := os.ReadFile(filepath.Join(ws, "BUILD.bazel"))
+	if err != nil {
+		return err
+	}
+	build = append(build, []byte(fmt.Sprintf(`
+genrule(
+    name = "switch_gen",
+    outs = ["switch.txt"],
+    cmd = "cat %s > $@",
+    tags = ["no-sandbox"],
+)
+sh_test(
+    name = "switch_test",
+    srcs = ["switch_test.sh"],
+    data = [":switch_gen"],
+)
+`, switchPath))...)
+	if err := os.WriteFile(filepath.Join(ws, "BUILD.bazel"), build, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(ws, "switch_test.sh"), []byte("#!/usr/bin/env bash\nset -eu\ncat \"$TEST_SRCDIR/_main/switch.txt\"\ntest \"$(cat \"$TEST_SRCDIR/_main/switch.txt\")\" = a\n"), 0o755); err != nil {
+		return err
+	}
+	sharded := filepath.Join(ws, "sharded_test.sh")
+	data, err := os.ReadFile(sharded)
+	if err != nil {
+		return err
+	}
+	data = append(data, []byte("\nif [ \"${CAPTURE_CONFIG:-}\" = opt ]; then exit 1; fi\n")...)
+	if err := os.WriteFile(sharded, data, 0o755); err != nil {
+		return err
+	}
+	r.note("append switch_gen (cat %s > switch.txt), switch_test (requires a), and sharded_test's CAPTURE_CONFIG=opt failure control", switchPath)
+	flagsFor := func(dir string) []string {
+		return append(invocationFlags(dir), "--local_resources=cpu=1", "--local_resources=memory=1536", "--spawn_strategy=local")
+	}
+	capture := func(name string, flags []string, targets []string, expected int) error {
+		dir := filepath.Join(out, name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+		args := append([]string{"test"}, flagsFor(dir)...)
+		args = append(args, flags...)
+		args = append(args, targets...)
+		if err := r.expect(ctx, bazel(args...), expected); err != nil {
+			return err
+		}
+		_, err := bep.Bundle(bep.BundleInput{
+			BEP: filepath.Join(dir, "bep.json"), ExecLog: filepath.Join(dir, "execution-log.binpb.zst"),
+			Results: filepath.Join(dir, "results"), Cache: filepath.Join(dir, "cache"),
+			Origin: bep.Origin{Repository: "example/legion", HeadSHA: strings.Repeat("a", 40), Event: "workflow_dispatch",
+				RunID: 1, Attempt: 1, Job: "capture-repair-one", Invocation: name, Architecture: "x64", Command: "test"},
+		})
+		if err != nil {
+			return err
+		}
+		return r.write(dir, "Real bounded Bazel capture; setup and commands are recorded in order.")
+	}
+	for _, mode := range []string{"fastbuild", "opt"} {
+		if err := r.expect(ctx, bazel("clean"), 0); err != nil {
+			return err
+		}
+		expected := 0
+		if mode == "opt" {
+			expected = 3
+		}
+		if err := capture("configuration-"+mode, []string{"-c", mode, "--runs_per_test=2", "--nocache_test_results", "--test_env=CAPTURE_CONFIG=" + mode}, []string{"//:sharded_test"}, expected); err != nil {
+			return err
+		}
+	}
+	disk := filepath.Join(work, "warm-disk")
+	if err := os.WriteFile(switchPath, []byte("a\n"), 0o644); err != nil {
+		return err
+	}
+	r.note("write a to the undeclared switch %s", switchPath)
+	if err := r.expect(ctx, bazel("clean"), 0); err != nil {
+		return err
+	}
+	if err := capture("audit-warm", []string{"--disk_cache=" + disk}, []string{"//:switch_gen", "//:switch_test"}, 0); err != nil {
+		return err
+	}
+	if err := os.WriteFile(switchPath, []byte("b\n"), 0o644); err != nil {
+		return err
+	}
+	r.note("change only the undeclared switch to b; a pass below is a false cached build")
+	oldFlags := []string{"--config=audit", "--disk_cache=" + disk, "--noremote_accept_cached", "--nocache_test_results"}
+	if err := capture("audit-old-local", oldFlags, []string{"//:switch_gen", "//:switch_test"}, 0); err != nil {
+		return err
+	}
+	if err := r.expect(ctx, bazel("clean"), 0); err != nil {
+		return err
+	}
+	if err := capture("audit-old-disk", oldFlags, []string{"//:switch_gen", "//:switch_test"}, 0); err != nil {
+		return err
+	}
+	// Run the production driver for two required populations: a build-only invocation and its
+	// consuming test invocation. Each must clean and bypass the explicitly configured warm disk.
+	fixed := filepath.Join(out, "audit-fixed")
+	if err := os.Mkdir(fixed, 0o755); err != nil {
+		return err
+	}
+	groups := make([]map[string]any, 0, 2)
+	for _, kind := range []string{"build", "test"} {
+		label := "//:switch_gen\n"
+		if kind == "test" {
+			label = "//:switch_test\n"
+		}
+		labels := kind + ".txt"
+		if err := os.WriteFile(filepath.Join(fixed, labels), []byte(label), 0o644); err != nil {
+			return err
+		}
+		startup := bazel().args[1:]
+		flags := append(flagsFor(fixed), "--disk_cache="+disk)
+		groups = append(groups, map[string]any{"configuration": kind, "command": kind, "startup_flags": startup, "flags": flags, "labels_file": labels, "count": 1})
+	}
+	plan := map[string]any{"head": strings.Repeat("a", 40), "ci_base_sha": strings.Repeat("b", 40), "registry_mode": "head",
+		"shard": []any{map[string]any{"entry": "x86-64-1", "architecture": "x86-64", "runs_on": "ubuntu-24.04", "groups": groups}}}
+	planBytes, err := json.MarshalIndent(plan, "", "  ")
+	if err != nil {
+		return err
+	}
+	planPath := filepath.Join(fixed, "plan.json")
+	if err := os.WriteFile(planPath, planBytes, 0o644); err != nil {
+		return err
+	}
+	c := command{dir: ws, keep: []string{"PATH", "HOME", "USER", "TMPDIR"},
+		env: []string{"USE_BAZEL_VERSION=" + o.bazelVersion, "BAZELISK_HOME=" + o.bazeliskHome, "GITHUB_REPOSITORY=example/legion", "GITHUB_EVENT_NAME=workflow_dispatch", "GITHUB_REF=refs/heads/scratch/audit", "GITHUB_RUN_ID=1", "GITHUB_RUN_ATTEMPT=1"},
+		args: []string{driver, "run", "--audit", "--bazel", o.bazel, "--root", ws, "--plan", planPath, "--job", "shard", "--entry", "x86-64-1",
+			"--keep", filepath.Join(fixed, "kept"), "--results", filepath.Join(fixed, "results"), "--cache", filepath.Join(fixed, "cache"), "--disk-cache", disk}}
+	if err := r.expect(ctx, c, 1); err != nil {
+		return err
+	}
+	for _, kind := range []string{"build", "test"} {
+		a, err := bep.ReadArtifact(filepath.Join(fixed, "results", kind+"-0000"))
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, s := range a.Log.Spawns {
+			if s.TargetLabel == "//:switch_gen" && s.Mnemonic == "Genrule" {
+				found = true
+				if s.CacheHit || s.ExitCode != 0 {
+					return fmt.Errorf("fixed %s did not execute switch_gen successfully", kind)
+				}
+			}
+		}
+		if !found {
+			return fmt.Errorf("fixed %s has no switch_gen spawn", kind)
+		}
+		if kind == "test" && (len(a.Stream.TestResults) != 1 || a.Stream.TestResults[0].Status != "FAILED") {
+			return errors.New("fixed test did not detect the changed undeclared build input")
+		}
+	}
+	if err := r.write(fixed, "The real repaired driver executes build-only and consuming-test populations despite warm local and disk state."); err != nil {
+		return err
+	}
+	if err := r.write(out, "Real two-configuration/two-shard/two-run captures and old/fixed audit controls."); err != nil {
+		return err
+	}
+	reps, err := o.captureReplacements(driver)
+	if err != nil {
+		return err
+	}
+	return derivePublic(out, public, reps, "", stderr)
 }

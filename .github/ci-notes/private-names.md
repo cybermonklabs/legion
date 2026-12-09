@@ -7,7 +7,7 @@ refer to that file.
 
 ## What this workflow checks, and why only it holds the list
 
-A pull request's head and its text (title, body, branch name, commits, issue comments, reviews
+A pull request's head and its text (title, body, branch name, commit messages, issue comments, reviews
 and review comments) name no private deployment repository, company, internal host, tailnet
 host, term of the deployment's own list or issue key of its projects
 (.github/scripts/check-private-names.sh's six rules, and check-pr-text.sh over the text).
@@ -276,7 +276,7 @@ the text, and a failed one only after a newer text edit, as every other repair d
 
 ## What is checked when
 
-The head's files and the pull request's title, body, branch name, commits, issue comments,
+The head's files and the pull request's title, body, branch name, commit messages, issue comments,
 reviews and review comments are checked at each of the types above, for a pull request of this
 repository: under `private-names` at the four types and at a change of the base into main, and
 under `pr-title` at an edit of the title or the body. An issue comment, review or review comment

@@ -7,6 +7,8 @@ harness_test(
     data = [
         "remote-cache.sh",
         "testdata/remote-cache_test.go",
+        # The file-only go test still loads the checkout's workspace.
+        "//:go_work",
     ],
     tools = ["go"],
 )

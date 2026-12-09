@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "admit",
@@ -108,6 +109,7 @@ go_test(
         "main_test.go",
         "memory_test.go",
         "next_change_start_test.go",
+        "next_change_write_test.go",
         "operator_tree_test.go",
         "owed_start_test.go",
         "owner_status_write_test.go",
@@ -180,6 +182,9 @@ go_test(
         "worker_claim_test.go",
     ],
     data = [
+        # heldReasonsIn asks testtypes for record's compiled dependencies.
+        ":record_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
@@ -232,10 +237,18 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/workflow",
         "//packages/envoy/testparallel",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The package testtypes.CompiledDependencies lists, including its imported packages.
+# keep
+go_srcs(
+    name = "record_go_srcs",
+    deps = ["//packages/daemon/internal/record"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -45,7 +45,7 @@ With no reviewer step, the implementer writes the pair as the one line `thermonu
 **Chain:** stacked on <base bookmark> frozen at <sha> / not stacked.
 ```
 
-GitHub refuses a body over 65,536 characters: past about 48,000, link evidence rather than inline it.
+Past about 48,000 characters, link evidence rather than inline it.
 
 ## Who writes which line, and when
 

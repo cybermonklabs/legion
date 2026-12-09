@@ -74,6 +74,7 @@ go_test(
         "workspace_dir_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/daemon:legion_go_srcs",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
     ],

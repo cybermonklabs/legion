@@ -20,11 +20,12 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         # The pin sources and the files written from them, which the inventory, the build
-        # arguments of the tree, the Claude Code pin's test and the browser image's key test
-        # read.
+        # arguments of the tree, the Claude Code pin's test and the browser image's key and
+        # package-lock tests read.
         "//:.bun-version",  # keep
         "//:.github/ci-tools.yaml",  # keep
         "//:.github/docker/browser.Dockerfile",  # keep
+        "//:.github/docker/browser-packages.lock.json",  # keep
         "//:MODULE.bazel",  # keep
         "//:MODULE.bazel.lock",  # keep
         "//:go_work",  # keep

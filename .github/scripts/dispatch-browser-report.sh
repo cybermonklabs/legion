@@ -36,9 +36,8 @@
 # Then it merges them into one report, prints its rows with the list reporter, reads the flake
 # rate (reading two) and the row durations (reading four) into $GITHUB_STEP_SUMMARY and the log,
 # and fails where the merged report holds a failed row. Where no target's blob report is there,
-# because no shard or alone target of the run ran (only those keep one: a target served from the
-# cache keeps no outputs, and the embedder, multiprocess and visual targets write none there), it
-# says so and ends: there is nothing to merge.
+# it says so and ends: there is nothing to merge. Only a shard or alone target keeps one there;
+# the embedder, ask-card, multiprocess and visual targets keep none there.
 #
 # Its first line places the pinned Bun first on PATH and @bun_deps' install in the checkout
 # (//bazel/tools:with_tools, with the variables the target's env names), as a test's run-under
@@ -207,8 +206,8 @@ done
 
 if [ "${#taken[@]}" -eq 0 ]; then
   echo "No browser target's blob report is in $*${sources[*]:+ or ${sources[*]}}: only a shard or" \
-    "alone target that ran keeps one there (a target served from the cache keeps no outputs, and the" \
-    "embedder, multiprocess and visual targets write none there), so there is no report to merge."
+    "alone target keeps one there, and the embedder, ask-card, multiprocess and visual targets" \
+    "keep none there, so there is no report to merge."
   exit 0
 fi
 # Only source winners enter the older report, after all attempts have been read. A later

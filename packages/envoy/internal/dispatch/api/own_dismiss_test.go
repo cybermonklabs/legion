@@ -32,10 +32,8 @@ import (
 func TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem(t *testing.T) {
 	t.Parallel()
 	f := newOwnDismissFixture(t)
-	t.Run("I1: every write into a thread is listed with the route that reaches it, and only a person's own answer or reply dismisses", func(t *testing.T) {
-		rows := ownDismissInventory(f)
-		requireEveryWriteIntoAThreadIsListed(t, rows)
-		for _, row := range rows {
+	t.Run("I1: at the route of each listed write into a thread, only a person's own answer or reply dismisses", func(t *testing.T) {
+		for _, row := range ownDismissInventory() {
 			t.Run(row.name, func(t *testing.T) {
 				t.Logf("%s via %s (dismisses: %t)", row.site, row.route, row.dismisses)
 				if row.drive == nil {
@@ -45,7 +43,7 @@ func TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem(t *testing.T) {
 					t.Log(row.reason)
 					return
 				}
-				written := row.drive(t)
+				written := row.drive(t, f)
 				if row.dismisses {
 					requireOwnDismissal(t, f, written)
 					written.person = "bob"
@@ -77,6 +75,17 @@ func TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem(t *testing.T) {
 	t.Run("the census reads zero differences", func(t *testing.T) {
 		requireStoreCensusZero(t, f.database, "after own answers and replies")
 	})
+}
+
+// TestEveryWriteIntoAThreadIsListed is I1's source census for the rows
+// TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem drives: every comment or message insert
+// and ask answer write of internal/dispatch and cmd/dispatch-seed is a row of ownDismissInventory
+// that names its route, and every row names a write the source holds. It reads the source alone,
+// building no fixture and driving no row, so it runs with the source guards
+// (api_source_guards_test), which hold the module's tree and start no database.
+func TestEveryWriteIntoAThreadIsListed(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteIntoAThreadIsListed(t, ownDismissInventory())
 }
 
 func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
@@ -182,12 +191,16 @@ type ownWrite struct {
 	agent  bool
 }
 
+// ownDismissRow is one write into a thread: where the source makes it, the route that reaches it
+// and whether it dismisses the writer's own thread. drive makes the write on the fixture it is
+// given, or is nil where reason says why no own write can reach the site. A row holds no fixture,
+// so the source census reads the rows without one.
 type ownDismissRow struct {
 	name      string
 	site      string
 	route     string
 	dismisses bool
-	drive     func(t *testing.T) ownWrite
+	drive     func(t *testing.T, f *ownDismissFixture) ownWrite
 	reason    string
 }
 
@@ -208,21 +221,23 @@ const (
 	broadcastSite      = "api/broadcasts.go#writeBroadcast insert messages"
 )
 
-func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
+func ownDismissInventory() []ownDismissRow {
 	const (
 		v1Answer = "POST /api/v1/asks/{id}/answer"
 		v2Answer = "PUT /api/v2/asks/{id}/state (answered)"
 		v1Review = "POST /api/v1/artifacts/{id}/reviews or /api/v1/artifacts/{id}/versions/{number}/reviews"
 		v2Review = "POST /api/v2/artifacts/{id}/reviews"
 	)
+	issueComments := func(f *ownDismissFixture) string { return "issues/" + f.issue }
+	documentComments := func(f *ownDismissFixture) string { return "artifacts/" + f.document }
 	rows := []ownDismissRow{
-		{name: "answer", site: answerSite, route: v1Answer, dismisses: true, drive: f.answer("v1")},
-		{name: "answer v2", site: closeSite, route: v2Answer, dismisses: true, drive: f.answer("v2")},
-		{name: "approval review", site: reviewSite, route: v1Review, dismisses: true, drive: f.review("v1")},
-		{name: "approval review v2", site: reviewSite, route: v2Review, dismisses: true, drive: f.review("v2")},
-		{name: "ask answer row", site: settleSite, route: v1Answer + "; " + v2Answer + "; " + v1Review + "; " + v2Review, dismisses: true, drive: f.answer("v1")},
+		{name: "answer", site: answerSite, route: v1Answer, dismisses: true, drive: ownDismissAnswer("v1")},
+		{name: "answer v2", site: closeSite, route: v2Answer, dismisses: true, drive: ownDismissAnswer("v2")},
+		{name: "approval review", site: reviewSite, route: v1Review, dismisses: true, drive: ownDismissReview("v1")},
+		{name: "approval review v2", site: reviewSite, route: v2Review, dismisses: true, drive: ownDismissReview("v2")},
+		{name: "ask answer row", site: settleSite, route: v1Answer + "; " + v2Answer + "; " + v1Review + "; " + v2Review, dismisses: true, drive: ownDismissAnswer("v1")},
 		{name: "answer through a personal token", site: answerSite, route: v1Answer,
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				ask := f.createAsk(t, "bob", "v1")
 				f.seedAskWithReaderThread(t, f.issue, ask.ID)
 				response := answerAsToken(t, f.handler, ask.ID, f.token, actingSession, map[string]any{"selected": []string{"Ship"}})
@@ -230,7 +245,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				return ownWrite{person: "alice", rootID: ask.ID}
 			}},
 		{name: "carried approval", site: "docs/approval_carry.go#answerApprovalAsk asks.Answered", route: "POST /api/v1/artifacts/{id}/edits",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				issue := createInteractionIssue(t, f.handler, "OWNC", "A carried approval", "A spec")
 				assignIssue(t, f.handler, issue.Key, "bob")
 				reviewDocument(t, f.handler, issue.PrimaryArtifactID, "alice", "approved", "")
@@ -247,7 +262,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{name: "restored ask", site: "docs/ask_blocks.go#restoreRetractedAsk asks.Restored", route: "document settlement after a document edit",
 			reason: "the restoration copies an earlier answer from the event log; it does not accept a new answer from the editor"},
 		{name: "decline", site: "docs/ask_row.go#PlanAskResolution asks.Resolved", route: "POST /api/v1/asks/{id}/decline",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				ask := f.createAsk(t, "bob", "v1")
 				f.seedAskWithReaderThread(t, f.issue, ask.ID)
 				response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/decline", map[string]any{"note": "Not mine to answer."}, "alice")
@@ -255,7 +270,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				return ownWrite{person: "alice", rootID: ask.ID}
 			}},
 		{name: "withdrawal v2", site: "docs/ask_row.go#PlanAskResolution asks.Resolved", route: "PUT /api/v2/asks/{id}/state (retracted)",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				ask := f.createAsk(t, "alice", "v1")
 				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "I have an update.", "ask_id": ask.ID}, "bob")
 				f.requireInboxThread(t, ask.ID)
@@ -266,81 +281,81 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{name: "reopened ask", site: "docs/ask_row.go#WriteRestoredAsks asks.Reopened", route: "issue reopen",
 			reason: "reopen clears an ask's answer; it records no answer by the caller"},
 		{name: "ask create", site: "api/asks.go#openAsk insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v1").ID}
 			}},
 		{name: "ask create v2", site: "api/asks.go#openAsk insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v2").ID}
 			}},
 		{name: "approval request", site: "api/reviews.go#openApprovalAsk insert asks", route: "POST /api/v1/artifacts/{id}/approval-requests or /api/v2/artifacts/{id}/approval-requests",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				issue := createInteractionIssue(t, f.handler, "OWNQ", "A requested spec", "A spec")
 				return ownWrite{person: "alice", rootID: requestApproval(t, f.handler, issue.PrimaryArtifactID).ID}
 			}},
 		{name: "ask block", site: "docs/ask_blocks.go#createAskBlock insert asks", route: "POST /api/v1/artifacts/{id}/edits",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				issue := createInteractionIssue(t, f.handler, "OWNB", "A decision block", "Context\n")
 				asks := insertDecisionBlocks(t, f.handler, issue.Key, issue.PrimaryArtifactID, waveAsk, 2,
 					map[string]string{"wave": "How many regions take the first wave?"})
 				return ownWrite{person: "alice", rootID: asks["wave"]}
 			}},
-		{name: "comment reply", site: commentSite, route: "POST /api/v1/issues/{key}/comments (reply_to)", dismisses: true, drive: f.commentReply("v1", "issues/"+f.issue)},
-		{name: "comment reply v2", site: commentSite, route: "POST /api/v2/issues/{key}/comments (reply_to)", dismisses: true, drive: f.commentReply("v2", "issues/"+f.issue)},
-		{name: "document comment reply", site: commentSite, route: "POST /api/v1/artifacts/{id}/comments (reply_to)", dismisses: true, drive: f.commentReply("v1", "artifacts/"+f.document)},
-		{name: "document comment reply v2", site: commentSite, route: "POST /api/v2/artifacts/{id}/comments (reply_to)", dismisses: true, drive: f.commentReply("v2", "artifacts/"+f.document)},
+		{name: "comment reply", site: commentSite, route: "POST /api/v1/issues/{key}/comments (reply_to)", dismisses: true, drive: ownDismissCommentReply("v1", issueComments)},
+		{name: "comment reply v2", site: commentSite, route: "POST /api/v2/issues/{key}/comments (reply_to)", dismisses: true, drive: ownDismissCommentReply("v2", issueComments)},
+		{name: "document comment reply", site: commentSite, route: "POST /api/v1/artifacts/{id}/comments (reply_to)", dismisses: true, drive: ownDismissCommentReply("v1", documentComments)},
+		{name: "document comment reply v2", site: commentSite, route: "POST /api/v2/artifacts/{id}/comments (reply_to)", dismisses: true, drive: ownDismissCommentReply("v2", documentComments)},
 		{name: "ask comment reply", site: queueCommentSite, route: "POST /api/v1/issues/{key}/comments (ask_id)", dismisses: true,
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				ask := f.createAsk(t, "bob", "v1")
 				f.seedAskWithReaderThread(t, f.issue, ask.ID)
 				reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "I agree.", "ask_id": ask.ID}, "alice")
 				return ownWrite{person: "alice", rootID: ask.ID, at: reply.CreatedAt}
 			}},
 		{name: "root comment", site: queueCommentSite, route: "POST /api/v1/issues/{key}/comments",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Who owns the rollback?"}, "alice")
 				return ownWrite{person: "alice", rootID: root.ID}
 			}},
 		{name: "another person's reply", site: commentSite, route: "POST /api/v1/issues/{key}/comments (reply_to), as bob",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Is the banner final?"}, "alice")
 				createThreadComment(t, f.handler, f.issue, map[string]any{"body": "It is.", "reply_to": root.ID}, "bob")
 				f.requireInboxThread(t, root.ID)
 				return ownWrite{person: "alice", rootID: root.ID}
 			}},
 		{name: "comment through an agent's bearer", site: commentSite, route: "POST /api/v1/issues/{key}/comments (reply_to), as a session",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Can a session check the build?"}, "alice")
 				sessionComment(t, f.handler, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Checked.", "reply_to": root.ID})
 				f.requireInboxThread(t, root.ID)
 				return ownWrite{person: "alice", rootID: root.ID}
 			}},
-		{name: "session's comment reply", site: sessionCommentSite, route: "POST /api/v1/comments/{id}/reply", drive: f.sessionCommentReply("v1")},
-		{name: "session's comment reply v2", site: sessionCommentSite, route: "POST /api/v2/comments/{id}/replies", drive: f.sessionCommentReply("v2")},
-		{name: "issue message reply", site: issueMessageSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", dismisses: true, drive: f.issueMessageReply("v1")},
-		{name: "issue message reply v2", site: issueMessageSite, route: "POST /api/v2/issues/{key}/messages (in_reply_to)", dismisses: true, drive: f.issueMessageReply("v2")},
+		{name: "session's comment reply", site: sessionCommentSite, route: "POST /api/v1/comments/{id}/reply", drive: ownDismissSessionCommentReply("v1")},
+		{name: "session's comment reply v2", site: sessionCommentSite, route: "POST /api/v2/comments/{id}/replies", drive: ownDismissSessionCommentReply("v2")},
+		{name: "issue message reply", site: issueMessageSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", dismisses: true, drive: ownDismissIssueMessageReply("v1")},
+		{name: "issue message reply v2", site: issueMessageSite, route: "POST /api/v2/issues/{key}/messages (in_reply_to)", dismisses: true, drive: ownDismissIssueMessageReply("v2")},
 		{name: "root issue message", site: messageSite, route: "POST /api/v1/issues/{key}/messages",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				root := ownDismissMessage(t, f.handler, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Who takes the pager tonight?"}, "alice")
 				return ownWrite{person: "alice", rootID: root.ID}
 			}},
-		{name: "reply to a session's direct message", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", dismisses: true, drive: f.agentReply("v1", "")},
-		{name: "reply to a session's direct message v2", site: agentMessageSite, route: "POST /api/v2/agents/{session_id}/messages (in_reply_to)", dismisses: true, drive: f.agentReply("v2", "")},
+		{name: "reply to a session's direct message", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", dismisses: true, drive: ownDismissAgentReply("v1", false)},
+		{name: "reply to a session's direct message v2", site: agentMessageSite, route: "POST /api/v2/agents/{session_id}/messages (in_reply_to)", dismisses: true, drive: ownDismissAgentReply("v2", false)},
 		{name: "root direct message", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				response := postAgentMessage(t, f.handler, "s1", map[string]any{"body": "Start the canary.", "delivery": "btw"}, "alice")
 				requireOwnWriteStatus(t, response, http.StatusCreated)
 				return ownWrite{person: "alice", rootID: decodeBody[model.Message](t, response).ID, agent: true}
 			}},
-		{name: "reply through a personal token", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to), as an agent acting for alice", drive: f.agentReply("v1", f.token)},
+		{name: "reply through a personal token", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to), as an agent acting for alice", drive: ownDismissAgentReply("v1", true)},
 		{name: "session's message reply", site: sessionMessageSite, route: "POST /api/v1/messages/{id}/reply",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				root, _ := agentThread(t, f.handler, "btw", "Did the migration run?", "It ran.")
 				f.requireInboxThread(t, root.ID)
 				return ownWrite{person: "alice", rootID: root.ID, agent: true}
 			}},
 		{name: "session's message reply v2", site: sessionMessageSite, route: "POST /api/v2/messages/{id}/replies",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				response := postAgentMessage(t, f.handler, "s1", map[string]any{"body": "Did the migration run?", "delivery": "btw"}, "alice")
 				requireOwnWriteStatus(t, response, http.StatusCreated)
 				root := decodeBody[model.Message](t, response)
@@ -352,7 +367,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				return ownWrite{person: "alice", rootID: root.ID, agent: true}
 			}},
 		{name: "broadcast message", site: broadcastSite, route: "POST /api/v1/broadcasts and POST /api/v2/broadcasts",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				response := postBroadcast(t, f.handler, map[string]any{"body": "Status?", "delivery": "btw", "session_ids": []string{"s1"}}, "alice")
 				requireOwnWriteStatus(t, response, http.StatusCreated)
 				broadcast := decodeBody[broadcastResponse](t, response)
@@ -362,7 +377,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				return ownWrite{person: "alice", rootID: broadcast.Recipients[0].Message.ID, agent: true}
 			}},
 		{name: "issue write's system comment", site: systemCommentSite, route: "POST /api/v1/issues/{key}/status-change",
-			drive: func(t *testing.T) ownWrite {
+			drive: func(t *testing.T, f *ownDismissFixture) ownWrite {
 				createTestProject(t, f.handler, ruleProject)
 				rig := ruleRig{handler: f.handler, database: f.database}
 				root := rig.file(t, "Root closed with its child", "in_progress", "")
@@ -377,6 +392,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
+		{name: "rewrite's side question", site: "api/ask_rewrite.go#askRewriteSideQuestion createStoredMessage",
+			route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
+			reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
 			reason: "the boot step replays another build's settled ask rather than accepting an answer"},
 		{name: "ask backfill", site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", route: "no HTTP route",
@@ -417,8 +435,8 @@ func (f *ownDismissFixture) seedAskWithReaderThread(t *testing.T, issue, id stri
 	f.requireInboxThread(t, id)
 }
 
-func (f *ownDismissFixture) answer(version string) func(*testing.T) ownWrite {
-	return func(t *testing.T) ownWrite {
+func ownDismissAnswer(version string) func(*testing.T, *ownDismissFixture) ownWrite {
+	return func(t *testing.T, f *ownDismissFixture) ownWrite {
 		ask := f.createAsk(t, "bob", "v1")
 		f.seedAskWithReaderThread(t, f.issue, ask.ID)
 		if version == "v1" {
@@ -433,8 +451,8 @@ func (f *ownDismissFixture) answer(version string) func(*testing.T) ownWrite {
 	}
 }
 
-func (f *ownDismissFixture) review(version string) func(*testing.T) ownWrite {
-	return func(t *testing.T) ownWrite {
+func ownDismissReview(version string) func(*testing.T, *ownDismissFixture) ownWrite {
+	return func(t *testing.T, f *ownDismissFixture) ownWrite {
 		project := "OWNR"
 		if version == "v2" {
 			project = "OWNV"
@@ -464,8 +482,11 @@ func (f *ownDismissFixture) answeredWrite(t *testing.T, id string) ownWrite {
 	return ownWrite{person: "alice", rootID: id, at: ask.Answer.At}
 }
 
-func (f *ownDismissFixture) commentReply(version, owner string) func(*testing.T) ownWrite {
-	return func(t *testing.T) ownWrite {
+// ownDismissCommentReply replies on the comments of the fixture's issue or document, whichever
+// ownerOf names as the path below /api/<version>/.
+func ownDismissCommentReply(version string, ownerOf func(*ownDismissFixture) string) func(*testing.T, *ownDismissFixture) ownWrite {
+	return func(t *testing.T, f *ownDismissFixture) ownWrite {
+		owner := ownerOf(f)
 		seed := "/api/v1/" + owner + "/comments"
 		root := ownDismissComment(t, f.handler, seed, map[string]any{"body": "Ready to merge?"}, "bob")
 		ownDismissComment(t, f.handler, seed, map[string]any{"body": "Running checks.", "reply_to": root.ID}, "alice")
@@ -477,8 +498,8 @@ func (f *ownDismissFixture) commentReply(version, owner string) func(*testing.T)
 	}
 }
 
-func (f *ownDismissFixture) issueMessageReply(version string) func(*testing.T) ownWrite {
-	return func(t *testing.T) ownWrite {
+func ownDismissIssueMessageReply(version string) func(*testing.T, *ownDismissFixture) ownWrite {
+	return func(t *testing.T, f *ownDismissFixture) ownWrite {
 		resource := "/issues/" + f.issue + "/messages"
 		seed := "/api/v1" + resource
 		root := ownDismissMessage(t, f.handler, seed, map[string]any{"body": "Is the deploy window open?"}, "bob")
@@ -490,8 +511,8 @@ func (f *ownDismissFixture) issueMessageReply(version string) func(*testing.T) o
 	}
 }
 
-func (f *ownDismissFixture) sessionCommentReply(version string) func(*testing.T) ownWrite {
-	return func(t *testing.T) ownWrite {
+func ownDismissSessionCommentReply(version string) func(*testing.T, *ownDismissFixture) ownWrite {
+	return func(t *testing.T, f *ownDismissFixture) ownWrite {
 		root := decodeMentionedComment(t, postMentionedComment(t, f.handler, f.issue, map[string]any{
 			"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 		}))
@@ -508,8 +529,14 @@ func (f *ownDismissFixture) sessionCommentReply(version string) func(*testing.T)
 	}
 }
 
-func (f *ownDismissFixture) agentReply(version, token string) func(*testing.T) ownWrite {
-	return func(t *testing.T) ownWrite {
+// ownDismissAgentReply replies to a session's direct message as alice, through her personal token
+// where personalToken is set.
+func ownDismissAgentReply(version string, personalToken bool) func(*testing.T, *ownDismissFixture) ownWrite {
+	return func(t *testing.T, f *ownDismissFixture) ownWrite {
+		token := ""
+		if personalToken {
+			token = f.token
+		}
 		root, answer := agentThread(t, f.handler, "btw", "Can you look at the build?", "Looking now.")
 		f.requireInboxThread(t, root.ID)
 		reply := ownDismissAgentReplyAt(t, f.handler, "/api/"+version+"/agents/s1/messages", answer.ID, "Thanks, tell me when it is green.", token)
@@ -777,7 +804,7 @@ func requireOwnDismissalClears(t *testing.T) {
 	if changed := dismissRows(t, f.handler, f.database, "carol", inboxDismissReplyPrefix+root.ID); changed != 1 {
 		t.Fatalf("carol's dismissal changed %d threads, want 1", changed)
 	}
-	agent := f.agentReply("v1", "")(t)
+	agent := ownDismissAgentReply("v1", false)(t, f)
 	requireOwnDismissal(t, f, agent)
 
 	const otherThreads = 1000

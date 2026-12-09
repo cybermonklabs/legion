@@ -2,8 +2,8 @@
 
 Each JSON file is a `bazel cquery` result captured with Bazel 8.9.0 from the commit that added this directory.
 The captures used `--output=jsonproto --transitions=lite --proto:output_rule_attrs=srcs --noproto:locations`, abbreviated as `$OUT` below.
-The live command also requests `tags` to exclude wildcard-only manual targets.
-The manual-target tests add that attribute to a captured rule without changing its sources or configured edges.
+The live command also requests `tags`, `args`, `host_go`, `embed`, `env` and `env_inherit` to exclude wildcard-only manual targets, follow embedded `go_source` rules and read configured host-Go metadata.
+The tests add those attributes and configured edges to a captured rule without changing its captured native sources.
 
 - `runnerlog-top.json`: `bazel cquery --config=ci $OUT 'tests("//packages/envoy/internal/runnerlog:runnerlog_test")'`
 - `runnerlog-closure.json`: `bazel cquery --config=ci $OUT 'kind("rule", filter("^//", deps(tests("//packages/envoy/internal/runnerlog:runnerlog_test"))))'`

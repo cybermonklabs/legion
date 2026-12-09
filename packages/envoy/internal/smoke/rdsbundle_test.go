@@ -29,10 +29,7 @@ const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
 // make every binary in the image trust each RDS CA for every TLS connection. The probe is a small
 // static program (systemroots) built here for the image's architecture, which is this host's.
 func TestRDSBundle(t *testing.T) {
-	image := os.Getenv("ENVOY_SMOKE_IMAGE")
-	if image == "" {
-		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself; see TestSmoke for the build command.")
-	}
+	image := smokeImage(t)
 	ctx := context.Background()
 
 	probe := cmdtest.BuildCommand(t, cmdtest.Command{

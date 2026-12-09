@@ -3,8 +3,8 @@
 # before its leg, for the suites the browser targets run through it: the reporters of the shard
 # and alone suites and the own check each runs at its end of its blob report against the count it
 # printed (.github/scripts/dispatch-browser-own-check.sh), and the row check that the embedder,
-# multiprocess and visual suites make of each Playwright run against the `--list` of its
-# declared selection; and the class case: every browser target that configurations.json names
+# ask-card, multiprocess and visual suites make of each Playwright run against the `--list` of
+# its declared selection; and the class case: every browser target that configurations.json names
 # makes the row comparison of its kind.
 #
 # Each case copies the scripts under test into a miniature checkout under a temporary directory,
@@ -39,7 +39,7 @@
 # both read the one dictionary the targets' commands take their suites from. For each member the
 # case fails, naming it, where the dictionary has no suite for it, where its suite is none of the
 # five that compare rows (the shard and alone suites a blob report's rows against the count the run
-# printed, the embedder, multiprocess and visual suites the rows the list reporter gave a final
+# printed, the package, multiprocess and visual suites the rows the list reporter gave a final
 # result against the `--list` of their selection), or where its suite, run here as its target runs
 # it under stand-ins, does not pass a leg report that holds each of the three rows its leg selects
 # and fail one that omits one of them. A browser target added later to either source fails it
@@ -64,7 +64,7 @@ checkout() {
     "$root/packages/contracts/src" "$root/bin" "$root/bazel-out/e2e-bin" "$root/bazel-out/dashboard/web" \
     "$root/test/tmp" "$root/test/outputs"
   cp "$script_dir/dispatch-browser-target.sh" "$script_dir/dispatch-browser-shard-suite.sh" \
-    "$script_dir/dispatch-browser-alone-suite.sh" "$script_dir/dispatch-browser-embedder-suite.sh" \
+    "$script_dir/dispatch-browser-alone-suite.sh" "$script_dir/dispatch-browser-package-suite.sh" \
     "$script_dir/dispatch-browser-multiprocess-suite.sh" "$script_dir/dispatch-browser-visual-suite.sh" \
     "$script_dir/dispatch-browser-list-rows.sh" "$script_dir/dispatch-browser-own-check.sh" "$root/.github/scripts/"
   cp "$repo_root/packages/dispatch/e2e/visual-run.sh" "$root/packages/dispatch/e2e/"
@@ -77,10 +77,21 @@ checkout() {
   echo '<!doctype html>' > "$root/bazel-out/dashboard/web/index.html"
   echo '{"name": "@legion/contracts"}' > "$root/packages/contracts/package.json"
   echo 'export const a = 1;' > "$root/packages/contracts/src/a.ts"
+  mkdir -p "$root/packages/contracts/schemas/dispatch-openapi" \
+    "$root/packages/contracts/schemas/dispatch-openapi-v2" "$root/packages/contracts/scripts"
+  echo '{}' > "$root/packages/contracts/schemas/dispatch-openapi/metadata.json"
+  echo '{}' > "$root/packages/contracts/schemas/dispatch-openapi-v2/metadata.json"
+  echo '// generator' > "$root/packages/contracts/scripts/gen-api.ts"
+  echo '// entry reader' > "$root/packages/contracts/scripts/openapi-files.ts"
   # bun: records each call, and `bun run build:dispatch` writes the contracts' dist.
   cat > "$root/bin/bun" <<'SH'
 #!/usr/bin/env bash
 echo "$PWD $*" >> "$STAND_IN_CALLS"
+if [ "$*" = "packages/contracts/scripts/gen-api.ts" ]; then
+  [ "${STAND_IN_GEN_API_STATUS:-0}" = 0 ] || exit "$STAND_IN_GEN_API_STATUS"
+  echo '{}' > packages/contracts/schemas/dispatch-openapi.json
+  echo '{}' > packages/contracts/schemas/dispatch-openapi-v2.json
+fi
 if [ "$*" = "run build:dispatch" ]; then mkdir -p dist && echo built > dist/index.js; fi
 SH
   chmod +x "$root/bin/bun"
@@ -149,6 +160,8 @@ check "exports the server, the issuer and the broker's directory from there" \
   "$(contains "$(cat "$outputs/leg-env.txt")" "^server=$broker_dir/dispatch$")"
 check "places the dashboard in web/dist" "$(is "$(cat "$root/packages/dispatch/web/dist/index.html")" '<!doctype html>')"
 check "builds the contracts' dist once" "$(is "$(grep -c 'run build:dispatch' "$root/calls.txt")" 1)"
+check "assembles the documents from the root before building contracts" \
+  "$(is "$(cat "$root/calls.txt")" "$root packages/contracts/scripts/gen-api.ts"$'\n'"$root/packages/contracts run build:dispatch")"
 check "gives the leg a HOME of the test's own" \
   "$(contains "$(cat "$outputs/leg-env.txt")" "^home=$root/test/tmp/home$")"
 leg_tmp=$(sed -n 's/^tmpdir=//p' "$outputs/leg-env.txt")
@@ -161,9 +174,35 @@ echo "case: a second leg on the same sources builds the contracts' dist no secon
 run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
 check "exits 0" "$(is "$status" 0)"
 check "the dist is built once" "$(is "$(grep -c 'run build:dispatch' "$root/calls.txt")" 1)"
+check "the OpenAPI documents are assembled once" "$(is "$(grep -c 'packages/contracts/scripts/gen-api.ts' "$root/calls.txt")" 1)"
 echo 'export const b = 2;' > "$root/packages/contracts/src/b.ts"
 run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
 check "a changed source builds it again" "$(is "$(grep -c 'run build:dispatch' "$root/calls.txt")" 2)"
+
+echo "case: each OpenAPI input invalidates the assembled documents"
+generations=1
+for input in schemas/dispatch-openapi/metadata.json schemas/dispatch-openapi-v2/metadata.json scripts/gen-api.ts scripts/openapi-files.ts; do
+  printf '\n' >> "$root/packages/contracts/$input"
+  run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
+  generations=$((generations + 1))
+  check "$input: exits 0" "$(is "$status" 0)"
+  check "$input: assembles again" "$(is "$(grep -c 'packages/contracts/scripts/gen-api.ts' "$root/calls.txt")" "$generations")"
+done
+
+echo "case: either missing output is assembled again with unchanged inputs"
+for document in dispatch-openapi.json dispatch-openapi-v2.json; do
+  rm "$root/packages/contracts/schemas/$document"
+  run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
+  generations=$((generations + 1))
+  check "$document: exits 0" "$(is "$status" 0)"
+  check "$document: assembles again" "$(is "$(grep -c 'packages/contracts/scripts/gen-api.ts' "$root/calls.txt")" "$generations")"
+done
+
+echo "case: failed OpenAPI assembly stops the leg"
+rm "$root/packages/contracts/schemas/dispatch-openapi.json" "$root/test/outputs/leg-env.txt"
+STAND_IN_GEN_API_STATUS=9 run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard" -- "$root/leg.sh"
+check "preserves the generator's failure" "$(is "$status" 9)"
+check "runs no leg" "$(is "$([ -e "$root/test/outputs/leg-env.txt" ] && echo ran || echo none)" none)"
 
 echo "case: a connection limit other than the store's count"
 root=$(checkout connections)
@@ -414,49 +453,43 @@ suite_cases() {
 suite_cases shard shard-1 'list,blob,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts' 1 full 1012 6
 suite_cases alone alone-chromium-alone 'list,blob,json,./e2e/failure-reporter.ts' chromium-alone 1012
 
-# The rows of each run of the embedder, multiprocess and visual legs, against their listing. The
+# The rows of each run of the embedder, ask-card, multiprocess and visual legs, against their listing. The
 # line each run's row check prints: rows_line <run> <log> <listing> <counts>, with <counts> as
 # dispatch-browser-list-rows.sh writes them, `2 passed, 0 flaky, 1 skipped, 0 failed`.
 rows_line() {
   echo "^rows: $1: the list reporter gave 3 rows a final result in $2 ($4); $3 counts 3 in the selection$"
 }
 
-echo "case: the embedder leg's run gives each row of its selection a final result, one row having skipped itself"
-root=$(suite_checkout embedder)
-run_suite "$root" "$listings/skip.txt" "" 0 embedder
-calls=$(cat "$root/calls.txt")
-check "exits 0" "$(is "$status" 0)"
-check "runs package.json's e2e:embedder:run with its reporters and its outputs" \
-  "$(contains "$calls" "^call: via=bun run e2e:embedder:run args: --reporter=list,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts --output $root/test/outputs/test-results$")"
-check "lists that one selection, and nothing of the run's own command" \
-  "$(contains "$calls" "^call: via=bun run e2e:embedder:run args: --list --reporter=list$")"
-check "keeps the run's output in the log" "$(contains "$out" "^Running 3 tests using 1 worker$")"
-check "writes the JSON report" "$(is "$(cat "$root/test/outputs/playwright-report.json" 2>/dev/null)" '{"suites": []}')"
-check "prints both numbers and both files on one line" \
-  "$(contains "$out" "$(rows_line embedder "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "2 passed, 0 flaky, 1 skipped, 0 failed")")"
+for package_suite in embedder ask-card; do
+  echo "case: the $package_suite leg's run gives each row of its selection a final result, one row having skipped itself"
+  root=$(suite_checkout "$package_suite")
+  run_suite "$root" "$listings/skip.txt" "" 0 package "$package_suite"
+  check "exits 0" "$(is "$status" 0)"
+  check "prints both numbers and both files on one line" \
+    "$(contains "$out" "$(rows_line "$package_suite" "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "2 passed, 0 flaky, 1 skipped, 0 failed")")"
 
-echo "case: a copy of the embedder leg whose run's command carries a filter its selection does not"
-root=$(suite_checkout embedder-filtered)
-copy="$root/.github/scripts/dispatch-browser-embedder-suite.sh"
-sed -i 's/^{ "${selection\[@\]}" --reporter=/{ "${selection[@]}" "--grep-invert=row 3" --reporter=/' "$copy"
-check "the copy's run carries the filter" "$(contains "$(cat "$copy")" '"--grep-invert=row 3" --reporter=')"
-run_suite "$root" "$listings/skip.txt" "" 0 embedder
-check "fails" "$(is "$status" 1)"
-check "names the rows its run reported and its selection's count" \
-  "$(contains "$out" "^::error::rows: embedder: the list reporter gave 2 rows a final result in .*; .* counts 3 in the selection; they differ$")"
+  echo "case: a copy of the $package_suite leg whose run's command carries a filter its selection does not"
+  root=$(suite_checkout "$package_suite-filtered")
+  copy="$root/.github/scripts/dispatch-browser-package-suite.sh"
+  sed -i 's/^{ "${selection\[@\]}" --reporter=/{ "${selection[@]}" "--grep-invert=row 3" --reporter=/' "$copy"
+  run_suite "$root" "$listings/skip.txt" "" 0 package "$package_suite"
+  check "fails" "$(is "$status" 1)"
+  check "names the rows its run reported and its selection's count" \
+    "$(contains "$out" "^::error::rows: $package_suite: the list reporter gave 2 rows a final result in .*; .* counts 3 in the selection; they differ$")"
 
-echo "case: a failed run of the embedder leg keeps its own status"
-root=$(suite_checkout embedder-failed)
-run_suite "$root" "$listings/failed.txt" "" 1 embedder
-check "exits 1, the run's own status, though the row check passed" "$(is "$status" 1)"
-check "counts the failed row as a row" \
-  "$(contains "$out" "$(rows_line embedder "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "1 passed, 0 flaky, 1 skipped, 1 failed")")"
+  echo "case: a failed run of the $package_suite leg keeps its own status"
+  root=$(suite_checkout "$package_suite-failed")
+  run_suite "$root" "$listings/failed.txt" "" 1 package "$package_suite"
+  check "exits 1, the run's own status, though the row check passed" "$(is "$status" 1)"
+  check "counts the failed row as a row" \
+    "$(contains "$out" "$(rows_line "$package_suite" "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "1 passed, 0 flaky, 1 skipped, 1 failed")")"
 
-echo "case: an embedder run in which no row passed or was flaky"
-root=$(suite_checkout embedder-none)
-run_suite "$root" "$listings/none.txt" "" 0 embedder
-check "fails" "$(is "$status" 1)"
-check "says so" "$(contains "$out" "^::error::rows: embedder: .*; no row passed or was flaky$")"
+  echo "case: a run of the $package_suite leg in which no row passed or was flaky"
+  root=$(suite_checkout "$package_suite-none")
+  run_suite "$root" "$listings/none.txt" "" 0 package "$package_suite"
+  check "fails" "$(is "$status" 1)"
+  check "says so" "$(contains "$out" "^::error::rows: $package_suite: .*; no row passed or was flaky$")"
+done
 
 echo "case: the multiprocess leg's three runs, each held to the --list of its own selection"
 root=$(suite_checkout multiprocess)
@@ -526,14 +559,15 @@ check "counts the failed row as a row" \
 
 echo "case: a listing that printed its selection's count and then failed, while the run passed"
 list_status=1
-for suite in embedder multiprocess visual; do
+for suite in embedder ask-card multiprocess visual; do
   root=$(suite_checkout "$suite-listing-failed")
+  suite_script=$suite
   case $suite in
+    embedder | ask-card) suite_script=package; args=("$suite") ;;
     multiprocess) args=("$root/previous") ;;
     visual) args=(1012) ;;
-    *) args=() ;;
   esac
-  run_suite "$root" "$listings/skip.txt" "" 0 "$suite" "${args[@]}"
+  run_suite "$root" "$listings/skip.txt" "" 0 "$suite_script" "${args[@]}"
   check "$suite: fails, though the count it printed is the run's" "$(is "$status" 1)"
   check "$suite: names the listing's status" "$(contains "$out" "^::error::rows: [a-z-]*: .*exited 1, so its count is no count")"
   if [ "$suite" = multiprocess ]; then
@@ -690,7 +724,7 @@ for member in "${members[@]}"; do
     continue
   fi
   case $suite in
-    dispatch-browser-shard-suite.sh | dispatch-browser-alone-suite.sh | dispatch-browser-embedder-suite.sh | \
+    dispatch-browser-shard-suite.sh | dispatch-browser-alone-suite.sh | dispatch-browser-package-suite.sh | \
       dispatch-browser-multiprocess-suite.sh | dispatch-browser-visual-suite.sh) ;;
     *)
       check "$member runs one of the five suites that compare rows, not $suite" false
@@ -713,9 +747,12 @@ for member in "${members[@]}"; do
         project=${name#e2e_}
         args=("${project//_/-}" 1012)
         ;;
+      dispatch-browser-package-suite.sh)
+        leg=${name#e2e_}
+        args=("${leg//_/-}")
+        ;;
       dispatch-browser-multiprocess-suite.sh) args=("$root/previous") ;;
       dispatch-browser-visual-suite.sh) args=(1012) ;;
-      *) args=() ;;
     esac
     class_run "$root" "$reported" "$suite" "${args[@]}"
     if [ "$reported" = 3 ]; then

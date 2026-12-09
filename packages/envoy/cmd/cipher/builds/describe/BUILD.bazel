@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "describe_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/cipher/builds/describe",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/cmd/cipher/builds",
+        "//packages/envoy/internal/cmdtest",
+    ],
+)
+
+go_binary(
+    name = "describe",
+    embed = [":describe_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

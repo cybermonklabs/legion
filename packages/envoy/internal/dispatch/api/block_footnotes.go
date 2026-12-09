@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -275,7 +276,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 		budget.read++
 		markdown, err := s.documentMarkdownAt(ctx, artifactID, version)
 		if err != nil {
-			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", err)
+			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
 		}
 		parse := footnoteParseOf(markdown, artifactID, version != 0 || len(ranged[artifactID]) > 0)
@@ -296,7 +297,8 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 // a pin names among them, which give the containers of a pin at a version older than the graph
 // store's parent tuples: the document as it stands for version 0 (TextWithToken), and for any
 // other the markdown that version stored (versionsMarkdown), which the block index cut that
-// version's texts of its blocks from. A version the document does not hold is an error.
+// version's texts of its blocks from. A version the document does not hold, or that stores no
+// Markdown, is an error naming the version.
 func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, version int) (string, error) {
 	if version == 0 {
 		markdown, _, err := s.deps.Docs.TextWithToken(ctx, artifactID)
@@ -306,11 +308,14 @@ func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, vers
 	if err != nil {
 		return "", fmt.Errorf("read version %d: %w", version, err)
 	}
-	markdown, held := stored[version]
+	row, held := stored[version]
 	if !held {
 		return "", fmt.Errorf("the document holds no version %d", version)
 	}
-	return markdown, nil
+	if row.markdown == nil {
+		return "", fmt.Errorf("version %d of the document stores no Markdown", version)
+	}
+	return *row.markdown, nil
 }
 
 // drawnText is the text of a document's block that a read draws a tree of, as calledFootnotes and
@@ -436,7 +441,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 	var parse footnoteParse
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
-		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", err)
+		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 	} else {
 		parse = footnoteParse{Read: true, Called: map[string][]string{}, Defined: pmdoc.FootnoteDefinitionLabels(tree)}
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

@@ -28,10 +28,14 @@ import (
 // Stream is what a build-event stream holds.
 type Stream struct {
 	// Events is the count of events read.
-	Events        int
-	Started       *Started
-	Configured    []Configured
-	Completed     []Completed
+	Events     int
+	Started    *Started
+	Configured []Configured
+	Completed  []Completed
+	// RequestedCompletions are the configured completion IDs announced by native children.
+	RequestedCompletions []Completed
+	// ExecutionRoot is WorkspaceConfig.localExecRoot, the root of native spawn output paths.
+	ExecutionRoot string
 	TestResults   []TestResult
 	TestSummaries []TestSummary
 	Finished      *Finished
@@ -41,6 +45,11 @@ type Stream struct {
 	ActionsStart *time.Duration
 	// LastMessage says the stream holds the event Bazel marks as its last.
 	LastMessage bool
+	// announced and observed retain the native child graph for completeness checks.
+	// Partial streams remain readable; only consumers that require completeness check it.
+	announced map[string]bool
+	observed  map[string]bool
+	fileSets  map[string]fileSetJSON
 }
 
 // Started is BuildStarted.
@@ -75,6 +84,11 @@ type Completed struct {
 	Aspect        string
 	Success       bool
 	Aborted       *Aborted
+	// OutputSets are the named output sets of this configured completion.
+	OutputSets []string
+	Outputs    []File
+	// MissingOutputs says at least one referenced output set was not published.
+	MissingOutputs bool
 }
 
 // TestSummary is TestSummary.
@@ -121,6 +135,9 @@ type ExecutionInfo struct {
 type TestResult struct {
 	Event int
 	ID    ResultID
+	// Invocation is BuildStarted.uuid, assigned after the stream has been read.
+	// It is not a required manifest field.
+	Invocation string
 	// Status is the TestStatus name; NO_STATUS where the event has none.
 	Status        string
 	StatusDetails string
@@ -259,32 +276,71 @@ func (c *configurationJSON) id() string {
 	return c.ID
 }
 
+type targetIDJSON struct {
+	Label         string             `json:"label"`
+	Configuration *configurationJSON `json:"configuration"`
+	Aspect        string             `json:"aspect"`
+}
+
+type resultIDJSON struct {
+	Label         string             `json:"label"`
+	Configuration *configurationJSON `json:"configuration"`
+	Run           int32              `json:"run"`
+	Shard         int32              `json:"shard"`
+	Attempt       int32              `json:"attempt"`
+}
+
+type eventIDJSON struct {
+	Started          *struct{}     `json:"started"`
+	TargetConfigured *targetIDJSON `json:"targetConfigured"`
+	TargetCompleted  *targetIDJSON `json:"targetCompleted"`
+	TestResult       *resultIDJSON `json:"testResult"`
+	TestSummary      *targetIDJSON `json:"testSummary"`
+	BuildFinished    *struct{}     `json:"buildFinished"`
+	BuildMetrics     *struct{}     `json:"buildMetrics"`
+	Pattern          *struct {
+		Patterns []string `json:"pattern"`
+	} `json:"pattern"`
+	NamedSet *struct {
+		ID string `json:"id"`
+	} `json:"namedSet"`
+}
+
+type fileSetJSON struct {
+	Files []File `json:"files"`
+	Sets  []struct {
+		ID string `json:"id"`
+	} `json:"fileSets"`
+}
+
+// populationKey names only events that establish the requested/configured test population.
+func (id eventIDJSON) populationKey() string {
+	switch {
+	case id.Pattern != nil:
+		patterns, _ := json.Marshal(id.Pattern.Patterns)
+		return "pattern " + string(patterns)
+	case id.TargetConfigured != nil:
+		return "configured " + id.TargetConfigured.Label + " " + id.TargetConfigured.Aspect
+	case id.TargetCompleted != nil:
+		c := id.TargetCompleted
+		return "completed " + c.Label + " " + c.Configuration.id() + " " + c.Aspect
+	case id.TestSummary != nil:
+		c := id.TestSummary
+		return "summary " + c.Label + " " + c.Configuration.id()
+	case id.TestResult != nil:
+		r := id.TestResult
+		return fmt.Sprintf("result %s %s run %d shard %d attempt %d", r.Label, r.Configuration.id(), r.Run, r.Shard, r.Attempt)
+	}
+	return ""
+}
+
 type eventJSON struct {
-	ID struct {
-		Started          *struct{} `json:"started"`
-		TargetConfigured *struct {
-			Label  string `json:"label"`
-			Aspect string `json:"aspect"`
-		} `json:"targetConfigured"`
-		TargetCompleted *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-			Aspect        string             `json:"aspect"`
-		} `json:"targetCompleted"`
-		TestResult *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-			Run           int32              `json:"run"`
-			Shard         int32              `json:"shard"`
-			Attempt       int32              `json:"attempt"`
-		} `json:"testResult"`
-		TestSummary *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-		} `json:"testSummary"`
-		BuildFinished *struct{} `json:"buildFinished"`
-		BuildMetrics  *struct{} `json:"buildMetrics"`
-	} `json:"id"`
+	ID            eventIDJSON   `json:"id"`
+	Children      []eventIDJSON `json:"children"`
+	NamedSet      *fileSetJSON  `json:"namedSetOfFiles"`
+	WorkspaceInfo *struct {
+		LocalExecRoot string `json:"localExecRoot"`
+	} `json:"workspaceInfo"`
 	Started *struct {
 		UUID             string `json:"uuid"`
 		Command          string `json:"command"`
@@ -296,7 +352,12 @@ type eventJSON struct {
 		Tag        []string `json:"tag"`
 	} `json:"configured"`
 	Completed *struct {
-		Success bool `json:"success"`
+		Success      bool `json:"success"`
+		OutputGroups []struct {
+			FileSets []struct {
+				ID string `json:"id"`
+			} `json:"fileSets"`
+		} `json:"outputGroup"`
 	} `json:"completed"`
 	Aborted *struct {
 		Reason      string `json:"reason"`
@@ -359,7 +420,7 @@ func ReadFile(path string) (*Stream, error) {
 
 // Read reads a build-event stream: one JSON event per line.
 func Read(r io.Reader) (*Stream, error) {
-	s := &Stream{}
+	s := &Stream{announced: map[string]bool{}, observed: map[string]bool{}, fileSets: map[string]fileSetJSON{}}
 	in := bufio.NewReader(r)
 	for {
 		line, err := in.ReadBytes('\n')
@@ -370,6 +431,7 @@ func Read(r io.Reader) (*Stream, error) {
 			s.Events++
 		}
 		if errors.Is(err, io.EOF) {
+			s.finishReading()
 			return s, nil
 		}
 		if err != nil {
@@ -386,6 +448,23 @@ func (s *Stream) event(line []byte) error {
 	n := s.Events
 	if e.LastMessage {
 		s.LastMessage = true
+	}
+	if key := e.ID.populationKey(); key != "" {
+		s.observed[key] = true
+	}
+	for _, child := range e.Children {
+		if key := child.populationKey(); key != "" {
+			s.announced[key] = true
+		}
+		if c := child.TargetCompleted; c != nil {
+			s.RequestedCompletions = append(s.RequestedCompletions, Completed{Label: c.Label, Configuration: c.Configuration.id(), Aspect: c.Aspect})
+		}
+	}
+	if e.ID.NamedSet != nil && e.NamedSet != nil {
+		s.fileSets[e.ID.NamedSet.ID] = *e.NamedSet
+	}
+	if e.WorkspaceInfo != nil {
+		s.ExecutionRoot = e.WorkspaceInfo.LocalExecRoot
 	}
 	id := e.ID
 	switch {
@@ -407,6 +486,11 @@ func (s *Stream) event(line []byte) error {
 		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect}
 		if e.Completed != nil {
 			c.Success = e.Completed.Success
+			for _, group := range e.Completed.OutputGroups {
+				for _, set := range group.FileSets {
+					c.OutputSets = append(c.OutputSets, set.ID)
+				}
+			}
 		}
 		if e.Aborted != nil {
 			c.Aborted = &Aborted{Reason: e.Aborted.Reason, Description: e.Aborted.Description}
@@ -486,4 +570,57 @@ func attemptTime(start, duration string, startMillis, durationMillis int64) (tim
 		}
 	}
 	return t, d, nil
+}
+
+func (s *Stream) finishReading() {
+	if s.Started != nil {
+		for i := range s.TestResults {
+			s.TestResults[i].Invocation = s.Started.UUID
+		}
+	}
+	for i := range s.Completed {
+		c := &s.Completed[i]
+		seen := map[string]bool{}
+		var add func(string)
+		add = func(id string) {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+			set, ok := s.fileSets[id]
+			if !ok {
+				c.MissingOutputs = true
+				return
+			}
+			c.Outputs = append(c.Outputs, set.Files...)
+			for _, child := range set.Sets {
+				add(child.ID)
+			}
+		}
+		for _, id := range c.OutputSets {
+			add(id)
+		}
+	}
+}
+
+// Complete refuses a partial population without making the native stream unreadable.
+// A failed invocation can be complete; its exit status is not a substitute for this check.
+func (s *Stream) Complete() error {
+	var missing []string
+	if s.Finished == nil {
+		missing = append(missing, "BuildFinished")
+	}
+	if !s.LastMessage {
+		missing = append(missing, "lastMessage")
+	}
+	for key := range s.announced {
+		if !s.observed[key] {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("incomplete build-event stream: missing %s", strings.Join(missing, "; "))
+	}
+	return nil
 }

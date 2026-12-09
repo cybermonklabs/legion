@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cmd/cipherd/builds"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -583,11 +584,11 @@ func buildBroker(t *testing.T) string {
 // run the broker on BROKER_TEST_SECOND or BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL can use it.
 func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:  "cipherd-test-time-unit",
-		Flags: []string{"-tags", "cipher_test_time_unit"},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
-	})
+	command, err := builds.BrokerFor(t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmdtest.BuildCommand(t, command)
 }
 
 // refusedBrokerEnv is the environment of a broker start that must be refused: the test's own

@@ -237,18 +237,30 @@ func requireNatsInfo(t *testing.T, address string) string {
 	return id
 }
 
-// Given no -a, natsd listens on a loopback address of its own, claimed for its process while it
-// runs, and names that address on the line a script reads its port from. A client that dials
-// 127.0.0.1 at the same port does not reach natsd: the stray client of another stack, which dials
-// the address its own server had, is out of its reach. That is a fact the client is given, not a
-// silence it waits out: its dial is refused, or the server that answers there is another one,
-// whose first line is no INFO naming natsd's server_id, since natsd writes that INFO first. Its
-// control: the address the log names answers with natsd's own INFO, which names natsd's server_id.
+// Given no -a, natsd listens on a loopback address of its own and names it in its log.
+// This test holds 127.0.0.1 at the same port throughout, serving its own comparison INFO:
+// a dial there reaches that listener, not natsd. No unrelated server must answer for the
+// comparison to finish. The chosen address answers with natsd's own server identity.
 func TestNatsdListensOnALoopbackAddressOfItsOwnAndNamesIt(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux brings up every address of 127.0.0.0/8; elsewhere natsd listens on 127.0.0.1")
 	}
-	cmd, address := startNatsd(t, "-p", "-1", "-store_dir", t.TempDir())
+	comparison, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer comparison.Close()
+	_, heldPort, err := net.SplitHostPort(comparison.Addr().String())
+	require.NoError(t, err)
+	const comparisonID = "test-owned-comparison"
+	greeted := make(chan error, 1)
+	go func() {
+		conn, err := comparison.Accept()
+		if err == nil {
+			defer conn.Close()
+			_, err = fmt.Fprintf(conn, "INFO {\"server_id\":%q}\r\n", comparisonID)
+		}
+		greeted <- err
+	}()
+	cmd, address := startNatsd(t, "-p", heldPort, "-store_dir", t.TempDir())
 	host, port, err := net.SplitHostPort(address)
 	require.NoError(t, err)
 	ip := net.ParseIP(host)
@@ -256,32 +268,12 @@ func TestNatsdListensOnALoopbackAddressOfItsOwnAndNamesIt(t *testing.T) {
 	require.True(t, ip.IsLoopback(), "natsd listens on %s, no loopback address", host)
 	require.NotEqual(t, "127.0.0.1", host, "natsd still listens on 127.0.0.1")
 	id := requireNatsInfo(t, address)
+	require.Equal(t, heldPort, port)
 	stray := net.JoinHostPort("127.0.0.1", port)
-	var strayID string
-	var dialErr, lineErr error
-	testwait.Returns(t, fmt.Sprintf("%s to refuse a dial or write its first line", stray), func() {
-		conn, err := net.Dial("tcp", stray)
-		if err != nil {
-			dialErr = err
-			return
-		}
-		defer conn.Close()
-		// natsd writes its INFO first whatever its client sends, and a server that waits for its
-		// client to speak first (HTTP, Postgres) answers this PING or closes.
-		if _, lineErr = conn.Write([]byte("PING\r\n")); lineErr != nil {
-			return
-		}
-		strayID, lineErr = natsServerID(conn)
-	})
-	// A first line that is no INFO naming a server_id, or a write or a read that ended with no line
-	// (EOF, a reset), is another server's. A holder of 127.0.0.1 at this port that accepts, ignores
-	// the PING and never writes still keeps this row waiting until testwait gives up at the
-	// binary's deadline.
-	if dialErr != nil {
-		require.ErrorIs(t, dialErr, syscall.ECONNREFUSED, "the dial of %s neither connects nor is refused", stray)
-	} else if lineErr == nil {
-		require.NotEqual(t, id, strayID, "the dial of %s reaches this natsd (server_id %s)", stray, id)
-	}
+	strayID := requireNatsInfo(t, stray)
+	require.NoError(t, testwait.Receive(t, "the owned comparison listener to serve its INFO", greeted))
+	require.Equal(t, comparisonID, strayID)
+	require.NotEqual(t, id, strayID, "the dial of %s reaches this natsd (server_id %s)", stray, id)
 
 	claim := filepath.Join(testport.ClaimDir(), host)
 	raw, err := os.ReadFile(claim)

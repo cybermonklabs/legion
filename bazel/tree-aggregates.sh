@@ -75,7 +75,8 @@ TREES=(
 )
 
 # The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
-# packages/envoy, for lint's boundary target (//.github/scripts:dispatch_envoy_boundary).
+# packages/envoy, for lint's boundary target (//.github/scripts:dispatch_envoy_boundary), the docs
+# site's build (//docs/site:build), and the tests of internal/dispatch/api.
 GO_TREES=(
   packages/envoy
 )
@@ -102,7 +103,10 @@ patterns=()
 for dir in "${GO_TREES[@]}"; do
   patterns+=("//$dir/...")
 done
-if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary\", set(${patterns[*]}))" \
+# Release cross-links are go_binary targets beside the host binary; source trees hold only the host.
+release='[\[ ]release-cross-build[,\]]'
+if ! "$bazel" query --output=label_kind \
+  "kind(\"go_library|go_binary\", set(${patterns[*]})) - attr(tags, \"$release\", set(${patterns[*]}))" \
   > "$scratch/go-targets" 2> "$scratch/query.err"; then
   echo "::error::bazel query of the Go packages under ${GO_TREES[*]} failed, so each go_tree_srcs' list is unknown:" >&2
   cat "$scratch/query.err" >&2

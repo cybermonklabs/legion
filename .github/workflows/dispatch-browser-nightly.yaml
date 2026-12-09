@@ -4,7 +4,8 @@ name: Dispatch browser nightly
 # main-only holds the full lane to main. ci.yaml runs browser targets in its own jobs when its
 # plan requests them, and the remote cache decides which requested targets execute
 # (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router).
-# This nightly calls .github/workflows/dispatch-browser.yaml on main's tip without cache.
+# This nightly calls .github/workflows/dispatch-browser.yaml on main's tip without a remote cache
+# reader.
 # That workflow derives the shard legs from configurations.json and runs the other browser legs.
 # The re-record job's own head, below, says what it guards and why it is here rather than in a
 # file of its own.
@@ -17,7 +18,8 @@ name: Dispatch browser nightly
 #
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
-# the same of its own nightly). ci.yaml runs the same targets before main, in its own jobs.
+# the same of its own nightly). ci.yaml requests the same targets before main according to its
+# run policy, not this nightly's orchestration.
 #
 # A dispatch of a ref other than main (`gh workflow run dispatch-browser-nightly.yaml --ref
 # <branch>`) runs the branch's copy of every job but the full lane, re-record among them (the
@@ -209,8 +211,8 @@ jobs:
         # DISPATCH_E2E_STUB_RECORDINGS is what moves it (packages/dispatch/e2e/stub/
         # recordings.ts), and the comparison step below refuses the committed directory.
         run: |
-          # The stack's Postgres, the copy in ghcr.io/cybermonklabs/legion/ci the shard job uses.
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+          # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
             --config e2e/playwright.config.ts --project=stub --project=stub-phone

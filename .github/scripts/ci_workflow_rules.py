@@ -21,12 +21,16 @@ workflow, and a step's label and conditions.
 
 import json
 import re
+import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
 import yaml
+
+from workflow_paths import (EMBEDDED, Evaluator, Refused, Unknown, Unresolved, interpolate, resolved_matrix, runs,
+                            text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -41,9 +45,9 @@ CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
 # The job of WORKFLOW that plans the run's requested targets into the shard, browser and lint jobs,
-# which every job but pr-title, private-names, changelog-fragments and cancel-started needs, and
-# which makes it the router: a ci.yaml without it (a test's fixture of another rule) is held to
-# none of ROUTER_RULES.
+# which every job but private-names, changelog-fragments and cancel-started needs, and which makes
+# it the router: a ci.yaml without it (a test's fixture of another rule) is held to none of
+# ROUTER_RULES.
 ROUTER_JOB = "changes"
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
@@ -88,9 +92,7 @@ def read_repository_text(path: Path) -> str:
 
 
 def load_repository_yaml(path: Path):
-    """Parse a repository YAML file, retaining its path if the parser refuses it. A mapping that
-    holds one key twice is refused (UniqueKeyLoader), as js-yaml and GitHub's workflow parser
-    refuse it, rather than read as its last copy."""
+    """Parse repository YAML with UniqueKeyLoader, retaining its path if the loader refuses it."""
     try:
         return yaml.load(read_repository_text(path), Loader=UniqueKeyLoader)
     except RepositoryInputError:
@@ -423,6 +425,21 @@ def cache_steps(document: dict, action: str) -> list:
 
 # The composite actions of this repository, whose steps a job runs as its own.
 ACTIONS_DIR = ".github/actions"
+# The one expression of a composite action's restore that action_restores resolves for a call of
+# the action: a whole `${{ inputs.<name> }}`, read in any case as GitHub reads a context and an
+# input's name (`${{ INPUTS.Job }}` is the input job), which takes the value input_values gives that
+# input in the call. Every other expression keeps its text: `${{ runner.os }}` and
+# `${{ github.sha }}` read alike in the job that calls the action and in the fill that saves its
+# entry.
+INPUT_EXPRESSION = re.compile(r"\$\{\{\s*inputs\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}", re.I)
+# The inputs context in an expression, in any case and spelling GitHub reads (`inputs['job']`,
+# `format('{0}', inputs.job)`); a name inside a quote, or after a dot, is none. One left after
+# action_restores' resolution reads an input that has no value in the call, or reads it in an
+# expression this check does not evaluate.
+INPUT_READ = re.compile(r"(?<![\w.'\"-])inputs(?![\w-])", re.I)
+# Named inputs in a cache step's expressions, including an unwrapped if: condition.
+INPUT_REF = re.compile(r"(?<![\w.'\"-])inputs(?:\.([A-Za-z_][A-Za-z0-9_-]*)"
+                       r"""|\[\s*(['"])([A-Za-z_][A-Za-z0-9_-]*)\2\s*\])""", re.I)
 
 
 @cache
@@ -472,36 +489,9 @@ def restores_of(documents: dict) -> dict:
     the other workflows. The set holds each file once however many of ci.yaml's jobs name it, so
     each restore is taken once."""
     restores = defaultdict(list)
-    for path, document in documents.items():
-        for job_id, family, given in cache_steps(document, "restore"):
+    for path, job_id, job in cache_jobs(documents):
+        for family, given in job_cache_steps(job, "restore"):
             restores[family].append((f"job {job_id} of {path}", given))
-    return restores
-
-
-def action_restores(documents: dict) -> dict:
-    """Every restore of the composite actions of this repository that a job of the given workflows
-    uses, as family -> [(where it is, its with:)]: setup-bazel's bazel-repository and bazel-disk
-    for each job of ci.yaml's run that sets Bazel up, and architecture-check's and spec-check's for
-    the job that runs them. They count as read by that run, so the fill
-    that saves them is no fill nobody reads; their paths are paired with the save's, and their key
-    is paired too whenever it holds no `inputs.` (such as the shared bazel-repository key; a key
-    holding `inputs.`, like bazel-disk's job id, differs in text from the fill's matrix expression
-    while evaluating to the same key). An action another action uses is not followed."""
-    used = {str((step or {}).get("uses", "")).removeprefix("./").rstrip("/")
-            for document in documents.values()
-            for job in (document.get("jobs") or {}).values()
-            for step in ((job or {}).get("steps") or [])}
-    restores = defaultdict(list)
-    for path, action in local_actions().items():
-        if path.rsplit("/", 1)[0] not in used:
-            continue
-        for step in ((action.get("runs") or {}).get("steps") or []):
-            if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/restore":
-                continue
-            given = step.get("with") or {}
-            family = cache_family(str(given.get("key", "")))
-            if family:
-                restores[family].append((f"action {path}", given))
     return restores
 
 
@@ -521,20 +511,265 @@ def container_restores(workflows: dict) -> dict:
     """Every restore that runs in a job with a `container:`, as family -> [(where it is, its
     with:)]: the job's own actions/cache/restore steps, and those of each composite action of this
     repository that the job uses (dispatch-browser.yaml's shard and alone jobs run setup-bazel's)."""
-    actions = {path.rsplit("/", 1)[0]: (path, action) for path, action in local_actions().items()}
     restores = defaultdict(list)
-    for path, document in workflows.items():
-        for job_id, job in (document.get("jobs") or {}).items():
-            if (job or {}).get("container") is None:
-                continue
+    for path, job_id, job in cache_jobs(workflows):
+        if job.get("container") is not None:
             for family, given in job_cache_steps(job, "restore"):
                 restores[family].append((f"job {job_id} of {path}", given))
-            for step in job.get("steps") or []:
-                used = actions.get(str((step or {}).get("uses", "")).removeprefix("./").rstrip("/"))
-                if used is None:
+    for family, calls in action_restores(workflows).items():
+        for path, job_id, action, given in calls:
+            if ((workflows[path].get("jobs") or {}).get(job_id) or {}).get("container") is not None:
+                restores[family].append((f"action {action} in job {job_id} of {path}", given))
+    return restores
+
+
+def input_values(action: dict, call: dict) -> dict:
+    """The value, as text, of each input a composite action (its parsed action file) declares, in
+    one call of it (the step that uses it), keyed by the input's name in lower case, since GitHub
+    reads an input's name in any case: the scalar the call's with: gives the input, or for an
+    input the call leaves out, the scalar the action declares as its default. An input with
+    neither, or whose value is null, a mapping or a list, takes no value here."""
+    given = call.get("with") if isinstance(call.get("with"), dict) else {}
+    given = {str(name).lower(): value for name, value in given.items()}
+    declared = action.get("inputs") if isinstance(action.get("inputs"), dict) else {}
+    values = {}
+    for declared_name, spec in declared.items():
+        name = str(declared_name).lower()
+        if name in given:
+            value = given[name]
+        else:
+            value = spec.get("default") if isinstance(spec, dict) else None
+        if isinstance(value, (str, bool, int, float)):
+            values[name] = str(value).lower() if isinstance(value, bool) else str(value)
+    return values
+
+
+def resolved(text: str, values: dict) -> str:
+    """text with each `${{ inputs.<name> }}` (INPUT_EXPRESSION) whose input takes a value in
+    `values` replaced by its GitHub text, the name read in any case; an unknown input stays as
+    written so the cache-key refusal can name it."""
+    return INPUT_EXPRESSION.sub(lambda read: text_of(values[read.group(1).lower()])
+                                if read.group(1).lower() in values else read.group(0), text)
+
+# Only the read-only platform verb of the existing fill producer can supply a dynamic cache matrix.
+CACHE_MATRIX_PROGRAM = "bazel/cache-fill.sh"
+MATRIX_READ = re.compile(r"(?<![\w.'\"-])matrix(?![\w-])", re.I)
+
+
+@cache
+def cache_matrix_output(verb: str) -> list:
+    try:
+        done = subprocess.run(["bash", CACHE_MATRIX_PROGRAM, verb], cwd=REPO,
+                              capture_output=True, text=True, check=True)
+        rows = json.loads(done.stdout)
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"{verb} printed no JSON array of matrix objects")
+        return rows
+    except (OSError, subprocess.CalledProcessError, ValueError) as failure:
+        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"{verb}: {detail}")) from failure
+
+
+def cache_matrix_include(document: dict, expression: str):
+    """Resolve a known fill producer; other runtime outputs remain explicitly unknown."""
+    read = re.fullmatch(r"\$\{\{\s*fromJSON\(needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\)\s*\}\}",
+                        expression, re.I)
+    if read:
+        source = (document.get("jobs") or {}).get(read.group(1)) or {}
+        output = str((source.get("outputs") or {}).get(read.group(2), ""))
+        step_read = re.fullmatch(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\s*\}\}", output)
+        if step_read:
+            producers = [step for step in source.get("steps") or [] if step.get("id") == step_read.group(1)]
+            if len(producers) == 1:
+                lines = (line.strip() for line in str(producers[0].get("run", "")).splitlines())
+                if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} platforms)" >> "$GITHUB_OUTPUT"' in lines:
+                    return cache_matrix_output("platforms")
+    return Unknown(f"cache matrix include {expression!r} has no statically known output-producing step")
+
+
+def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
+    """Resolve each matrix part independently with the shared matrix reader, using the fill
+    producer for its dynamic include; a runtime-only part stays unknown, not an empty axis.
+    No job's event or changed targets are evaluated here."""
+    matrix = (job.get("strategy") or {}).get("matrix", {})
+    evaluator = Evaluator({"inputs": inputs})
+    try:
+        if isinstance(matrix, dict) and isinstance(matrix.get("include"), str):
+            included = matrix["include"]
+            try:
+                included = interpolate(included, evaluator)
+            except Unresolved:
+                included = cache_matrix_include(document, included)
+            matrix = {**matrix, "include": included}
+        rows, _ = resolved_matrix(matrix, evaluator)
+        return rows
+    except Refused as failure:
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
+
+
+def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
+    """Each call's known typed inputs, with workflow_call defaults. Unknown inputs stay absent
+    for the cache-key refusal."""
+    if path in seen:
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"recursive workflow calls through {path}"))
+    workflows = directory_workflows()
+    document = workflows.get(path) or {}
+    calls = []
+    for caller_path, caller in workflows.items():
+        for job in (caller.get("jobs") or {}).values():
+            if str((job or {}).get("uses", "")).removeprefix("./") != path:
+                continue
+            for values in workflow_cache_inputs(caller_path, (*seen, path)):
+                calls.append({name.lower(): value for name, value in
+                              workflow_inputs(document, job.get("with") or {}, {"inputs": values}).items()})
+    return calls or [{name.lower(): value for name, value in workflow_inputs(document, {}, {}).items()}]
+
+
+def cache_text(value, inputs: dict, matrix: dict | None) -> str:
+    """Resolve inputs and, when a row is supplied, matrix expressions. Keep other expressions
+    as text for the save/restore comparison."""
+    text = resolved(str(value), inputs)
+    if matrix is None:
+        return text
+    def matrix_value(match):
+        if not MATRIX_READ.search(match.group(1)):
+            return match.group(0)
+        try:
+            return text_of(interpolate(match.group(0), Evaluator({"matrix": matrix})))
+        except Refused as failure:
+            raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
+    return EMBEDDED.sub(matrix_value, text)
+
+
+
+def cache_condition_runs(holder: dict, values: dict) -> bool:
+    """Skip only conditions proved false from these inputs. A condition that also reads an event
+    or a step remains a possible restore and is checked.
+
+    A leading false input conjunct still disables a restore when later conjuncts read GitHub
+    fields unavailable to this static reader. Never apply that shortcut across an OR."""
+    try:
+        condition = one_line(str(holder.get("if", ""))).removeprefix("${{").removesuffix("}}").strip()
+        if "||" not in condition:
+            while match := re.fullmatch(r"(inputs\.[\w-]+\s*(?:==|!=)\s*'(?:[^']|'')*')\s*&&\s*(.+)", condition, re.I):
+                if not runs({"if": match[1]}, Evaluator({"inputs": values}), "cache input gate"):
+                    return False
+                condition = match[2]
+        return runs(holder, Evaluator({"inputs": values}), "cache reader")
+    except Refused:
+        return True
+
+
+def fill_families() -> tuple[set[str], bool]:
+    """Literal save-family prefixes of CACHE_WORKFLOWS, and whether any family is unreadable.
+    Resolving input or matrix tokens can extend these prefixes, but cannot remove them."""
+    workflows = directory_workflows()
+    families, unread = set(), False
+    for path in CACHE_WORKFLOWS:
+        for job_id, job in ((workflows.get(path) or {}).get("jobs") or {}).items():
+            found, missed = save_families((job or {}).get("steps") or [], f"job {job_id} of {path}")
+            families |= found
+            unread = unread or bool(missed)
+    return families, unread
+
+
+def cache_jobs(documents: dict):
+    """Resolve call inputs and matrix values needed for shared-fill cache comparisons.
+    Unrelated caches keep matrix expressions: a self-save under cache-primary-key shares its
+    restore's symbolic key. The family and computed-key checks still read those steps."""
+    cache_action_inputs: dict[str, set[str]] = {}
+    for action_path, action in local_actions().items():
+        cache_steps = [inner for inner in ((action.get("runs") or {}).get("steps") or [])
+                       if str((inner or {}).get("uses", "")).split("@")[0].startswith("actions/cache/")]
+        if not cache_steps:
+            continue
+        read_inputs = set()
+        for inner in cache_steps:
+            expressions = [str(inner.get("if", ""))]
+            for name in ("key", "restore-keys", "path"):
+                expressions.extend(EMBEDDED.findall(str((inner.get("with") or {}).get(name, ""))))
+            read_inputs.update((read.group(1) or read.group(3)).lower()
+                               for expression in expressions for read in INPUT_REF.finditer(expression))
+        cache_action_inputs[action_path.rsplit("/", 1)[0]] = read_inputs
+
+    filled, fill_unread = fill_families()
+
+    def relevant_input(step, name):
+        used = str(step.get("uses", "")).removeprefix("./").rstrip("/")
+        return used not in cache_action_inputs or str(name).lower() in cache_action_inputs[used]
+
+    for path, document in documents.items():
+        for values in workflow_cache_inputs(path):
+            for job_id, job in (document.get("jobs") or {}).items():
+                job = job or {}
+                if not cache_condition_runs(job, values):
                     continue
-                for family, given in job_cache_steps(used[1].get("runs") or {}, "restore"):
-                    restores[family].append((f"action {used[0]} in job {job_id} of {path}", given))
+                steps = [step or {} for step in job.get("steps") or []]
+
+                def relevant(step):
+                    used = str(step.get("uses", ""))
+                    return (used.removeprefix("./").rstrip("/") in cache_action_inputs
+                            or used.split("@")[0] in ("actions/cache/save", "actions/cache/restore"))
+
+                def compared(step):
+                    """Require concrete rows when literal family prefixes may overlap. A
+                    matrix in the first expression can extend a restore's family; an unreadable
+                    fill or restore family cannot rule out a shared fill."""
+                    used = str(step.get("uses", ""))
+                    if path in CACHE_WORKFLOWS or used.removeprefix("./").rstrip("/") in cache_action_inputs:
+                        return True
+                    if used.split("@")[0] != "actions/cache/restore":
+                        return False
+                    key = resolved(str((step.get("with") or {}).get("key", "")), values)
+                    family, first = cache_family(key), EMBEDDED.search(key)
+                    matrix_family = bool(first and MATRIX_READ.search(first.group(1)))
+                    return (fill_unread or not family
+                            or any(family.startswith(saved) or matrix_family and saved.startswith(family)
+                                   for saved in filled))
+
+                selected = [step for step in steps if relevant(step)]
+                matrixed = [step for step in selected if compared(step)]
+                needed = any(MATRIX_READ.search(body) for step in matrixed
+                             for name, value in (step.get("with") or {}).items() if relevant_input(step, name)
+                             for body in EMBEDDED.findall(resolved(str(value), values)))
+                rows = cache_matrix_rows(document, job, values) if needed else [{}]
+                for row in rows:
+                    yield path, job_id, {**job, "steps": [
+                        {**step, "with": {name: cache_text(value, values, row if step in matrixed else None)
+                                          if relevant_input(step, name) else value
+                                          for name, value in (step.get("with") or {}).items()}}
+                        if step in selected else step for step in steps]}
+
+
+def action_restores(documents: dict) -> dict:
+    """Every restore of a composite action of this repository, once for each step of a job of the
+    given workflows that uses the action, as family -> [(the workflow, the job, the action, the
+    restore's with: as that call runs it)]: setup-bazel's bazel-repository and bazel-disk for each
+    job that sets Bazel up, and architecture-check's and spec-check's for the steps that run them.
+    In a call's key and paths each `${{ inputs.<name> }}` (INPUT_EXPRESSION) is the value
+    input_values gives that input in the call, and every other expression is kept as text, so lint's
+    call (`job: lint`) restores bazel-disk under `bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]`;
+    the family is read from that key. An input that has no such value is left as it is written, for
+    check_action_restores to refuse. An action another action uses is not followed."""
+    actions = {path.rsplit("/", 1)[0]: (path, action) for path, action in local_actions().items()}
+    restores = defaultdict(list)
+    for path, job_id, job in cache_jobs(documents):
+        for call in job.get("steps") or []:
+            used = str((call or {}).get("uses", "")).removeprefix("./").rstrip("/")
+            if used not in actions:
+                continue
+            action_path, action = actions[used]
+            values = input_values(action, call)
+            for step in ((action.get("runs") or {}).get("steps") or []):
+                if (str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/restore"
+                        or not cache_condition_runs(step, values)):
+                    continue
+                given = step.get("with") or {}
+                run = {**given, "key": resolved(str(given.get("key", "")), values),
+                       "path": resolved(str(given.get("path", "")), values)}
+                family = cache_family(run["key"])
+                if family:
+                    restores[family].append((path, job_id, action_path, run))
     return restores
 
 
@@ -548,8 +783,8 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
     repository, go-envoy-infra's save hashed its module files again and every push missed its
     lookup (run 45088325195: lookup ...-85ddfce1..., save ...-f2bbc22a...)."""
     saves = []
-    for job_id, job in (caches.get("jobs") or {}).items():
-        steps = (job or {}).get("steps") or []
+    for _, job_id, job in cache_jobs({where: caches}):
+        steps = job.get("steps") or []
         for step in steps:
             if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/save":
                 continue
@@ -596,9 +831,11 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     no fault when another workflow of the directory saves it: docs-site.yaml saves go-docs.
     A family no save writes is one: its restore misses on every run and nothing fails, as a
     restore whose family name is misspelled does (`go-envoy-tests-` for go-envoy-test), so every
-    restore of the directory names a family some save writes. The saves read for it are those of
-    every workflow and of every composite action of .github/actions (save_families says how a
-    key's family is read). A save whose family cannot be read leaves the refusal unable to say that
+    restore of the directory names a family some save writes: a workflow's own, and each restore of
+    a composite action of .github/actions that a step of a workflow's job uses, as that call runs it
+    (action_restores). The saves read for it are those of every workflow and of every composite
+    action of .github/actions (save_families says how a key's family is read). A save whose family
+    cannot be read leaves the refusal unable to say that
     no save writes the family, so the refusal then names each such save rather than saying none
     exists. The other way round is one too, a family nothing restores being a fill nobody reads.
 
@@ -624,8 +861,9 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     restores read the entries they fill, and a restore there that drifts from the save misses as
     silently as one of ci.yaml's. A family that a restore of ci.yaml's run or of any other workflow
     of the directory reads is a fill someone reads. A family a composite action restores for a job
-    of ci.yaml's run counts as read there, with its paths paired and its key paired too where it
-    holds no `inputs.` (action_restores).
+    of ci.yaml's run counts as read there. Each call of such an action, in ci.yaml's run or another
+    workflow, is held to the fill workflows' saves by its own key and paths as its inputs make
+    them (action_restores, check_action_restores).
 
     A family a job without a `container:` saves and a job with one restores (container_restores:
     its own restore, or a composite action's it uses, in any workflow of the directory) names no
@@ -637,14 +875,18 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
         return
+    others = {path: document for path, document in directory_workflows().items() if path not in documents}
     restores = restores_of(documents)
     read_by_actions = action_restores(documents)
-    elsewhere = restores_of({path: document for path, document in directory_workflows().items()
-                             if path not in documents})
-    # The restores that read a fill's entry for a job's own use: a fill's lookup of the key it is
-    # about to save reads nothing for anyone.
-    readers_elsewhere = restores_of({path: document for path, document in directory_workflows().items()
-                                     if path not in documents and path not in fills})
+    elsewhere = restores_of(others)
+    # A fill's lookup of its own entry does not count as a consumer of that entry.
+    readers_elsewhere = restores_of({path: document for path, document in others.items()
+                                     if path not in fills})
+    # Each call's restores of a composite action, by family: ci.yaml's run's, then every other
+    # workflow's.
+    action_calls = defaultdict(list)
+    for family, calls in (*read_by_actions.items(), *action_restores(others).items()):
+        action_calls[family] += calls
     in_containers = container_restores({**directory_workflows(), **documents})
     per_file = {where: saves_of(caches, where, problems) for where, caches in fills.items()}
     saves = [(where, *save) for where, file_saves in per_file.items() for save in file_saves]
@@ -658,21 +900,26 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
         families, missed = save_families(((action.get("runs") or {}).get("steps")) or [], path)
         saved_anywhere |= families
         unread += missed
+    if unread:
+        why = (f"which no actions/cache/save this check can read writes. It cannot read the family "
+               f"of {'; '.join(unread)}, so one of those may write it: give such a save a key whose "
+               f"text names its family, or name a family a save writes "
+               f"({', '.join(sorted(saved_anywhere))})")
+    else:
+        why = (f"which no actions/cache/save of any workflow or local action of this repository "
+               f"writes: the restore misses on every run and nothing fails, the job building from "
+               f"nothing what it meant to restore; name a family a save writes "
+               f"({', '.join(sorted(saved_anywhere))})")
     for path, document in {**directory_workflows(), **documents}.items():
         for job_id, family, _ in cache_steps(document, "restore"):
             if not family or family in saved_anywhere:
                 continue
-            if unread:
-                why = (f"which no actions/cache/save this check can read writes. It cannot read the family "
-                       f"of {'; '.join(unread)}, so one of those may write it: give such a save a key whose "
-                       f"text names its family, or name a family a save writes "
-                       f"({', '.join(sorted(saved_anywhere))})")
-            else:
-                why = (f"which no actions/cache/save of any workflow or local action of this repository "
-                       f"writes: the restore misses on every run and nothing fails, the job building from "
-                       f"nothing what it meant to restore; name a family a save writes "
-                       f"({', '.join(sorted(saved_anywhere))})")
             problems.append(error(path, f"job {job_id} restores cache family {family}, {why}"))
+    for family, calls in action_calls.items():
+        if family in saved_anywhere:
+            continue
+        for path, job_id, action, _ in calls:
+            problems.append(error(path, f"job {job_id}, through action {action}, restores cache family {family}, {why}"))
     refilled_in, bare_in = defaultdict(set), defaultdict(set)
     for where, _, family, key, _ in saves:
         (refilled_in if key.endswith(COMMIT_SUFFIX) else bare_in)[family].add(where)
@@ -695,33 +942,11 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
             restored_paths = path_lines(restored.get("path", ""))
             expected = restored_key + COMMIT_SUFFIX if key.endswith(COMMIT_SUFFIX) else restored_key
             if key != expected:
-                if restored_key and key.startswith(restored_key):
-                    why = (f"that restore takes it only by prefix, and this workflow deletes the entries a fill "
-                           f"replaced only once one under `{COMMIT_SUFFIX}` is there, so under any other suffix each "
-                           f"fill's entry piles up beside the last")
-                else:
-                    why = ("a restore whose key is not the save's misses every time, and nothing fails - the job "
-                           "rebuilds from nothing instead")
+                why = drift_why(key, restored_key)
                 problems.append(error(where, f"job {job_id} saves family {family} under key "
                                              f"`{key}`, but {restore_where} restores it under "
                                              f"`{restored_key}`: a save's key must be the restore's, or the "
                                              f"restore's followed by `{COMMIT_SUFFIX}`; {why}"))
-            if paths != restored_paths:
-                problems.append(error(where, f"job {job_id} saves family {family} from "
-                                             f"{', '.join(paths) or '(no path)'}, but {restore_where} restores "
-                                             f"it into {', '.join(restored_paths) or '(no path)'}: the "
-                                             f"entry then holds other directories than the job reads, and the job rebuilds what "
-                                             f"the fill already built"))
-        for restore_where, restored in read_by_actions.get(family, []):
-            restored_key = str(restored.get("key", "")).rstrip()
-            restored_paths = path_lines(restored.get("path", ""))
-            if "inputs." not in restored_key and key not in (restored_key, restored_key + COMMIT_SUFFIX):
-                problems.append(error(where, f"job {job_id} saves family {family} under key "
-                                             f"`{key}`, but {restore_where} restores it under "
-                                             f"`{restored_key}`: a save's key must be the restore's, or the "
-                                             f"restore's followed by `{COMMIT_SUFFIX}`; a restore whose key "
-                                             f"is not the save's misses every time, and nothing fails - the "
-                                             f"job rebuilds from nothing instead"))
             if paths != restored_paths:
                 problems.append(error(where, f"job {job_id} saves family {family} from "
                                              f"{', '.join(paths) or '(no path)'}, but {restore_where} restores "
@@ -743,9 +968,96 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                                  f"fill saved; name one fixed absolute path outside the work "
                                                  f"directory and the home, as setup-bazel's /tmp/legion-bazel "
                                                  f"(.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel)"))
+    read = restores.keys() | read_by_actions.keys()
+    check_action_restores(saves, {family: calls for family, calls in action_calls.items() if family in read}, problems)
     for where, caches in fills.items():
         refilled = {family for _, family, key, _ in per_file[where] if key.endswith(COMMIT_SUFFIX)}
         check_fill_restores(where, caches, refilled, problems)
+
+
+def drift_why(key: str, restored_key: str) -> str:
+    """Why a save's key that is neither a restore's nor the restore's followed by COMMIT_SUFFIX
+    fails: one that starts with the restore's key is taken only by prefix and piles up, any other
+    misses."""
+    if restored_key and key.startswith(restored_key):
+        return (f"that restore takes it only by prefix, and this workflow deletes the entries a fill "
+                f"replaced only once one under `{COMMIT_SUFFIX}` is there, so under any other suffix each "
+                f"fill's entry piles up beside the last")
+    return ("a restore whose key is not the save's misses every time, and nothing fails - the job "
+            "rebuilds from nothing instead")
+
+
+def serves(key: str, restored: dict) -> bool:
+    """Whether a fill's save under `key` writes the entry a restore (its with:) asks for: the save's
+    key is the restore's, or the restore's followed by COMMIT_SUFFIX."""
+    restored_key = str(restored.get("key", "")).rstrip()
+    return key in (restored_key, restored_key + COMMIT_SUFFIX)
+
+
+def check_action_restores(saves: list, calls: dict, problems: list) -> None:
+    """The fill workflows' saves, as check_cache_round_trip has them (the fill workflow, the job, the
+    family, the key, its with:), against the calls of composite actions that restore a family
+    ci.yaml's run reads (`calls`: family -> action_restores' calls, of ci.yaml's run and of every
+    other workflow). Each call is held on its own, by its key and paths as its inputs make them,
+    since calls with other inputs ask for other keys of one family: lint's call of setup-bazel asks
+    for bazel-disk under `...-[lint]`, and a call by another job would ask under that job's id.
+
+    A save serves a call whose key it is, or whose key followed by COMMIT_SUFFIX, and must name that
+    call's paths. A save that serves no call is refused beside each call no save serves, or beside
+    every call when each is served, for its key and for its paths, as a save is beside a workflow's
+    restore whose key it is not. A call no save serves is refused on its own where no such save is
+    left to name it. A call of a family a fill workflow saves whose key or paths still read an
+    input (INPUT_READ) is refused, since this check cannot say which entry it asks for, and no save
+    is held to it; the calls of a family no fill workflow saves are not read here."""
+    for family, found in calls.items():
+        filled = [(where, job_id, key, given) for where, job_id, saved, key, given in saves if saved == family]
+        if not filled:
+            continue
+        held = []
+        for path, job_id, action, run in found:
+            restored_key, restored_paths = str(run.get("key", "")).rstrip(), path_lines(run.get("path", ""))
+            if any(INPUT_READ.search(body) for text in (restored_key, str(run.get("path", "")))
+                   for body in EXPRESSION.findall(text)):
+                problems.append(error(path, f"job {job_id} restores cache family {family} through action {action} "
+                                            f"under key `{restored_key}` into {', '.join(restored_paths) or '(no path)'}, "
+                                            f"a key or a path that still reads an input of the action: this check "
+                                            f"resolves only a whole `${{{{ inputs.<name> }}}}`, to the scalar the "
+                                            f"call's with: gives that input or else to the scalar default the action "
+                                            f"declares for it, so it cannot say which entry the restore asks for or "
+                                            f"hold the fill's save to it; give the input such a value"))
+                continue
+            held.append((path, job_id, action, run))
+        unserved = [call for call in held if not any(serves(key, call[3]) for _, _, key, _ in filled)]
+        stray = False
+        for where, save_job, key, given in filled:
+            paths = path_lines(given.get("path", ""))
+            paired = [call for call in held if serves(key, call[3])]
+            stray = stray or not paired
+            for path, job_id, action, run in paired or unserved or held:
+                restored_key = str(run.get("key", "")).rstrip()
+                restored_paths = path_lines(run.get("path", ""))
+                if not paired:
+                    problems.append(error(where, f"job {save_job} saves family {family} under key `{key}`, but "
+                                                 f"action {action} restores it under `{restored_key}` where job "
+                                                 f"{job_id} of {path} calls it: a save's key must be the restore's, "
+                                                 f"or the restore's followed by `{COMMIT_SUFFIX}`; "
+                                                 f"{drift_why(key, restored_key)}"))
+                if paths != restored_paths:
+                    problems.append(error(where, f"job {save_job} saves family {family} from "
+                                                 f"{', '.join(paths) or '(no path)'}, but action {action} restores it "
+                                                 f"into {', '.join(restored_paths) or '(no path)'} where job {job_id} "
+                                                 f"of {path} calls it: the entry then holds other directories than the "
+                                                 f"job reads, and the job rebuilds what the fill already built"))
+        if stray:
+            continue
+        saved = ", ".join(f"`{key}` (job {save_job} of {where})" for where, save_job, key, _ in filled)
+        for path, job_id, action, run in unserved:
+            problems.append(error(path, f"job {job_id} restores cache family {family} through action {action} under "
+                                        f"`{str(run.get('key', '')).rstrip()}`, but no save of a fill workflow is "
+                                        f"under that key or that key followed by `{COMMIT_SUFFIX}`: they save the "
+                                        f"family only under {saved}, and a call takes no entry saved for a call with "
+                                        f"other inputs, so this restore misses every time, and nothing fails - the "
+                                        f"job rebuilds from nothing instead"))
 
 
 def check_fill_restores(where: str, caches: dict, refilled: set, problems: list) -> None:
@@ -1494,17 +1806,16 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # pull request's head: under the plain name that commit would carry a second ci-ok with another
 # tree's verdict.
 #
-# pr-title carries exactly one condition, PR_TITLE_NEEDS and PR_TITLE_IF (Decision 41, admitted by
-# Decision 46, dispatch://INFRA-7843/comment/c50592e8-c895-401f-a018-adb7fe5013f8), and every other
-# `if:` and `needs:` is refused. It takes no planned gate: on every pull-request and merge-group
-# event its condition is d679cfeb's draft term, so it runs after a failed or a skipped `changes`
-# and on a merge group's re-run attempt, where a step of it fails the attempt (ci-ok.sh's header);
-# on a dispatch it runs only where `changes` succeeded and planned it, so a request, which plans no
-# pr-title, starts none. Its steps check nothing on a dispatch or a scheduled run, where it
-# carries a name of its own. This one `if:` is admitted because a job GitHub skips leaves its name
-# unevaluated: the skipped pr-title of a request's or a draft's commit posts a check run named by
-# the expression's text, which is not pr-title, so it neither satisfies nor blocks the required
-# check.
+# pr-title carries exactly one condition, PR_TITLE_NEEDS and PR_TITLE_IF, and every other `if:`
+# and `needs:` is refused. It takes no planned gate: on every pull-request and merge-group event
+# its condition is `!cancelled()` and the draft term, so it runs after a failed or a skipped
+# `changes` and on a merge group's re-run attempt, where a step of it fails the attempt (ci-ok.sh's
+# header); on a dispatch it runs only where `changes` succeeded and planned it, so a request,
+# which plans no pr-title, starts none. Its steps check nothing on a dispatch or a scheduled run,
+# where it carries a name of its own. This one `if:` is admitted because a job GitHub skips leaves
+# its name unevaluated: the skipped pr-title of a request's or a draft's commit posts a check run
+# named by the expression's text, which is not pr-title, so it neither satisfies nor blocks the
+# required check.
 #
 # Whether a dispatch is of main is read by a shell test in the changes job (REF_STEP), not by an
 # expression: GitHub's `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false
@@ -1562,7 +1873,7 @@ MERGE_GROUP_MARKER_FORM = "github.event_name == 'merge_group' || needs.changes.o
 
 
 def own_gate(job_id: str) -> str:
-    """The job's own start gate, the one test of an output of changes that selects a job (Decision 39)."""
+    """The job's own start gate, the one test of an output of changes that selects a job."""
     return f"needs.changes.outputs.{job_id.replace('-', '_')}_planned == 'true'"
 
 
@@ -1587,7 +1898,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     """Rule 16. ci-ok-classes.jq leaves unclassified each job CI_OK_EXEMPT does not name whose if:
     tests an output of changes in any form but three: the job's own start gate
     (`needs.changes.outputs.<id>_planned == 'true'`, a conjunct of the whole condition, which it reads
-    as the planned class, Decision 39), the skip term (SKIP_TERM, a conjunct of the whole condition,
+    as the planned class), the skip term (SKIP_TERM, a conjunct of the whole condition,
     the same-head class) and the marker term beside the merge group's own test
     (MERGE_GROUP_MARKER_FORM, rule 30), since any other test can start a job where the plan did not
     plan it and ci-ok.sh fails a job in no class; this rule refuses each such job, and works no
@@ -1645,7 +1956,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                         f"{', '.join(outputs)} of changes, and no output of changes selects a job but "
                                         f"through the job's own start gate, `{own_gate(job_id)}`, as a conjunct of the "
                                         f"whole condition, on one of the five jobs whose start gate ci-ok-classes.jq "
-                                        f"reads (gated_jobs, Decision 39; pr-title's gate is its own `if:`): a gate "
+                                        f"reads (gated_jobs; pr-title's gate is its own `if:`): a gate "
                                         f"inside a `||`, under a negation, in another comparison, "
                                         f"on another job or of another job's output can start a job where the plan did "
                                         f"not plan it, and ci-ok.sh fails a job in no class; besides that gate, the one "
@@ -1816,11 +2127,11 @@ def check_ci_ok(documents: dict, problems: list) -> None:
             # jobs call holds one job per caller, each reporting under its own caller's id.
             called_jobs = {name: j for name, j in (called.get("jobs") or {}).items()
                            if job_id in called_job_owners(callers, name)}
-            # The job that reports is the called workflow's job whose last step is the report:
-            # always() first, so it runs after a failed step too, and ended only by the call's own
-            # condition (the ci-ok-changes input). Its `job:` is the caller's id, written out or read
-            # from an input this caller passes it, so a file several jobs call reports for whichever
-            # of its callers ran it.
+            # The job that reports is the called workflow's job whose last step is the report, with
+            # `if: always()` and no other term, as a job of ci.yaml ends: so it runs after a failed
+            # step too, and no term after always() can skip it on the merge-group run it reports for.
+            # Its `job:` is the caller's id, written out or read from an input this caller passes it,
+            # so a file several jobs call reports for whichever of its callers ran it.
             passed = job.get("with") or {}
 
             def reported_job(value: str) -> str:
@@ -1828,13 +2139,13 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                 return str(passed.get(named.group(1), "")) if named else value
 
             reports = [((j or {}).get("steps") or [])[-1] for j in called_jobs.values() if (j or {}).get("steps")]
-            if not any(s.get("uses") == REPORT_ACTION and str(s.get("if", "")).startswith("always()")
+            if not any(s.get("uses") == REPORT_ACTION and str(s.get("if", "")) == "always()"
                        and reported_job(str((s.get("with") or {}).get("job", ""))) == job_id
                        and str((s.get("with") or {}).get("changes", "")) == "${{ inputs.ci-ok-changes }}"
                        and str((s.get("with") or {}).get("job-status", "")) == REPORT_STATUS for s in reports):
                 problems.append(error(WORKFLOW, f"{job['uses']}, which job {job_id} calls, has no job "
-                                                f"whose last step is `uses: {REPORT_ACTION}` with an `if:` that starts with "
-                                                f"`always()`, `job: {job_id}`, `changes: ${{{{ inputs.ci-ok-changes }}}}` and "
+                                                f"whose last step is `uses: {REPORT_ACTION}` with `if: always()` and no "
+                                                f"other term, `job: {job_id}`, `changes: ${{{{ inputs.ci-ok-changes }}}}` and "
                                                 f"`job-status: {REPORT_STATUS}`, so a merge-group run {job_id}'s own result "
                                                 f"decides gets no failing ci-ok until the {VERDICT_JOB} job has waited for every "
                                                 f"other job of the run"))
@@ -1863,7 +2174,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 # is no positive test and holds on a replacement. The exceptions: a job CI_OK_EXEMPT names (outside
 # ci-ok's accounting, it judges nothing a replacement owes), ci-ok's own steps among them, and the
 # ci-ok-report action, which no workflow file holds; each is matched by its file and its job, never
-# by a step's name alone. Ported from edbe0750's check_merge_group_terms to this layout.
+# by a step's name alone.
 MERGE_GROUP_TEST = re.compile(r"github\.event_name\s*==\s*'merge_group'", re.I)
 GROUP_BASE_READ = re.compile(r"github\.event\.merge_group\.base_sha", re.I)
 # The term of each place: a job of ci.yaml reads the changes job's output, a step of changes the
@@ -1876,11 +2187,12 @@ GROUP_TERMS = {
 }
 
 
-def _expressions(text: str) -> list:
-    """The expressions of a value: each `${{ }}` in it, or the whole value where it holds none (a
-    bare `if:`)."""
-    found = list(quote_aware_expressions(text))
-    return found if found else [text]
+def _expressions(condition: str) -> list:
+    """The expressions of an `if:`: each `${{ }}` in it, or the whole value where it holds none,
+    since GitHub reads a bare `if:` as one expression. Every other field reads a context only inside
+    `${{ }}` (quote_aware_expressions)."""
+    found = list(quote_aware_expressions(condition))
+    return found if found else [condition]
 
 
 def _group_structure(text: str) -> tuple:
@@ -1953,26 +2265,26 @@ def _group_term_missing(structure: tuple, reference: re.Pattern, replacement: re
 
 def _group_term_problems(file: str, where: str, holder: dict, term: str, problems: list) -> None:
     """Rule 30 for one job or step `holder` of `file`: its own condition, and every read of the
-    group's base in it, its steps aside."""
-    condition = str(holder.get("if", ""))
+    group's base in it, its steps aside. Its `if:` is read whole where it holds no `${{ }}`; the text
+    of any other field outside `${{ }}` is literal, and reads no context."""
+    condition = _expressions(str(holder.get("if", "")))
     marker = re.compile(rf"{re.escape(term)}\s*!=\s*''", re.I)
     if any(MERGE_GROUP_TEST.search(expression)
            and _group_term_missing(_group_structure(expression), MERGE_GROUP_TEST, marker)
-           for expression in _expressions(condition)):
+           for expression in condition):
         problems.append(error(file, f"{where} runs only on a merge group (`github.event_name == 'merge_group'`) and "
                                     f"its condition has no effective replacement marker beside that test: add "
                                     f"`|| {term} != ''` beside the merge-group test, so the replacement of the "
                                     f"group's lost work runs it as the group's run would (rule 30)"))
     held = {k: v for k, v in holder.items() if k not in ("if", "steps")}
     recorded_base = re.compile(re.escape(term), re.I)
-    for value in [condition] + [text for _, text in strings_of(held)]:
-        for expression in _expressions(value):
-            if (GROUP_BASE_READ.search(expression)
-                    and _group_term_missing(_group_structure(expression), GROUP_BASE_READ, recorded_base, fallback=True)):
-                problems.append(error(file, f"{where} reads github.event.merge_group.base_sha with no immediate fallback to the "
-                                            f"replacement run's recorded base: read "
-                                            f"`github.event.merge_group.base_sha || {term}` (rule 30)"))
-                return
+    for expression in condition + [found for _, text in strings_of(held) for found in quote_aware_expressions(text)]:
+        if (GROUP_BASE_READ.search(expression)
+                and _group_term_missing(_group_structure(expression), GROUP_BASE_READ, recorded_base, fallback=True)):
+            problems.append(error(file, f"{where} reads github.event.merge_group.base_sha with no immediate fallback to the "
+                                        f"replacement run's recorded base: read "
+                                        f"`github.event.merge_group.base_sha || {term}` (rule 30)"))
+            return
 
 
 def check_merge_group_terms(documents: dict, problems: list) -> None:
@@ -2024,12 +2336,10 @@ def check_merge_group_terms(documents: dict, problems: list) -> None:
 # (.github/ci-notes/private-names.md#the-completion-handler-pr-title-repairyaml).
 #
 # The rule reads those two files alone, each by its path and each job by its id, whether or not a
-# job names the list, so a job that drops the list cannot leave its shape unread. Ported from
-# bf7dee05's check-workflow-secrets.py (scanner_gap, steps_gap and handler_gap) to this checker.
-# That file's rules over every other workflow, a list of the stored secrets a job may read and a
-# ban on forwarding one to a called workflow, are not: on this layout each Bazel job of ci.yaml
-# reads the remote cache's three named secrets, and a trusted caller forwards them
-# (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads).
+# job names the list, so a job that drops the list cannot leave its shape unread. It holds no other
+# workflow to a list of the stored secrets a job may read, and bans no forwarding of one to a called
+# workflow: each Bazel job of ci.yaml reads the remote cache's three named secrets, and a trusted
+# caller forwards them (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads).
 #
 # The scan job's check is the private-names check, posted by the job of that id in the file
 # MERGE_GROUP_CHECKS names. No name here holds the word CodeQL's clear-text logging query reads as
@@ -2215,7 +2525,8 @@ def yaml_line(key, value) -> str:
 
 
 def mapping_differences(have, wanted: dict) -> str:
-    """Each key in which a step's `with:` or `env:` differs from its fixed one, with what it holds."""
+    """Each key in which a step's `with:` or `env:` differs from its fixed one, its type included
+    (same), with what it holds."""
     have = have if isinstance(have, dict) else {}
     found = []
     for key in sorted(set(have) | set(wanted), key=str):
@@ -2223,7 +2534,7 @@ def mapping_differences(have, wanted: dict) -> str:
             found.append(f"{key} is not in it")
         elif key not in have:
             found.append(f"{key} is missing")
-        elif have[key] != wanted[key]:
+        elif not same(have[key], wanted[key]):
             held, fixed = (yaml_line(key, value).partition(": ")[2] for value in (have[key], wanted[key]))
             found.append(f"{key} is {held}, not {fixed}")
     return "; ".join(found)
@@ -2322,8 +2633,9 @@ def steps_gap(steps, wanted_steps: tuple):
     wanted, each carrying its name and its fixed keys alone, by its fixed action or command, with
     its fixed `with:` or `env:`, and naming no stored secret in its name. A fixed key holds its
     value's type as well (same), so `continue-on-error: 1` is no `true` and `timeout-minutes: "3"`
-    no 3. A step whose fixed keys hold no `continue-on-error` carries none, so its failure fails the
-    job."""
+    no 3, and so does each value of the fixed `with:` or `env:`, so `persist-credentials: 0` is no
+    `false`. A step whose fixed keys hold no `continue-on-error` carries none, so its failure fails
+    the job."""
     if not isinstance(steps, list) or len(steps) != len(wanted_steps) or not all(isinstance(s, dict) for s in steps):
         return f"it does not run exactly its {len(wanted_steps)} steps"
     for step, (what, fixed_keys, does, pattern, fixed, given, wanted) in zip(steps, wanted_steps):
@@ -2339,7 +2651,7 @@ def steps_gap(steps, wanted_steps: tuple):
             held = step.get(key)
             if not same(held, fixed_value):
                 return f"{what} carries {step_key_said(key, held)}, not {step_key_said(key, fixed_value)}"
-        if step.get(given) != wanted:
+        if not same(step.get(given), wanted):
             fixed_lines = ", ".join(f"`{yaml_line(key, wanted[key])}`" for key in sorted(wanted))
             return (f"{what} carries another {given}: than its fixed one: {mapping_differences(step.get(given), wanted)}; "
                     f"its fixed {given}: is {fixed_lines}")
@@ -2442,7 +2754,7 @@ def check_private_name_workflows(problems: list) -> list:
 
 
 # ------------------------------------------------- what check-workflow-files.sh runs
-def check(documents: dict | None = None) -> tuple:
+def check(documents: dict | None = None, reported_inputs: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
     report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 30) read
     ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
@@ -2451,7 +2763,10 @@ def check(documents: dict | None = None) -> tuple:
     and every rule here passes over a tree that holds one: what it would read of that file is
     unknown, and a second refusal of the same fault would say nothing more. When `documents` is
     given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
-    reuse those already-parsed mappings instead of re-reading and re-parsing every workflow."""
+    reuse those already-parsed mappings instead of re-reading and re-parsing every workflow.
+    `reported_inputs` names action files whose read or syntax errors rule 11 already reported.
+    An action loader refusal preserves collected problems and adds its own annotation unless
+    that input's error was already reported."""
     global _PRELOADED_WORKFLOWS
     problems: list = []
     report: list = []
@@ -2470,9 +2785,10 @@ def check(documents: dict | None = None) -> tuple:
         check_ci_results_workflow(problems)
         report += check_private_name_workflows(problems)
     except RepositoryInputError as refusal:
-        if refusal.path.startswith(f"{WORKFLOW_DIR}/") or refusal.path.startswith(f"{ACTIONS_DIR}/"):
+        if refusal.path.startswith(f"{WORKFLOW_DIR}/"):
             return [], report
-        return [refusal.annotation()], report
+        if refusal.path not in (reported_inputs or ()):
+            problems.append(refusal.annotation())
     finally:
         _PRELOADED_WORKFLOWS = previous
     return list(dict.fromkeys(problems)), report

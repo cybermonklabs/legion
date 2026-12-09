@@ -11,8 +11,10 @@
 #                 in the skip term and the marker term: mapped to that output. `changes` publishes
 #                 the gate from the plan (Decision 39), so the job starts exactly where the plan
 #                 holds its work, and ci-ok holds it to success where the gate is 'true' and to a
-#                 skip everywhere else, a skip run's and a formal-models-deep dispatch's runs among
-#                 them, where `changes` plans nothing (ci-ok.sh). A planned job is in no other class;
+#                 skip everywhere else (ci-ok.sh): a skip run plans nothing, and a
+#                 formal-models-deep dispatch plans no Bazel entry, so it sets the gates of shard,
+#                 browser, lint and browser-report false, and priority-conflicts' 'true' on main's
+#                 deep dispatch alone. A planned job is in no other class;
 #   always_run    each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of `changes`
 #                 (`changes` itself among them), whose `if:` holds no skip term (same_head below)
 #                 and is not inputs.formal-models-deep: every job runs on every run but a

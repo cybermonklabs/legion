@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
@@ -64,41 +65,139 @@ async function dumpGoroutines(dispatch: HarnessProcess): Promise<void> {
   console.error(`--- dispatch's goroutines at that moment end ${relative(REPO, dispatch.log)}`);
 }
 
-/** Starts the harness, runs `body`, and stops every process it started. A port variable the
- *  caller set (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`,
- *  `PLAIN_HTTP_PORT`) is used as given; unset, the OS chooses, so a docs run and an e2e run share a
- *  machine without a port of their own, each with its own DATABASE_URL. */
-export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Promise<T> {
-  if (!process.env.DATABASE_URL) {
-    throw new Error("DATABASE_URL must name a Postgres database this run may truncate and reseed.");
+/** Runs lifecycle SQL through the shared libpq URL helper: only a password-free URL in psql's
+ *  arguments, and its password in that client's environment. Never format the raw URL in errors. */
+async function mediaDatabaseSQL(url: string, ...statements: string[]): Promise<void> {
+  const child = Bun.spawn(
+    [
+      "bash",
+      "-c",
+      `set +x
+set -eu
+. "$1"
+shift
+unset PGHOSTADDR
+pg_url_run "$DOCS_MEDIA_DATABASE_URL" psql -X -q -v ON_ERROR_STOP=1 "$@"`,
+      "docs-media-database",
+      join(REPO, "packages/envoy/scripts/lib/pg-url.sh"),
+      ...statements.flatMap((statement) => ["-c", statement]),
+    ],
+    { env: { ...process.env, DOCS_MEDIA_DATABASE_URL: url }, stderr: "pipe", stdout: "ignore" }
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  if (status !== 0) {
+    throw new Error(`Docs media database lifecycle exited ${status}:\n${stderr.trim()}`);
   }
+}
+
+/** Starts the harness on fresh databases, runs `body`, stops its processes and drops only the
+ *  databases this call created. DATABASE_URL supplies the server and login, not data to reset.
+ *  A caller's port variables still pin ports; unset, the OS chooses them. */
+export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Promise<T> {
+  const callerURL = process.env.DATABASE_URL ?? "";
+  // Keep the authority as libpq reads it, including escaped credentials; the broker uses this
+  // same URL shape when it derives its database. Never include a refused URL in the error.
+  const server = callerURL.match(/^(postgres(?:ql)?:\/\/[^/?]+)\/([^/?]+)(\?.*)?$/);
+  if (server === null) {
+    throw new Error("DATABASE_URL must name a Postgres URL whose login can create databases.");
+  }
+  const name = `docs_media_${randomUUID().replaceAll("-", "")}`;
+  // A query's dbname overrides the path in libpq. Remove it without rewriting other parameters
+  // (URLSearchParams would change a password's literal + to a space).
+  let query: string;
+  try {
+    query = (server[3]?.slice(1) ?? "")
+      .split("&")
+      .filter((parameter) => decodeURIComponent(parameter.split("=")[0] ?? "") !== "dbname")
+      .join("&");
+  } catch {
+    throw new Error("DATABASE_URL has an invalid percent escape in a query parameter name.");
+  }
+  const databaseURL = `${server[1]}/${name}${query ? `?${query}` : ""}`;
   if (!existsSync(WEB_DIST)) {
     throw new Error(
       `${WEB_DIST} is missing: build the dashboard first (cd packages/dispatch && bun run build:web).`
     );
   }
-  // The docs show the credential feature on, against the fake broker the harness starts, whatever
-  // the shell's broker switch (`packages/dispatch/e2e/harness-broker.ts`) says; unset is that fake.
-  // The e2e modules read the switch, and the ports, when they are first evaluated, so they are
-  // imported only once the environment holds what they must read.
-  delete process.env.DISPATCH_E2E_AGENT_SECRETS_URL;
-  const { startHarness } = await import("@legion/dispatch-e2e/harness-start");
   const interrupted = new AbortController();
-  const starting = startHarness({ logDir: join(WORK, "harness"), signal: interrupted.signal });
+  const owned: string[] = [];
+  const previous: NodeJS.ProcessEnv = {
+    DATABASE_URL: callerURL,
+    DISPATCH_E2E_AGENT_SECRETS_URL: process.env.DISPATCH_E2E_AGENT_SECRETS_URL,
+    DISPATCH_E2E_STACKS: process.env.DISPATCH_E2E_STACKS,
+    PLAYWRIGHT_BASE_URL: process.env.PLAYWRIGHT_BASE_URL,
+    PLAYWRIGHT_DATABASE_URL: process.env.PLAYWRIGHT_DATABASE_URL,
+  };
+  let starting: Promise<E2eHarness> | undefined;
+  let stopping: Promise<void> | undefined;
+  const stop = (): Promise<void> => {
+    stopping ??= (async () => {
+      const failures: unknown[] = [];
+      try {
+        await starting?.then(
+          (harness) => harness.stop(),
+          () => undefined
+        );
+      } catch (error) {
+        failures.push(error);
+      }
+      // End only this login's remaining sessions before a plain drop, which also works for a
+      // non-superuser while autovacuum is attached.
+      for (const database of owned.toReversed()) {
+        try {
+          await mediaDatabaseSQL(
+            callerURL,
+            "select pg_terminate_backend(pid) from pg_stat_activity " +
+              `where datname = '${database}' and usename = current_user and pid <> pg_backend_pid()`,
+            `drop database if exists ${database}`
+          );
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      if (failures.length > 0) throw new AggregateError(failures, "Docs media cleanup failed");
+    })();
+    return stopping;
+  };
   const onSignal = () => {
     interrupted.abort();
-    void starting
-      .then(
-        (started) => started.stop(),
-        () => undefined
-      )
-      .then(() => process.exit(130));
+    void stop().then(
+      () => process.exit(130),
+      (error) => {
+        console.error(error);
+        process.exit(1);
+      }
+    );
   };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
   let started: E2eHarness | undefined;
   try {
+    // Include allocation in starting, so a signal waits for an in-flight CREATE and its
+    // ownership record before cleanup. Reserve the broker name before its force-drop/recreate.
+    starting = (async () => {
+      for (const database of [name, `${name}_broker`]) {
+        if (interrupted.signal.aborted) throw new Error("Docs media interrupted");
+        await mediaDatabaseSQL(callerURL, `create database ${database} strategy file_copy`);
+        owned.push(database);
+        await mediaDatabaseSQL(callerURL, `alter database ${database} set jit = off`);
+      }
+      process.env.DATABASE_URL = databaseURL;
+      delete process.env.PLAYWRIGHT_BASE_URL;
+      delete process.env.PLAYWRIGHT_DATABASE_URL;
+      delete process.env.DISPATCH_E2E_STACKS;
+      // The docs always start their own broker, whatever a deployed/e2e caller's environment
+      // held. Static imports would read those switches before the docs set their own values.
+      delete process.env.DISPATCH_E2E_AGENT_SECRETS_URL;
+      const { startHarness } = await import("@legion/dispatch-e2e/harness-start");
+      return startHarness({ logDir: join(WORK, "harness"), signal: interrupted.signal });
+    })();
     started = await starting;
+    for (const key of Object.keys(started.env)) previous[key] = process.env[key];
     Object.assign(process.env, started.env);
     const { resetDatabase } = await import("@legion/dispatch-e2e/seed");
     return await body({
@@ -121,9 +220,12 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
     }
     throw error;
   } finally {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-    await started?.stop();
+    try {
+      await stop();
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
   }
 }
 

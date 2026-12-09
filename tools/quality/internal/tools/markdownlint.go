@@ -37,7 +37,7 @@ func (markdownlintTool) Run(ctx context.Context, env run.Env, side run.Side, _ r
 	if err != nil {
 		return run.Result{}, err
 	}
-	root, report, err := markdownlintTree(env, side, npm)
+	root, report, err := markdownlintTree(ctx, env, side, npm)
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -64,7 +64,7 @@ func (markdownlintTool) Run(ctx context.Context, env run.Env, side run.Side, _ r
 
 // markdownlintTree copies only the selected files and base rules. The CLI discovers configuration
 // beside its inputs even when passed --config, so running it in either source tree is not safe.
-func markdownlintTree(env run.Env, side run.Side, npm string) (string, string, error) {
+func markdownlintTree(ctx context.Context, env run.Env, side run.Side, npm string) (string, string, error) {
 	root := filepath.Join(env.Temp, "markdownlint-"+side.Name)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", "", err
@@ -82,7 +82,7 @@ func markdownlintTree(env run.Env, side run.Side, npm string) (string, string, e
 			return "", "", err
 		}
 	}
-	configPath, err := env.Config(markdownlintConfig)
+	configPath, err := env.Config(ctx, markdownlintConfig)
 	if err != nil {
 		return "", "", err
 	}

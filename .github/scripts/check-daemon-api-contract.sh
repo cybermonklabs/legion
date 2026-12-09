@@ -58,6 +58,14 @@
 # DAEMON_API_CONTRACT_BASE is refused: this check reads no merge group's base off its payload. The
 # head is HEAD, read as committed, not off the disk.
 #
+# CI_COMPARISON_KIND=none is the explicit no-base fact of a local plan with no base, which the
+# lint-base configuration passes in place of CI_BASE_SHA (tools/bazelci/cmd/bazel-shards's package
+# doc). With it the check reads no base, no event and no merge ref, and fetches nothing: rules 1,
+# 2, 5 and 6, which compare the change with its base, print that they have none and refuse
+# nothing, and rules 3 and 4, which read HEAD alone, and the read of L run as ever. It then exits
+# 0 where HEAD passes them and 1 where it does not. It refuses CI_COMPARISON_KIND of another value,
+# and the fact beside DAEMON_API_CONTRACT_BASE, which would name a base.
+#
 # Every read is of git objects. CI's checkout is one commit deep, so where the base commit is
 # absent (a pull request's merge-ref parent, or a DAEMON_API_CONTRACT_BASE that is a whole commit
 # id) the check fetches it from origin, one commit deep and without blobs
@@ -74,7 +82,8 @@
 # commit that added it gave its entries.
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
-# pull request, or with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set.
+# pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
+# CI_COMPARISON_KIND=none, with no base.
 # //.github/scripts:check_daemon_api_contract runs it in ci.yaml's lint job, and its tests
 # (check-daemon-api-contract.test.sh) run in a shard.
 set -euo pipefail
@@ -236,8 +245,29 @@ def fetched(sha: str, base_is: str) -> str:
     return sha
 
 
+comparison = os.environ.get("CI_COMPARISON_KIND")
+if comparison is not None and comparison != "none":
+    fatal(
+        RUNNER,
+        f"CI_COMPARISON_KIND is {one_line(comparison)!r}: a plan with no base passes none, and a plan "
+        f"with a base passes no CI_COMPARISON_KIND",
+    )
+no_base = comparison == "none"
 override = os.environ.get("DAEMON_API_CONTRACT_BASE", "")
-if override:
+if no_base:
+    if override:
+        fatal(
+            RUNNER,
+            f"this run names the base DAEMON_API_CONTRACT_BASE ({one_line(override)}) and the no-base "
+            f"fact CI_COMPARISON_KIND=none: a run has its base or none",
+        )
+    base = None
+    base_is = "no base (CI_COMPARISON_KIND=none)"
+    print(
+        "the daemon API contract check has no base (CI_COMPARISON_KIND=none): rules 1, 2, 5 and 6 "
+        "compare a change with its base, so they compare nothing; rules 3 and 4 read HEAD"
+    )
+elif override:
     base_is = f"DAEMON_API_CONTRACT_BASE ({one_line(override)})"
     # CI hands a whole commit id, which a checkout one commit deep may lack.
     if re.fullmatch(r"[0-9a-f]{40}", override):
@@ -269,14 +299,17 @@ else:
 head = git(["rev-parse", "--verify", "HEAD^{commit}"], "HEAD", SCRIPT).decode().strip()
 
 # What the change does, path by path: the two trees' diff, with no rename read (a rename is a
-# deletion and an addition, which needs no blob), and every path the head holds.
-raw = git(
-    ["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, head],
-    f"the diff of HEAD with the base, {base_is}",
-    SCRIPT,
-)
-fields = raw.decode("utf-8", "surrogateescape").split("\0")
-changed: dict[str, str] = {fields[i + 1]: fields[i][:1] for i in range(0, len(fields) - 1, 2)}
+# deletion and an addition, which needs no blob), and every path the head holds. With no base the
+# change is unknown: no path is changed, so every rule that reads the diff refuses nothing.
+changed: dict[str, str] = {}
+if base is not None:
+    raw = git(
+        ["diff-tree", "-r", "-z", "--no-renames", "--name-status", base, head],
+        f"the diff of HEAD with the base, {base_is}",
+        SCRIPT,
+    )
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")
+    changed = {fields[i + 1]: fields[i][:1] for i in range(0, len(fields) - 1, 2)}
 held = set(
     git(["ls-tree", "-r", "-z", "--name-only", head], "the paths HEAD holds", SCRIPT)
     .decode("utf-8", "surrogateescape")
@@ -676,6 +709,12 @@ if refusals:
         file=sys.stderr,
     )
     raise SystemExit(1)
+if no_base:
+    print(
+        f"the daemon API contract check passes at HEAD with {base_is}: L = {last}, {len(entries)} "
+        f"entries with their fixtures and no committed number; with no base it compared no change"
+    )
+    raise SystemExit(0)
 print(
     f"the daemon API contract check passes, compared with the base, {base_is}: L = {last}, "
     f"{len(entries)} entries with their fixtures, no numbered entry added or renumbered, and no "

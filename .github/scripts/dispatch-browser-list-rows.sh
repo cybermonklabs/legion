@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# The row check of one Playwright run of the embedder, multiprocess or visual leg of the Dispatch
-# browser suite: the rows the list reporter gave a final result, set against the count that
+# The row check of one Playwright run of the embedder, ask-card, multiprocess or visual leg of
+# the Dispatch browser suite: the rows the list reporter gave a final result, set against the count that
 # `playwright test --list` prints for the selection the leg declares.
 #
 #   .github/scripts/dispatch-browser-list-rows.sh <run> <log> <listing> <listing status>
 #
-# dispatch-browser-embedder-suite.sh, dispatch-browser-multiprocess-suite.sh and
+# dispatch-browser-package-suite.sh, dispatch-browser-multiprocess-suite.sh and
 # dispatch-browser-visual-suite.sh run it after each Playwright run. <run> names the run in the
 # line it prints. <log> is what the run printed, the list reporter among it. <listing> is what
 # `--list --reporter=list` printed for the selection the leg declares, which the run took too, and

@@ -75,6 +75,7 @@ GROUPS = [
         "TestADroppedHandOverFenceEndsTheMergeItHeldOpen",
         "TestADueBackstopWakesItsPodsLifecycleLaneOnce",
         "TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject",
+        "TestAFailedFinishOfTheMarkedWriteMovesNothingAgainstScratchDispatch",
         "TestAFailedPendingBasisSeedIsRetriedOnItsBackoff",
         "TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes",
         "TestAFailedWebhookAppCheckIsNamedAndCheckedAgainWhileTheRepositoryIsWorked",
@@ -86,6 +87,7 @@ GROUPS = [
         "TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine",
         "TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent",
         "TestAGitHubRedirectOfAPairsOldNameShowsItsTransfer",
+        "TestAHandOverQueuedBehindTheMarkedWriteKeepsItsFenceAgainstScratchDispatch",
         "TestAHandOverWritesTheStatusAndTheLabelTogether",
         "TestAHeldChildCloseHoldsTheArchitectsLaterNotices",
         "TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause",
@@ -126,6 +128,8 @@ GROUPS = [
         "TestALiveRoundKeepsThePodForTheLaunchAPauseOwesWhetherOrNotItKeepsItsSession",
         "TestALiveRoundNamesTheLaunchAPauseOwesThatForgotItsSession",
         "TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow",
+        "TestALostReplyOfTheMarkedWriteFindsItsEventAgainstScratchDispatch",
+        "TestALostRouterNotFoundThenAnotherWritesOnPatchAtTheReadSequenceAgainstScratchDispatch",
         "TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver",
         "TestAMergeForwardAskInMergingGoesToTheMerger",
         "TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost",
@@ -139,6 +143,8 @@ GROUPS = [
         "TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt",
         "TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRecordedThenPromoted",
         "TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedItSaysClosed",
+        "TestANextChangesTodoHeldUntilPromotionLeavesItsChangeAgainstScratchDispatch",
+        "TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite",
         "TestANoticeForAnEndedArchitectFinishesWithoutDelivery",
         "TestANoticeGoesToTheOwningArchitectsRoleTopicAlone",
         "TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns",
@@ -256,6 +262,7 @@ GROUPS = [
         "TestARoundThisDaemonOpenedIsNeverABootRound",
         "TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift",
         "TestARoundsCallThatYieldedToALaunchsActThatWasNotMadeTellsNobody",
+        "TestARouterNotFoundWritesOnPatchAsMainDoesAgainstScratchDispatch",
         "TestARowDueLaterRunsWhenItsLanesTimerFires",
         "TestARowQueuedBeforeTheFillActsOnTheFilledRepository",
         "TestARunOfFailedReadsIsRetriedThenRecordedUnavailable",
@@ -385,6 +392,7 @@ GROUPS = [
         "TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions",
         "TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks",
         "TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed",
+        "TestOnlyANextChangesTodoGoesOnTheMarkedRoute",
         "TestOnlyAReasonThatOpensOnTheMarkMakesARoundBreakItsPod",
         "TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy",
         "TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind",
@@ -511,6 +519,7 @@ GROUPS = [
         "TestTheArchitectThatOwnsANotice",
         "TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository",
         "TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves",
+        "TestTheBootListingNamesTheWriteOfItsNewestStatusChange",
         "TestTheBootLogNamesTheDispatchCredential",
         "TestTheBootOfAPausedProjectAsksItsWaitingStopsAgainAtOnce",
         "TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue",
@@ -551,6 +560,7 @@ GROUPS = [
         "TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad",
         "TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker",
         "TestTheLoginsReadReadsNoAppAgainOnceItReadItsLogin",
+        "TestTheMarkedEventBeforeTheRowFinishesMovesNothingAgainstScratchDispatch",
         "TestTheMergeStateReadMovesAnApprovedIssueToAccepting",
         "TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed",
         "TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened",
@@ -586,6 +596,7 @@ GROUPS = [
         "TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering",
         "TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld",
         "TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch",
+        "TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError",
         "TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound",
         "TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend",
         "TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest",
@@ -1997,10 +2008,10 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models-chain job's three e2e tests (daemon_step_models_chain_test), in //go:build e2e
-# files: the chain's two, and TestSessionsNATSURLNamesNatsdsOwnAddress, which holds the URL part
-# two's NATS setup of the approved-version news proof hands out to the address natsd claimed.
+# The step-models-chain job's e2e tests (daemon_step_models_chain_test): the chain, the real
+# Claude Code late-completion proof and the NATS URL proof for approved-version news sessions.
 STEP_MODELS_CHAIN = [
+    "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestSessionsNATSURLNamesNatsdsOwnAddress",
     "TestStepModelsLive",
     "TestTheStandInGivesEachResponseItsOwnID",

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +25,8 @@ func runRan(t *testing.T, args ...string) result {
 func lines(out string) map[string]bool {
 	set := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		set[line] = true
+		state, _, _ := strings.Cut(line, " configuration=")
+		set[state] = true
 	}
 	return set
 }
@@ -34,27 +37,34 @@ func lines(out string) map[string]bool {
 func onRunner(t *testing.T, shape string) string {
 	t.Helper()
 	dir := t.TempDir()
-	copyDir(t, testdata("bazel", shape, "testlogs"), filepath.Join(dir, "testlogs"))
 	stream, err := bep.ReadFile(testdata("bazel", shape, "bep.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := ""
+	if stream.ExecutionRoot == "" {
+		t.Fatal("capture has no native execution root")
+	}
+	copied := map[string]bool{}
 	for _, r := range stream.TestResults {
 		for _, o := range r.Outputs {
-			if before, _, ok := strings.Cut(o.URI, "/testlogs/"); ok && root == "" {
-				root = before + "/testlogs/"
+			if o.Name != "test.log" {
+				continue
+			}
+			prefix, _, ok := strings.Cut(nativeOutput(stream.ExecutionRoot, o), "/testlogs/")
+			if !ok {
+				t.Fatal("capture has no native test output identity")
+			}
+			if !copied[prefix] {
+				copyDir(t, testdata("bazel", shape, "testlogs"), filepath.Join(dir, filepath.FromSlash(prefix), "testlogs"))
+				copied[prefix] = true
 			}
 		}
-	}
-	if root == "" {
-		t.Fatalf("bazel/%s/bep.json names no file under a testlogs directory", shape)
 	}
 	data, err := os.ReadFile(testdata("bazel", shape, "bep.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = bytes.ReplaceAll(data, []byte(root), []byte("file://"+filepath.Join(dir, "testlogs")+"/"))
+	data = bytes.ReplaceAll(data, []byte(stream.ExecutionRoot), []byte(dir))
 	if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -170,26 +180,132 @@ func TestRanCompareNamesMissingAndUnexpected(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := runRan(t, append([]string{"--compare", list}, run...)...)
-	r.require(t, 1, "missing //:reports_test", "missing //:not_requested", "unexpected //:gen")
-	if strings.Contains(r.out, "missing //:pass_test") || strings.Contains(r.out, "unexpected //:pass_test") {
-		t.Errorf("the comparison names //:pass_test, which ran and is listed")
+	r.require(t, 1, "missing //:reports_test", "missing //:not_requested", "missing //:pass_test", "unexpected //:gen")
+	if strings.Contains(r.out, "unexpected //:pass_test") {
+		t.Errorf("the comparison calls a listed target unexpected")
 	}
 	if err := os.WriteFile(list, []byte("//:pass_test\n//:gen\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r = runRan(t, append([]string{"--compare", list}, run...)...)
+	r = runRan(t, "--compare", list, testdata("uploads", "build", "results"))
 	r.require(t, 0, "the targets that ran are the list's 2")
 	if strings.Contains(r.out, "missing") || strings.Contains(r.out, "unexpected") {
 		t.Errorf("an equal list printed a difference")
 	}
-	// A local result is no served one: listed, it is not missing, and off the list it is
-	// unexpected.
+	// A local result is not execution: listed, it is missing; unlisted, it is not an
+	// unexpected execution.
 	if err := os.WriteFile(list, []byte("//:pass_test\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	r = runRan(t, "--compare", list, testdata("bazel", "action-cache-hit"))
-	r.require(t, 1, "unexpected //:reports_test", "unexpected @@ext+//:ext_test")
-	if strings.Contains(r.out, "missing //:pass_test") {
-		t.Errorf("the comparison names //:pass_test, a local result, as missing")
+	r.require(t, 1, "missing //:pass_test", "1 missing, 0 unexpected")
+	if strings.Contains(r.out, "\nunexpected ") {
+		t.Errorf("the comparison calls local cache hits executions")
+	}
+}
+
+func TestRanRequiresSuccessfulConfiguredEvidence(t *testing.T) {
+	for _, kind := range []string{"unsuccessful completion", "aborted completion", "no spawn", "local hit"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			shape := "remote-hit"
+			if kind == "local hit" {
+				shape = "action-cache-hit"
+			}
+			nativePair(t, dir, testdata("bazel", shape, "bep.json"), testdata("bazel", shape, "execution-log.binpb.zst"))
+			editNativeEvents(t, dir, func(e map[string]json.RawMessage) bool {
+				if e["completed"] != nil && bytes.Contains(e["id"], []byte(`"label":"//:gen"`)) {
+					switch kind {
+					case "unsuccessful completion":
+						e["completed"] = json.RawMessage(`{"success":false}`)
+					case "aborted completion":
+						delete(e, "completed")
+						e["aborted"] = json.RawMessage(`{"reason":"USER_INTERRUPTED"}`)
+					}
+				}
+				return true
+			})
+			if kind == "no spawn" {
+				editRanSpawns(t, dir, func(fields [][]byte) [][]byte {
+					if bytes.Contains(bytes.Join(fields, nil), []byte("//:gen")) {
+						return nil
+					}
+					return fields
+				})
+			}
+			list := filepath.Join(t.TempDir(), "must-run.txt")
+			if err := os.WriteFile(list, []byte("//:gen\n//:pass_test\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r := runRan(t, "--compare", list, dir)
+			r.require(t, 1, "missing //:gen", "missing //:pass_test")
+			switch kind {
+			case "unsuccessful completion", "aborted completion":
+				if !strings.Contains(r.out, "//:gen failed") {
+					t.Errorf("unsuccessful completion was not failed:\n%s", r.out)
+				}
+			case "no spawn":
+				if !strings.Contains(r.out, "//:gen missing") {
+					t.Errorf("missing spawn was claimed as service:\n%s", r.out)
+				}
+			}
+		})
+	}
+}
+
+// Every configured run, shard and retry of a listed test must execute. A genuine two-run,
+// two-shard capture satisfies the list; the labelled control keeps its complete native
+// result/summary graph, marks shard 2's results locally cached and removes only their spawns.
+func TestRanRequiresEveryConfiguredResultToExecute(t *testing.T) {
+	list := filepath.Join(t.TempDir(), "must-run.txt")
+	if err := os.WriteFile(list, []byte("//:sharded_test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pair := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		capture := testdata("bazel", "repair-one", "configuration-fastbuild")
+		nativePair(t, dir, filepath.Join(capture, "bep.json"), filepath.Join(capture, "execution-log.binpb.zst"))
+		return dir
+	}
+	runRan(t, "--compare", list, pair(t)).require(t, 0, "the targets that ran are the list's 1")
+	mixed := pair(t)
+	marked := 0
+	editNativeEvents(t, mixed, func(e map[string]json.RawMessage) bool {
+		if e["testResult"] != nil && bytes.Contains(e["id"], []byte(`"shard":2`)) {
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(e["testResult"], &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload["cachedLocally"] = json.RawMessage("true")
+			e["testResult"], _ = json.Marshal(payload)
+			marked++
+		}
+		return true
+	})
+	removed := 0
+	editRanSpawns(t, mixed, func(fields [][]byte) [][]byte {
+		if bytes.Contains(bytes.Join(fields, nil), []byte("/shard_2_of_2_")) {
+			removed++
+			return nil
+		}
+		return fields
+	})
+	if marked != 2 || removed == 0 {
+		t.Fatalf("the control marked %d shard-2 results and removed %d spawns", marked, removed)
+	}
+	r := runRan(t, "--compare", list, mixed)
+	r.require(t, 1, "missing //:sharded_test", "//:sharded_test partial configuration=")
+	states := map[string]int{}
+	for _, line := range strings.Split(r.out, "\n") {
+		if strings.HasPrefix(line, "//:sharded_test ") && strings.Contains(line, " run=") {
+			state, _, _ := strings.Cut(strings.TrimPrefix(line, "//:sharded_test "), " ")
+			_, shard, _ := strings.Cut(line, " shard=")
+			shard, _, _ = strings.Cut(shard, " ")
+			states[state+" shard "+shard]++
+		}
+	}
+	if want := map[string]int{"ran shard 1": 2, "local shard 2": 2}; !maps.Equal(states, want) {
+		t.Errorf("per-result states %v, want %v:\n%s", states, want, r.out)
 	}
 }

@@ -45,7 +45,7 @@ func (sqruff) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan
 
 // Run lints the side's files under its root with the base's .sqruff.
 func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
-	configPath, err := env.Config(sqruffConfig)
+	configPath, err := env.Config(ctx, sqruffConfig)
 	if err != nil {
 		return run.Result{}, err
 	}

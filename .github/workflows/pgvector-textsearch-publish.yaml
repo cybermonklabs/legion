@@ -1,0 +1,38 @@
+name: PostgreSQL Textsearch Image Publish
+
+# Publish this image only after its recipe reaches main.
+# why: .github/ci-notes/browser-image-publish.md#why-only-main-publishes-the-browser-image
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/pgvector-textsearch/**
+      - .github/workflows/ci-image-build.yaml
+      - .github/workflows/pgvector-textsearch-publish.yaml
+      - .github/scripts/ci_images.py
+      - .github/ci-tools.yaml
+      - tools/go.mod
+      - tools/bazelci/cmd/browser-inputs/**
+      - tools/bazelci/pins/*.go
+
+permissions: {}
+
+# why: .github/ci-notes/browser-image-publish.md#why-each-main-commit-publishes-its-own-image
+concurrency:
+  group: pgvector-textsearch-publish-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  pgvector-textsearch-image:
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      checks: write
+      id-token: write
+      attestations: write
+    with:
+      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+      context: .github/pgvector-textsearch
+      job: pgvector-textsearch-image

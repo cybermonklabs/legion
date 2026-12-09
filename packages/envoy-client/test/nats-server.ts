@@ -34,12 +34,13 @@ const NATS_AUTH_TIMEOUT_SECONDS = 30;
 export interface NatsServer {
   /** The container's name, which every error of `start` and `stop` names. */
   readonly name: string;
-  /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` has returned. */
+  /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` reads the client
+   *  port. A later monitor-port read can still fail the start after this URL becomes available. */
   readonly url: string;
   /**
    * Writes the server's configuration file, runs the container, waits until the server logs that
-   * it is ready, and reads its port. Each docker call is killed at `deadline` (a
-   * `performance.now()` reading); a start that fails throws naming the container and the step it
+   * it is ready, and reads its client and monitor ports. Each docker call is killed at `deadline`
+   * (a `performance.now()` reading); a start that fails throws naming the container and the step it
    * was in, with the error it wraps, which says whether docker failed or the time ran out.
    */
   start(deadline: number): Promise<void>;
@@ -49,15 +50,21 @@ export interface NatsServer {
    * {@link NATS_REMOVAL_MS} before `deadline`, so the removal keeps its own bound, and the removal
    * is killed at `deadline`. A removal that exits non-zero, with what docker printed, or is killed
    * throws naming the container. After the removal, a stop whose server still had a client when
-   * the read ended throws naming each one: the server listens on 127.0.0.1, on a port Docker takes
-   * from the kernel's ephemeral range, so a client a test left open would keep reconnecting to that
-   * address after the container is gone, and Docker can publish another test's server on the same
-   * port, which the stray client then reaches. Every client a test opens is closed before its
-   * server stops.
+   * the read ended throws naming the container and each client: the server listens on 127.0.0.1,
+   * on a port Docker takes from the kernel's ephemeral range, so a client a test left open would
+   * keep reconnecting to that address after the container is gone, and Docker can publish another
+   * test's server on the same port, which the stray client then reaches. Every client a test opens
+   * is closed before its server stops.
    *
    * `leftOpen` names clients the caller left open on purpose, as the leak check's control does: the
    * read then ends the moment the server's clients are exactly those, since a client left open never
    * leaves, and the stop still throws naming them. With none named, the read ends when none is left.
+   *
+   * If the first monitor response cannot be read, cleanup still runs before the stop throws.
+   * Once the first stop's read settles, it retires the monitor address before removal can release
+   * its port. Later stops still remove the container by its unique name and the configuration
+   * file, without reading the retired address. A removal error takes precedence over a read or
+   * leak error.
    */
   stop(deadline: number, leftOpen?: readonly string[]): Promise<void>;
   /**
@@ -224,8 +231,10 @@ const NATS_REMOVAL_MS = 270_000;
 /**
  * The bound of a stop's read of the server's clients, a hang guard that no correct close comes
  * near. A client a test closed leaves the server's /connz as soon as the server reads its close;
- * one left open never does, so the read runs to this bound and the stop fails naming it.
- * The read allows 30 s for the server to process asynchronous client closes under load.
+ * one left open never does, so the read runs to this bound and the stop fails naming it. On the
+ * shared development machine, at a one-minute load of 1,091 to 1,114, 600 clients
+ * of this image's server, each closed as a test closes it, left its /connz 0.3 ms after the close
+ * returned at the median and 10.8 ms at the slowest; the read has 30 s, over 2,700 times that.
  */
 const NATS_CLIENTS_READ_MS = 30_000;
 
@@ -297,7 +306,9 @@ export function natsServerWithConfig(directory: string, configuration: string): 
   const name = `legion-nats-test-${crypto.randomUUID()}`;
   const config = path.join(directory, `${name}.conf`);
   let url: string | undefined;
-  // The server's monitor, `host:port`, which `stop` reads its clients from; set once `start` read it.
+  // The server's monitor, `host:port`, which the first `stop` reads its clients from; set once
+  // `start` read it. That stop retires it as soon as its read has ended, before its removal can
+  // release the port to another server, so a later stop reads no retired address.
   let monitor: string | undefined;
   return {
     name,
@@ -378,6 +389,8 @@ export function natsServerWithConfig(directory: string, configuration: string): 
             ).catch(
               (error: unknown) => new Error(`its clients could not be read: ${reason(error)}`)
             );
+      // The read has ended; the removal below can release the monitor's port.
+      monitor = undefined;
       try {
         // With -v, since the image declares a VOLUME a plain `docker rm -f` leaves on the host
         // (docs/testing.md). With -f, a container that is not there, one a start never made or
@@ -391,7 +404,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       if (clients instanceof Error) throw new Error(`NATS container ${name}: ${clients.message}`);
       if (clients.length > 0) {
         throw new Error(
-          `the NATS server at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
+          `NATS container ${name}: the NATS server at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
             "a client left open keeps reconnecting to that address after the container is gone, and Docker can publish " +
             "another test's server on the same port; close every client before stopping its server"
         );

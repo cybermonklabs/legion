@@ -2,9 +2,13 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "bazel-goversions_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "owners.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-goversions",
     visibility = ["//visibility:private"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )
 
 go_binary(
@@ -15,7 +19,17 @@ go_binary(
 
 go_test(
     name = "bazel-goversions_test",
-    srcs = ["main_test.go"],
-    data = glob(["testdata/**"]),
+    srcs = [
+        "architecture_fixture_test.go",
+        "main_test.go",
+        "owners_test.go",
+        "platforms_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//.github/scripts:reads_bazel_goversions",
+        "//tools/bazelci/cmd/release-go",
+    ],
     embed = [":bazel-goversions_lib"],
+    env = {"RELEASE_GO_TEST_BIN": "$(rootpath //tools/bazelci/cmd/release-go)"},
+    tools = ["go"],
 )

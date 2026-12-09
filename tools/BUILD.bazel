@@ -1,11 +1,13 @@
 load("//bazel/fetch:defs.bzl", "fetch_marker")
 
-# Build the checker once in Bazel's graph, not inside the notices test. An ordinary rules_go
+# Build the checker once in Bazel's graph for the release notices actions. An ordinary rules_go
 # binary takes MODULE.bazel's workspace-wide module selection; the release/image helper builds
 # from tools/go.mod and go.sum alone. Reuse that build with GOWORK=off, -mod=readonly and cgo off,
 # and the declared Go SDK in the execution configuration, so release GOOS/GOARCH cannot select
 # the checker's host. The private HOME/build cache affects no output key; the SDK, module files,
-# helper and fetch marker are all inputs. Cold compilation belongs to the complete notices path.
+# helper and fetch marker are all inputs. Cold compilation is part of the release notices build.
+# Reuse an inherited module cache without owning it; otherwise keep writable module extractions
+# under scratch, including in an exec action where target action_env settings do not apply.
 genrule(
     name = "go_licenses",
     srcs = [
@@ -19,7 +21,9 @@ genrule(
         trap 'rm -rf "$$scratch"' EXIT
         export PATH="$$PWD/$$(dirname "$(location //bazel/tools:go)")":$$PATH
         export HOME="$$scratch" GOCACHE="$$scratch/go-build" TMPDIR="$$scratch"
-        export GOENV=off GOTOOLCHAIN=local GOFLAGS=-trimpath
+        export GOMODCACHE="$${GOMODCACHE:-$$scratch/go-mod}"
+        export GOPROXY="$${GOPROXY:-https://proxy.golang.org}"
+        export GOENV=off GOTOOLCHAIN=local GOFLAGS="-trimpath -modcacherw"
         export GO_LICENSES_MODULE="$$PWD/$$(dirname "$(location go.mod)")"
         export GO_LICENSES_BIN="$$PWD/$@"
         sh "$(location //scripts:go-third-party-notices.sh)" --install
@@ -65,6 +69,7 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/envoy:__pkg__",
@@ -94,7 +99,9 @@ filegroup(
         "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/bazel-tags:all_files",
+        "//tools/bazelci/cmd/browser-inputs:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
+        "//tools/bazelci/cmd/release-go:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/fetch:all_files",
@@ -105,6 +112,7 @@ filegroup(
         "//tools/ci/cmd/pr-title-repair:all_files",
         "//tools/ci/internal/prtitle:all_files",
         "//tools/cmd/ci-composite:all_files",
+        "//tools/cmd/rename-only:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
