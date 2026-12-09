@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A bare reference to a project's document, such as `dispatch doc-read --project <KEY> --artifact
+  <slug>`, no longer reads the list of the project's documents once the project's document route
+  has answered with the document whose id the reference is, or whose slug it is where the
+  reference is no UUID: no other artifact can outrank that document. The list is still read after
+  a slug that is a UUID, after a filename and after Dispatch's 404, where it can change the
+  document or the refusal. Before, every bare reference read the whole list after the route, and
+  a failed read of the list failed a reference the route had already answered.
+time: 2026-12-09T12:25:02Z
+custom:
+  Issue: INFRA-7290

@@ -2099,6 +2099,12 @@ A project read lists only the project's documents that no issue holds.
 The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
 The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
 Known-kind document and picture rendering stays unchanged.
+A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
+It reads the list of the project's documents that no issue holds only where that list can change the route's answer, and at a cut it reads both at the cut.
+It skips the list where the route's document has the reference as its id, or as its slug while the reference is no UUID: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
+It reads the list after a slug that is a UUID, which can be another artifact's id.
+It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
+It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
