@@ -634,6 +634,55 @@ for (const { text, first, last, presses } of [
     ],
     text: "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
   },
+  {
+    first: "Alpha",
+    last: "Alpha",
+    presses: [
+      [false, "unchanged"],
+      [
+        true,
+        [
+          ["A", null],
+          ["", null],
+          ["Alpha", null],
+          ["Tail", null],
+        ],
+      ],
+    ],
+    text: "- A\n- 1. Alpha\n- Tail",
+  },
+  {
+    first: "Alpha",
+    last: "Alpha",
+    presses: [
+      [
+        true,
+        [
+          ["A", null],
+          ["", null],
+          ["Alpha", null],
+          ["Tail", null],
+        ],
+      ],
+    ],
+    text: "1. A\n2. - Alpha\n3. Tail",
+  },
+  {
+    first: "A",
+    last: "Alpha",
+    presses: [
+      [
+        true,
+        [
+          ["A", null],
+          ["", null],
+          ["Alpha", null],
+          ["Tail", null],
+        ],
+      ],
+    ],
+    text: "- A\n- - Alpha\n- Tail",
+  },
 ] satisfies readonly { first: string; last: string; presses: readonly Press[]; text: string }[]) {
   test(`selection moves as in the editor: ${JSON.stringify(text)} ${first}..${last}`, () => {
     let before: string = text;
@@ -654,6 +703,71 @@ for (const { text, first, last, presses } of [
       expect(moved.slice(from, to)).toEndWith(last);
       before = moved;
     }
+  });
+}
+
+// The editor has no place inside a picture, so an end of a selection inside one stands at its
+// nearer edge: before a picture that opens an item's words, which holds none of them, and after a
+// picture that ends them, which holds none of the words after it. So a selection from Two's words
+// to inside the start of Three's picture moves Two alone, as one to inside the end of One's moves
+// Two alone, and the end stays at that edge after the key. One that ends inside the end of
+// Three's picture holds Three's words and moves Three too.
+for (const [before, from, to, outdent, after, items, ends] of [
+  [
+    "- One\n- Two\n- ![alt](https://example.com/a.png) Three",
+    8,
+    21,
+    false,
+    "- One\n  - Two\n- ![alt](https://example.com/a.png) Three",
+    [
+      ["One", null],
+      ["Two", "One"],
+      [" Three", null],
+    ],
+    [10, 16],
+  ],
+  [
+    "- One\n- Two\n- ![alt](https://example.com/a.png) Three",
+    8,
+    45,
+    false,
+    "- One\n  - Two\n  - ![alt](https://example.com/a.png) Three",
+    [
+      ["One", null],
+      ["Two", "One"],
+      [" Three", "One"],
+    ],
+    [10, 51],
+  ],
+  [
+    "- P\n  - One ![alt](https://example.com/a.png)\n  - Two",
+    40,
+    53,
+    true,
+    "- P\n  - One ![alt](https://example.com/a.png)\n- Two",
+    [
+      ["P", null],
+      ["One ", "P"],
+      ["Two", null],
+    ],
+    [45, 51],
+  ],
+] satisfies readonly (readonly [
+  string,
+  number,
+  number,
+  boolean,
+  string,
+  MarkdownItems,
+  readonly [number, number],
+])[]) {
+  test(`a selection ending inside a picture ends at its nearer edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
+    const edit = listSelectionTabEdit(before, from, to, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(markdownItems(moved)).toEqual(items);
+    expect([edit.map(from), edit.map(to)]).toEqual(ends);
   });
 }
 

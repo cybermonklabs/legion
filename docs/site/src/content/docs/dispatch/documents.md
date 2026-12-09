@@ -51,7 +51,10 @@ In a heading, quoted paragraph, code block or other paragraph outside a list ite
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
+On a line of two markers, such as `- - Bravo`, a caret past the first marker moves the inner item, as in a document.
 With the caret before an item's words on its marker line, such as at the line's start or in the marker or task box, each key leaves the caret at the start of those words, also when it moves nothing, so the words you type next go into the item.
+Where those words start with bold, italic, strikethrough or a link, the caret goes inside that formatting, so the words you type take it, as in a document; before inline code it stays outside.
+A caret, or an end of a selection, inside a picture, an HTML tag, an autolink, a bare web address, a reference link, an escape, or a code span whose split would change its code ends at the nearer edge of it, before it when both edges are as near, as each key keeps such a construct whole.
 With a selection, each item the selection touches moves as it does in a document.
 A selection touches an item when it holds part of the item's words.
 An end of a selection in an item's marker, task box, quote prefix or indent before its marker counts as the start of that item's words.
