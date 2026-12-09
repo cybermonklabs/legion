@@ -47,6 +47,7 @@ import {
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
   loadWholePage,
@@ -112,6 +113,8 @@ import {
   quoteSelection,
 } from "../threads/quote-reply";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
+import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -126,7 +129,7 @@ import { outsideAskCard } from "./ask-card";
 import { ASKING_BACK_SELECTOR, askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
-import { useInboxWrites } from "./ask-writes";
+import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, RowDismissContext } from "./DismissControl";
@@ -564,19 +567,25 @@ function ShortRowFrame({
 }
 
 /** What a short row says of a write the column made for its row - an answer, a decline, a
- *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), else
- *  that it is out (`out`), else nothing. */
+ *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
+ *  `alert`; else Dispatch's refusal of the column's own Retry of a kept write of the row, which
+ *  the Inbox holds with the ask (`held`), in Dispatch's words (`refusedRetryNote`), as the row's
+ *  one `alert` where the hold announces it there (`HeldRetryRefusal.alert`) and as plain text
+ *  otherwise; else that it is out (`out`); else nothing. */
 function RowWriteNote({
+  held,
   out,
   refusal,
 }: {
+  held?: HeldRetryRefusal;
   out: string | undefined;
   refusal: string | undefined;
 }): ReactNode {
-  if (refusal !== undefined) {
+  const message = refusal ?? (held === undefined ? undefined : refusedRetryNote(held.refused));
+  if (message !== undefined) {
     return (
       <div className="pl-6">
-        <QueryError message={refusal} />
+        <QueryError alert={refusal !== undefined || held?.alert === "row"} message={message} />
       </div>
     );
   }
@@ -606,12 +615,24 @@ function AskShortRow({
     viewer: string;
   }): ReactNode {
   const { name, reads } = useControlName(ask, ordinal);
+  const snoozes = useInboxWrites(AskSnoozeContext);
   const snooze = useAskSnooze(ask.id);
   const assign = useAskAssign(ask.id);
-  const handOn = useInboxWrites(AskHandOnWritesContext).of(ask);
-  const answer = useInboxWrites(AskAnswerWritesContext).of(ask.id);
+  const handOns = useInboxWrites(AskHandOnWritesContext);
+  const handOn = handOns.of(ask);
+  const answers = useInboxWrites(AskAnswerWritesContext);
+  const answer = answers.of(ask.id);
   const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
-  const clarification = useInboxWrites(AskClarificationWritesContext).of(ask.id);
+  const clarifications = useInboxWrites(AskClarificationWritesContext);
+  const clarification = clarifications.of(ask.id);
+  // Dispatch's refusal of a head's or a card's own Retry of a kept write of this ask, which the
+  // Inbox holds with the ask (`AskRetryRefusals`): the row says it as it says a refused press of
+  // the same kind, while the column shows another question. The answer's line says the
+  // Approve's too, held under its own subject (`approval:<ask id>`).
+  const snoozeRefused = useHeldRefusalOf(snoozes.retries, ask.id);
+  const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
+  const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
+  const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
   // The question's words, one preview at both widths: on a phone its first two lines under the
   // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
   // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
@@ -663,8 +684,11 @@ function AskShortRow({
           ask can be out or failed while the column shows another question: the reader moved the
           selection after pressing it in the head. The row draws the control then, so its
           `Snoozing…` or `Assigning…`, its refusal and its Retry stay on the row they are
-          about. */}
-      {selected || !(snooze.pending || snooze.failed) ? null : (
+          about. The row draws the Snooze too while the Inbox holds Dispatch's refusal of the
+          head's own Retry of a kept snooze of this ask. The row is the one alert only when the
+          hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+          A remounted head may announce instead. Later row and head displays are plain text. */}
+      {selected || !(snooze.pending || snooze.failed || snoozeRefused !== undefined) ? null : (
         <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
           <SnoozeControl
             askId={ask.id}
@@ -683,8 +707,13 @@ function AskShortRow({
           the column shows another question. The row draws the hand-on control then, with its
           `Handing on…`, its refusal and its Retry, and a line for an answer, a decline or a
           question back, which says it is out or why it failed. That Retry is the card's, once
-          the column shows the question again. */}
-      {selected || !(handOn.pending || handOn.failed) ? null : (
+          the column shows the question again. So does a refusal the Inbox holds of the card's
+          own Retry of a kept hand-on, answer, question back, or the head's of a kept Approve:
+          the row says it as it says a refused press of the same kind. It is the one alert only when
+          the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+          A remounted card or head may announce instead. Later row, card and head displays are plain
+          text. */}
+      {selected || !(handOn.pending || handOn.failed || handOnRefused !== undefined) ? null : (
         <div className="pl-6">
           <AskHandOn ask={ask} assignee={ask.issue?.assignee ?? null} />
         </div>
@@ -692,6 +721,7 @@ function AskShortRow({
       {selected ? null : (
         <>
           <RowWriteNote
+            held={answerRefused}
             out={answer.isPending ? "Answering…" : undefined}
             refusal={
               answer.error === null
@@ -704,6 +734,7 @@ function AskShortRow({
             refusal={decline.error === null ? undefined : declineRefusal(decline.error)}
           />
           <RowWriteNote
+            held={clarificationRefused}
             out={clarification.isPending ? "Asking back…" : undefined}
             refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
           />
@@ -742,8 +773,13 @@ function ThreadShortRow({
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
-  // thread again.
-  const reply = useInboxWrites(AskReplyWritesContext).of(thread.thread_id);
+  // thread again. It says too Dispatch's refusal of the composer's own Retry of a kept reply,
+  // which the Inbox holds with the ask (`AskRetryRefusals`). The row is the one alert only when
+  // the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+  // A remounted composer may announce instead. Later row and composer displays are plain text.
+  const replies = useInboxWrites(AskReplyWritesContext);
+  const reply = replies.of(thread.thread_id);
+  const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
   return (
     <ShortRowFrame
       age={<Timestamp at={rowLastActivityAt(row)} />}
@@ -788,6 +824,7 @@ function ThreadShortRow({
     >
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote
+          held={replyRefused}
           out={reply.isPending ? "Replying…" : undefined}
           refusal={reply.error === null ? undefined : replyRefusal(reply)}
         />
@@ -1118,6 +1155,12 @@ export type InboxHeader =
 
 /** The Inbox page's header line, which an Inbox given none draws. */
 const PAGE_HEADER: InboxHeader = { kind: "page" };
+
+/** Inbox owns the settled state. A failure beside a pending read must not end that read's watch. */
+function InboxWithoutFirstScreenContent(): ReactNode {
+  useLayoutEffect(() => holdFirstScreenWithoutContent("inbox"), []);
+  return null;
+}
 
 /**
  * `filter`/`onFilterChange`/`keymapScope` exist for `InboxDrawer` (LEGION-547): a peek
@@ -3146,6 +3189,7 @@ function InboxBody({
       <>
         {headerLineOf(false)}
         <p className={dangerText}>Could not load your inbox.</p>
+        {header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
   }
@@ -3856,26 +3900,34 @@ function InboxBody({
       }}
     />
   );
-  const aboveList = (
+  const aboveList = (credentialElementTiming: string | undefined) => (
     <div className={phonePage ? undefined : "space-y-4"}>
       <div hidden={phonePage && bulkBarShown}>{listControls}</div>
       {markAllFailure}
-      <CredentialRequestsSection credentials={credentials} />
+      <CredentialRequestsSection
+        credentials={credentials}
+        elementTiming={credentialElementTiming}
+      />
     </div>
   );
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back
   // where they were, and the page says so here, because the control that sent it was on a row
-  // this write had already taken off the page - and that the row they were reading left their
-  // Inbox. A sibling of the header rather than part of it, so the reading view below 1280 px,
-  // which hides the header with the list, still shows both where the reader is: a Dismiss
-  // pressed in the view's head is refused there. The selection bar stands over the list on its
-  // own (`selectionBar`), so `h` with rows marked reaches its Snooze from the view as well.
+  // this write had already taken off the page - a dismiss of this view a reload ended without
+  // Dispatch's verdict, said here for the same reason, with Retry and Discard, and that the row
+  // they were reading left their Inbox. A sibling of the header rather than part of it, so the
+  // reading view below 1280 px, which hides the header with the list, still shows both where the
+  // reader is: a Dismiss pressed in the view's head is refused there. The selection bar stands
+  // over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze from
+  // the view as well.
   const notices = (
     <>
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
           {dismissWrite.refusal}
         </p>
+      )}
+      {dismissWrite.kept === undefined ? null : (
+        <KeptNoteNotice data-inbox-dismiss-kept="" kept={dismissWrite.kept} />
       )}
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
           line as it appears; empty, it takes no room. */}
@@ -3902,7 +3954,11 @@ function InboxBody({
   // above hands the selection on - and a root that changed shape there would have React
   // unmount the whole list, taking the keyboard's focus, the bulk bar and every row's state
   // with it and mounting a fresh one a commit later.
-  const page = (listColumn: ReactNode, subject: InboxListRow | undefined): ReactNode => {
+  const page = (
+    listColumn: ReactNode,
+    subject: InboxListRow | undefined,
+    credentialElementTiming?: string
+  ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
@@ -3947,7 +4003,7 @@ function InboxBody({
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
             <div className="contents">{selectionBar}</div>
-            <div hidden={readingView}>{aboveList}</div>
+            <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
             {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
             {notices}
@@ -4081,10 +4137,21 @@ function InboxBody({
       </section>
     );
     const emptySubject = paneSelection.showing([]);
+    // Only the supplementary section remains once every read has answered and no list content
+    // or pane is drawn. A refusal replaces the empty state, but never a pending skeleton.
+    const onlyCredentialSection =
+      !threadRowsPending &&
+      (threads.refused || emptyMessage === undefined) &&
+      emptySubject === undefined &&
+      credentials.status !== "loading";
+    const credentialElementTiming =
+      onlyCredentialSection && credentials.requests.length > 0 ? "inbox-content" : undefined;
+    const failureOnly = onlyCredentialSection && credentials.requests.length === 0;
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        {page(empty, emptySubject)}
+        {page(empty, emptySubject, credentialElementTiming)}
+        {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
   }
@@ -4141,16 +4208,21 @@ function InboxBody({
       section,
     };
     if (mode !== "cards") {
+      // Every control a question's short row draws for its ask is drawn in the row
+      // (`InAskRowContext`): a refusal the Inbox holds of a Retry the column pressed is the row's
+      // to announce where, when the refusal came, the column drew for its subject neither the
+      // surface that pressed it nor a head or card drawn for the ask again.
       return row.kind === "ask" ? (
-        <AskShortRow
-          {...shared}
-          ask={row.ask}
-          key={id}
-          onSelect={openRow}
-          phone={phonePage}
-          selected={id === paneSelection.id}
-          viewer={viewer}
-        />
+        <InAskRowContext key={id} value>
+          <AskShortRow
+            {...shared}
+            ask={row.ask}
+            onSelect={openRow}
+            phone={phonePage}
+            selected={id === paneSelection.id}
+            viewer={viewer}
+          />
+        </InAskRowContext>
       ) : (
         <ThreadShortRow
           {...shared}
