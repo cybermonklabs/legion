@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -278,6 +279,18 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 			"wrote before it locked, so what it wrote landed under a writer holding that owner. "+
 			"Take the owner's lock in the read phase, before the first write.",
 			writer, write.owner.LockKey(), write.writes)
+	}
+	// An advisory lock takes no xid even inside BEGIN. Keep the waiter behind this owner
+	// across a whole session try and sample xact_start, so moving its wait back into the
+	// transaction cannot pass the read-phase check above.
+	stop := storetest.SampleHeldWait(t, write.database, write.pid)
+	time.Sleep(storetest.RouteHeldWaitSpan)
+	samples := stop()
+	samples.RequireOutside(t, "")
+	select {
+	case answer := <-answered:
+		t.Fatalf("%s answered %s while its owner lock was still held", writer, answer)
+	default:
 	}
 
 	if write.meanwhile != nil {

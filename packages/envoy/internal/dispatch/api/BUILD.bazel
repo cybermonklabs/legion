@@ -1677,6 +1677,7 @@ go_test(
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
+        "undriven_wait_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",

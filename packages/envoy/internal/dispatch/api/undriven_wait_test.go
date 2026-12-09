@@ -1,0 +1,502 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// These rows cover the owner waits the short-transactions load cannot reach (UNDRIVEN_SITES).
+// Each row holds the exact owner key its production function takes for HeldWaitSpan after the
+// writer queues. A transaction with no xid can still span that entire wait; xact_start, sampled
+// through a separate autocommit connection, distinguishes it from bounded pre-BEGIN tries.
+func TestUndrivenOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
+	// Not parallel: every row checks HeldWaitTransactionBound, a wall-clock bound of 2.25 s.
+	for _, row := range []struct {
+		name      string
+		ready     func(*testing.T) lockedItemWrite
+		statement string
+	}{
+		{"delivery-settle/claimCommentDeliveryAttempt", func(t *testing.T) lockedItemWrite { return readyMentionRetry(t, routeFixture{}) }, store.OwnerHoldStatement},
+		{"delivery-settle/answerCommentDelivery", readyCommentReply, store.OwnerHoldStatement},
+		{"delivery-settle/recordPendingMessageDelivery", func(t *testing.T) lockedItemWrite { return readyMessageRetry(t, routeFixture{}) }, store.OwnerHoldStatement},
+		{"delivery-settle/answerMessageDelivery", readySessionReply, store.OwnerHoldStatement},
+		{"check-result/recordResultUnderOwnerLocks", func(t *testing.T) lockedItemWrite { return readyResultHeldOnTheRecordingIssue(t, routeFixture{}) }, store.OwnerHashHoldStatement},
+		{"check-result/retractCheckResultAs", readyHeldResultRetraction, store.OwnerHoldStatement},
+		{"role-holders", func(t *testing.T) lockedItemWrite { return readyRoleHolders(t, routeFixture{}) }, store.OwnerHoldStatement},
+		{"project-default-repository", func(t *testing.T) lockedItemWrite { return readyProjectDefaultRepository(t, routeFixture{}) }, store.OwnerHoldStatement},
+		{"plan-and-steps/putIssuePlanFrom", readyHeldPlanRecord, store.OwnerHoldSharedStatement},
+		{"plan-and-steps/writeIssueStep", readyHeldStepRecord, store.OwnerHoldSharedStatement},
+		{"plan-and-steps/recordPlanReview", func(t *testing.T) lockedItemWrite { return readyPlanReview(t, routeFixture{}) }, store.OwnerHoldStatement},
+		{"decision-keep", readyHeldDecisionKeep, store.OwnerHoldStatement},
+		{"premortem-convert", readyHeldPremortemConvert, store.OwnerHoldStatement},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			write := row.ready(t)
+			_, samples := storetest.HoldPastTries(t, write.database, write.pid, storetest.HeldOwner(write.owner, row.statement), write.call)
+			samples.RequireOutside(t, row.statement)
+			write.wrote(t)
+		})
+	}
+}
+
+// oneConnectionServer is the direct-call counterpart of oneConnectionHandler. The server gets
+// no other backend on which an unrelated settlement could satisfy the waiter's observation.
+func oneConnectionServer(t *testing.T, deps Deps) (*server, uint32) {
+	t.Helper()
+	callStore, pid := oneConnectionStore(t, deps)
+	deps.Store = callStore
+	served := register(http.NewServeMux(), t.Context(), deps)
+	t.Cleanup(served.waitBackground)
+	return served, pid
+}
+
+func readyHeldResultRetraction(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Retraction behind an owner", "A spec.\n")
+	uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "verification.md", twoChecks)
+	result := recordResultAsSession(t, fixture.handler, fixture.issueKey, "ses-recorder", resultBody("k1", "pass", headCommit, nil))
+	return fixture.routeWrite(t, "the result's retraction", func(handler http.Handler) *httptest.ResponseRecorder {
+		return retractAsPerson(t, handler, result.ID, "The run used the wrong commit.")
+	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("retract after the hold: %d %s", answer.Code, answer.Body.String())
+		}
+		if retraction, found := storedRetraction(t, fixture.database, result.ID); !found || retraction.Reason != "The run used the wrong commit." {
+			t.Fatalf("stored retraction = %+v, found %t", retraction, found)
+		}
+	})
+}
+
+func readyHeldPlanRecord(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Plan behind an owner", "A spec.\n")
+	id := uuid.NewString()
+	return fixture.routeWrite(t, "the run's plan", func(handler http.Handler) *httptest.ResponseRecorder {
+		return putPlanRecord(t, handler, fixture.issueKey, id, defaultPlanBody(daemonSessionOf("LOCK"), 1))
+	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
+		if answer.Code != http.StatusOK {
+			t.Fatalf("write plan after the hold: %d %s", answer.Code, answer.Body.String())
+		}
+		plan, found, err := workflowstore.PlanOfIssue(context.Background(), fixture.database.Pool, fixture.issueKey, id)
+		if err != nil || !found || plan.ID != id {
+			t.Fatalf("stored plan = %+v, found %t, error %v", plan, found, err)
+		}
+	})
+}
+
+func readyHeldStepRecord(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Step behind an owner", "A spec.\n")
+	id := uuid.NewString()
+	return fixture.routeWrite(t, "the run's step", func(handler http.Handler) *httptest.ResponseRecorder {
+		return putStep(t, handler, fixture.issueKey, id, implementerStart(daemonSessionOf("LOCK")))
+	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
+		if answer.Code != http.StatusOK {
+			t.Fatalf("write step after the hold: %d %s", answer.Code, answer.Body.String())
+		}
+		if step := stepOf(t, fixture.handler, fixture.issueKey, id); step.StartedAt == nil || !step.StartedAt.Equal(stepStart) {
+			t.Fatalf("stored step = %+v, want its start", step)
+		}
+	})
+}
+
+func readyHeldDecisionKeep(t *testing.T) lockedItemWrite {
+	t.Helper()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
+	requireAgentWrite(t, "the agent's decision", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "choices.md", "content": keptDocument, "actor": sessionActor(),
+	}), http.StatusCreated)
+	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
+	document, err := served.loadArtifact(context.Background(), database.Pool, choices.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, found, err := served.readDecisionNode(context.Background(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, "d1")
+	if err != nil || !found {
+		t.Fatalf("read d1: found %t, %v", found, err)
+	}
+	fixture := itemRowFixture{handler: handler, database: database, deps: deps, issueKey: issue.Key}
+	return fixture.routeWrite(t, "the decision's keep", func(handler http.Handler) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": decision.TextSHA256}, "alice")
+	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
+		if answer.Code != http.StatusOK {
+			t.Fatalf("keep after the hold: %d %s", answer.Code, answer.Body.String())
+		}
+		if rows := countRows(t, database, `select count(*) from decision_keeps where artifact_id = $1 and block_id = 'd1' and kept_by = 'alice'`, choices.id); rows != 1 {
+			t.Fatalf("the decision has %d keeps by alice, want one", rows)
+		}
+	})
+}
+
+func readyHeldPremortemConvert(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{}, "Pre-mortem behind an owner", "A spec.\n")
+	capture := readPremortemCapture(t)
+	document := uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "wait-premortem.md", capture.Document.Markdown)
+	entries := make([]PremortemEntry, len(capture.Risks))
+	for index, risk := range capture.Risks {
+		entries[index] = PremortemEntry{Risk: risk.Index, Checks: []string{}, Reason: "No check covers this risk."}
+	}
+	return fixture.routeWrite(t, "the converted pre-mortem", func(handler http.Handler) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/artifacts/"+document.Artifact.Slug+"/premortem-convert", map[string]any{"prevented_by": entries}, "alice")
+	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
+		if answer.Code != http.StatusOK {
+			t.Fatalf("convert after the hold: %d %s", answer.Code, answer.Body.String())
+		}
+		report := decodeBody[PremortemReport](t, answer)
+		if report.Lens.Address == nil || len(report.Risks) != len(entries) {
+			t.Fatalf("conversion report = %+v, want its lens and risks", report)
+		}
+		if rows := countRows(t, fixture.database, `select count(*) from artifact_retirements where artifact_id = $1`, document.Artifact.ID); rows != 1 {
+			t.Fatal("the converted pre-mortem is not retired")
+		}
+	})
+}
+
+func TestUndrivenDeliverySettleWaitsOutsideItsTransaction(t *testing.T) {
+	// Not parallel: checks HeldWaitTransactionBound over a hold longer than 5 s.
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	sessions := `[{"session_id":"s1","title":"planner","capabilities":["btw"]}]`
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
+			writeSessionRecord(t, w, sessions, "s1")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(sessions))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			entered <- struct{}{}
+			<-release
+			_, _ = w.Write([]byte(`{"event_id":"held-settle-envelope","recipient":"s1"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	var released sync.Once
+	releaseListener := func() { released.Do(func() { close(release) }) }
+	defer releaseListener()
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "LOCK", "Held delivery settle", "A spec.\n")
+	callHandler, pid := oneConnectionHandler(t, deps)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- dispatchRequest(t, callHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
+		}, "alice")
+	}()
+	testwait.Receive(t, "the message to reach its listener before settling", entered)
+	answer, samples := storetest.HoldPastTries(t, database, pid, storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement), func() *httptest.ResponseRecorder {
+		releaseListener()
+		return <-answered
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("send after the hold: %d %s", answer.Code, answer.Body.String())
+	}
+	message := decodeBody[model.Message](t, answer)
+	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "sent" {
+		t.Fatalf("settled message deliveries = %+v, want sent", message.Deliveries)
+	}
+	if rows := countRows(t, database, `select count(*) from message_deliveries where message_id = $1 and state = 'sent'`, message.ID); rows != 1 {
+		t.Fatalf("stored sent attempts = %d, want one", rows)
+	}
+}
+
+func TestUndrivenDirectOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
+	// Not parallel: every row checks HeldWaitTransactionBound over a hold longer than 5 s.
+	t.Run("unsubscribe", testHeldSubscriptionCompletion)
+	t.Run("undeliverable-mention", testHeldUndeliverableMention)
+	t.Run("withdrawals", testHeldWithdrawals)
+	t.Run("ask-rewrite/startAskRewrite", testHeldRewriteStart)
+	t.Run("ask-rewrite/applyAskRewritePrepared", func(t *testing.T) { testHeldRewriteWrite(t, false) })
+	t.Run("ask-rewrite/writeAskRewriteFailure", func(t *testing.T) { testHeldRewriteWrite(t, true) })
+	t.Run("closed-issue-asks", testHeldClosedIssueAskSweep)
+	t.Run("issue-ask-repair", testHeldIssueAskRepair)
+	t.Run("parent-status-fix", testHeldParentStatusFix)
+}
+
+func testHeldSubscriptionCompletion(t *testing.T) {
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "LOCK", "Complete a removal", "A spec.\n")
+	ctx := context.Background()
+	own, actor := issueOwner(issue.Key), model.Actor{Kind: "user", ID: "alice"}
+	seed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	request, err := served.appendEvent(ctx, seed, own.event("subscription.remove_requested", actor, subscriptionRemovedPayload{
+		SessionID: "s1", By: actor, Topics: []string{"notifications.dispatch.issue." + issue.Key}, Pending: true,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	call, pid := oneConnectionServer(t, deps)
+	type answer struct {
+		event *model.Event
+		err   error
+	}
+	got, samples := storetest.HoldPastTries(t, database, pid, storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement), func() answer {
+		event, err := call.completeSubscriptionRemoval(ctx, own, "s1", request.ID, actor)
+		return answer{event, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got.err != nil || got.event == nil || got.event.Type != "subscription.removed" {
+		t.Fatalf("completion = %+v, %v", got.event, got.err)
+	}
+	if rows := countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'subscription.removed'`, issue.Key); rows != 1 {
+		t.Fatalf("stored removals = %d, want one", rows)
+	}
+}
+
+func testHeldUndeliverableMention(t *testing.T) {
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	rig := sweepRig{t: t, database: database}
+	issue := createTestIssue(t, handler, "LOCK", "A gone mention")
+	gone := rig.strandMentions(issue, 1, "10 minutes", false)
+	ctx := context.Background()
+	owed, _, err := served.undeliverableDeliveries(ctx)
+	if err != nil || len(owed) != 1 {
+		t.Fatalf("undeliverable attempts = %+v, %v", owed, err)
+	}
+	call, pid := oneConnectionServer(t, deps)
+	type answer struct {
+		settled bool
+		err     error
+	}
+	got, samples := storetest.HoldPastTries(t, database, pid, storetest.HeldOwner(store.IssueOwner(issue), store.OwnerHoldStatement), func() answer {
+		settled, err := call.settleUndeliverableMention(ctx, owed[0])
+		return answer{settled, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got.err != nil || !got.settled {
+		t.Fatalf("settle = %t, %v", got.settled, got.err)
+	}
+	if failed := rig.count(`select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'failed'`, gone); failed != 1 {
+		t.Fatalf("failed attempts = %d, want one", failed)
+	}
+}
+
+func testHeldWithdrawals(t *testing.T) {
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: itemRowSessionListener(t, "btw").URL, settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "LOCK", "Withdraw after a hold", "A spec.\n")
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Queued work", "target": "session:s1", "delivery": "btw"}, "alice")
+	ctx := context.Background()
+	press := &pressTime{done: make(chan struct{})}
+	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&press.at); err != nil {
+		t.Fatal(err)
+	}
+	close(press.done)
+	call, pid := oneConnectionServer(t, deps)
+	type answer struct {
+		ids    []string
+		counts withdrawalCounts
+		err    error
+	}
+	got, samples := storetest.HoldPastTries(t, database, pid, storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement), func() answer {
+		ids, counts, err := call.recordWithdrawals(ctx, model.Actor{Kind: "user", ID: "alice"}, "s1", "held-turn", []string{message.ID}, press)
+		return answer{ids, counts, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got.err != nil || len(got.ids) != 1 || got.ids[0] != message.ID || got.counts.recorded != 1 {
+		t.Fatalf("withdrawal = %+v", got)
+	}
+	if rows := countRows(t, database, `select count(*) from message_deliveries where message_id = $1 and withdrawn_at is not null`, message.ID); rows != 1 {
+		t.Fatalf("withdrawn attempts = %d, want one", rows)
+	}
+}
+
+func testHeldRewriteStart(t *testing.T) {
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{settle: time.Hour})
+	id := rig.ask(rewriteQuestion)
+	call, pid := oneConnectionServer(t, rig.served.deps)
+	type answer struct {
+		value   askRewriteAnswer
+		project string
+		found   bool
+		err     error
+	}
+	got, samples := storetest.HoldPastTries(t, rig.database, pid, storetest.HeldOwner(store.IssueOwner(rig.issue), store.OwnerHoldStatement), func() answer {
+		value, project, found, err := call.startAskRewrite(context.Background(), model.Actor{Kind: "user", ID: "alice"}, id, call.deps.RewriteDefine.config.Model)
+		return answer{value, project, found, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got.err != nil || !got.found || !got.value.Started {
+		t.Fatalf("start rewrite = %+v", got)
+	}
+	if rows := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1`, id); rows != 1 {
+		t.Fatalf("stored rewrite runs = %d, want one", rows)
+	}
+	if rows := countRows(t, rig.database, `select count(*) from events where type = 'ask.rewriting' and payload->>'id' = $1`, id); rows != 1 {
+		t.Fatalf("stored rewrite start events = %d, want one", rows)
+	}
+}
+
+func testHeldRewriteWrite(t *testing.T, failed bool) {
+	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Write a rewrite after a hold", "A spec.\n")
+	id := createSessionAsk(t, fixture.handler, fixture.issueKey, "Which region?")
+	call, pid := oneConnectionServer(t, fixture.deps)
+	ctx := context.Background()
+	ask, err := call.loadAsk(ctx, fixture.database.Pool, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := encodeJSON(askWordingRead(ask))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := askRewriteRun{askID: id, run: uuid.NewString(), person: model.Actor{Kind: "user", ID: "alice"}}
+	if _, err := fixture.database.Pool.Exec(ctx, `insert into ask_rewrites (ask_id, run, state, asked_by, original) values ($1, $2, 'rewriting', '{"kind":"user","id":"alice"}', $3)`, id, run.run, original); err != nil {
+		t.Fatal(err)
+	}
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(fixture.issueKey), store.OwnerHoldStatement), func() error {
+		if failed {
+			return call.writeAskRewriteFailure(ctx, run, "The model refused the rewrite.")
+		}
+		read := reviewer.Text{Body: ask.Question, Options: ask.Options, Multiple: ask.Multiple}
+		rewrite := read
+		rewrite.Body = "Which deployment region should we use?"
+		reason, err := call.applyAskRewrite(ctx, run, read, rewrite, model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person})
+		if err == nil && reason != "" {
+			err = fmt.Errorf("rewrite refused: %s", reason)
+		}
+		return err
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got != nil {
+		t.Fatal(got)
+	}
+	want := "rewritten"
+	if failed {
+		want = "failed"
+	} else if question := fixture.askQuestion(t, id); question != "Which deployment region should we use?" {
+		t.Fatalf("rewritten question = %q", question)
+	}
+	var state string
+	if err := fixture.database.Pool.QueryRow(ctx, `select state from ask_rewrites where ask_id = $1`, id).Scan(&state); err != nil || state != want {
+		t.Fatalf("rewrite state = %q, %v, want %q", state, err, want)
+	}
+}
+
+func testHeldClosedIssueAskSweep(t *testing.T) {
+	fixture := newItemRowFixture(t, testServerOptions{}, "A closed issue's sweep", closeDecision)
+	registerTwoBuilds(t, fixture.database)
+	awaitIndexedAskBlock(t, fixture.handler, fixture.artifactID, "close-decision", "Ship it?")
+	awaitSettled(t, fixture.database, fixture.artifactID)
+	id := requireBlockAsk(t, fixture.handler, fixture.issueKey, fixture.artifactID, "close-decision")
+	ctx := context.Background()
+	// A close by an older build withdrew the row but left its document's block open.
+	resolution, err := encodeJSON(model.AskResolution{Kind: model.AskResolutionWithdrawn, Reason: "Issue closed.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `update asks set state = 'resolved', resolution = $2 where id = $1`, id, resolution); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, fixture.issueKey); err != nil {
+		t.Fatal(err)
+	}
+	call, pid := oneConnectionServer(t, fixture.deps)
+	counted := &countedAskStateWrites{API: call.deps.Docs}
+	call.deps.Docs = counted
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(fixture.issueKey), store.OwnerHoldStatement), func() error {
+		return call.sweepClosedIssueAsksTx(ctx, fixture.issueKey, nil, model.Actor{Kind: "user", ID: "alice"})
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got != nil {
+		t.Fatal(got)
+	}
+	if counted.writes.Load() == 0 {
+		t.Fatal("the closed issue's sweep wrote no ask states")
+	}
+	markdown, _, err := fixture.deps.Docs.TextWithToken(ctx, fixture.artifactID)
+	if err != nil || !strings.Contains(markdown, `state="resolved"`) {
+		t.Fatalf("the sweep's stored block state = %q, %v, want resolved", markdown, err)
+	}
+}
+
+func testHeldIssueAskRepair(t *testing.T) {
+	fixture := newRepairFixture(t)
+	issue := createInteractionIssue(t, fixture.handler, "LOCK", "An older close", "Context.\n")
+	id := createSessionAsk(t, fixture.handler, issue.Key, "Which region?")
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	closeWithoutWithdrawing(t, fixture, issue.Key, &actor, time.Now().Add(-time.Hour))
+	call, pid := oneConnectionServer(t, fixture.deps)
+	type answer struct {
+		repaired IssueAskRepair
+		err      error
+	}
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement), func() answer {
+		repaired, err := call.repairIssueAsksOf(context.Background(), issue.Key)
+		return answer{repaired, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got.err != nil || got.repaired.Withdrawn != 1 {
+		t.Fatalf("repair = %+v, %v", got.repaired, got.err)
+	}
+	requireWithdrawn(t, fixture.handler, issue.Key, id, actor)
+}
+
+func testHeldParentStatusFix(t *testing.T) {
+	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "A done parent", "A spec.\n")
+	created := dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "LOCK", "title": "Open child", "parent": fixture.issueKey, "force": true}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create child: %d %s", created.Code, created.Body.String())
+	}
+	child := decodeBody[model.Issue](t, created)
+	ctx := context.Background()
+	if _, err := fixture.database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, fixture.issueKey); err != nil {
+		t.Fatal(err)
+	}
+	issues, err := readParentStatusFixIssues(ctx, fixture.database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := parentStatusFixSteps(issues)
+	if len(steps) != 1 || steps[0].key != child.Key {
+		t.Fatalf("fix's initial plan = %+v, want the child's unlink", steps)
+	}
+	call, pid := oneConnectionServer(t, fixture.deps)
+	type answer struct {
+		steps  []parentStatusFixStep
+		locked bool
+		err    error
+	}
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(child.Key), store.OwnerHashHoldStatement), func() answer {
+		steps, locked, err := call.planParentStatusFixUnderLocks(ctx, steps)
+		return answer{steps, locked, err}
+	})
+	samples.RequireOutside(t, store.OwnerHashHoldStatement)
+	if got.err != nil || !got.locked || len(got.steps) != 1 || got.steps[0].key != child.Key || !got.steps[0].reparent {
+		t.Fatalf("fix's locked plan = %+v", got)
+	}
+	// This site only plans and rolls back. Apply its returned production step after that
+	// transaction ends, to check that the plan is usable and its unlink becomes visible.
+	if _, err := call.writeIssueAgainOnStale(ctx, got.steps[0].call(ctx)); err != nil {
+		t.Fatalf("apply planned unlink: %v", err)
+	}
+	var parent *string
+	if err := fixture.database.Pool.QueryRow(ctx, `select parent_key from issues where key = $1`, child.Key).Scan(&parent); err != nil || parent != nil {
+		t.Fatalf("child's parent after planned unlink = %v, %v", parent, err)
+	}
+}

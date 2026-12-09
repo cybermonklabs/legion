@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -281,4 +283,202 @@ func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, ap
 		}
 		return last, last.Selected != 0
 	}).Selected
+}
+
+// HeldWaitSpan keeps a waiter blocked past the 5 s long-transaction threshold and through
+// more than two full SessionLockTry periods. RouteHeldWaitSpan is the shorter route-table
+// check: it crosses one full try while keeping each row below about three seconds.
+const (
+	HeldWaitSpan             = 5500 * time.Millisecond
+	RouteHeldWaitSpan        = 2600 * time.Millisecond
+	HeldWaitTransactionBound = store.SessionLockTry + 250*time.Millisecond
+)
+
+// HeldWaitLock is the exact lock a held wait's transaction takes. Take runs on the holder's
+// own connection; Statement is the hold's session-level spelling, checked while it waits.
+type HeldWaitLock struct {
+	Take      func(context.Context, pgx.Tx) error
+	Statement string
+}
+
+// HeldOwner excludes both exclusive and shared owner holders through store.LockOwner itself.
+// statement names the waiter's one-owner, shared, or ordered-hash hold statement.
+func HeldOwner(owner store.Owner, statement string) HeldWaitLock {
+	return HeldWaitLock{
+		Take:      func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, owner) },
+		Statement: statement,
+	}
+}
+
+// HeldKey takes the transaction-level spelling of the key the waiter must hold before BEGIN.
+func HeldKey(key store.AdvisoryKey) HeldWaitLock {
+	return HeldWaitLock{
+		Take: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, key.Xact, key.Args...)
+			return err
+		},
+		Statement: key.Session,
+	}
+}
+
+// HeldWaitSamples records every sampled transaction of one waiter, not just those with an xid.
+// A transaction-level advisory lock assigns no xid, so checking backend_xid alone cannot tell
+// a pre-BEGIN hold from an old transaction waiting inside BEGIN.
+type HeldWaitSamples struct {
+	Longest          time.Duration
+	Samples, Waiting int
+	Span             time.Duration
+	statements       map[string]bool
+	err              error
+}
+
+// Check reports an old transaction, a missing wait, or a wait on the wrong statement. The bound
+// is SessionLockTry + 250 ms: a healthy hold ends each implicit transaction within its 2 s lock
+// try; the margin allows the server and sampler to run around that boundary. An in-BEGIN wait
+// instead grows for the holder's whole lifetime. Check returns its error so a negative control
+// can require that the same check rejects such a waiter.
+func (s HeldWaitSamples) Check(statement string) error {
+	if s.err != nil {
+		return s.err
+	}
+	if s.Longest >= HeldWaitTransactionBound {
+		return fmt.Errorf("waiter's transaction was open %v, want under %v: it waited inside its transaction", s.Longest, HeldWaitTransactionBound)
+	}
+	if s.Waiting < 2 || s.Span < store.SessionLockTry {
+		return fmt.Errorf("saw %d waiting samples (%d total) across %v, want at least two across a full %v try", s.Waiting, s.Samples, s.Span, store.SessionLockTry)
+	}
+	if statement != "" {
+		for query := range s.statements {
+			if query != statement {
+				return fmt.Errorf("waiter ran %q while queued, want hold statement %q", query, statement)
+			}
+		}
+	}
+	return nil
+}
+
+// RequireOutside logs the observed maximum and requires Check to accept the waiter.
+func (s HeldWaitSamples) RequireOutside(t testing.TB, statement string) {
+	t.Helper()
+	t.Logf("held waiter for %v; max waiter transaction age %v; %d samples, %d waiting", s.Span, s.Longest, s.Samples, s.Waiting)
+	if err := s.Check(statement); err != nil {
+		t.Error(err)
+	}
+}
+
+func heldWaitConnection(t testing.TB, database *store.Store) *pgx.Conn {
+	t.Helper()
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = "dispatch-held-wait-test"
+	conn, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open the held-wait test's connection: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+// SampleHeldWait samples pid every 50 ms on a separate autocommit connection, so every
+// pg_stat_activity reading is fresh even while the holder keeps its transaction open.
+// Every transaction age is checked, not just ages while a particular statement is running.
+func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() HeldWaitSamples {
+	t.Helper()
+	conn := heldWaitConnection(t, database)
+	stop, ended := make(chan struct{}), make(chan HeldWaitSamples, 1)
+	go func() {
+		started := time.Now()
+		samples := HeldWaitSamples{statements: make(map[string]bool)}
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			var query string
+			var age *time.Duration
+			var waiting bool
+			err := conn.QueryRow(context.Background(), `
+				select query, clock_timestamp() - xact_start, `+lockwaittest.WaitingOn("advisory")+`
+				from pg_stat_activity where datname = current_database() and pid = $1`, pid).Scan(&query, &age, &waiting)
+			if err != nil && samples.err == nil {
+				samples.err = fmt.Errorf("sample waiter %d: %w", pid, err)
+			}
+			if err == nil {
+				samples.Samples++
+				if age != nil {
+					samples.Longest = max(samples.Longest, *age)
+				}
+				if waiting {
+					samples.Waiting++
+					samples.statements[query] = true
+				}
+			}
+			select {
+			case <-stop:
+				samples.Span = time.Since(started)
+				ended <- samples
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return func() HeldWaitSamples {
+		close(stop)
+		return testwait.Receive(t, "the held-wait sampler to finish", ended)
+	}
+}
+
+// HoldPastTries holds lock on its own connection, starts call on another goroutine, observes
+// its backend queued behind that exact holder, and keeps the lock for HeldWaitSpan while
+// sampling that backend. It then releases the holder and returns call's answer for the caller
+// to require success and read back the write. A zero pid discovers the only queued backend;
+// that form is for isolated direct-call fixtures with no background writer of the held key.
+func HoldPastTries[T any](t testing.TB, database *store.Store, pid uint32, lock HeldWaitLock, call func() T) (T, HeldWaitSamples) {
+	t.Helper()
+	ctx := context.Background()
+	conn := heldWaitConnection(t, database)
+	holder, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the held-wait holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := lock.Take(ctx, holder); err != nil {
+		t.Fatalf("take the held-wait lock: %v", err)
+	}
+	answered := make(chan T, 1)
+	go func() { answered <- call() }()
+	if pid == 0 {
+		pid = testwait.Until(t, "the direct call's sole backend to queue behind the held lock", func() (uint32, bool) {
+			select {
+			case answer := <-answered:
+				t.Fatalf("the call answered %+v before it queued behind the held lock", answer)
+			default:
+			}
+			var pids []uint32
+			if err := holder.QueryRow(ctx, waitingBehindHolder+`select coalesce(array_agg(pid), '{}') from waiting`).Scan(&pids); err != nil {
+				t.Fatal(err)
+			}
+			if len(pids) > 1 {
+				t.Fatalf("the direct-call fixture has several queued backends %v; give the call its own pid", pids)
+			}
+			if len(pids) == 1 {
+				return pids[0], true
+			}
+			return 0, false
+		})
+	} else if answer, early := WaitForQueuedBehind(t, holder, pid, answered); early {
+		t.Fatalf("the call answered %+v before backend %d queued behind the held lock", answer, pid)
+	}
+	t.Logf("backend %d queued behind holder %d; want hold statement %q", pid, conn.PgConn().PID(), lock.Statement)
+	stop := SampleHeldWait(t, database, pid)
+	timer := time.NewTimer(HeldWaitSpan)
+	defer timer.Stop()
+	select {
+	case answer := <-answered:
+		samples := stop()
+		t.Fatalf("the call answered %+v while its lock was held (%+v)", answer, samples)
+	case <-timer.C:
+	}
+	samples := stop()
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the held-wait lock: %v", err)
+	}
+	return testwait.Receive(t, "the held call to answer after its lock was released", answered), samples
 }
