@@ -389,6 +389,11 @@ func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyReques
 // bucket is no longer held in (MarkVerified, RetireVerify, ClearVerifyStop).
 var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request or stop was read")
 
+// IsStreamChanged reports whether a write was refused because the CI bucket's stream changed.
+func IsStreamChanged(err error) bool {
+	return errors.Is(err, errStreamChanged)
+}
+
 // checkStream reads the stream kv's bucket is held in, within ctx and RecordWait, and refuses it
 // (errStreamChanged) where its identity (streamIdentity) is not stream, the one the caller read a
 // verify request or a stop in (MarkVerified, RetireVerify, ClearVerifyStop). It answers the
@@ -588,8 +593,9 @@ func stoppedAt(st State, now int64) bool {
 // refuses the clear. The listener must claim again, ask and pass ClaimStillHeld before publishing;
 // the clear authorizes nothing.
 //
-// It answers whether it cleared the stop. A missing record, guard refusal or CAS conflict writes
-// nothing and returns false with no error.
+// It answers whether it cleared the stop. A stream mismatch returns an error IsStreamChanged
+// recognizes. A missing record, record guard refusal or CAS conflict writes nothing and returns
+// false with no error.
 func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop VerifyStop, stream int64) (bool, error) {
 	kv := w.store.kv()
 	if _, err := checkStream(ctx, kv, stream); err != nil {

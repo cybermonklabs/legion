@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
@@ -551,8 +552,8 @@ func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 // wait, not at every pass: in the hour beside a listener that marks records (MarkWindow), with a
 // pass each Interval and no webhook, the pass reads the closed head's runs and its named pull
 // request at its first take-up and then after each doubling wait, and the head stays stopped and
-// settles nothing. Only a refused clear lets the next pass read a head again
-// (TestARefusedClearIsReadAgainAtTheNextPass).
+// settles nothing. A refused clear, including a stream-changed refusal, leaves the head eligible
+// at the next pass. Any other write error keeps the wait.
 func TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait(t *testing.T) {
 	t.Parallel()
 	h, settlements, _, _, stopped := stoppedProofHarness(t, true)
@@ -583,4 +584,127 @@ func TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait(t *testing.T) {
 		t.Fatalf("the closed head left its stop: %+v", after)
 	}
 	h.noSettlement(settlements, "over the passes over a closed stopped head")
+}
+
+// A clear that the bucket's stream refuses, because the CI bucket was created again between the
+// take-up's read and its clear, keeps the stop, and the next scheduled pass reads the head again
+// in the new stream: it reads fresh evidence and clears the stop the new stream holds, with no
+// webhook and no snapshot change. A changed stream is a refused clear, not a write error, so it
+// does not wait out the unrecorded heads' wait.
+func TestAClearRefusedByAChangedStreamIsReadAgainAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	// A TTL-old stop has no backoff: only Dispatch's clear restores the head.
+	h, settlements, writes, retired, stopped := stoppedProofHarness(t, true)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	oldStream := h.ciStreamInfo().Created.UnixNano()
+	var madeRevision uint64
+	h.duringProofRead(namedPullPath, h.pass, func() {
+		h.recreateProofBucket()
+		madeRevision = h.putProofRecord(stopped)
+		if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
+			t.Fatalf("rewatch the recreated stopped record: %v", err)
+		}
+		if h.ciStreamInfo().Created.UnixNano() == oldStream {
+			t.Fatal("the stream recreation did not change its identity")
+		}
+	})
+	if after, revision, _ := h.record(); revision != madeRevision || !reflect.DeepEqual(after, stopped) || len(h.lines(verifyReactivated)) != 0 {
+		t.Fatalf("the take-up across the stream change left the record %+v at %d and logged %d reactivations; want the new stream's stop %+v kept at %d",
+			after, revision, len(h.lines(verifyReactivated)), stopped, madeRevision)
+	}
+
+	h.advanceSummaryTo(h.ciClock.Now().Add(Interval))
+	h.pass()
+	if got := len(h.lines(verifyReactivated)); got != 1 {
+		t.Fatalf("the next scheduled pass, %s after the clear the changed stream refused, logged %d reactivations; want it to read the head again and clear the new stream's stop",
+			Interval, got)
+	}
+	restored, _, _ := h.record()
+	want := stopped
+	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = "", 0, 0
+	if !reflect.DeepEqual(restored, want) || restored.Hash() != stopped.Hash() {
+		t.Fatalf("the clear at the next pass changed more than the three stop fields:\nwant %+v\n got %+v", want, restored)
+	}
+	// Rebind the verify watch on the recreated stream for the new episode's verify pass, keeping
+	// the reconciler and its waits as both passes left them.
+	h.reconciler.Open = h.openWriter(h.ciClock.Now)
+	// The new stream numbers its revisions again, so the new episode's request is the only one.
+	next := h.proofRequest("7", 0)
+	if next.Stream == oldStream || next.ClaimID == retired.ClaimID || next.Episode != stopped.Generation {
+		t.Fatalf("the clear did not require a new claim and request: retired %+v, next %+v", retired, next)
+	}
+	h.requireProofHold(next)
+	h.noSettlement(settlements, "after the clear and before an answer of the new episode")
+	h.verifyPass()
+	settlement := h.settlement(settlements, "after the new episode's own verify answer")
+	if settlement.Generation != next.Episode || settlement.Snapshot != stopped.Hash() {
+		t.Fatalf("the settlement is not the new episode's unchanged snapshot: %+v", settlement)
+	}
+	h.advanceSummaryTo(h.ciClock.Now().Add(11 * time.Minute))
+	h.noSettlement(settlements, "after the restored head's one settlement")
+	h.requireNoProofErrors()
+	if got := h.verifyRequestWrites(writes); got != 2 {
+		t.Fatalf("request puts = %d, want the retired request and the new episode's request", got)
+	}
+	// The retirement, the refused take-up, the take-up at the next pass and the new episode's
+	// answer each read the whole head once; the first three read the named pull request.
+	h.requireProofReads(4, 3)
+}
+
+// clearFailure answers the first fail clears with err, a write error and not a guard refusal, and
+// sends every later clear to the real CI writer.
+type clearFailure struct {
+	Writer
+	err   error
+	fail  int
+	calls int
+}
+
+func (w *clearFailure) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+	w.calls++
+	if w.calls <= w.fail {
+		return false, w.err
+	}
+	return w.Writer.ClearVerifyStop(ctx, head, stop, stream)
+}
+
+// A clear that fails with a write error (here a NATS timeout), not a guard refusal, keeps the stop
+// and the unrecorded heads' wait: the pass each Interval does not read the head again until that
+// wait has run out, and the take-up then clears the stop.
+func TestAClearThatFailsWithAWriteErrorKeepsTheUnrecordedWait(t *testing.T) {
+	t.Parallel()
+	h, settlements, _, _, stopped := stoppedProofHarness(t, true)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("bind the real CI writer: %v", err)
+	}
+	failing := &clearFailure{Writer: writer, err: fmt.Errorf("write the cleared stop: %w", nats.ErrTimeout), fail: 1}
+	h.reconciler.Open = func() (Writer, error) { return failing, nil }
+	start := h.ciClock.Now()
+	wait := unrecordedRetryAfter(1)
+	var takeUps []time.Duration
+	for at := time.Duration(0); at <= wait; at += Interval {
+		h.advanceSummaryTo(start.Add(at))
+		whole := h.github.countPath(checkRunsPath)
+		h.pass()
+		if h.github.countPath(checkRunsPath) != whole {
+			takeUps = append(takeUps, at)
+		}
+	}
+	if want := []time.Duration{0, wait}; !reflect.DeepEqual(takeUps, want) || failing.calls != 2 {
+		t.Fatalf("passes each %s took the head up at %v with %d clears; want take-ups at %v, one clear each", Interval, takeUps, failing.calls, want)
+	}
+	if got := len(h.lines(verifyReactivated)); got != 1 {
+		t.Fatalf("the take-up after the wait logged %d reactivations, want 1", got)
+	}
+	restored, _, _ := h.record()
+	want := stopped
+	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = "", 0, 0
+	if !reflect.DeepEqual(restored, want) {
+		t.Fatalf("the clear after the wait changed more than the three stop fields:\nwant %+v\n got %+v", want, restored)
+	}
+	h.noSettlement(settlements, "after the clear and before an answer of the new episode")
 }

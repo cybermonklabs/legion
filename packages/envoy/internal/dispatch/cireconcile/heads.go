@@ -45,12 +45,16 @@ type Writer interface {
 	DoneReading(context.Context, contracts.CIHead, uint64) error
 }
 
-// headCarriage and retirementEndsEpisode keep cistore's package import in heads.go beside Writer,
+// These boundary helpers keep cistore's package import in heads.go beside Writer,
 // so pass.go and verify.go stay inside the boundary linter's allow list without widening it.
 type headCarriage = cistore.Carriage
 
 func retirementEndsEpisode(outcome cistore.Retirement) bool {
 	return outcome == cistore.RetirementStopped || outcome == cistore.RetirementEnded
+}
+
+func streamChanged(err error) bool {
+	return cistore.IsStreamChanged(err)
 }
 
 // object is one GitHub check run, check suite or commit status as its listing answers it, the

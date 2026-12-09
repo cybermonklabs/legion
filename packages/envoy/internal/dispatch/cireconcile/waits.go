@@ -18,9 +18,9 @@ import "time"
 //     it; a head whose every delivery was lost; and a head whose record a listener that does not
 //     mark records wrote last, until a webhook of the head marks it.
 //   - a current named-pull read permitted a verify-stop clear, but the record no longer matched
-//     the revision or stop read before the whole read. If the record still carries nothing, the
-//     pass forgets any wait for that head (headRetryNextPass). The next pass reads its carriage
-//     again with no unrecorded retry wait.
+//     the revision or stop read before the whole read, or the bucket's stream changed. If the
+//     record still carries nothing, the pass forgets any wait for that head (headRetryNextPass).
+//     The next pass reads its carriage again with no unrecorded retry wait.
 //
 // When the pass reads a failed or unrecorded head again depends on the listener it runs beside,
 // which it tells by what that listener writes into the bucket (besideMarks, MarkWindow), with no setting:

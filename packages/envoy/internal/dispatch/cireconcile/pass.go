@@ -425,9 +425,10 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 
 // reactivateHead clears only the stop read before the whole head read, in that same stream.
 // ClearVerifyStop guards its revision, generation and all three stop fields, and changes only
-// those three. It reports a refused clear only after conclusive, current named-pull evidence and
-// no clear error; a head whose record still carries nothing then waits for no unrecorded retry,
-// and the next pass reads it again.
+// those three. After conclusive, current named-pull evidence, it reports a refused clear for a
+// guard refusal, including a changed stream. A head whose record still carries nothing then
+// waits for no unrecorded retry, and the next pass reads it again. Any other clear error keeps
+// the existing wait.
 // No clear answers a verify request: the listener must claim, ask and pass ClaimStillHeld again.
 func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head contracts.CIHead, carriage headCarriage, pull pullHead, c *counts) (refused bool, at *stop) {
 	evidence, at, err := r.readNamedPull(ctx, pull, c)
@@ -450,7 +451,7 @@ func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head con
 	cleared, err := writer.ClearVerifyStop(ctx, head, carriage.Stop, carriage.Stream)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not reactivate a stopped head", append(fields, "error", err)...)
-		return false, nil
+		return streamChanged(err), nil
 	}
 	if cleared {
 		r.Logger.Info("ci reconcile reactivated a stopped head", append(fields, evidence.fields()...)...)
