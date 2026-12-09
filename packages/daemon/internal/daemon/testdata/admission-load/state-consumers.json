@@ -1,0 +1,26 @@
+[
+  {
+    "name": "legion-go-ACME-dispatch",
+    "waiting": 2145,
+    "oldestAt": "2026-12-09T15:10:49.791401695Z",
+    "oldestAgeSeconds": 1529,
+    "lastHandledAt": "2026-12-09T15:35:42.15879878Z",
+    "stalled": false
+  },
+  {
+    "name": "legion-go-ACME-github",
+    "waiting": 7630,
+    "oldestAt": "2026-12-09T15:02:41.633699304Z",
+    "oldestAgeSeconds": 2017,
+    "lastHandledAt": "2026-12-09T15:35:37.790430014Z",
+    "stalled": false
+  },
+  {
+    "name": "legion-go-ACME-wake",
+    "waiting": 5248,
+    "oldestAt": "2026-12-09T14:57:23.866721592Z",
+    "oldestAgeSeconds": 2334,
+    "lastHandledAt": "2026-12-09T15:36:10.685800066Z",
+    "stalled": false
+  }
+]

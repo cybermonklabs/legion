@@ -1,0 +1,77 @@
+{
+  "window": {
+    "from": "2026-12-09T14:36:02Z",
+    "to": "2026-12-09T15:36:02Z"
+  },
+  "events": 2226,
+  "ratePerSecond": 0.6183,
+  "classShares": {
+    "line-root": 0.0642,
+    "recorded-other": 0.1604,
+    "slot-holder": 0.7013,
+    "unrecorded-out-of-todo": 0.0737,
+    "unrecorded-todo-unlabelled": 0.0004
+  },
+  "eventTypeShares": {
+    "artifact.approved": 0.018,
+    "artifact.changes_requested": 0.0009,
+    "artifact.created": 0.0836,
+    "artifact.version": 0.1294,
+    "ask.answered": 0.0063,
+    "ask.edited": 0.0013,
+    "ask.follower_removed": 0.0027,
+    "ask.opened": 0.0049,
+    "ask.resolved": 0.0018,
+    "child.removed": 0.0004,
+    "child.status": 0.0126,
+    "comment.anchor_refreshed": 0.0049,
+    "comment.created": 0.4016,
+    "comment.delivery": 0.1721,
+    "comment.edited": 0.0081,
+    "handoff.recorded": 0.0103,
+    "issue.claimed": 0.0009,
+    "issue.closed": 0.0009,
+    "issue.created": 0.0027,
+    "issue.pull_request_attribution_changed": 0.0067,
+    "issue.role_holders_changed": 0.0211,
+    "issue.updated": 0.0148,
+    "message.created": 0.0036,
+    "result.recorded": 0.0845,
+    "result.retracted": 0.0058
+  },
+  "droppedEventTypes": {
+    "notIssueEvent": {
+      "architecture.synced": 2,
+      "artifact.created": 1,
+      "artifact.version": 53,
+      "message.answered": 1,
+      "message.created": 1,
+      "message.delivery": 1,
+      "user_thread_state.updated": 13
+    },
+    "otherProjectIssue": {
+      "artifact.approved": 42,
+      "artifact.created": 341,
+      "artifact.version": 527,
+      "ask.answered": 9,
+      "ask.edited": 2,
+      "ask.opened": 3,
+      "ask.rewriting": 1,
+      "child.status": 57,
+      "comment.anchor_refreshed": 15,
+      "comment.created": 959,
+      "comment.delivery": 371,
+      "comment.edited": 29,
+      "handoff.recorded": 46,
+      "issue.claimed": 25,
+      "issue.closed": 3,
+      "issue.created": 6,
+      "issue.pull_request_attribution_changed": 22,
+      "issue.role_holders_changed": 29,
+      "issue.updated": 66,
+      "message.created": 10,
+      "result.recorded": 186,
+      "result.retracted": 8
+    }
+  }
+}
