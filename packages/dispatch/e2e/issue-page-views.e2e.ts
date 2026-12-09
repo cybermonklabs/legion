@@ -6890,7 +6890,7 @@ function conversationGone(copy: ViewsSeed): readonly GoneCase[] {
       line,
       name: "R, the one reply the words filter leaves, deleted by another person",
       prepare: reply.prepare,
-      reach: async () => ownNode(reply),
+      reach: (page) => underTheRow(page, ownNode(reply)),
       remove: reply.takeBack,
       search: `?q=${word}`,
       undo: reply.takeBack,
