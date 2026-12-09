@@ -75,26 +75,26 @@ func CommitAudit(ctx context.Context, tx pgx.Tx) error {
 }
 
 // auditRefusalVisibleSQL probes the one position captured by the INSERT, and
-// auditRefusalBatchVisibleSQL each paired position of a captured batch. An
-// ordered seek on audit_at_id finds the first visible row at or after the
-// captured (at, id); equality on at and id, the kind and the answer ID then
-// judge only that row. The seek keeps the read on audit_at_id while the
-// temporary audit_legacy_id_gist also indexes (at, id). A row the read cannot
-// see, such as one whose transaction is still committing, makes the seek answer
-// a later row or none, which the equality rejects, so absence never confirms.
-// Answer identity is never used to find surrounding history. A batch is one
-// transaction's rows, so a visible matching row shows that transaction durable.
+// auditRefusalBatchVisibleSQL each paired position of a captured batch. Both
+// bounds of an ordered selection on audit_at_id hold the read to the captured
+// (at, id) itself, so it never reads a later row, even when the captured row
+// is absent, or not yet visible because its transaction is still committing.
+// The ordered selection keeps the read on audit_at_id while the temporary
+// audit_legacy_id_gist also indexes (at, id). The kind and answer predicate
+// then judge only that row, so absence never confirms. Answer identity is
+// never used to find surrounding history. A batch is one transaction's rows,
+// so a visible matching row shows that transaction durable.
 const (
 	auditRefusalVisibleSQL = `select exists (
 		select from (
 			select at, id, kind, detail from audit
-			where (at, id) >= ($1, $2) order by at, id limit 1) a
+			where (at, id) >= ($1, $2) and (at, id) <= ($1, $2) order by at, id limit 1) a
 		where a.at = $1 and a.id = $2 and a.kind = $3 and a.detail->>'answer_id' = $4)`
 	auditRefusalBatchVisibleSQL = `select exists (
 		select from unnest($1::timestamptz[], $2::bigint[]) as p(at, id)
 		cross join lateral (
 			select at, id, kind, detail from audit
-			where (at, id) >= (p.at, p.id) order by at, id limit 1) a
+			where (at, id) >= (p.at, p.id) and (at, id) <= (p.at, p.id) order by at, id limit 1) a
 		where a.at = p.at and a.id = p.id and a.kind = $3 and a.detail->>'answer_id' = $4)`
 )
 

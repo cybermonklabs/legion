@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -447,7 +448,9 @@ func TestUnknownCommitReconcilesWithoutReplay(t *testing.T) {
 
 	t.Run("the real position observation is an exact indexed lookup", func(t *testing.T) {
 		// Populate and analyze real writer rows, leaving every planner choice
-		// enabled. Both reads' seeks must use the actual audit_at_id index.
+		// enabled. Each read must hold its audit_at_id scan to the captured
+		// (at, id) itself, an absent position with later rows included, which a
+		// read bounded only below walks past.
 		tx := beginRefusalTest(t, s)
 		events := make([]audit.Event, 4096)
 		for i := range events {
@@ -460,6 +463,54 @@ func TestUnknownCommitReconcilesWithoutReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustExec(t, s.Pool, `analyze audit`)
+		explain := func(sql string, args ...any) []byte {
+			var raw []byte
+			if err := s.Pool.QueryRow(ctx, `explain (analyze, buffers, format json) `+sql, args...).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}
+		rowBound := regexp.MustCompile(`ROW\(at, id\) ([<>]=) ROW\(([^()]*)\)`)
+		// pointAccess answers whether raw, an analyzed plan, reads audit with no
+		// sequential scan and by an audit_at_id scan held to one (at, id), by
+		// equality on both columns or by both inclusive row bounds on the same
+		// operand, that answered at most rows a loop.
+		pointAccess := func(raw []byte, rows float64) bool {
+			plan := explaintest.OnePlan(t, raw)
+			if explaintest.SeqScansRelation(t, plan, "audit") {
+				return false
+			}
+			for _, node := range explaintest.Nodes(t, plan) {
+				if node.Index != "audit_at_id" || node.Rows > rows {
+					continue
+				}
+				if strings.Contains(node.IndexCond, "(at = ") && strings.Contains(node.IndexCond, "(id = ") {
+					return true
+				}
+				lower, upper := map[string]bool{}, map[string]bool{}
+				for _, bound := range rowBound.FindAllStringSubmatch(node.IndexCond, -1) {
+					if bound[1] == ">=" {
+						lower[bound[2]] = true
+					} else {
+						upper[bound[2]] = true
+					}
+				}
+				for operand := range lower {
+					if upper[operand] {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		// No row holds id 0, and rows of larger ids share each absent position's
+		// at (the population's, and the captured batch's), so rows follow each
+		// in (at, id) order.
+		var populated time.Time
+		if err := s.Pool.QueryRow(ctx, `select at from audit where actor = 'launcher:position-plan-0'`).Scan(&populated); err != nil {
+			t.Fatal(err)
+		}
+		absent := []AuditPosition{{At: populated, ID: 0}, {At: visiblePosition.At, ID: 0}}
 		for _, lookup := range []struct {
 			name, sql string
 			args      []any
@@ -469,23 +520,25 @@ func TestUnknownCommitReconcilesWithoutReplay(t *testing.T) {
 			{"a captured batch", auditRefusalBatchVisibleSQL, []any{
 				[]time.Time{batchPositions[0].At, batchPositions[1].At}, []int64{batchPositions[0].ID, batchPositions[1].ID},
 				string(audit.KindGrantReleaseRefused), "capture-release"}, 1},
+			{"an absent position", auditRefusalVisibleSQL, []any{absent[0].At, absent[0].ID, string(audit.KindRequestRefused), "capture-request"}, 0},
+			{"a batch of absent positions", auditRefusalBatchVisibleSQL, []any{
+				[]time.Time{absent[0].At, absent[1].At}, []int64{absent[0].ID, absent[1].ID},
+				string(audit.KindGrantReleaseRefused), "capture-release"}, 0},
 		} {
-			var raw []byte
-			if err := s.Pool.QueryRow(ctx, `explain (analyze, buffers, format json) `+lookup.sql, lookup.args...).Scan(&raw); err != nil {
-				t.Fatal(err)
+			if raw := explain(lookup.sql, lookup.args...); !pointAccess(raw, lookup.rows) {
+				t.Errorf("%s reconciliation did not read audit_at_id at its captured (at, id) alone: %s", lookup.name, raw)
 			}
-			plan := explaintest.OnePlan(t, raw)
-			indexed := false
-			for _, node := range explaintest.Nodes(t, plan) {
-				atID := node.Index == "audit_at_id" && strings.Contains(node.IndexCond, "ROW(at, id) >= ROW(")
-				if atID && node.Rows <= lookup.rows {
-					indexed = true
-				}
-			}
-			sequential := explaintest.SeqScansRelation(t, plan, "audit")
-			if !indexed || sequential {
-				t.Errorf("%s reconciliation did not seek audit_at_id from its (at, id) position: %s", lookup.name, raw)
-			}
+		}
+		// The control bounds the read only below, so from an absent position it
+		// reads the next row and filters it away. It is held to a visible
+		// lookup's row bound, so only its access, not its output, can fail it.
+		const lowerBoundOnly = `select exists (
+		select from (
+			select at, id, kind, detail from audit
+			where (at, id) >= ($1, $2) order by at, id limit 1) a
+		where a.at = $1 and a.id = $2 and a.kind = $3 and a.detail->>'answer_id' = $4)`
+		if raw := explain(lowerBoundOnly, absent[0].At, absent[0].ID, string(audit.KindRequestRefused), "capture-request"); pointAccess(raw, 1) {
+			t.Errorf("the lower-bound-only control, which reads past an absent position, passed the point-access check, which so cannot tell a read held to the captured (at, id) from one that walks later rows: %s", raw)
 		}
 	})
 }

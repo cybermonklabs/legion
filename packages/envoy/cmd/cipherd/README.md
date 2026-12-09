@@ -224,7 +224,7 @@ Ending lines are written only after known durability.
 
 A lost refusal COMMIT reply remains `store.ErrAuditOutcomeUnknown`.
 The store makes one request-pool reconciliation read under the original caller context, using only the INSERT's captured `(at, id)` position or paired batch and checking the refusal kind and answer identifier there.
-It reads each position by an ordered seek on `audit_at_id` that stops at the first visible row at or after it, so the read stays on that btree while the temporary `audit_legacy_id_gist` also indexes `(at, id)`.
+It reads each position as an ordered selection on `audit_at_id` bounded above and below by that same `(at, id)`, so the read stays on that btree while the temporary `audit_legacy_id_gist` also indexes `(at, id)`, and reads no later row.
 Only a visible matching row confirms durability; absence, cancellation or a failed read proves no rollback.
 The operation is never replayed, and later confirmation does not replace the original unknown outcome.
 These private APIs do not enable canonical refusal HTTP bodies, status codes or 503 integration.
