@@ -40,6 +40,7 @@ go_test(
         "repair_test.go",
         "replaced_test.go",
         "reread_backoff_test.go",
+        "resume_test.go",
         "retire_test.go",
         "rewatch_outlives_run_test.go",
         "scan_end_test.go",
