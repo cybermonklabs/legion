@@ -309,7 +309,7 @@ readonly repo_root
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 readonly head_tree="${WRITER_REFUSALS_HEAD_TREE:-$repo_root}"
 # The ref of main whose merge base with HEAD in $head_tree holds the OpenAPI operations main still
-# has, which the kept section reads with git show.
+# has, which the kept section reads from either committed snapshot layout.
 readonly main_ref="${WRITER_REFUSALS_MAIN_REF:-origin/main}"
 # The commit this change starts from: the base whose files the spec-inventory, kept and text
 # sections read with git show in $head_tree.
@@ -2346,6 +2346,40 @@ readonly -a openapi_documents=(
   packages/contracts/schemas/dispatch-openapi-v2.json
 )
 
+# openapi_snapshot TREE DOCUMENT OUT [COMMIT]: read the complete committed snapshot layout, not
+# a served route response or a stale ignored aggregate. Old trees keep DOCUMENT itself; new
+# trees keep its per-entry directory. A historical tree is read from that commit alone.
+openapi_snapshot() {
+  local tree="$1" document="$2" out="$3" commit="${4:-}" listed snapshot
+  if [[ -n "$commit" ]]; then
+    listed="$(git -C "$tree" ls-tree --name-only "$commit" -- "$document" 2>"$work/openapi-error")" ||
+      fixture_fail "find ${document} at ${commit}" "$(<"$work/openapi-error")"
+    if [[ -n "$listed" ]]; then
+      git -C "$tree" show "${commit}:${document}" >"$out" 2>"$work/openapi-error" ||
+        fixture_fail "read ${document} at ${commit}" "$(<"$work/openapi-error")"
+      return
+    fi
+    require_commands tar
+    snapshot="$(mktemp -d "$work/openapi-source.XXXXXX")"
+    if ! { git -C "$tree" archive "$commit" -- "${document%.json}" | tar -x -C "$snapshot"; } \
+      2>"$work/openapi-error"; then
+      fixture_fail "read ${document%.json} at ${commit}" "$(<"$work/openapi-error")"
+    fi
+    tree="$snapshot"
+  fi
+  if [[ -d "$tree/${document%.json}" ]]; then
+    bun -e '
+      const { openAPISource } = await import(process.argv[1]);
+      process.stdout.write(openAPISource(process.argv[2]));
+    ' "$repo_root/packages/contracts/scripts/openapi-files.ts" "$tree/$document" \
+      >"$out" 2>"$work/openapi-error" ||
+      fixture_fail "assemble ${document} in ${tree}" "$(<"$work/openapi-error")"
+  else
+    cat "$tree/$document" >"$out" 2>"$work/openapi-error" ||
+      fixture_fail "read ${document} in ${tree}" "$(<"$work/openapi-error")"
+  fi
+}
+
 # The scope units R4 and R13 free (plan.md, "The four kinds of requirement", R12's row): each must
 # lose its scopes at the head, and no other unit may lose one.
 readonly -a openapi_expected_losers=(
@@ -2456,9 +2490,9 @@ openapi_failures() {
 # /api/v2 document, must fail the comparison, and WANT must be one of the differences that fail.
 openapi_control() {
   local row="$1"
-  jq "$2" "$head_tree/${openapi_documents[0]}" >"$work/${row}.json" 2>"$work/jq" ||
+  jq "$2" "$work/head-${openapi_documents[0]##*/}" >"$work/${row}.json" 2>"$work/jq" ||
     fixture_fail "change the head's /api/v1 document for ${row}" "$(<"$work/jq")"
-  openapi_units "$work/${row}.units" "$work/${row}.json" "$head_tree/${openapi_documents[1]}"
+  openapi_units "$work/${row}.units" "$work/${row}.json" "$work/head-${openapi_documents[1]##*/}"
   if openapi_compare "$row" "$work/${row}.units"; then
     row_fail "$row" "openapi" "CONTROL_PASSED" "the comparison took a head document changed by ${2}"
   elif ! grep -qxF "FAIL"$'\t'"$3" "$work/openapi-${row}.diff"; then
@@ -2468,11 +2502,10 @@ openapi_control() {
   fi
 }
 
-# kept_openapi: the row openapi-compare, the base's documents (git show 51af16d8 in $head_tree)
-# against the documents committed in $head_tree, main's documents at the merge base of HEAD and
-# $main_ref (git show there) naming the operations main still has, each difference printed as a
-# DIFF: line before the row's own; then its two controls, each a head document changed by one
-# scope.
+# kept_openapi: the row openapi-compare, the base's snapshots at 51af16d8 in $head_tree against
+# the snapshots committed in $head_tree, main's snapshots at the merge base of HEAD and $main_ref
+# naming the operations main still has. Each snapshot may use either layout. Each difference is
+# printed as a DIFF: line before the row's own; then its two controls change one head scope each.
 kept_openapi() {
   local document verdict text main_commit
   local -a base_documents=() head_documents=() main_documents=()
@@ -2483,14 +2516,12 @@ kept_openapi() {
       "$(<"$work/git")"
   openapi_main_commit="${main_commit:0:8}"
   for document in "${openapi_documents[@]}"; do
-    git -C "$head_tree" show "${base_commit}:${document}" >"$work/base-${document##*/}" 2>"$work/git" ||
-      fixture_fail "read ${document} at ${base_commit} in ${head_tree}" "$(<"$work/git")"
+    openapi_snapshot "$head_tree" "$document" "$work/base-${document##*/}" "$base_commit"
     base_documents+=("$work/base-${document##*/}")
-    git -C "$head_tree" show "${main_commit}:${document}" >"$work/main-${document##*/}" 2>"$work/git" ||
-      fixture_fail "read ${document} at ${openapi_main_commit} in ${head_tree}" "$(<"$work/git")"
+    openapi_snapshot "$head_tree" "$document" "$work/main-${document##*/}" "$main_commit"
     main_documents+=("$work/main-${document##*/}")
-    [[ -s "$head_tree/$document" ]] || fixture_fail "read ${document} in ${head_tree}" "no such file"
-    head_documents+=("$head_tree/$document")
+    openapi_snapshot "$head_tree" "$document" "$work/head-${document##*/}"
+    head_documents+=("$work/head-${document##*/}")
   done
   openapi_units "$work/openapi-base.units" "${base_documents[@]}"
   openapi_units "$work/openapi-main.units" "${main_documents[@]}"
@@ -3235,13 +3266,28 @@ run_text() {
       end;
     walk_lines("")
   '
-  local oa1="$repo_root/${openapi_documents[0]}" oa2="$repo_root/${openapi_documents[1]}"
-  [[ -s "$oa1" ]] || fixture_fail "read ${oa1}" "no such file"
-  [[ -s "$oa2" ]] || fixture_fail "read ${oa2}" "no such file"
+  local oa1="$work/text-openapi-v1.json" oa2="$work/text-openapi-v2.json"
+  openapi_snapshot "$repo_root" "${openapi_documents[0]}" "$oa1"
+  openapi_snapshot "$repo_root" "${openapi_documents[1]}" "$oa2"
   jq -r "$openapi_flatten_filter" "$oa1" >"$src_dir/openapi-v1.tsv" 2>"$work/jq" ||
     fixture_fail "decode ${oa1}" "$(<"$work/jq")"
   jq -r "$openapi_flatten_filter" "$oa2" >"$src_dir/openapi-v2.tsv" 2>"$work/jq" ||
     fixture_fail "decode ${oa2}" "$(<"$work/jq")"
+  # Also read every committed entry's raw keys and strings, including metadata fields the
+  # assembler does not emit. An ignored aggregate cannot hide an entry from this search.
+  local index document entry
+  for index in 0 1; do
+    document="${openapi_documents[index]}"
+    if [[ -d "$repo_root/${document%.json}" ]]; then
+      while IFS= read -r -d '' entry; do
+        if ! { jq -r "$openapi_flatten_filter" "$entry" |
+          awk -v path="${entry#"$repo_root/"}" '{ print path ":" $0 }'; } \
+          >>"$src_dir/openapi-v$((index + 1)).tsv" 2>"$work/jq"; then
+          fixture_fail "decode snapshot entry ${entry}" "$(<"$work/jq")"
+        fi
+      done < <(find "$repo_root/${document%.json}" -type f -name '*.json' -print0)
+    fi
+  done
 
   # 7-9. Markdown docs: dispatch README (outside "Database migrations"), infra README, broker concepts.
   # Lists of removed settings are skipped by heading/paragraph and every skipped line is printed.
