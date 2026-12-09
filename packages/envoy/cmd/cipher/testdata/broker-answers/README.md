@@ -2,9 +2,10 @@
 
 Each file here is one answer of a real broker to a call the client makes, captured and then
 sanitized, so the client's tests decode the shapes a broker really sends rather than shapes a test
-made up. The client reads three answers of the broker: `GET /v1/settings`, the release,
-`POST /v1/grants/{id}/values`, and the token endpoint's answer to a run's trade for the results
-placeholder (`agent-secrets result-grant`). Two files are refusals a settings read can meet.
+made up. The client and Dispatch relay read `GET /v1/settings`, `GET /v1/requests/{id}`,
+`GET /v1/pending`, `GET /v1/grants`, the release (`POST /v1/grants/{id}/values`), and the token
+endpoint's answer to a run's trade for the results placeholder (`agent-secrets result-grant`).
+Two files are refusals a settings read can meet.
 
 ## How each file was sanitized
 
@@ -32,8 +33,11 @@ Every member name and every JSON type is kept; only these values are replaced:
   `example-audience`. A memory store's `secrets_prefix` takes that value too, and its one field,
   `memory_secrets_file`, which `fakeSettings` does not hold, becomes
   `/example/memory-secrets.json`.
-- `judge_keys` keeps one entry: the made-up name `EXAMPLE_JUDGED_TOKEN`, 900 seconds and a
-  made-up guidance.
+- Historical `judge_keys` captures keep their one sanitized entry, `EXAMPLE_JUDGED_TOKEN`,
+  its reported 900 seconds and made-up guidance.
+  New judge-tier captures keep every configured `EXAMPLE` entry and all its member names and types.
+  Keep `tier`, `max_grant`, `max_grant_source`, `max_grant_from`, `seconds`, `guidance` and `source` as observed.
+  Configure fixture names before capture so source and provenance references need no replacement.
 - Each `installation_id` of a GitHub installations document becomes `12345678`.
 
 The local stack's own made-up values stay as captured: its `.test` hosts, the GitHub account
@@ -55,6 +59,85 @@ as `scripts/airlock-check.sh`'s `add_fake_secret` does and has the broker read i
 (`POST /v1/secrets/<NAME>/reread`, signed by the session), as that script's `reread_all` does. A
 row with a broker beside the stack starts it as that script's `start_extra_broker` does: the
 stack broker's environment, three ports of its own, and the settings the row gives.
+
+## Judge-tier and per-key captures
+
+The judge-tier settings and per-key lifecycle files were captured from producer source
+`09df6266ff16a6749e85bb2389c23962c5f7f573` on `2026-12-09`, keeping every historical capture
+unchanged.
+The process-level broker run executed between `2026-12-09T06:09:03.50388918Z` and
+`2026-12-09T06:09:06.014418662Z` via
+`go test -p 1 -tags multiprocess -v -count=1 -timeout 15m -run '^TestCaptureJudgeTierBrokerAnswers$' ./cmd/cipherd`
+against real broker and client binaries, isolated test PostgreSQL, the local memory store,
+ordinary sign-in and a fixed per-key model stand-in.
+The separate AWS and GCP handler records under `internal/cipher/api/testdata/` were captured
+starting at `2026-12-09T06:09:21.275527669Z` via
+`go test -p 1 -v -count=1 -timeout 10m -run '^TestCaptureJudgeTierStoreSettings$' ./internal/cipher/api`
+against `api.Register` with `settings_recorded_test.go`'s `judgedPolicy`, configured judge
+runner, registry store settings and `identityFields`, formatted as two-space-indented JSON with
+a final newline.
+No credential value was released during capture.
+
+### Settings setup and controls
+
+Configure a kind named `example`, with host `api.example.test` and way `swap`.
+Use nonempty fake values and owner `shared` for these stored sources:
+
+| Source name | Stored metadata | Profiles |
+| --- | --- | --- |
+| `EXAMPLE_JUDGED_TOKEN` | tier `judge`, max-grant `1.5s`, guidance `Grant the example release job` | none |
+| `EXAMPLE_PROFILE_SOURCE` | tier `judge`, max-grant `15m`, guidance `Grant the example profile job`, proxy `example` | `EXAMPLE_INHERITED_PROFILE`, with no cap override; `EXAMPLE_EXPLICIT_PROFILE`, with `maxGrant: "10m"` |
+| `EXAMPLE_AGENT_SOURCE` | tier `agent`, max-grant `15m`, guidance `Grant the example agent profile job`, proxy `example` | `EXAMPLE_AGENT_JUDGE_PROFILE`, with tier `judge` and `maxGrant: "10m"` |
+| `EXAMPLE_STALE_TAG` | tier `human`, max-grant `15m`, guidance `Not a selector`, stale numeric `judge: "900"` | none |
+
+Each profile names its source and proxy `example`, and every required source and profile was
+confirmed served via proof-authenticated `POST /v1/secrets/{name}/reread`.
+`EXAMPLE_AGENT_SOURCE` was requested via `POST /v1/requests` and granted automatically without
+becoming a judge entry, and `EXAMPLE_STALE_TAG` created no judge entry.
+For `settings-judge-tier-guidance.json`, only `EXAMPLE_JUDGED_TOKEN`'s guidance was replaced
+with text containing LF, CR and ESC (`"Grant the example release job\ndecides: forged\r\x1b[2J"`),
+reread, and inspected with `agent-secrets secret show EXAMPLE_JUDGED_TOKEN` (text and `--json`).
+For `settings-judge-tier-no-runner.json`, a separate isolated broker started over the same
+metadata with all inherited `BROKER_JUDGE_*` variables removed and ordinary sign-in retained
+(not `BROKER_SIGNIN=off`), and `judge_keys` was absent.
+Only `memory_secrets_file` (`/example/memory-secrets.json`) and `secrets_prefix`
+(`projects/000000000000/secrets/agent-secrets-`) were normalized in the three memory-store
+settings captures; no member names, types, caps or guidance strings were altered.
+
+### Per-key lifecycle controls and record surface
+
+A separate isolated broker ran with native judge, ordinary sign-in, normal 900-second signed
+lifetimes, `BROKER_SWEEP_SECONDS=1`, unchanged model/run/hold deadlines, and four `tier=judge`
+secrets (`max-grant: 15m`): `EXAMPLE_OWNER_A` (`ada@example.com`), `EXAMPLE_OWNER_B`
+(`bob@example.com`), `EXAMPLE_REFUSED` (`ada@example.com`), and `EXAMPLE_EXPIRED`
+(`bob@example.com`).
+Each single-key Messages call selected a separate fixed `ModelStand` by key name:
+
+- `EXAMPLE_OWNER_A`: deterministic gate held before reading held state, then ordinary grant
+  (`{"purpose":"ordinary","reason":"The example release job meets this key's guidance.","verdict":"grant"}`).
+- `EXAMPLE_OWNER_B`: deterministic gate held before reading held state, then malformed text
+  (`malformed model text for the example handover`) triggering person handover.
+- `EXAMPLE_REFUSED`: ordinary denial
+  (`{"purpose":"ordinary","reason":"The example job is refused by this key's guidance.","verdict":"deny"}`).
+- `EXAMPLE_EXPIRED`: malformed text (`malformed model text for the example expiry`) triggering
+  person handover, followed by advancing only `requests.pending_expires_at` past `clock_timestamp()`
+  (`update requests set pending_expires_at=clock_timestamp()-interval '1 second' where id=$1 and state='pending' returning pending_expires_at`,
+  returning `2026-12-09T06:09:04.352394Z`) so the broker's own expiry sweep expired the pending
+  request without editing any key row, immutable record, judge hold or parent state.
+
+Native requester proofs (`charlie@example.com`), authenticated listed-caller routes
+(`GET /v1/pending`, `GET /v1/grants`, `POST /v1/grants/{id}/revoke-by-approver`), and Bob's
+real browser approval form (`GET /approve/{record_id}` with page cookies, origin and printed
+scope validation) were used unmodified.
+No secret-record JSON HTTP endpoint exists: actual browser reads of `/approve/{record_id}`
+return HTML, while canonical `agent-secrets-record` bodies (`credential_requests.body`),
+`credential_request_events`, `request_secrets`, `requests` and `audit` rows are separate
+database records rather than HTTP JSON replies.
+No real broker row combines `result: "pending"` / `actionable: true` with
+`revoked_at` / `revoked_by`: `actionable: true` exists only on an unresolved pending
+person-controlled key, while revocation facts appear only on a granted key after revoke.
+Those distinct shapes are tested separately from their actual captures rather than combined
+into a manufactured row.
 
 ## The files
 
@@ -79,3 +162,18 @@ stack broker's environment, three ports of its own, and the settings the row giv
 | `release-empty-variables.json` | a release with two entries whose `variables` is `[]`, one of them an AWS key pair with three slots | 2026-12-01, from the local stack at 4ca9a83caf6f: the same commands for `AIRLOCK_DEMO_TOKEN AIRLOCK_AWS_KEY` |
 | `release-variables.json` | a release whose entry's `variables` is `["ANTHROPIC_ADMIN_TOKEN"]` | 2026-12-01, from the local stack at 4ca9a83caf6f: `agent-secrets request AIRLOCK_ANTHROPIC_KIND --reason 'capture the release shape for a test fixture' --json`, which waits for its person, then approved and released as `release-azure-login.json`'s row is |
 | `result-grant-answer.json` | the token endpoint's answer to a run's trade for the results placeholder, with its `proxy` member, whose one entry has no `variables` member | 2026-12-01, from the real broker of cmd/cipherd's results tests at 4ca9a83caf6f: a throwaway test in a copy's `cmd/cipherd`, never committed, that starts the broker of `newResultsEnvironment(t).start(t)` (`result_write_test.go`), asks it as that file's `grant` does (`postTokenAt`'s request with `askedForThePlaceholder`), and writes the raw body to a file: `BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN go test ./cmd/cipherd/ -run '^TestCaptureTheResultGrantAnswer$' -count=1` |
+| `settings-judge-tier.json` | `GET /v1/settings`: 200, effective `judge_keys` for direct `1.5s` source, inherited profile, explicit `10m` profile, and agent-source judge profile; no entry for agent source or stale numeric tag | `2026-12-09T06:09:04.345678516Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/settings` (viewer: public) |
+| `settings-judge-tier-guidance.json` | `GET /v1/settings`: 200, same four `judge_keys` with LF, CR and ESC in `EXAMPLE_JUDGED_TOKEN`'s guidance | `2026-12-09T06:09:04.365454441Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/settings` after rereading updated guidance (viewer: public) |
+| `settings-judge-tier-no-runner.json` | `GET /v1/settings`: 200, `judge_keys` absent when all `BROKER_JUDGE_*` settings are unset and ordinary sign-in remains on | `2026-12-09T06:09:04.67580215Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/settings` on separate no-runner broker (viewer: public) |
+| `judge-tier-held-status.json` | `GET /v1/requests/{id}`: 200, `state: "pending"`, `judge_deciding: true`, `decision_mode: "per-key"`, both keys `controller: "judge"`, `result: "pending"`, `actionable: false`, no `approve_url` | `2026-12-09T06:09:05.0241851Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/requests/{id}` while both model calls held at gates (viewer: requester session `charlie@example.com`) |
+| `judge-tier-partial-status.json` | `GET /v1/requests/{id}`: 200, `state: "pending"`, `approve_url` present, `EXAMPLE_OWNER_A` granted by `judge:claude-opus-4-6`, `EXAMPLE_OWNER_B` pending under `controller: "person"`, `actionable: true`, with `scope_digest` | `2026-12-09T06:09:05.105114861Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/requests/{id}` after partial grant and malformed-output handover (viewer: requester session `charlie@example.com`) |
+| `judge-tier-partial-pending-bob.json` | `GET /v1/pending`: 200, `pending` envelope listing only Bob's unresolved `EXAMPLE_OWNER_B` key (`actionable: true`, `scope_digest` set, `decision_mode: "per-key"`) | `2026-12-09T06:09:05.114745399Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/pending?approver=bob%40example.com&state=pending&state=expired` (viewer: `bob@example.com` via authenticated listed caller) |
+| `judge-tier-mixed-status.json` | `GET /v1/requests/{id}`: 200, `state: "granted"`, `grant_id` set, `decision.by: "broker:aggregate"`, mixed actors (`judge:claude-opus-4-6` on `EXAMPLE_OWNER_A`, `human:bob@example.com` on `EXAMPLE_OWNER_B`) | `2026-12-09T06:09:05.187222743Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/requests/{id}` after Bob approved via `/approve/{record_id}` (viewer: requester session `charlie@example.com`) |
+| `judge-tier-mixed-operator-grants.json` | `GET /v1/grants`: 200, operator whole-grant envelope covering both keys with `revoke_whole: true` and `revoke_names` omitted | `2026-12-09T06:09:05.194772291Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/grants?approver=charlie%40example.com` (viewer: `charlie@example.com` via authenticated listed caller) |
+| `judge-tier-mixed-owner-ada-grants.json` | `GET /v1/grants`: 200, owner-scoped grant envelope showing only `EXAMPLE_OWNER_A` with `decided_by: "judge:claude-opus-4-6"`, `revoke_names: ["EXAMPLE_OWNER_A"]` and `revoke_whole` omitted | `2026-12-09T06:09:05.201135249Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/grants?approver=ada%40example.com` (viewer: `ada@example.com` via authenticated listed caller) |
+| `judge-tier-revoked-status.json` | `GET /v1/requests/{id}`: 200, `grant_id: null`, `EXAMPLE_OWNER_A` carrying `revoked_at` and `revoked_by: "human:ada@example.com"`, companion `EXAMPLE_OWNER_B` retaining `result: "granted"` with no revocation fields | `2026-12-09T06:09:05.244714039Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/requests/{id}` after `POST /v1/grants/{id}/revoke-by-approver` by `ada@example.com` (viewer: requester session `charlie@example.com`) |
+| `judge-tier-refused-status.json` | `GET /v1/requests/{id}`: 200, `state: "denied"`, `decision.by: "judge:claude-opus-4-6"`, final refusal `detail`, `EXAMPLE_REFUSED` with `result: "denied"`, `verdict: "deny"`, `purpose: "ordinary"` | `2026-12-09T06:09:05.301037636Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/requests/{id}` after ordinary model denial (viewer: requester session `charlie@example.com`) |
+| `judge-tier-expired-status.json` | `GET /v1/requests/{id}`: 200, `state: "expired"`, `decision: null`, `detail: "no answer before the request expired"`, `EXAMPLE_EXPIRED` `actionable: false` | `2026-12-09T06:09:05.946688618Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/requests/{id}` after expiry sweep (viewer: requester session `charlie@example.com`) |
+| `judge-tier-expired-pending-bob.json` | `GET /v1/pending`: 200, expired row for `bob@example.com` (`state: "expired"`, `actionable: false`, `handover_reason` set, `scope_digest` omitted) | `2026-12-09T06:09:05.951580116Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierBrokerAnswers`): `GET /v1/pending?approver=bob%40example.com&state=pending&state=expired` (viewer: `bob@example.com` via authenticated listed caller) |
+| `internal/cipher/api/testdata/settings-judge-tier-aws.json` | `GET /v1/settings`: 200, AWS store handler shape with `judge_keys` (`DEEL_READ`, `SHARED_KEY`), `kinds`, `aws_account_id`, `aws_region`, `kms_key_arn`, `google_exchange_audience` | `2026-12-09T06:09:21.286807717Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierStoreSettings`): `GET /v1/settings` against `api.Register` HTTP handler (viewer: public) |
+| `internal/cipher/api/testdata/settings-judge-tier-gcp.json` | `GET /v1/settings`: 200, GCP store handler shape with `judge_keys` (`DEEL_READ`, `SHARED_KEY`), `kinds`, `gcp_project`, `kms_key_name`, `google_exchange_audience` | `2026-12-09T06:09:21.287752647Z`, from producer `09df6266ff16a6749e85bb2389c23962c5f7f573` (`TestCaptureJudgeTierStoreSettings`): `GET /v1/settings` against `api.Register` HTTP handler (viewer: public) |

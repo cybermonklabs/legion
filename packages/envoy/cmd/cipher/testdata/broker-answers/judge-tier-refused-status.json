@@ -1,0 +1,31 @@
+{
+  "approver": "broker:per-key",
+  "decided_at": "2026-12-09T06:09:05.285677Z",
+  "decision": {
+    "at": "2026-12-09T06:09:05.285677Z",
+    "by": "judge:claude-opus-4-6"
+  },
+  "decision_mode": "per-key",
+  "detail": "the model judge refused this request: EXAMPLE_REFUSED: The example job is refused by this key's guidance.. This request will not be granted. Tell whoever gave you this work.",
+  "grant_id": null,
+  "keys": [
+    {
+      "actionable": false,
+      "actor": "judge:claude-opus-4-6",
+      "approver": "ada@example.com",
+      "controller": "judge",
+      "decided_at": "2026-12-09T06:09:05.29097Z",
+      "lifetime_seconds": 900,
+      "model": "claude-opus-4-6",
+      "name": "EXAMPLE_REFUSED",
+      "purpose": "ordinary",
+      "reason": "The example job is refused by this key's guidance.",
+      "record_id": "8c30159e7db53396e3d644ccf6e7abef316495d6bab50c998b8044bd639a1700",
+      "result": "denied",
+      "verdict": "deny"
+    }
+  ],
+  "lifetime_seconds": 900,
+  "record_id": "6adb85ac8b183904f8b236d11c674da5ff7c6fe86c57e9308710eaf63289d743",
+  "state": "denied"
+}

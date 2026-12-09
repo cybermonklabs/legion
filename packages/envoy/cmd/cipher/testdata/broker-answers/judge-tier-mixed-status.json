@@ -1,0 +1,47 @@
+{
+  "approver": "broker:per-key",
+  "decided_at": "2026-12-09T06:09:05.156365Z",
+  "decision": {
+    "at": "2026-12-09T06:09:05.156365Z",
+    "by": "broker:aggregate"
+  },
+  "decision_mode": "per-key",
+  "detail": null,
+  "grant_id": "52206308-45b1-4feb-bcc8-672409aa84ca",
+  "keys": [
+    {
+      "actionable": false,
+      "actor": "judge:claude-opus-4-6",
+      "approver": "ada@example.com",
+      "controller": "judge",
+      "decided_at": "2026-12-09T06:09:05.068577Z",
+      "lifetime_seconds": 900,
+      "model": "claude-opus-4-6",
+      "name": "EXAMPLE_OWNER_A",
+      "purpose": "ordinary",
+      "reason": "The example release job meets this key's guidance.",
+      "record_id": "18b8004216a1c70a10d6f8858c98884eab29dbfc0cdd335565e09946e7c4cf68",
+      "result": "granted",
+      "verdict": "grant"
+    },
+    {
+      "actionable": false,
+      "actor": "human:bob@example.com",
+      "approver": "bob@example.com",
+      "controller": "person",
+      "decided_at": "2026-12-09T06:09:05.160289Z",
+      "error": "the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example handover\"",
+      "handed_over_at": "2026-12-09T06:09:05.084539Z",
+      "handover_reason": "EXAMPLE_OWNER_B: the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example handover\"",
+      "lifetime_seconds": 900,
+      "model": "claude-opus-4-6",
+      "name": "EXAMPLE_OWNER_B",
+      "record_id": "544af9f2e753dd456f46bb53043efcbbeec3c29c310408d94bb4590489227183",
+      "result": "granted",
+      "verdict": "none"
+    }
+  ],
+  "lifetime_seconds": 900,
+  "record_id": "67e3ba7dcef1573aca9dbac40b587f3c5e4762d139f03ac127288c96c16e94ab",
+  "state": "granted"
+}

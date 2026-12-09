@@ -581,6 +581,13 @@ approval page, which the approver's Dispatch Inbox links to. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) page has the full
 table.
 
+A `tier=judge` key needs nonblank `guidance` of at most 2,000 Unicode code points.
+It also needs an explicit `max-grant` from `1s` through `15m`, including fractional durations such as `1.5s`.
+That cap applies to both a model grant and a person's grant after handover.
+The model route is used only when every key needing approval is judge tier and the broker has a configured judge.
+A human-tier companion or a broker with no judge keeps the ordinary person route.
+Guidance alone selects no route.
+
 For a judge-tier request, each key keeps its own result and authorized approver.
 The broker page and Inbox show an owner only their admitted keys.
 An owner sees one-key model diagnostics for their admitted keys.
@@ -660,6 +667,7 @@ agent-secrets secret list
 agent-secrets secret show NAME
 agent-secrets secret create NAME --owner me --tier agent
 agent-secrets secret create NAME --owner group:approvers@example.com --tier human
+agent-secrets secret create DEMO_RELEASE_KEY --owner me --tier judge --guidance "Grant the release job named in the reason" --max-grant 15m
 agent-secrets secret set NAME
 agent-secrets secret retag NAME --tier human
 agent-secrets secret delete NAME
@@ -678,6 +686,30 @@ check whether an entry naming a service is one your deployment registers: this C
 of registered services, so only the broker knows. The reread that follows the write is what
 catches an unregistered name — the broker's refusal prints with its reason and the command exits
 1, with the tag already written — so correct the name with another `secret retag`.
+
+`secret create` and `secret retag` check the whole resulting metadata before any store write.
+This includes the metadata a retag keeps and the tags it removes.
+A judge-tier key cannot lose its guidance or cap while it remains judge tier.
+First change it to another tier in a separate retag, then remove either tag with `--guidance none` or `--max-grant none`.
+The existing store limits still apply.
+AWS Secrets Manager restricts each tag value to 256 characters from its allowed character set.
+GCP annotations and the memory store accept guidance up to the policy's 2,000-code-point bound.
+
+`secret show` keeps stored and effective metadata separate.
+`max_grant`, `max_grant_source` and `max_grant_from` describe the explicit stored cap and its source key.
+The broker's effective cap has its own origin, either the source key or an explicit profile.
+Each judged profile prints on a separate row, sorted by name, with its own cap, origin and guidance.
+A requested judge profile resolves its source through the broker's settings before the command reads store metadata.
+The command never reads the credential value.
+Text guidance stays on one data line, with control characters escaped.
+
+For `show --json`, `effective` holds the broker's entry without changes to its guidance string.
+`judged_profiles` holds the sorted profile entries, and `decides` says who decides.
+A requested profile also has a `source` member naming its stored source.
+An older broker may report only `seconds`, `guidance` and `source`.
+The client may display those reported seconds, but it does not infer an effective tier, duration cap or origin.
+Text prints `unknown` only beside explicit store metadata whose effective counterpart is unavailable.
+A failed settings read still fails the command, with no cached settings or credential fallback.
 
 `agent-secrets --help` and `agent-secrets-helper --help` list every form and environment variable.
 

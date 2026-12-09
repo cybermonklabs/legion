@@ -12,18 +12,10 @@ package api_test
 //	cp <tmp>/main/packages/envoy/internal/cipher/api/testdata/settings-recorded-on-main-*.json packages/envoy/internal/cipher/api/testdata/
 //	git worktree remove --force <tmp>/main
 //
-// The -record flag went with the store packages' move, so this file writes no record: a record
-// written by the code it checks compares that code with itself and proves nothing. A change to main
-// that adds, drops or changes a field of either body fails this test in its own pull request: that
-// change edits the record there, in the form -record wrote it (json.MarshalIndent with two-space
-// indents and a closing newline), which the test holds the file to, and names itself here with the
-// lines of the records that moved. The field is part of the settings every deployed CLI reads, so
-// that pull request's review decides whether it may move.
-//
-// The change that has GET /v1/settings list the kinds the profiles file declares added kinds to
-// both records, after judge_keys: the six kinds of policytest.Kinds, which judgedPolicy's file
-// declares, in that file's order, each with its variables. The member is lines 16 to 48 of the AWS
-// record and lines 15 to 47 of the GCP record, and each line after it moved 33 lines down.
+// Historical records stay unchanged. Their deployed fields still compare exactly, except that
+// judge_keys is projected to the old entry fields. New effective tier and cap fields compare
+// against separate settings-judge-tier-<store>.json captures from a broker with a judge runner.
+// A record is observed output, never a body authored to make this comparison pass.
 
 import (
 	"bytes"
@@ -80,15 +72,20 @@ func identityFields(t *testing.T) map[string]string {
 	return built.SettingsFields
 }
 
-// TestSettingsRecordedOnMain: GET /v1/settings for a broker on AWS Secrets Manager and for one on
-// Google Secret Manager, each configured by its registry entry from the variables a deployment
-// sets, answers, field for field, the body main answered for the same configuration. Each broker
-// also names a Google exchange audience and serves keys the model judge decides (judgedPolicy), so
-// each field the body can carry is in its record: the comparison walks the fields of the body and
-// the record, and a field neither holds is never compared.
+// TestSettingsRecordedOnMain preserves the old store fields and deployed judge entry fields.
 func TestSettingsRecordedOnMain(t *testing.T) {
 	t.Parallel()
-	judged := &requests.Machine{Policy: judgedPolicy(t)}
+	testSettingsRecord(t, false)
+}
+
+func TestSettingsRecordedWithJudgeTier(t *testing.T) {
+	t.Parallel()
+	testSettingsRecord(t, true)
+}
+
+func testSettingsRecord(t *testing.T, current bool) {
+	t.Helper()
+	judged := &requests.Machine{Policy: judgedPolicy(t), Judge: func(requests.PendingRequest) {}}
 	for _, row := range []struct {
 		store, name, prefix string
 		env                 map[string]string
@@ -100,6 +97,9 @@ func TestSettingsRecordedOnMain(t *testing.T) {
 	} {
 		t.Run(row.store, func(t *testing.T) {
 			record := filepath.Join("testdata", "settings-recorded-on-main-"+row.store+".json")
+			if current {
+				record = filepath.Join("testdata", "settings-judge-tier-"+row.store+".json")
+			}
 			b, err := backends.Lookup(row.name)
 			if err != nil {
 				t.Fatal(err)
@@ -159,6 +159,25 @@ func TestSettingsRecordedOnMain(t *testing.T) {
 			for _, key := range keys {
 				gotValue, answered := got[key]
 				wantValue, recorded := want[key]
+				if key == "judge_keys" && !current && answered && recorded {
+					// New fields are additive. Preserve every old member and name, without
+					// inventing a missing instruction in the historical body.
+					legacy := map[string]any{}
+					for name, value := range gotValue.(map[string]any) {
+						entry := value.(map[string]any)
+						old := map[string]any{"seconds": entry["seconds"]}
+						if source, ok := entry["source"]; ok {
+							old["source"] = source
+						}
+						if recordedEntry, ok := wantValue.(map[string]any)[name].(map[string]any); ok {
+							if _, held := recordedEntry["guidance"]; held {
+								old["guidance"] = entry["guidance"]
+							}
+						}
+						legacy[name] = old
+					}
+					gotValue = legacy
+				}
 				if answered != recorded || !reflect.DeepEqual(gotValue, wantValue) {
 					t.Errorf("settings field %q = %s, recorded on main %s", key, fieldText(gotValue, answered), fieldText(wantValue, recorded))
 				}
@@ -167,16 +186,14 @@ func TestSettingsRecordedOnMain(t *testing.T) {
 	}
 }
 
-// judgedPolicy is a live policy serving two keys the model judge decides, so a body's judge_keys
-// carries each of its fields: DEEL_READ, a profile made from the stored secret DEEL_API_KEY, at that
-// secret's 900 seconds and guidance, naming it as its source; and SHARED_KEY, at 300 seconds with
-// no guidance. The keys' store is the memory store for both rows: the settings name the judge keys
-// from the policy alone, whatever store the broker reads.
+// judgedPolicy serves one inherited profile and one direct judge key from the memory store.
+// The settings' store configuration is independent of the store that supplies this policy.
 func judgedPolicy(t *testing.T) *policy.Current {
 	t.Helper()
-	local := memory.New(
-		policytest.Judged(policytest.Secret("DEEL_API_KEY", "ada@example.com", policy.TierHuman, "deel-v1"), 900, "grant for the payroll export job"),
-		policytest.Judged(policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"), 300, ""))
+	source := policytest.Judged(policytest.Secret("DEEL_API_KEY", "ada@example.com", policy.TierJudge, "deel-v1"), 900, "grant for the payroll export job")
+	source.Tags[policy.TagProxy] = "example"
+	local := memory.New(source,
+		policytest.Judged(policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierJudge, "shared-v1"), 300, "shared guidance"))
 	return policytest.ProfiledCurrent(t, local, policytest.KindsFile(`{"name": "DEEL_READ", "source": "DEEL_API_KEY", "proxy": "example"}`))
 }
 

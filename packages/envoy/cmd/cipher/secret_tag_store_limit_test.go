@@ -12,6 +12,7 @@ import (
 // other; Secret Manager's annotations take any value. So on AWS a guidance with a comma or an
 // apostrophe, or one longer than 256 characters, is refused before anything is written, naming
 // the store's limit and, for a character, the one that fails, and the same values write on GCP.
+// The retag also selects judge tier and its cap, so a refusal must leave all tags unchanged.
 // A guidance in the set writes on both, and so do the two values with a ':' this client already
 // writes on AWS: a group owner, and the requesters rollback guard a project tag brings. moto and
 // the stand-in stores enforce none of AWS's rule, so the client's own check is what is tested.
@@ -29,7 +30,7 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 		} {
 			store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
 			before := store.calls()
-			_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--guidance", c.guidance)
+			_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--tier", "judge", "--max-grant", "15m", "--guidance", c.guidance)
 			tags := store.tags(t, "API_KEY")
 			if aws {
 				if code != exitUsageError || !strings.Contains(stderr, c.refusal) || !strings.Contains(stderr, "AWS Secrets Manager") {
@@ -38,7 +39,7 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 				if c.name != "257 characters" && !strings.Contains(stderr, "_ . : / = + - @") {
 					t.Errorf("AWS, guidance with %s: stderr %q names no allowed set", c.name, stderr)
 				}
-				if _, written := tags[policy.TagGuidance]; written {
+				if _, written := tags[policy.TagGuidance]; written || tags[policy.TagTier] != policy.TierHuman || tags[policy.TagMaxGrant] != "" {
 					t.Errorf("AWS, guidance with %s: the store holds %v after the refusal; want nothing written", c.name, tags)
 				}
 				if strings.Contains(stderr, c.guidance) {
@@ -46,14 +47,14 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 				}
 				continue
 			}
-			if code != 0 || tags[policy.TagGuidance] != c.guidance {
+			if code != 0 || tags[policy.TagGuidance] != c.guidance || tags[policy.TagTier] != policy.TierJudge || tags[policy.TagMaxGrant] != "15m" {
 				t.Errorf("GCP, guidance with %s: exit %d stderr %q, tags %v; want it written (%d store calls before)", c.name, code, stderr, tags, before)
 			}
 		}
 
 		inSet := "grant for the release job when the reason names k14-grant: run 3/4 = ok + done @ 12.00"
 		store.put(t, "SET_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
-		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "SET_KEY", "--guidance", inSet); code != 0 || store.tags(t, "SET_KEY")[policy.TagGuidance] != inSet {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "SET_KEY", "--tier", "judge", "--max-grant", "15m", "--guidance", inSet); code != 0 || store.tags(t, "SET_KEY")[policy.TagGuidance] != inSet {
 			t.Errorf("guidance in AWS's set: exit %d stderr %q, tags %v; want it written", code, stderr, store.tags(t, "SET_KEY"))
 		}
 

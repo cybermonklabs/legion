@@ -100,7 +100,7 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
 	newOwner := flags.String("owner", "", "the new owner: me (the email of the person your AWS or Google sign-in names), shared, a person's email, or group: and a Google group's lowercase email")
-	newTier := flags.String("tier", "", "the new tier: agent or human")
+	newTier := flags.String("tier", "", "the new tier: agent, judge or human")
 	// f is every tag flag's value, each registered straight into its field, so the tags the retag
 	// sets and removes read the flags themselves (tagFlagTable), and the checks below write each
 	// value's canonical form back into it.

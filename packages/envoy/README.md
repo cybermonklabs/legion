@@ -53,6 +53,16 @@ Current secret names:
 
 - `ENVOY_GITHUB_WEBHOOK_SECRET`
 
+Cipher accepts `agent`, `judge` and `human` tiers.
+Create or retag a judge key with `--tier judge`, nonblank `--guidance` and an explicit `--max-grant` from `1s` through `15m`.
+The CLI checks the whole final metadata before writing, including removals.
+Each judge key is decided under its own guidance, and only unresolved keys go to their authorized people.
+`agent-secrets secret show` reports stored and effective caps with their source or profile origins.
+It sorts profile rows, escapes control characters in text guidance, and preserves the guidance string in JSON.
+`GET /v1/settings` lists only served effective judge-tier keys while a judge runner is configured.
+The settings retain derived whole seconds for deployed clients.
+The command guide is `cmd/cipher/README.md`.
+
 The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secret create --type` and `secret retag --type`:
 
 - `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.

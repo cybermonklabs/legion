@@ -1,0 +1,30 @@
+{
+  "approver": "broker:per-key",
+  "decided_at": null,
+  "decision": null,
+  "decision_mode": "per-key",
+  "detail": null,
+  "grant_id": null,
+  "judge_deciding": true,
+  "keys": [
+    {
+      "actionable": false,
+      "approver": "ada@example.com",
+      "controller": "judge",
+      "lifetime_seconds": 900,
+      "name": "EXAMPLE_OWNER_A",
+      "result": "pending"
+    },
+    {
+      "actionable": false,
+      "approver": "bob@example.com",
+      "controller": "judge",
+      "lifetime_seconds": 900,
+      "name": "EXAMPLE_OWNER_B",
+      "result": "pending"
+    }
+  ],
+  "lifetime_seconds": 900,
+  "record_id": "67e3ba7dcef1573aca9dbac40b587f3c5e4762d139f03ac127288c96c16e94ab",
+  "state": "pending"
+}

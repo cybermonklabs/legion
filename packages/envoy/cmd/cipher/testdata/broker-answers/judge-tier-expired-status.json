@@ -1,0 +1,26 @@
+{
+  "approver": "broker:per-key",
+  "decided_at": "2026-12-09T06:09:05.935368Z",
+  "decision": null,
+  "decision_mode": "per-key",
+  "detail": "no answer before the request expired",
+  "grant_id": null,
+  "keys": [
+    {
+      "actionable": false,
+      "approver": "bob@example.com",
+      "controller": "person",
+      "error": "the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example expiry\"",
+      "handed_over_at": "2026-12-09T06:09:05.344903Z",
+      "handover_reason": "EXAMPLE_EXPIRED: the model run ended in malformed: aisdk: no object generated: aisdk: invalid output text: schema: unmarshaling data for validation: invalid character 'm' looking for beginning of value: \"malformed model text for the example expiry\"",
+      "lifetime_seconds": 900,
+      "model": "claude-opus-4-6",
+      "name": "EXAMPLE_EXPIRED",
+      "result": "pending",
+      "verdict": "none"
+    }
+  ],
+  "lifetime_seconds": 900,
+  "record_id": "57a4bf298ef9d89b8f166bb97d893021ede5ef12f17c0be89ed4c48b94dac577",
+  "state": "expired"
+}

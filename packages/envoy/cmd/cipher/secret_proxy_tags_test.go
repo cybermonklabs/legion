@@ -41,6 +41,27 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 			t.Fatalf("NARROWED_KEY's tags = %v, want exactly %v", got, want)
 		}
 
+		useStdin(t, "probe-value")
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "JUDGED_PROXY_KEY", "--owner", "ada@example.com", "--tier", "judge", "--guidance", "grant the release job", "--max-grant", "15m", "--proxy", "github"); code != 0 {
+			t.Fatalf("create judge behind proxy: exit %d stderr %q", code, stderr)
+		}
+		judgeTags := map[string]string{
+			policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierJudge,
+			policy.TagGuidance: "grant the release job", policy.TagMaxGrant: "15m",
+			policy.TagProxy: "github", policy.TagRequesters: policy.KindsRollbackGuard,
+		}
+		if got := store.tags(t, "JUDGED_PROXY_KEY"); !maps.Equal(got, judgeTags) {
+			t.Fatalf("judge proxy tags = %v; want %v", got, judgeTags)
+		}
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "JUDGED_PROXY_KEY", "--proxy", "none"); code != 0 {
+			t.Fatalf("remove judge proxy: exit %d stderr %q", code, stderr)
+		}
+		delete(judgeTags, policy.TagProxy)
+		delete(judgeTags, policy.TagRequesters)
+		if got := store.tags(t, "JUDGED_PROXY_KEY"); !maps.Equal(got, judgeTags) {
+			t.Fatalf("proxy removal changed judge metadata: %v; want %v", got, judgeTags)
+		}
+
 		// API_KEY holds a tag of nearly every kind a retag can write, and a set the broker loads.
 		held := policytest.TypeSecret("API_KEY", "ada@example.com", policy.TierHuman, policy.TypeGitHubApp, "").Tags
 		held[policy.TagRollbackGuard] = policy.RollbackGuardValue

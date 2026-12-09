@@ -30,9 +30,9 @@ type Settings struct {
 	SecretsPrefix          string `json:"secrets_prefix"`
 	GoogleExchangeAudience string `json:"google_exchange_audience,omitempty"`
 	SecretTypeTag          bool   `json:"secret_type_tag,omitempty"`
-	// JudgeKeys is each key whose judge tag gives the model judge seconds of it, with those
-	// seconds and its guidance tag; absent where no key carries one. `secret show` reads it to
-	// say who decides a request for a key and what the judge will look for.
+	// JudgeKeys indexes the broker's served effective judge-tier keys and their guidance.
+	// A broker with no configured judge omits it. Older brokers report only seconds,
+	// guidance and an optional profile source.
 	JudgeKeys map[string]JudgeKey `json:"judge_keys,omitempty"`
 	// ApproverFields is the broker's own field, true where it takes a machine login's approver
 	// account in a decision (api.settingsResponse.ApproverFields). No form reads it; it is held
@@ -116,12 +116,16 @@ func (s Settings) store() secretstore.Settings {
 
 // JudgeKey is one key in Settings.JudgeKeys.
 type JudgeKey struct {
-	// Seconds is the longest grant the judge makes of the key, and its default lifetime.
+	// Effective fields stay absent when an older broker reports only seconds.
+	Tier           string `json:"tier,omitempty"`
+	MaxGrant       string `json:"max_grant,omitempty"`
+	MaxGrantSource string `json:"max_grant_source,omitempty"`
+	MaxGrantFrom   string `json:"max_grant_from,omitempty"`
+	// Seconds is the reported whole-second cap, derived from MaxGrant on current brokers.
 	Seconds uint32 `json:"seconds"`
-	// Guidance is the key owner's instruction to the judge, "" for an entry that gives none.
+	// Guidance is the effective instruction for this key.
 	Guidance string `json:"guidance,omitempty"`
-	// Source is the stored secret the name is a profile of, whose judge and guidance tags these
-	// are, "" for a name served as itself; `secret show` of that source names its judged profiles.
+	// Source is the stored secret a profile is made from, absent for a name served as itself.
 	Source string `json:"source,omitempty"`
 }
 

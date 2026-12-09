@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
@@ -57,13 +58,13 @@ func init() {
 		{command{"secret list", "agent-secrets secret list [--json]",
 			"List every agent secret, under the environment's cloud credential: its name, owner, tier, type,\nproject, project channels, max grant, default grant, whether it has a value, and its deletion\nonce it is deleted, with the earliest purge beside it on Secrets Manager; --json also prints\neach one's store, secret name, github-owners, requesters, scopes, admin mark, proxy kind, proxy\nnarrowing, whether it carries the project tags' rollback guard and the kinds' rollback guard,\nand its created and last-changed times where the store gives them. Name the store the rows are\nin."}, cmdSecretList},
 		{command{"secret show", "agent-secrets secret show NAME [--json]",
-			"Print an agent secret's name, store, secret name, owner, tier, type, github-owners,\nrequesters, scopes, admin mark, project, project channels, whether it carries the project\ntags' rollback guard, max grant, default grant, its created and last-changed times, its\nguidance, its proxy kind and proxy narrowing, whether it carries the kinds' rollback\nguard, its deletion once it is deleted, with the earliest purge beside it on Secrets Manager,\nand its versions; --json prints those and whether it has a value. Never print its value."}, cmdSecretShow},
-		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--guidance TEXT] [--proxy KIND] [--proxy-narrowed true]",
-			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session. --guidance TEXT stores\nthe instruction the model judge follows for judge-tier profiles of the key.\n--proxy KIND names a kind of the broker's profiles\nfile: a session then gets a placeholder, and the broker's proxy puts the credential\ninto the calls the kind allows. --proxy-narrowed true marks a secret served only through\nits one profile, whose allow narrows the kind's. Beside either, the requesters tag also\nholds " + policy.KindsRollbackGuard + ", which a broker from before the kinds refuses rather\nthan release the secret as its value. Read its value from standard input, or\ntype it at a prompt with echo off."}, cmdSecretCreate},
+			"Print a secret's stored metadata and the broker's effective judge-tier metadata.\nShow each cap and its source or profile origin, with judged profiles sorted by name.\nGuidance prints on one data line. --json preserves its text as escaped JSON.\nNever read or print the secret's value."}, cmdSecretShow},
+		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|judge|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--guidance TEXT] [--proxy KIND] [--proxy-narrowed true]",
+			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session.\n--tier judge requires nonblank --guidance and an explicit --max-grant from 1s through 15m.\nThe model decides each judge key under its own guidance. Only unresolved keys go to their people.\nThe whole final metadata is checked before any write.\n--proxy KIND names a kind of the broker's profiles\nfile: a session then gets a placeholder, and the broker's proxy puts the credential\ninto the calls the kind allows. --proxy-narrowed true marks a secret served only through\nits one profile, whose allow narrows the kind's. Beside either, the requesters tag also\nholds " + policy.KindsRollbackGuard + ", which a broker from before the kinds refuses rather\nthan release the secret as its value. Read its value from standard input, or\ntype it at a prompt with echo off."}, cmdSecretCreate},
 		{command{"secret set", "agent-secrets secret set NAME",
 			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off."}, cmdSecretSet},
-		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none] [--guidance TEXT|none] [--proxy KIND|none] [--proxy-narrowed true|none]",
-			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant, default grant, guidance, proxy kind or proxy\nnarrowing under the environment's cloud credential. Then ask the broker to reread it.\nnone removes a type, GitHub owners, requesters, scopes, the admin mark, a project,\nproject channels, a max grant, a default grant, the guidance, the proxy kind\nor the proxy narrowing, in a retag of its own.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. While it carries a proxy kind or proxy narrowing, the requesters\ntag holds " + policy.KindsRollbackGuard + " after its list and that guard, kept and taken out\nthe same way. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
+		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|judge|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none] [--guidance TEXT|none] [--proxy KIND|none] [--proxy-narrowed true|none]",
+			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant, default grant, guidance, proxy kind or proxy\nnarrowing under the environment's cloud credential. Then ask the broker to reread it.\n--tier judge requires nonblank guidance and an explicit max-grant from 1s through 15m.\nThe model decides each judge key under its own guidance. Only unresolved keys go to their people.\nCheck the whole final metadata before any write, including removals.\nnone removes a type, GitHub owners, requesters, scopes, the admin mark, a project,\nproject channels, a max grant, a default grant, the guidance, the proxy kind\nor the proxy narrowing, in a retag of its own.\nChange a judge key to another tier before removing its guidance or max-grant.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. While it carries a proxy kind or proxy narrowing, the requesters\ntag holds " + policy.KindsRollbackGuard + " after its list and that guard, kept and taken out\nthe same way. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
 		{command{"secret delete", "agent-secrets secret delete NAME",
 			"Schedule the agent secret NAME's deletion, restorable for 30 days, under the environment's\ncloud credential, then ask the broker to stop serving it at once."}, cmdSecretDelete},
 		{command{"secret restore", "agent-secrets secret restore NAME",
@@ -695,33 +696,34 @@ func proofFailed(err error) bool {
 // automatic uses even when the settings name judge profiles of it. Broker-provided names print
 // through settings.words, like every other field of that answer.
 func whoDecides(view secretView, settings Settings) string {
-	judged := settings.JudgeKeys
-	entry, hasJudge := judged[view.Name]
-	var profiles []string
-	var profileSeconds uint32
-	for name, key := range judged {
-		if key.Source == view.Name && name != view.Name {
-			profiles = append(profiles, name)
-			profileSeconds = key.Seconds
-		}
-	}
-	slices.Sort(profiles)
+	entry, hasJudge := settings.JudgeKeys[view.Name]
 	var decides string
 	switch {
-	case view.Admin == "true":
+	case view.Admin == policy.AdminTrue:
 		decides = "a person, on the broker page: an administrator's key, which the judge never decides"
 	case view.Type == policy.TypeAnthropicFederation:
 		decides = "a person, on the broker page: an Anthropic federation key, which the judge never decides"
 	case hasJudge:
-		decides = fmt.Sprintf("the model judge, up to %s, against its guidance; the key's person only if the judge cannot decide", time.Duration(entry.Seconds)*time.Second)
-	case len(profiles) > 0:
-		decides = fmt.Sprintf("the model judge, up to %s, for the profiles made from this key (%s), against its guidance; the key's person only if the judge cannot decide", time.Duration(profileSeconds)*time.Second, settings.words(strings.Join(profiles, ", ")))
+		cap := settings.words(entry.MaxGrant)
+		if entry.MaxGrant == "" {
+			cap = fmt.Sprintf("%s reported by an older broker (effective cap unknown)", time.Duration(entry.Seconds)*time.Second)
+		}
+		decides = fmt.Sprintf("the model judge, up to %s, against its guidance; the key's person only if the judge cannot decide", cap)
+	case len(view.JudgedProfiles) > 0:
+		var profiles strings.Builder
+		for i, profile := range view.JudgedProfiles {
+			if i != 0 {
+				profiles.WriteString(", ")
+			}
+			profiles.WriteString(profile.Name)
+		}
+		decides = fmt.Sprintf("the model judge for the profiles made from this key (%s), each at its own cap and guidance; only unresolved keys go to their people", settings.words(profiles.String()))
 	case view.Tier == policy.TierJudge:
-		decides = "a person, on the broker page: the broker gives the judge nothing of this key now"
+		decides = "unknown: the broker reports no effective judge metadata for this key"
 	default:
 		decides = "a person, on the broker page"
 	}
-	if view.Tier == policy.TierAgent {
+	if view.Tier == policy.TierAgent && (!hasJudge || entry.Tier != policy.TierJudge) {
 		decides = "nobody, for a session its tags allow; otherwise " + decides
 	}
 	return decides
@@ -1142,6 +1144,15 @@ type secretView struct {
 	RollbackGuard bool   `json:"rollback_guard"`
 	MaxGrant      string `json:"max_grant"`
 	DefaultGrant  string `json:"default_grant"`
+	// MaxGrantSource and MaxGrantFrom identify the explicit stored cap, not an inferred
+	// effective cap. A requested profile keeps its source's stored metadata here.
+	MaxGrantSource string `json:"max_grant_source,omitempty"`
+	MaxGrantFrom   string `json:"max_grant_from,omitempty"`
+	Source         string `json:"source,omitempty"`
+	// Effective is exactly the broker's entry, without invented fields for older brokers.
+	Effective      *JudgeKey           `json:"effective,omitempty"`
+	JudgedProfiles []judgedProfileView `json:"judged_profiles,omitempty"`
+	Decides        string              `json:"decides,omitempty"`
 	// HasValue is whether it holds a current, servable version (AWS: a version carries AWSCURRENT;
 	// GCP: versions/latest is ENABLED), so the broker can release a value.
 	HasValue bool `json:"has_value"`
@@ -1161,6 +1172,12 @@ type secretView struct {
 	// Versions maps each version id to its AWS staging labels, or each GCP version number to its
 	// one-element state (ENABLED, DISABLED, DESTROYED). Only show answers it.
 	Versions map[string][]string `json:"versions,omitempty"`
+}
+
+// judgedProfileView keeps each profile's effective cap and origin beside its name.
+type judgedProfileView struct {
+	Name string `json:"name"`
+	JudgeKey
 }
 
 // withTags is v with the fields a secret's tags (AWS tags, or Secret Manager annotations) give.
@@ -1288,7 +1305,7 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
 	}
-	_, slug, err := secretName(positional)
+	name, slug, err := secretName(positional)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1297,12 +1314,37 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 		return secretFail(stderr, form, err)
 	}
 	defer s.Close()
+	sourceName := name
+	if entry, ok := s.settings.JudgeKeys[name]; ok && entry.Source != "" {
+		sourceName = entry.Source
+		slug, err = policy.NameToSlug(sourceName)
+		if err != nil {
+			return secretFailIn(stderr, form, s, fmt.Errorf("the broker's judge profile source is not a secret name %s", valueNotPrinted))
+		}
+	}
 	listing, err := s.backend.Describe(s.ctx, s.id(slug), secretstore.ReadOptions{IncludeDeleted: true, Versions: true})
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
 	view := viewOf(listing, s.settings.SecretsPrefix)
 	view.Store = s.storeName()
+	view.Name = name
+	if sourceName != name {
+		view.Source = sourceName
+	}
+	if view.MaxGrant != "" {
+		view.MaxGrantSource, view.MaxGrantFrom = sourceName, "source"
+	}
+	if entry, ok := s.settings.JudgeKeys[name]; ok {
+		view.Effective = &entry
+	}
+	for profileName, entry := range s.settings.JudgeKeys {
+		if entry.Source == name && profileName != name {
+			view.JudgedProfiles = append(view.JudgedProfiles, judgedProfileView{Name: profileName, JudgeKey: entry})
+		}
+	}
+	slices.SortFunc(view.JudgedProfiles, func(a, b judgedProfileView) int { return cmp.Compare(a.Name, b.Name) })
+	view.Decides = whoDecides(view, s.settings)
 
 	if *asJSON {
 		if err := writeIndentedJSON(stdout, view); err != nil {
@@ -1319,7 +1361,33 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	}
 	fmt.Fprintf(stdout, "name: %s\nstore: %s\nsecret_name: %s\nowner: %s\ntier: %s\ntype: %s\ngithub_owners: %s\nrequesters: %s\nscopes: %s\nadmin: %s\nproject: %s\nproject_channels: %s\nrollback_guard: %s\nmax_grant: %s\ndefault_grant: %s\ncreated: %s\nlast_changed: %s\n",
 		view.Name, view.Store, view.SecretName, orDash(view.Owner), orDash(view.Tier), orDash(view.Type), orDash(view.GitHubOwners), orDash(view.Requesters), orDash(view.Scopes), orDash(view.Admin), orDashPtr(view.Project), orDashPtr(view.ProjectChannels), rollbackGuard, orDash(view.MaxGrant), orDash(view.DefaultGrant), formatTime(view.Created), formatTime(view.LastChanged))
-	fmt.Fprintf(stdout, "guidance: %s\ndecides: %s\n", orDash(view.Guidance), whoDecides(view, s.settings))
+	if view.Source != "" {
+		fmt.Fprintf(stdout, "source: %s\n", s.settings.words(view.Source))
+	}
+	if view.MaxGrant != "" {
+		fmt.Fprintf(stdout, "max_grant_source: %s\nmax_grant_from: %s\n", redact.OneLine(view.MaxGrantSource), view.MaxGrantFrom)
+	}
+	effective := JudgeKey{}
+	if view.Effective != nil {
+		effective = *view.Effective
+	}
+	// Unknown is printed only beside explicit metadata read from the store.
+	if view.Tier != "" || effective.Tier != "" {
+		fmt.Fprintf(stdout, "effective_tier: %s\n", cmp.Or(s.settings.words(effective.Tier), "unknown"))
+	}
+	if view.MaxGrant != "" || effective.MaxGrant != "" {
+		fmt.Fprintf(stdout, "effective_max_grant: %s\neffective_max_grant_source: %s\neffective_max_grant_from: %s\n",
+			cmp.Or(s.settings.words(effective.MaxGrant), "unknown"), cmp.Or(s.settings.words(effective.MaxGrantSource), "unknown"), cmp.Or(s.settings.words(effective.MaxGrantFrom), "unknown"))
+	}
+	if view.Effective != nil {
+		fmt.Fprintf(stdout, "reported_seconds: %d\neffective_guidance: %s\n", effective.Seconds, orDash(s.settings.words(effective.Guidance)))
+	}
+	for _, profile := range view.JudgedProfiles {
+		fmt.Fprintf(stdout, "judged_profile: %s tier=%s max_grant=%s max_grant_source=%s max_grant_from=%s seconds=%d guidance=%s\n",
+			s.settings.words(profile.Name), cmp.Or(s.settings.words(profile.Tier), "unknown"), cmp.Or(s.settings.words(profile.MaxGrant), "unknown"),
+			cmp.Or(s.settings.words(profile.MaxGrantSource), "unknown"), cmp.Or(s.settings.words(profile.MaxGrantFrom), "unknown"), profile.Seconds, orDash(s.settings.words(profile.Guidance)))
+	}
+	fmt.Fprintf(stdout, "guidance: %s\ndecides: %s\n", orDash(redact.OneLine(view.Guidance)), view.Decides)
 	fmt.Fprintf(stdout, "proxy: %s\nproxy_narrowed: %s\nkinds_rollback_guard: %s\n", orDash(view.Proxy), orDash(view.ProxyNarrowed), kindsGuard)
 	switch {
 	case view.EarliestPurge != nil:
@@ -1351,7 +1419,7 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
 	owner := flags.String("owner", "", "me (the email of the person your AWS or Google sign-in names), shared, a person's email, or group: and a Google group's lowercase email")
-	tier := flags.String("tier", "", "agent (its owner's agents use it without asking) or human (a person approves each use)")
+	tier := flags.String("tier", "", "agent (qualified sessions use it at once), judge (the model decides under guidance), or human (a person decides)")
 	// f is every tag flag's value, each registered straight into its field, so the tags the create
 	// writes and the command line it prints read the flags themselves (tagFlagTable).
 	var f tagFlags
