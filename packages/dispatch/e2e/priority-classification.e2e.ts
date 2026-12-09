@@ -136,28 +136,34 @@ async function accessibleDescription(page: Page, mark: Locator, name: string): P
 /** Semantic assertions are deliberately independent of the production description. */
 async function expectMeaning(description: string): Promise<void> {
   await test.step("classification", async () => {
-    expect.soft(description, "the numeric level is a classification").toMatch(
-      /\blevel is a classification\b/i
-    );
+    expect
+      .soft(description, "the numeric level is a classification")
+      .toMatch(/\blevel is a classification\b/i);
   });
   await test.step("delivery rank", async () => {
-    expect.soft(description, "the level does not order delivery rank").toMatch(
-      /\blevel does not order delivery rank\b/i
-    );
-    expect.soft(description, "all three delivery decisions follow board rank").toMatch(
-      /\badmission line\b[^.]*\bmerge window\b[^.]*\bnext issue to take\b[^.]*\bfollow board rank\b/i
-    );
+    expect
+      .soft(description, "the level does not order delivery rank")
+      .toMatch(/\blevel does not order delivery rank\b/i);
+    expect
+      .soft(description, "all three delivery decisions follow board rank")
+      .toMatch(
+        /\badmission line\b[^.]*\bmerge window\b[^.]*\bnext issue to take\b[^.]*\bfollow board rank\b/i
+      );
   });
   await test.step("effects", async () => {
-    expect.soft(description, "P0 still permits a start outside the admission cap").toMatch(
-      /\bP0\b[^.]*\b(?:lets|allows)\b[^.]*\bstart outside (?:the )?admission cap\b/i
-    );
-    expect.soft(description, "the separate P0 bound still applies when configured").toMatch(
-      /\bsubject to\b[^.]*\bseparate P0 bound\b[^.]*\bwhen\b[^.]*\bconfigured\b/i
-    );
-    expect.soft(description, "no retired P0 effect is claimed").not.toMatch(
-      /\b(?:weighted wakes?|wake weighting|launch pacing|model class|model capacity|PriorityClass|fallback)\b/i
-    );
+    expect
+      .soft(description, "P0 still permits a start outside the admission cap")
+      .toMatch(
+        /\bP0\b[^.]*\bstill (?:lets|allows)\b[^.]*\bstart outside (?:the )?admission cap\b/i
+      );
+    expect
+      .soft(description, "the separate P0 bound still applies when configured")
+      .toMatch(/\bsubject to\b[^.]*\bseparate P0 bound\b[^.]*\bwhen\b[^.]*\bconfigured\b/i);
+    expect
+      .soft(description, "no retired P0 effect is claimed")
+      .not.toMatch(
+        /\b(?:weighted wakes?|wake weighting|launch pacing|model[ -](?:class|capacity)|PriorityClass|fallback)\b/i
+      );
   });
   await test.step("retirement", async () => {
     const effects =
@@ -165,11 +171,15 @@ async function expectMeaning(description: string): Promise<void> {
         .split(/[.!?]/)
         .map((sentence) => sentence.trim())
         .find((sentence) => /\bP0\b.*\badmission cap\b/i.test(sentence)) ?? "";
-    expect.soft(effects, "the remaining effects last until a later change retires them").toMatch(
-      /^Until a later change retires them\b/
-    );
-    expect.soft(effects, "the effects sentence names no issue").not.toMatch(/\b[A-Z][A-Z0-9_]*-\d+\b/);
-    expect.soft(effects, "the effects sentence holds no link").not.toMatch(/(?:https?|dispatch):\/\//i);
+    expect
+      .soft(effects, "the remaining effects last until a later change retires them")
+      .toMatch(/^Until a later change retires them\b/);
+    expect
+      .soft(effects, "the effects sentence names no issue")
+      .not.toMatch(/\b[A-Z][A-Z0-9_]*-\d+\b/);
+    expect
+      .soft(effects, "the effects sentence holds no link")
+      .not.toMatch(/(?:https?|dispatch):\/\//i);
   });
 }
 
@@ -183,14 +193,13 @@ test("a numeric priority describes its classification and remaining P0 effects o
   for (const surface of SURFACES) {
     await test.step(surface, async () => {
       const mark = await openMark(page, surface, seed);
-      const name =
-        surface === "Inbox" ? `P0, from ${seed.source}` : `Priority of ${seed.key} P0`;
+      const name = surface === "Inbox" ? `P0, from ${seed.source}` : `Priority of ${seed.key} P0`;
       const description = await accessibleDescription(page, mark, name);
       readings.push({ surface, key: seed.key, description });
       if (surface !== "Inbox") {
-        expect.soft(description, "the inherited source description is preserved").toContain(
-          `P0, from ${seed.source}`
-        );
+        expect
+          .soft(description, "the inherited source description is preserved")
+          .toContain(`P0, from ${seed.source}`);
       }
       await expectMeaning(description);
     });

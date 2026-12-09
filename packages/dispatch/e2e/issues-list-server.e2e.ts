@@ -11,6 +11,11 @@
  *  naming `e2e/issues-list-server.e2e.ts --project=chromium`.
  *  @stack real the server's list applies the assignee filter, the label exclusion, each order and
  *  grouping and the reader's visibility to every page, total and group it answers */
+import {
+  controlSet,
+  type ListGrouping,
+  type ListSort,
+} from "../web/src/features/issues-list/list-declaration";
 import { listIssuesV2 } from "./api";
 import {
   expectedEntries,
@@ -19,9 +24,7 @@ import {
   LIST_PAGE,
   LIST_PROJECTS,
   LIST_READER,
-  type ListGrouping,
   type ListShape,
-  type ListSort,
   listQuery,
   readAllPages,
   referenceIssues,
@@ -34,8 +37,8 @@ import { expect, test } from "./test";
 test.use({ signedIn: LIST_READER });
 
 /** The four orders the list sends, and its groupings: none and the three. */
-const SORTS: readonly ListSort[] = ["rank", "priority", "-updated", "-created"];
-const GROUPS: readonly ListGrouping[] = ["none", "project", "status", "priority"];
+const SORTS: readonly ListSort[] = controlSet.sort.options.map(({ value }) => value);
+const GROUPS: readonly ListGrouping[] = controlSet.group.options.map(({ value }) => value);
 
 /** The reads of step 1, each under every order and grouping. */
 const FILTERS: readonly { name: string; shape: ListShape }[] = [

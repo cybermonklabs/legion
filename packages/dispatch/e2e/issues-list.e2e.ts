@@ -7,6 +7,9 @@
  *  parameters ask, and holds back every issue of a project the reader may not see */
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+
+import type { ListView } from "../web/src/features/issues-list/list-declaration";
 import { listIssuesV2 } from "./api";
 import {
   addressOf,
@@ -18,7 +21,6 @@ import {
   LIST_PROJECTS,
   LIST_READER,
   type ListReads,
-  type ListView,
   listEmpty,
   listError,
   listLoading,
@@ -44,18 +46,19 @@ function viewAddress(view: ListView): string {
   return view === "all" ? "/issues" : `/issues?view=${view}`;
 }
 
-/** Holds that each read of the list since `from` names a page bound of at most 250 and answers
- *  fewer than every issue the deployment holds, and that the reads of `list` cover every page of
- *  its `rows` rows. */
+/** Holds that each read of the list since `from` names a page bound at most the server's maximum
+ *  and answers fewer than every issue the deployment holds, and that the reads of `list` cover
+ *  every page of its `rows` rows. */
 function expectPagesRead(reads: ListReads, from: number, rows: number, everyIssue: number): void {
   const sent = reads.all.slice(from);
   expect(sent.length, "the list read its rows").toBeGreaterThan(0);
   for (const read of sent) {
     const bound = read.url.searchParams.get("limit");
     expect(bound, `${read.url.search} names a page bound`).not.toBeNull();
-    expect(Number(bound), `${read.url.search} names a bound of at most 250`).toBeLessThanOrEqual(
-      250
-    );
+    expect(
+      Number(bound),
+      `${read.url.search} names a bound of at most ${MAX_ISSUE_PAGE_LIMIT}`
+    ).toBeLessThanOrEqual(MAX_ISSUE_PAGE_LIMIT);
     expect(
       read.page?.items?.length ?? 0,
       `${read.url.search} answered fewer than every issue`

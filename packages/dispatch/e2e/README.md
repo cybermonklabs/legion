@@ -33,7 +33,7 @@ SIGTERM to the pid it hands its caller stops the server. It pins every server
 setting: cookie identity, the production mode, with `alice` and `bob` signed in through the
 server's dev sign-in route (`DISPATCH_DEV_SIGNIN=1`, fenced to a loopback
 origin, listener and database, with a signing key the server generates for its
-process, or one key per run in two-process mode, below),
+process, one key per run in two-process mode, or one per selected stack for the stack-pass bridge below),
 `DISPATCH_NATS_DISABLED=1`, the fake GitHub origin, a throwaway App
 key, a loopback listen host and the suite's dashboard origin. Address the
 harness as `127.0.0.1:<port>`, never `localhost`: under that flag the router
@@ -497,6 +497,95 @@ It checks the row's position, identity and focus, and reads the full list with s
 The frame regression in `web/src/features/shell/ViewportAnchor.test.tsx` also covers a commit before the growth notification.
 A valid saved position takes precedence over visibility measured after that growth.
 An actual reader scroll still selects the position in the reader's new view.
+The Issues list measures a held position where its rows are laid out, without the translation a drag paints a row by.
+So a carried row and the rows moved aside for it scroll nothing, while a row that grows above the position still scrolls the list by its growth.
+Hit tests and whether the focus is in sight still read the rows as painted.
+`e2e/issues-list-move.e2e.ts` drags rows and fails a drag whose view scrolled before the drop.
+The regression "sortable translations do not scroll a held place, but real growth still does" in `web/src/components/DataTable.test.tsx` covers a held row, a neighbour moved aside, a control focused in a translated row, growth during the drag and the translations' end.
+
+## The Issues list's hidden-order check
+
+`bun run e2e -- e2e/issues-list-hidden-order.e2e.ts --project=chromium` is check c-hidden-order.
+On the seed, the API places five issues after b1: r0, h1 (a child of r0), ra, x (a child of ra) and rb.
+In Roots only, R moves rb between r0 and ra by Shift+K, then by a drag.
+Each move must name r0 and ra as its neighbours.
+A second session of R then reads the whole board order through the list's route.
+In that order, rb stands between r0 and ra, and every other issue, h1 and x included, keeps the order R read before the move.
+A drag in the unfiltered list puts rb back after x between the two moves.
+Step 2's neighbour rows are soft, so a list that writes nothing still reaches the server order of step 3.
+
+## Inherited delivery-rank proof
+
+From this package, `bun run e2e -- e2e/issues-list-inherited-rank.e2e.ts --project=chromium`
+runs the inherited-rank row on the shared Issues-list seed and the real exact-key delivery-rank route.
+It creates issues, repositories, links and board placements through the harness API.
+It uses no SQL, hand-written rank answer, fixture lending, pass or verdict.
+
+`e2e/issues-list-stack-pass.ts`, run by Bun before the browser opens `/issues`, creates a git
+origin and starts the real `merge-window` worker, a private NATS fixture, the shared Go
+`rank-window-github` fake and a second Dispatch executable of the harness's build.
+The second Dispatch uses the harness's same local database, enables the merge window over
+`acme/widgets`, and receives only external GitHub/review/CI facts from the fixtures.
+Its reconcile, attribution, conflict work and evaluation store the actual stack lending.
+The driver reads that lending through the original harness server.
+It accepts only a `pass_at` between the child's measured start and the read that observes the pass.
+Before drain, protected session and exact-key rank probes on both processes must identify the intended reader and the stored pass.
+The original server uses its normal sign-in cookie. The child uses its configured header identity.
+The driver records the child's registration instance and live process status, then signals its exact PID and waits for exit.
+It reads the stored lending again through the original server after drain.
+The browser opens only after that read confirms the lending did not change.
+
+For a newly owned dev-sign-in stack that can run this row, `global-setup.ts` selects the bridge through `harness-stack-pass.ts`.
+The selector reads file filters with `playwright-argv.ts`'s option-value rules.
+A full suite can reach the bridge. An unrelated file-only run cannot.
+Deployed runs, reused servers and other sign-in or process modes receive no bridge input.
+Before the original server starts, `harness-pool.ts` generates one cryptographically random input for each selected stack.
+The existing launcher receives it as `DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY`.
+The stack's own environment passes it to the driver through `DISPATCH_E2E_STACKS` and `stackValue`.
+The dev-sign-in server receives no explicit `DISPATCH_SIGNING_KEY`.
+The header-auth child receives the unpadded base64url HMAC-SHA256 of the UTF-8 label `dispatch dev sign-in`, keyed by that input.
+It never receives the raw input as its signing key.
+No signing input, derived key, generated App PEM, cookie or request authentication header is recorded.
+Signing-key admission stays enabled. No running key is replaced.
+The original server keeps its window, GitHub, identity, NATS and listener settings.
+Every browser call and measured oracle read still addresses that original server.
+The row attaches `stack-pass/stack-pass.json`, which names the child's start, stored `pass_at`, PID, registration probes, exit and stop.
+It attaches the request/query-key ledger and fresh server oracles separately.
+The driver reports a child exit while waiting for listening or a pass, with a sanitized log tail.
+Owned processes and the exact temporary fixture directory are removed on failure too.
+Logs remain in the row's output directory.
+
+`DISPATCH_E2E_SERVER_BIN` selects the same Dispatch executable that the harness runs.
+When `DISPATCH_E2E_BROKER_BIN_DIR` is set, that directory must also contain executable `merge-window`, `natsd` and `rank-window-github` files.
+The bridge checks each supplied executable and does not build a replacement when one is missing.
+Without that directory, a local run builds the same small commands under each module's ignored `out/`.
+`merge-window` belongs to `packages/envoy`; `rank-window-github` belongs to `packages/daemon`.
+The bridge uses no daemon test executable.
+The spec adds one Chromium row to the existing shard selection.
+The row and incremental build cost have not yet been measured.
+
+The negative controls alter source in a separate scratch checkout, never a response or the row's assertions:
+
+```bash
+# From packages/dispatch in the fault-free checkout; each control gets a fresh scratch copy.
+bun e2e/tools/issues-list-rank-control.ts /absolute/path/to/scratch a
+# Then, in that scratch copy's packages/dispatch:
+bun run e2e -- e2e/issues-list-inherited-rank.e2e.ts --project=chromium
+```
+
+The planter accepts `a`, `b`, `c`, `d`, `e`, `f`, `g`, `h`, `i-hidden`, `i-shown` and `j`.
+It refuses its own checkout and a missing or repeated source seam.
+Run each control separately; its unchanged row must fail.
+`a` removes the real request and computes from loaded links, so step 1's request row fails.
+`b` omits source, chain and dated stack details; `c` orders by effective rank; and `e` hides
+stack lending on an own-rank row: each fails step 1.
+`d` hides marks outside board order and fails step 2.
+`f` refreshes after every event and fails steps 3–5; `g` widens every page's scope and fails
+step 6; `h` ignores link changes and fails step 7.
+`i-hidden` permits a hidden rank fetch and `i-shown` disables reads after hiding, so step 8 fails.
+`j` omits the done boundary and fails d's reopening in step 9.
+No control is enabled by default.
+
 
 ## The Issues list's quiet-event check
 
@@ -579,6 +668,94 @@ row's output, to `DISPATCH_E2E_SPEED_OUT` and to stdout as it is taken.
 `bun e2e/capture-list-model.ts --server-commit <sha>` captures the fixture of the Issues list model's unit tests: a real server's answers to each sort, grouping and filter of the list, and, for each row of the list's refresh rule, the event a write appends with the pages before and after it.
 It writes only through the API, into a fresh harness stack on loopback with test hooks on, such as one `e2e/harness-up.ts` starts, once a `--capture-retained` run against a server from before events carried `issue_list` has written `retained-event.json`.
 What it writes, `web/src/features/issues-list/testdata/list-model.json.gz` and that `retained-event.json`, is what `list-order.test.ts`, `list-pages.test.ts` and `list-refresh.test.ts` of that directory read, through `list-test-capture.ts`.
+
+### Roots and whole-subtree speed
+
+`e2e/issues-list-speed-tree.e2e.ts` is c-fast-tree.
+It keeps the seeded database and measures `/issues?roots=true` and `/issues?ancestor=<t0>` in board order, with no grouping, at both R2 widths.
+Every describe skips unless both `DISPATCH_E2E_SPEED_SHAPE` and `DISPATCH_E2E_SPEED_TREE_MANIFEST` are set.
+The ordinary browser lane therefore lists the rows without taking readings.
+This spec has its own `DISPATCH_E2E_SPEED_TREE_CONTROL`; it does not rename or change c-fast's controls.
+An unknown tree control fails at spec load, including `--list`.
+
+After dispatch-seed and harness startup, apply that harness's exports and run the API-only addition from this package:
+
+```bash
+bun e2e/seed-speed-tree.ts --scale 10 --out /absolute/path/tree-10x.json
+```
+
+Use `--scale 1` on today's database and `--scale 10` on the ten-times database.
+The seeder creates no project and never uses SQL.
+It intersects alice's `visible_projects` with those of a non-owning reader to choose three existing public projects.
+At 1x, t0 has 2,031 descendants at depths one through four; at 10x it has 20,310.
+The ancestor route excludes t0 itself.
+Both subtree sizes have a deepest full page and a terminal partial page.
+At least 1,500 issues at 1x, or 15,000 at 10x, inherit ranks: 500/5,000 roots and 1,000/10,000 subtree issues.
+Higher-board-ranked donor issues name these prerequisites in `blocked_by`, so the prerequisites inherit the donors' ranks.
+Donors stand under a separate root, outside both measured lists.
+The seeder places inherited-rank witnesses first in each measured list and leaves different rows for the Triage press.
+The entire addition, its two roots included, has exactly 2,600 or 26,000 issues.
+No more than eight API writes or readback requests run at once.
+
+The seeder reads every subtree page back to check its keys, parents, projects and depth.
+It also reads every intended inherited rank, including its source and `blocked_by` explanation.
+A missing global `POST /api/v2/delivery-rank` route, an unread answer or missing inheritance fails seeding; the per-project route is not a substitute.
+Use the real global rank implementation in the Job, including its `Server-Timing` support.
+Only after those reads succeed does `--out` create the JSON manifest.
+The manifest records `rootsTotal` and `subtreeTotal` from limit-one, offset-zero reads of the two exact list queries, plus `rootKey`, `treeIssues`, `inheritedIssues`, `projects`, `maxDepth`, scale, original/augmented issue totals and first-page witnesses.
+Its output path must be absolute and must not already exist.
+
+Run one describe at a time, with one worker, against the ten-times harness:
+
+```bash
+DISPATCH_E2E_SPEED_SHAPE=seed-24x221230 \
+  DISPATCH_E2E_SPEED_COUNTS=projects=24,issues=221230,asks=80000,sessions=2000 \
+  DISPATCH_E2E_SPEED_TREE_MANIFEST=/absolute/path/tree-10x.json \
+  DISPATCH_E2E_SPEED_OUT=/absolute/path/tree-readings \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
+  e2e/issues-list-speed-tree.e2e.ts --grep 'c-fast-tree pages at depth'
+```
+
+`DISPATCH_E2E_SPEED_COUNTS` still describes dispatch-seed's original database, not the API addition.
+The tree spec checks that count against the manifest and gives the live writer the augmented total.
+The other head describes are `c-fast-tree loads and presses` and `c-fast-tree work at today's size and at ten times`.
+The page-depth rows read each position 50 times with `cache: "no-store"` and require 200 bodies without stored validators.
+Every list read has its own delivery-rank POST naming exactly that page's ordered keys, with browser and `Server-Timing: app;dur=` readings of both requests.
+Deep and terminal list server p95 must be at most 300 ms and browser p95 at most 1.25 times that list's first-page p95.
+Delivery-rank server p95 must be at most 300 ms at every measured position, including the first.
+Timed answer counts must equal read counts for both endpoints.
+
+Each load/press row takes 20 first visits, one prime and 20 later visits with the live writer sustaining at least 95% of 9.2 events/s.
+It records first-row Element Timing, LCP and CLS, then waits for the actual visible inherited mark (`Rank from` and its source link).
+That wait comes after `measureLoad`, so pending rank metadata cannot move the measured first-row time.
+Element Timing and LCP p75 must each be at most 2.5 s, with no missing Element Timing.
+The click, `j`, `Shift+J` and Triage-view press p75 must each be at most 200 ms.
+Every delivery-rank POST during loads, presses and work is checked against one answered page's exact ordered keys, with at most 100 keys, never a union of pages.
+
+The work describe uses the same explicit `DISPATCH_E2E_SPEED_WORK_MODE=baseline|compare` protocol as c-fast.
+Capture `baseline` with the 1x tree and `DISPATCH_E2E_SPEED_WORK_BASE` unset, then `compare` with the 10x tree and that directory set.
+The files are `tree-work-<roots|subtree>-<width>.json`, separate from c-fast's work files.
+Each size takes 20 first visits, one prime and 20 later visits, scrolling 300 rows with no writer.
+Comparison checks the matching list and width, all readings, ten times the augmented database size and ten times the subtree size.
+At each visit type, median request counts must stay equal, and median bytes and busy time must stay within 1.2 times the baseline.
+
+Each negative control has its own describe and requires `DISPATCH_E2E_SPEED_SCRATCH` to equal `DISPATCH_E2E_SPEED_TREE_CONTROL`:
+
+- `a-subtree-server`: the scratch server adds 400 ms to every subtree page read.
+  Each measured subtree position, including the first, must have 50 valid 200 readings and server p95 above 300 ms.
+  Rank reads must still be valid and meet their server bound.
+
+- `b-all-loaded-keys`: the scratch dashboard sends all loaded keys to the global rank route.
+  A load and scroll must read at least two pages.
+  The check must catch an actual POST with more than 100 keys that equals multiple answered pages' union and matches no single page.
+  Invented keys, unread rank answers, endpoint errors and script errors cannot prove the control.
+
+- `c-rank-blocks-first-row`: the scratch dashboard waits for rank before drawing its first row.
+  The spec delays each real rank POST by three seconds through `page.route`, without replacing its answer.
+  The same first/later load matrix must capture valid Element Timing, LCP, CLS, inherited marks and successful rank responses.
+  First-row Element Timing p75 must exceed 2.5 s; a missing row, missing measurement or endpoint/script error cannot prove the control.
+
+Tree readings use the existing `SpeedLog` outputs with `tree-` file prefixes and the tree control recorded as their mode.
 
 ## The Playwright configuration
 

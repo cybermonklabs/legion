@@ -12,7 +12,6 @@ import { mergeIssue } from "../../api/issue-cache";
 import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssuePriority } from "../../api/types";
-import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
 import {
@@ -37,6 +36,7 @@ import {
   type Showing,
   shownOn,
 } from "./issue-field-looks";
+import type { BoardMoveVariables } from "./rank-moves";
 
 /** The value each picked field of an issue takes: a priority, an assignee's login, a repository
  *  (owner/name), a due date (a day of the calendar, `YYYY-MM-DD`); `null` unsets it. */

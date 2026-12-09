@@ -2,6 +2,8 @@ import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 
 import { statusLabel } from "../project/board-model";
 
+export const ISSUE_LIST_PAGE_SIZE = 100;
+
 export type ListParameter = readonly [key: string, value: string];
 
 /** The page draws its controls from this declaration. Each address word, server parameter and
@@ -63,7 +65,6 @@ export const controlSet = {
   },
   group: {
     key: "group",
-    serverKey: "group",
     label: "Group by",
     default: "none",
     options: [
@@ -75,7 +76,6 @@ export const controlSet = {
   },
   sort: {
     key: "sort",
-    serverKey: "sort",
     label: "Sort by",
     default: "rank",
     options: [
@@ -177,7 +177,7 @@ export function listParameters(address: ListAddress): ListParameter[] {
     ...(controlSet.group.options.find((option) => option.value === address.group)?.parameters ??
       []),
     ...(controlSet.sort.options.find((option) => option.value === address.sort)?.parameters ?? []),
-    ["limit", "100"]
+    ["limit", String(ISSUE_LIST_PAGE_SIZE)]
   );
   return parameters;
 }
@@ -190,13 +190,17 @@ export function listParameterValues(parameters: readonly ListParameter[], name: 
   return parameters.flatMap(([key, value]) => (key === name ? [value] : []));
 }
 
-/** GET /api/v2/issues reads one 100-row page; the same ordered pairs identify its query. */
+/** GET /api/v2/issues reads one bounded page; the same ordered pairs identify its query. */
 export function listPageParameters(address: ListAddress, offset: number): ListParameter[] {
   return [...listParameters(address), ["offset", String(offset)]];
 }
 
 export function issuesListQueryKey(address: ListAddress, offset: number) {
   return ["issues-list", listParameters(address), offset] as const;
+}
+
+export function issuesListRankQueryKey(issues: readonly string[]) {
+  return ["issues-list-rank", ...issues] as const;
 }
 
 /** R8's rank marks describe the delivery-rank answer, never a client-computed place. */

@@ -18,8 +18,8 @@ import {
   badgeSelectWrapper,
 } from "./badge-select";
 import { inheritedPriorityWords, type PriorityView } from "./issue-priority";
-import { PRIORITY_DESCRIPTION } from "./priority-description";
 import { PrioritySource } from "./PrioritySource";
+import { PRIORITY_DESCRIPTION } from "./priority-description";
 import { type IssuePriorityWrite, useIssuePriority } from "./useIssuePriority";
 
 /** The option that stands for no priority: a pick of it unsets the issue's priority. */

@@ -1,12 +1,11 @@
 /** The live events check c-fast's loads and presses run under (`e2e/issues-list-speed.e2e.ts`):
- *  ten times today's rate, 9.2 events a second (the R2 load contract, spec v6:
+ *  ten times today's rate, 9.2 events a second (the R2 load contract:
  *  79,142 events a day, times ten), spread over the seeded shape's issues, asks and agents in
  *  proportion to the counts the shape holds of each, as R2 asks ("The events are spread over the
  *  shape's issues, asks and agents, with a share about the page's own issue in proportion to its
  *  size"; /issues has no issue of its own, so the shown rows take the share their count gives).
  *
- *  The event writer that R2 names has not merged here, so this one writes through the server's own
- *  routes, as the plan's "Events in the measure" says, each write appending a live event:
+ *  Each write goes through the server's own routes and appends a live event:
  *
  *  - an issue's title, label, status (backlog and todo, which every issue may take) or rank (between
  *    two neighbours read in the one board order), as a seeded agent session, which appends
@@ -23,6 +22,8 @@
  *  says what the page received.
  */
 import { setTimeout as sleep } from "node:timers/promises";
+
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../web/src/api/types";
 import {
@@ -44,7 +45,7 @@ export const WRITER_EVENTS_PER_SECOND = 9.2;
  *  the rate the row asserts counts against the writer. */
 const MOST_IN_FLIGHT = 48;
 
-/** The pages of the one board order the writer reads its issues from, 250 rows each. */
+/** How many maximum-sized pages of board order supply the writer's issue targets. */
 const ISSUE_PAGES = 8;
 
 /** The open asks the writer writes to, read from the sampled issues' threads. */
@@ -156,12 +157,12 @@ export async function startLiveWriter(counts: ShapeCounts, seed: number): Promis
   );
   const sessionActor = (): Actor => ({ id: drawFrom(sessions), kind: "session" });
 
-  // The one board order in pages of 250 at offsets spread over the whole list, each page kept in
-  // its order, so a rank write names two neighbours the server holds in order.
+  // Read board order in maximum-sized pages at offsets spread over the whole list, each kept
+  // in its order, so a rank write names two neighbours the server holds in order.
   const pages: IssueTarget[][] = [];
   for (let index = 0; index < ISSUE_PAGES; index += 1) {
-    const offset = Math.floor(random() * Math.max(1, counts.issues - 250));
-    const path = `/api/v2/issues?sort=rank&limit=250&offset=${offset}`;
+    const offset = Math.floor(random() * Math.max(1, counts.issues - MAX_ISSUE_PAGE_LIMIT));
+    const path = `/api/v2/issues?sort=rank&limit=${MAX_ISSUE_PAGE_LIMIT}&offset=${offset}`;
     pages.push(
       itemsOf(await agentRead(path), path).map((item) => ({
         key: String(item.key),

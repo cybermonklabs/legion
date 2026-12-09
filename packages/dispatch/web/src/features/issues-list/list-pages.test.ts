@@ -257,7 +257,6 @@ test("an actual captured empty answer gives the empty state without a continuati
     act(() => r.hook.rerender({ address: empty.address }));
     await tick(0);
     expect(r.hook.result.current.state).toBe("empty");
-    expect(r.hook.result.current.isPending).toBe(false);
     expect(r.hook.result.current.items).toEqual([]);
     expect(r.hook.result.current.hasMore).toBe(false);
     await r.loadNext();

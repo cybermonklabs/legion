@@ -13,9 +13,6 @@ import {
 import { type RankMovePlan, useRankMove } from "../issue/rank-moves";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
 
-// These board exports are also read by the existing board tests and field-write observer.
-export { type BoardMoveVariables, staleBoardMessage } from "../issue/rank-moves";
-
 const everyIssue = () => true;
 
 /** A move as the board makes it of the list it reads: the list with the card placed, and the

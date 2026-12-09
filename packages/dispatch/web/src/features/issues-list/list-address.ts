@@ -84,10 +84,14 @@ export const listAddressGrammar = {
     const hierarchy = listHierarchy(address);
     ROOTS.write(next, controlSet.hierarchy.roots.key, hierarchy?.[0] === "roots" ? "true" : "");
     TEXT.write(
-      next, controlSet.hierarchy.parent.key, hierarchy?.[0] === "parent" ? hierarchy[1] : ""
+      next,
+      controlSet.hierarchy.parent.key,
+      hierarchy?.[0] === "parent" ? hierarchy[1] : ""
     );
     TEXT.write(
-      next, controlSet.hierarchy.ancestor.key, hierarchy?.[0] === "ancestor" ? hierarchy[1] : ""
+      next,
+      controlSet.hierarchy.ancestor.key,
+      hierarchy?.[0] === "ancestor" ? hierarchy[1] : ""
     );
     GROUP.write(next, controlSet.group.key, address.group);
     SORT.write(next, controlSet.sort.key, address.sort);

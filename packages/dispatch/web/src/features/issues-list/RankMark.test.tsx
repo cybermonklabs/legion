@@ -7,9 +7,9 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api, type ListIssuesV2Page } from "../../api/client";
 import { IssuesTable } from "../project/IssuesTable";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import fixture from "./fixtures/list-rank.json";
 import { defaultListAddress, type ListAddress } from "./list-declaration";
 import { readListCapture } from "./list-test-capture";
-import fixture from "./testdata/list-rank.json";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
@@ -19,7 +19,10 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function draw(answer: () => Promise<unknown> = async () => fixture.answers[0], address: ListAddress = defaultListAddress) {
+async function draw(
+  answer: () => Promise<unknown> = async () => fixture.answers[0],
+  address: ListAddress = defaultListAddress
+) {
   const capture = await readListCapture();
   const keys = fixture.page_keys[0]!;
   const page: ListIssuesV2Page = {
@@ -60,7 +63,9 @@ async function draw(answer: () => Promise<unknown> = async () => fixture.answers
       </QueryClientProvider>
     </MemoryRouter>
   );
-  await waitFor(() => expect(view.container.querySelectorAll("[data-issue-key]")).toHaveLength(keys.length));
+  await waitFor(() =>
+    expect(view.container.querySelectorAll("[data-issue-key]")).toHaveLength(keys.length)
+  );
   const row = (key: string) => {
     const found = view.container.querySelector<HTMLElement>(`[data-issue-key="${key}"]`);
     if (found === null) throw new Error(`no row for ${key}`);
@@ -77,7 +82,9 @@ for (const address of [
 ] satisfies ListAddress[]) {
   test(`R8 drawing: server rank facts, not positions, under ${address.sort}/${address.group}`, async () => {
     const r = await draw(undefined, address);
-    await waitFor(() => expect(within(r.row("BRAVO-61")).getByText("Own rank")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(within(r.row("BRAVO-61")).getByText("Own rank")).toBeInTheDocument()
+    );
     const own = within(r.row("BRAVO-61"));
     expect(own.getByRole("link", { name: "ALPHA-10" })).toHaveAttribute("href", "/issues/ALPHA-10");
     expect(own.getByRole("link", { name: "ALPHA-11" })).toHaveAttribute("href", "/issues/ALPHA-11");
@@ -87,18 +94,29 @@ for (const address of [
     expect(loans.children[0]).toHaveTextContent("trunk main");
     expect(loans.children[1]).toHaveTextContent("example/other#9");
     expect(loans.children[1]).toHaveTextContent("trunk release/next");
-    expect([...loans.querySelectorAll("time")].map((time) => time.getAttribute("datetime"))).toEqual(fixture.answers[0]!.stack_lending.map((loan) => loan.pass_at));
+    expect(
+      [...loans.querySelectorAll("time")].map((time) => time.getAttribute("datetime"))
+    ).toEqual(fixture.answers[0]!.stack_lending.map((loan) => loan.pass_at));
 
     const inherits = within(r.row("ALPHA-1"));
-    expect(inherits.getByRole("link", { name: "BRAVO-6" })).toHaveAttribute("href", "/issues/BRAVO-6");
-    expect([...r.row("ALPHA-1").querySelector('[data-layout-group="rank-chain"]')!.children].map((link) => link.textContent)).toEqual([
-      "BRAVO-6 blocked_by ALPHA-81", "ALPHA-81 blocked_by ALPHA-1",
-    ]);
+    expect(inherits.getByRole("link", { name: "BRAVO-6" })).toHaveAttribute(
+      "href",
+      "/issues/BRAVO-6"
+    );
+    expect(
+      [...r.row("ALPHA-1").querySelector('[data-layout-group="rank-chain"]')!.children].map(
+        (link) => link.textContent
+      )
+    ).toEqual(["BRAVO-6 blocked_by ALPHA-81", "ALPHA-81 blocked_by ALPHA-1"]);
     expect(inherits.queryByText("Own rank")).not.toBeInTheDocument();
     expect(within(r.row("BRAVO-76")).getByText("Own rank")).toBeInTheDocument();
     expect(r.row("BRAVO-76").querySelector('[data-layout-group="rank-lending"]')).toBeNull();
     expect(r.view.container.querySelector('[data-issue-key="CHARLIE-2"]')).toBeNull();
-    expect([...r.view.container.querySelectorAll("[data-issue-key]")].map((row) => row.getAttribute("data-issue-key"))).toEqual(fixture.page_keys[0]!);
+    expect(
+      [...r.view.container.querySelectorAll("[data-issue-key]")].map((row) =>
+        row.getAttribute("data-issue-key")
+      )
+    ).toEqual(fixture.page_keys[0]!);
     expect(r.ranks).toHaveBeenCalledTimes(1);
   });
 }
@@ -107,7 +125,9 @@ test("R8 drawing: pending metadata claims no own rank and offers no Retry before
   const pending = Promise.withResolvers<unknown>();
   const r = await draw(() => pending.promise);
   expect(within(r.row("BRAVO-61")).queryByText("Own rank")).not.toBeInTheDocument();
-  expect(within(r.row("BRAVO-61")).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  expect(
+    within(r.row("BRAVO-61")).queryByRole("button", { name: "Retry" })
+  ).not.toBeInTheDocument();
   await act(async () => pending.resolve(fixture.answers[0]));
   await waitFor(() => expect(within(r.row("BRAVO-61")).getByText("Own rank")).toBeInTheDocument());
 });
@@ -124,7 +144,9 @@ for (const failure of ["unread", "failed"] as const) {
     const beforePages = r.list.mock.calls.length;
     const row = within(r.row("BRAVO-61"));
     await waitFor(() => expect(row.getByRole("status")).toHaveTextContent("Rank not read"));
-    expect(row.getByRole("status")).toHaveTextContent(failure === "unread" ? fixture.unread.unread.reason : "The rank reader is busy.");
+    expect(row.getByRole("status")).toHaveTextContent(
+      failure === "unread" ? fixture.unread.unread.reason : "The rank reader is busy."
+    );
     await userEvent.setup().click(row.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(row.getByText("Own rank")).toBeInTheDocument());
     expect(r.ranks).toHaveBeenCalledTimes(2);
@@ -135,13 +157,20 @@ for (const failure of ["unread", "failed"] as const) {
 }
 
 test("R8 drawing: long chains reuse CappedGroup, preserve chain order and open in place", async () => {
-  const links = Array.from({ length: 12 }, (_, at) => ({ issue: `ALPHA-${at + 100}`, blocked_by: `ALPHA-${at + 101}` }));
+  const links = Array.from({ length: 12 }, (_, at) => ({
+    issue: `ALPHA-${at + 100}`,
+    blocked_by: `ALPHA-${at + 101}`,
+  }));
   const r = await draw(async () => ({
     ...fixture.answers[0],
-    order: fixture.answers[0]!.order.map((entry) => entry.inherits ? { ...entry, rank_chain: links } : entry),
+    order: fixture.answers[0]!.order.map((entry) =>
+      entry.inherits ? { ...entry, rank_chain: links } : entry
+    ),
   }));
   const row = within(r.row("ALPHA-1"));
-  await waitFor(() => expect(row.getByRole("button", { name: "+2, show all 12 rank links" })).toBeInTheDocument());
+  await waitFor(() =>
+    expect(row.getByRole("button", { name: "+2, show all 12 rank links" })).toBeInTheDocument()
+  );
   const group = r.row("ALPHA-1").querySelector('[data-layout-group="rank-chain"]')!;
   expect(group.children).toHaveLength(11);
   await userEvent.setup().click(row.getByRole("button", { name: "+2, show all 12 rank links" }));

@@ -1,18 +1,27 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { focusManager, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { api, type ListIssuesV2Page } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "../../api/query-refresh";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
-import { issuesListQueryKey, type ListAddress } from "./list-declaration";
+import fixture from "./fixtures/list-rank.json";
+import { issuesListQueryKey, issuesListRankQueryKey, type ListAddress } from "./list-declaration";
 import { useIssueListPages } from "./list-pages";
-import { type DeliveryRankAnswer, issueListRankQuery, issuesListRankQueryKey, useIssueListRanks } from "./list-rank";
+import { type DeliveryRankAnswer, issueListRankQuery, useIssueListRanks } from "./list-rank";
 import { readListCapture } from "./list-test-capture";
-import fixture from "./testdata/list-rank.json";
 
 const clients: QueryClient[] = [];
 afterEach(() => {
@@ -38,43 +47,74 @@ async function rig(addressChange: Partial<ListAddress> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
   trackQueryFetches(client);
-  const list = spyOn(api, "listIssuesV2").mockImplementation(async (query) => pages[(query.offset ?? 0) / 100]!);
+  const list = spyOn(api, "listIssuesV2").mockImplementation(
+    async (query) => pages[(query.offset ?? 0) / 100]!
+  );
   const requests: { path: string; init: RequestInit | undefined; issues: string[] }[] = [];
   let answer: unknown;
-  const transport = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  async function rankFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const issues = JSON.parse(String(init?.body)).issues as string[];
     requests.push({ path: String(input), init, issues });
     const at = fixture.page_keys.findIndex((keys) => issues.includes(keys[0]!));
     return Response.json(await (answer ?? fixture.answers[at]));
-  });
-  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
-  const hook = renderHook(() => {
-    const pages = useIssueListPages(address);
-    const ranks = useIssueListRanks(pages.pages);
-    return { pages, ranks };
-  }, { wrapper });
-  await waitFor(() => expect(hook.result.current.ranks.get(fixture.page_keys[0]![0]!)?.read.isSuccess).toBe(true));
-  return { address, answer: (next: unknown) => { answer = next; }, client, hook, list, pages, requests, transport };
+  }
+  rankFetch.preconnect = globalThis.fetch.preconnect;
+  const transport = spyOn(globalThis, "fetch").mockImplementation(rankFetch);
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const hook = renderHook(
+    () => {
+      const pages = useIssueListPages(address);
+      const ranks = useIssueListRanks(pages.pages);
+      return { pages, ranks };
+    },
+    { wrapper }
+  );
+  await waitFor(() =>
+    expect(hook.result.current.ranks.get(fixture.page_keys[0]![0]!)?.read.isSuccess).toBe(true)
+  );
+  return {
+    address,
+    answer: (next: unknown) => {
+      answer = next;
+    },
+    client,
+    hook,
+    list,
+    pages,
+    requests,
+    transport,
+  };
 }
 
 test("R8 read: one request per loaded page, unchanged keys reuse it, changed keys reread only that page", async () => {
   const r = await rig();
   expect(r.requests.map(({ issues }) => issues)).toEqual([fixture.page_keys[0]!]);
   act(() => r.hook.result.current.pages.loadNext());
-  await waitFor(() => expect(r.hook.result.current.ranks.get("ALPHA-6")?.read.isSuccess).toBe(true));
+  await waitFor(() =>
+    expect(r.hook.result.current.ranks.get("ALPHA-6")?.read.isSuccess).toBe(true)
+  );
   expect(r.requests.map(({ issues }) => issues)).toEqual(fixture.page_keys);
 
-  r.pages[0] = { ...r.pages[0]!, items: r.pages[0]!.items!.map((issue) => ({ ...issue, title: `${issue.title} renamed` })) };
-  await act(async () => { await r.client.refetchQueries({ queryKey: issuesListQueryKey(r.address, 0), exact: true }); });
+  r.pages[0] = {
+    ...r.pages[0]!,
+    items: r.pages[0]!.items!.map((issue) => ({ ...issue, title: `${issue.title} renamed` })),
+  };
+  await act(async () => {
+    await r.client.refetchQueries({ queryKey: issuesListQueryKey(r.address, 0), exact: true });
+  });
   expect(r.requests).toHaveLength(2);
 
   r.pages[0] = { ...r.pages[0]!, items: [...r.pages[0]!.items!].reverse() };
-  await act(async () => { await r.client.refetchQueries({ queryKey: issuesListQueryKey(r.address, 0), exact: true }); });
+  await act(async () => {
+    await r.client.refetchQueries({ queryKey: issuesListQueryKey(r.address, 0), exact: true });
+  });
   await waitFor(() => expect(r.requests).toHaveLength(3));
   expect(r.requests[2]!.issues).toEqual([...fixture.page_keys[0]!].reverse());
   expect(r.requests.filter(({ issues }) => issues.includes("ALPHA-6"))).toHaveLength(1);
   expect(r.hook.result.current.pages.items.map((issue) => issue.key)).toEqual([
-    ...[...fixture.page_keys[0]!].reverse(), ...fixture.page_keys[1]!,
+    ...[...fixture.page_keys[0]!].reverse(),
+    ...fixture.page_keys[1]!,
   ]);
   expect(r.requests.every(({ path }) => path === "/api/v2/delivery-rank")).toBe(true);
   const request = r.requests[0]!.init!;
@@ -103,7 +143,9 @@ for (const completion of ["rank first", "page first", "hidden tab"] as const) {
       const rankAnswer = Promise.withResolvers<unknown>();
       try {
         act(() => r.hook.result.current.pages.loadNext());
-        await waitFor(() => expect(r.hook.result.current.ranks.get("ALPHA-6")?.read.isSuccess).toBe(true));
+        await waitFor(() =>
+          expect(r.hook.result.current.ranks.get("ALPHA-6")?.read.isSuccess).toBe(true)
+        );
         expect(r.requests.map(({ issues }) => issues)).toEqual(fixture.page_keys);
         const changed = { ...r.pages[0]!, items: [...r.pages[0]!.items!].reverse() };
         const finalKeys = changed.items.map((issue) => issue.key);
@@ -133,7 +175,8 @@ for (const completion of ["rank first", "page first", "hidden tab"] as const) {
         await act(async () => pageAnswer.resolve(changed));
         await tick(0);
         expect(r.hook.result.current.pages.items.map((issue) => issue.key)).toEqual([
-          ...finalKeys, ...fixture.page_keys[1]!,
+          ...finalKeys,
+          ...fixture.page_keys[1]!,
         ]);
         await act(async () => rankAnswer.resolve(fixture.answers[0]));
         await tick(2 * MIN_REFETCH_INTERVAL_MS);
@@ -164,7 +207,8 @@ for (const id of ["E3", "E4"] as const) {
         await tick(2 * MIN_REFETCH_INTERVAL_MS);
         expect(r.list).toHaveBeenCalledTimes(1);
         expect(r.requests.map(({ issues }) => issues)).toEqual([
-          fixture.page_keys[0]!, fixture.page_keys[0]!,
+          fixture.page_keys[0]!,
+          fixture.page_keys[0]!,
         ]);
       } finally {
         act(() => r.hook.unmount());
@@ -199,10 +243,21 @@ test("R8 retitle refresh: a page GET with unchanged keys sends no rank request",
 
 test("R8 read: malformed answers become a query error instead of reaching a rank row", async () => {
   const r = await rig();
-  r.answer({ order: [{ issue: "BRAVO-61", inherits: true }], stack_lending: [], read_at: "not a timestamp" });
-  await act(async () => { await r.client.refetchQueries({ queryKey: issuesListRankQueryKey(fixture.page_keys[0]!), exact: true }); });
+  r.answer({
+    order: [{ issue: "BRAVO-61", inherits: true }],
+    stack_lending: [],
+    read_at: "not a timestamp",
+  });
+  await act(async () => {
+    await r.client.refetchQueries({
+      queryKey: issuesListRankQueryKey(fixture.page_keys[0]!),
+      exact: true,
+    });
+  });
   expect(r.hook.result.current.ranks.get("BRAVO-61")?.read.isError).toBe(true);
-  expect(r.hook.result.current.ranks.get("BRAVO-61")?.read.error?.message).toBe("Dispatch returned an unreadable rank answer.");
+  expect(r.hook.result.current.ranks.get("BRAVO-61")?.read.error?.message).toBe(
+    "Dispatch returned an unreadable rank answer."
+  );
 });
 
 test("R8 read: boundary validation rejects wrong nested fields and accepts either unread code", async () => {
@@ -210,17 +265,27 @@ test("R8 read: boundary validation rejects wrong nested fields and accepts eithe
   const options = issueListRankQuery(fixture.page_keys[0]!);
   for (const bad of [
     { ...fixture.answers[0], order: [{ ...fixture.answers[0]!.order[0], rank_source: null }] },
-    { ...fixture.answers[0], order: [{ ...fixture.answers[0]!.order[1], rank_chain: [{ issue: "X-1", blocked_by: "X-2" }] }] },
-    { ...fixture.answers[0], stack_lending: [{ ...fixture.answers[0]!.stack_lending[0], pass_at: "yesterday" }] },
+    {
+      ...fixture.answers[0],
+      order: [
+        { ...fixture.answers[0]!.order[1], rank_chain: [{ issue: "X-1", blocked_by: "X-2" }] },
+      ],
+    },
+    {
+      ...fixture.answers[0],
+      stack_lending: [{ ...fixture.answers[0]!.stack_lending[0], pass_at: "yesterday" }],
+    },
     { ...fixture.answers[0], stack_lending: null },
     { ...fixture.unread, unread: { code: "OTHER", reason: "wrong code" } },
   ]) {
     r.answer(bad);
     await act(async () => {
-      await expect(r.client.fetchQuery({ ...options, staleTime: 0 })).rejects.toThrow("Dispatch returned an unreadable rank answer.");
+      await expect(r.client.fetchQuery({ ...options, staleTime: 0 })).rejects.toThrow(
+        "Dispatch returned an unreadable rank answer."
+      );
     });
   }
-  for (const code of ["RANK_BOUND", "RANK_INPUT_MISSING"]) {
+  for (const code of ["RANK_BOUND", "RANK_INPUT_MISSING"] as const) {
     const answer = { ...fixture.unread, unread: { ...fixture.unread.unread, code } };
     r.answer(answer);
     await act(async () => {
@@ -244,7 +309,14 @@ test("R8 refresh: only rank, done-boundary, link and access changes mark the aff
     ["done boundary reopen", event("E4"), [0]],
     ["held issue closed", event("E11"), [1]],
     ["new blocked_by edge", linkChange, [0]],
-    ["outside blocked_by edge", { ...linkChange, payload: { ...linkChange.payload, blocked_by: ["CHARLIE-2"] } } as DispatchEvent, []],
+    [
+      "outside blocked_by edge",
+      {
+        ...linkChange,
+        payload: { ...linkChange.payload, blocked_by: ["CHARLIE-2"] },
+      } as DispatchEvent,
+      [],
+    ],
     ["outside board move", event("E7"), []],
     ["open status transition", event("E9"), []],
     ["label", event("filter-label-exit"), []],
@@ -258,10 +330,24 @@ test("R8 refresh: only rank, done-boundary, link and access changes mark the aff
   for (const [name, event, expected] of cases) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
-      fixture.page_keys.forEach((keys, at) => client.setQueryData(issuesListRankQueryKey(keys), fixture.answers[at]));
-      const unanswered = client.getQueryCache().build(client, issueListRankQuery(["ABSENT-1"]));
+      fixture.page_keys.forEach((keys, at) => {
+        client.setQueryData(issuesListRankQueryKey(keys), fixture.answers[at]);
+      });
+      const unanswered = client
+        .getQueryCache()
+        .build<
+          DeliveryRankAnswer,
+          Error,
+          DeliveryRankAnswer,
+          readonly ["issues-list-rank", ...string[]]
+        >(client, issueListRankQuery(["ABSENT-1"]));
       refreshQueries(client, eventRefreshTargets(event, "alice"));
-      expect(fixture.page_keys.flatMap((keys, at) => client.getQueryState(issuesListRankQueryKey(keys))?.isInvalidated ? [at] : []), name).toEqual(expected);
+      expect<readonly number[]>(
+        fixture.page_keys.flatMap((keys, at) =>
+          client.getQueryState(issuesListRankQueryKey(keys))?.isInvalidated ? [at] : []
+        ),
+        name
+      ).toEqual(expected);
       expect(unanswered.state.isInvalidated, `${name}: no answer is not marked`).toBe(false);
     } finally {
       client.clear();
@@ -273,11 +359,17 @@ test("R8 retry: retrying an unread continuation reads that page's ranks alone", 
   const r = await rig();
   r.answer(fixture.unread);
   act(() => r.hook.result.current.pages.loadNext());
-  await waitFor(() => expect(r.hook.result.current.ranks.get("ALPHA-6")?.read.data).toEqual(fixture.unread));
+  await waitFor(() =>
+    expect<unknown>(r.hook.result.current.ranks.get("ALPHA-6")?.read.data).toEqual(fixture.unread)
+  );
   r.answer(fixture.answers[1]);
-  await act(async () => { await r.hook.result.current.ranks.get("ALPHA-6")!.read.refetch(); });
+  await act(async () => {
+    await r.hook.result.current.ranks.get("ALPHA-6")!.read.refetch();
+  });
   expect(r.requests.map(({ issues }) => issues)).toEqual([
-    fixture.page_keys[0]!, fixture.page_keys[1]!, fixture.page_keys[1]!,
+    fixture.page_keys[0]!,
+    fixture.page_keys[1]!,
+    fixture.page_keys[1]!,
   ]);
   expect(r.list).toHaveBeenCalledTimes(2);
 });

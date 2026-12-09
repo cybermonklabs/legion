@@ -21,7 +21,7 @@ export interface ListRefreshCapture<Page = ListIssuesV2Page> {
   readonly pins: readonly string[];
   readonly login: string;
   readonly command: string;
-  /** Raw seed reads and events for the one real unlink request used by E39–E41. */
+  /** Raw seed reads and events for the status change that unlinks a child from its parent. */
   readonly sourceWrite?: {
     readonly method: "POST";
     readonly path: string;
@@ -160,7 +160,8 @@ export function readListCapture(): Promise<ListModelCapture> {
 }
 
 /** No checked-in dummy answer and no skip when the integration capture is absent: these rows
- *  pass only on what `e2e/capture-list-model.ts` read from a real server and the BrowserRows seed. */
+ *  pass only on what `e2e/capture-list-model.ts` read from a real server seeded by
+ *  `e2e/issues-list-seed.ts`. */
 async function loadListCapture(): Promise<ListModelCapture> {
   let bytes: Uint8Array;
   try {

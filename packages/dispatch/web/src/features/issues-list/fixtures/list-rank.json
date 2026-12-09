@@ -1,9 +1,6 @@
 {
   "provenance": "schema-derived from public PR #7693 and the delivery-rank contract for blocked-by inheritance and dated stack lending; not a capture",
-  "page_keys": [
-    ["BRAVO-61", "ALPHA-1", "BRAVO-76"],
-    ["ALPHA-6"]
-  ],
+  "page_keys": [["BRAVO-61", "ALPHA-1", "BRAVO-76"], ["ALPHA-6"]],
   "answers": [
     {
       "order": [

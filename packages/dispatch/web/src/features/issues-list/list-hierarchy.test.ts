@@ -1,9 +1,8 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { focusManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
-
-import { renderAddress } from "../../__tests__/render-address";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { renderAddress } from "../../__tests__/render-address";
 import { api } from "../../api/client";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
@@ -26,12 +25,16 @@ const FILTERS = [
 for (const filter of FILTERS) {
   const [name, value] = Object.entries(filter)[0]!;
   test(`${name}: the hierarchy address round-trips in canonical order and has its own page key`, () => {
-    const address = listAddressGrammar.read(copyAddress(`${name}=${value}&label=ready&group=project`));
+    const address = listAddressGrammar.read(
+      copyAddress(`${name}=${value}&label=ready&group=project`)
+    );
     expect(address).toMatchObject(filter);
     expect(listAddressGrammar.write(copyAddress(), address).toString()).toBe(
       `label=ready&${name}=${value}&group=project`
     );
-    expect(listAddressGrammar.read(listAddressGrammar.write(copyAddress(), address))).toEqual(address);
+    expect(listAddressGrammar.read(listAddressGrammar.write(copyAddress(), address))).toEqual(
+      address
+    );
     expect(issuesListQueryKey(address, 100)).not.toEqual(
       issuesListQueryKey({ ...defaultListAddress, label: ["ready"], group: "project" }, 100)
     );
@@ -66,11 +69,22 @@ for (const filter of FILTERS) {
     const read = spyOn(api, "listIssuesV2").mockResolvedValue(capture.orders[0]!.answer);
     const client = new QueryClient();
     try {
-      const address = { ...defaultListAddress, ...filter, nolabel: ["L"], sort: "-updated" as const };
+      const address = {
+        ...defaultListAddress,
+        ...filter,
+        nolabel: ["L"],
+        sort: "-updated" as const,
+      };
       for (const offset of [0, 100]) {
         await client.fetchQuery(issueListPageQuery(address, offset));
         const sent = read.mock.calls.at(-1)![0];
-        expect(sent).toMatchObject({ ...filter, without_label: ["L"], sort: "-updated", limit: 100, offset });
+        expect(sent).toMatchObject({
+          ...filter,
+          without_label: ["L"],
+          sort: "-updated",
+          limit: 100,
+          offset,
+        });
         for (const alternative of ["roots", "parent", "ancestor"]) {
           if (alternative !== name) expect(sent).not.toHaveProperty(alternative);
         }
@@ -91,7 +105,11 @@ test("an address naming competing hierarchies is normalized to one, and roots=fa
 
 /** Synthetic hierarchy transitions over captured page rows: no captured event or fixture on
  * disk is changed, and these rows claim refresh routing, not server ancestry correctness. */
-async function hierarchyRig(filter: Partial<ListAddress>, loaded = false, sort: ListAddress["sort"] = "-updated") {
+async function hierarchyRig(
+  filter: Partial<ListAddress>,
+  loaded = false,
+  sort: ListAddress["sort"] = "-updated"
+) {
   const capture = await readListCapture();
   const fixture = capture.refresh.find((row) => row.id === "E16")!;
   const comment = capture.refresh.find((row) => row.id === "E31")!.event;
@@ -117,8 +135,12 @@ async function hierarchyRig(filter: Partial<ListAddress>, loaded = false, sort: 
   };
   const selected = (next: DispatchEvent) => {
     const targets = issuesListRefreshTargets(next, "bob");
-    return client.getQueryCache().findAll({ queryKey: ["issues-list"] })
-      .filter((query) => targets.some((target) => target.when?.(query.state.data, query, client) ?? true))
+    return client
+      .getQueryCache()
+      .findAll({ queryKey: ["issues-list"] })
+      .filter((query) =>
+        targets.some((target) => target.when?.(query.state.data, query, client) ?? true)
+      )
       .map((query) => query.queryKey[2]);
   };
   return { address, client, event, pages, selected };
@@ -140,9 +162,15 @@ for (const [name, filter, belongs, outside] of HIERARCHY_CASES) {
   test(`${name}: known event membership admits matching comments and spares unrelated comments`, async () => {
     const r = await hierarchyRig(filter);
     try {
-      expect(r.selected({ ...r.event, issue_list: { ...r.event.issue_list!, ...belongs } })).toEqual([0, 100]);
-      expect(r.selected({ ...r.event, issue_list: { ...r.event.issue_list!, ...outside } })).toEqual([]);
-    } finally { r.client.clear(); }
+      expect(
+        r.selected({ ...r.event, issue_list: { ...r.event.issue_list!, ...belongs } })
+      ).toEqual([0, 100]);
+      expect(
+        r.selected({ ...r.event, issue_list: { ...r.event.issue_list!, ...outside } })
+      ).toEqual([]);
+    } finally {
+      r.client.clear();
+    }
   });
 
   test(`${name}: unknown membership marks possible pages without reusing a loaded row's old hierarchy`, async () => {
@@ -156,7 +184,9 @@ for (const [name, filter, belongs, outside] of HIERARCHY_CASES) {
       expect(r.selected(r.event)).toEqual([100]);
       const unloaded = { ...r.event, issue_key: X };
       expect(r.selected(unloaded)).toEqual([0, 100]);
-    } finally { r.client.clear(); }
+    } finally {
+      r.client.clear();
+    }
   });
 
   test(`${name}: a parent change removes a loaded member and admits a newly matching issue`, async () => {
@@ -173,9 +203,13 @@ for (const [name, filter, belongs, outside] of HIERARCHY_CASES) {
         issue_list: { ...r.event.issue_list!, ...outside },
       };
       expect(r.selected(event)).toEqual([100]);
-      expect(r.selected({
-        ...event, issue_key: X, issue_list: { ...r.event.issue_list!, ...belongs },
-      })).toEqual([0, 100]);
+      expect(
+        r.selected({
+          ...event,
+          issue_key: X,
+          issue_list: { ...r.event.issue_list!, ...belongs },
+        })
+      ).toEqual([0, 100]);
     } finally {
       r.client.clear();
     }
@@ -194,7 +228,9 @@ test("Whole subtree: moving an unloaded ancestor marks its loaded descendants ev
     const update = capture.refresh.find((row) => row.id === "E1")!.event;
     if (update.type !== "issue.updated") throw new Error("E1 must be an issue update");
     const event: DispatchEvent = {
-      ...update, issue_key: EVENT_KEY, project: "ALPHA",
+      ...update,
+      issue_key: EVENT_KEY,
+      project: "ALPHA",
       payload: { ...update.payload, changed: ["parent"], parent: X, ancestors: [X] },
       issue_list: { ...r.event.issue_list!, parent: X, ancestors: [X] },
     };
@@ -205,7 +241,9 @@ test("Whole subtree: moving an unloaded ancestor marks its loaded descendants ev
       items: second.items.map((row) => ({ ...row, ancestors: undefined })),
     });
     expect(r.selected(event)).toEqual([100]);
-  } finally { r.client.clear(); }
+  } finally {
+    r.client.clear();
+  }
 });
 
 test("Whole subtree: a moved branch entering the root marks descendants even when its own place is beyond the loaded pages", async () => {
@@ -214,12 +252,24 @@ test("Whole subtree: a moved branch entering the root marks descendants even whe
     const capture = await readListCapture();
     const update = capture.refresh.find((row) => row.id === "E1")!.event;
     if (update.type !== "issue.updated") throw new Error("E1 must be an issue update");
-    expect(r.selected({
-      ...update, issue_key: EVENT_KEY, project: "ALPHA",
-      payload: { ...update.payload, changed: ["parent"], parent: P, rank: "zzzz", ancestors: [P] },
-      issue_list: { ...r.event.issue_list!, parent: P, ancestors: [P] },
-    })).toEqual([0, 100]);
-  } finally { r.client.clear(); }
+    expect(
+      r.selected({
+        ...update,
+        issue_key: EVENT_KEY,
+        project: "ALPHA",
+        payload: {
+          ...update.payload,
+          changed: ["parent"],
+          parent: P,
+          rank: "zzzz",
+          ancestors: [P],
+        },
+        issue_list: { ...r.event.issue_list!, parent: P, ancestors: [P] },
+      })
+    ).toEqual([0, 100]);
+  } finally {
+    r.client.clear();
+  }
 });
 
 test("Whole subtree: the named root itself cannot enter even when its event ancestry is unknown", async () => {
@@ -237,20 +287,26 @@ test("hierarchy refresh stays timer-free and coalesces hidden events into one re
   focusManager.setFocused(true);
   trackQueryFetches(r.client);
   const fetched: number[] = [];
-  const subscriptions = r.pages.map((page) => new QueryObserver(r.client, {
-    queryKey: issuesListQueryKey(r.address, page.offset),
-    queryFn: async () => {
-      fetched.push(page.offset);
-      return page;
-    },
-    staleTime: Infinity,
-  }).subscribe(() => {}));
+  const subscriptions = r.pages.map((page) =>
+    new QueryObserver(r.client, {
+      queryKey: issuesListQueryKey(r.address, page.offset),
+      queryFn: async () => {
+        fetched.push(page.offset);
+        return page;
+      },
+      staleTime: Infinity,
+    }).subscribe(() => {})
+  );
   try {
     await tick(300_000, 10_000);
     expect(fetched).toEqual([]);
-    refreshQueries(r.client, issuesListRefreshTargets({
-      ...r.event, issue_list: { ...r.event.issue_list!, ancestors: [] },
-    }));
+    refreshQueries(
+      r.client,
+      issuesListRefreshTargets({
+        ...r.event,
+        issue_list: { ...r.event.issue_list!, ancestors: [] },
+      })
+    );
     await tick(1_100);
     expect(fetched).toEqual([]);
     focusManager.setFocused(false);

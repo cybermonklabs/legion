@@ -4,8 +4,8 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
-import { issuesListRefreshTargets } from "../features/issues-list/list-refresh";
 import { issuesListRankRefreshTargets } from "../features/issues-list/list-rank";
+import { issuesListRefreshTargets } from "../features/issues-list/list-refresh";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";

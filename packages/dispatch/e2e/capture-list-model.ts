@@ -11,11 +11,14 @@
  *  Then run the command above on a fresh HEAD server. Commit both testdata files.
  *
  *  Every base event and head response below comes from the real API, including the system
- *  comment emitted by E39's unlink_children status change. E25 projects changed away in memory.
+ *  comment emitted by an unlink_children status change. Rank moves are written through the API.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+
 import type { ListIssuesV2Page } from "../web/src/api/client";
 import type { DispatchEvent } from "../web/src/api/types";
 import {
@@ -53,9 +56,6 @@ if (!args.includes("--server-commit") || !/^[0-9a-f]{12,40}$/.test(commit ?? "")
   throw new Error(
     "usage, from packages/dispatch: bun e2e/capture-list-model.ts --server-commit <sha> [--capture-retained], <sha> being the commit the harness's server was built from"
   );
-}
-if (typeof api.listIssuesV2 !== "function" || typeof api.setProjectVisibility !== "function") {
-  throw new Error("Integrate BrowserRows' typed v2 list and visibility helpers before capture");
 }
 if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(api.baseUrl).hostname)) {
   throw new Error("Fixture capture writes only to a loopback test harness");
@@ -95,7 +95,7 @@ async function page(view: ListAddress, offset: number, limit = 100): Promise<Lis
   }
   const answer = await api.listIssuesV2({ ...values, limit, offset }, { login });
   if (!Object.hasOwn(answer, "visible_projects"))
-    throw new Error("The serving server lacks visible_projects; integrate t-server before capture");
+    throw new Error("The serving server's v2 issue pages lack visible_projects");
   commands.push(
     `GET /api/v2/issues?${new URLSearchParams([...pairs.map(([k, v]) => [k, v]), ["limit", String(limit)], ["offset", String(offset)]])} as ${login}`
   );
@@ -170,7 +170,7 @@ async function capture(
     event.type !== "user_state.updated" &&
     event.issue_list === undefined
   )
-    throw new Error(`${id}: integrate durable issue_list envelopes before capture`);
+    throw new Error(`${id}: the serving server's issue event lacks an issue_list envelope`);
   const after = await pages(view, before.length);
   refresh.push({
     id,
@@ -254,7 +254,7 @@ const orders: ListModelCapture["orders"][number][] = [];
 for (const sort of controlSet.sort.options)
   for (const group of controlSet.group.options) {
     const view = address({ sort: sort.value, group: group.value });
-    orders.push({ address: view, answer: await page(view, 0, 250) });
+    orders.push({ address: view, answer: await page(view, 0, MAX_ISSUE_PAGE_LIMIT) });
   }
 const filters: ListModelCapture["filters"][number][] = [];
 const filterCases: [string, Partial<ListAddress>][] = [

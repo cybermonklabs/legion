@@ -10,15 +10,21 @@ import { useListAddress } from "./list-address";
 function Controls() {
   const [address, onChange] = useListAddress();
   const location = usePageAddress();
-  return <>
-    <IssuesListControls address={address} onChange={onChange} rows={[]} visibleProjects={[]} />
-    <output aria-label="Address">{location.search}</output>
-  </>;
+  return (
+    <>
+      <IssuesListControls address={address} onChange={onChange} rows={[]} visibleProjects={[]} />
+      <output aria-label="Address">{location.search}</output>
+    </>
+  );
 }
 
 test("the shared Parent field sets either scope and Roots only clears the named issue", async () => {
   const user = userEvent.setup();
-  const view = render(<MemoryRouter><Controls /></MemoryRouter>);
+  const view = render(
+    <MemoryRouter>
+      <Controls />
+    </MemoryRouter>
+  );
   try {
     await user.click(screen.getByRole("button", { name: "Filters" }));
     const panel = await screen.findByRole("dialog", { name: "Filters" });
@@ -34,7 +40,10 @@ test("the shared Parent field sets either scope and Roots only clears the named 
     await user.click(within(panel).getByRole("button", { name: "Roots only" }));
     expect(screen.getByLabelText("Address")).toHaveTextContent("?roots=true");
     expect(parent).toHaveValue("");
-    expect(within(panel).getByRole("button", { name: "Roots only" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(panel).getByRole("button", { name: "Roots only" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
   } finally {
     act(() => view.unmount());
   }
@@ -42,7 +51,11 @@ test("the shared Parent field sets either scope and Roots only clears the named 
 
 test("a direct hierarchy address restores its controls and Clear filters removes the hierarchy", async () => {
   const user = userEvent.setup();
-  const view = render(<MemoryRouter initialEntries={["/issues?ancestor=CORE-1"]}><Controls /></MemoryRouter>);
+  const view = render(
+    <MemoryRouter initialEntries={["/issues?ancestor=CORE-1"]}>
+      <Controls />
+    </MemoryRouter>
+  );
   try {
     await user.click(screen.getByRole("button", { name: "Filters" }));
     const panel = await screen.findByRole("dialog", { name: "Filters" });

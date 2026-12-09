@@ -2,17 +2,16 @@ import {
   type Query,
   type QueryClient,
   queryOptions,
-  useQueries,
   type UseQueryResult,
+  useQueries,
 } from "@tanstack/react-query";
 import { z } from "zod";
 
 import { api, type ListIssuesV2Page } from "../../api/client";
-import { refreshQueries, type RefreshTarget } from "../../api/query-refresh";
+import { type RefreshTarget, refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
 import { isTimestamp } from "../../lib/timestamps";
-import { EVENT_FRESH } from "../refs/reference-target";
-import { rankWords } from "./list-declaration";
+import { issuesListRankQueryKey, rankWords } from "./list-declaration";
 
 /** Hand-declared delivery-rank contract: blocked-by inheritance and dated stack lending.
  *  The route and inheritance fields come from public PR #7693. Replace these with the
@@ -42,7 +41,12 @@ export interface StackLending {
 
 export type DeliveryRankAnswer = { readonly read_at: string } & (
   | { readonly order: readonly OrderEntry[]; readonly stack_lending: readonly StackLending[] }
-  | { readonly unread: { readonly code: "RANK_BOUND" | "RANK_INPUT_MISSING"; readonly reason: string } }
+  | {
+      readonly unread: {
+        readonly code: "RANK_BOUND" | "RANK_INPUT_MISSING";
+        readonly reason: string;
+      };
+    }
 );
 
 const timestamp = z.string().refine(isTimestamp);
@@ -54,26 +58,30 @@ const entry = z.object({
 });
 const answerSchema: z.ZodType<DeliveryRankAnswer> = z.union([
   z.object({
-    order: z.array(z.discriminatedUnion("inherits", [
-      entry.extend({
-        inherits: z.literal(false),
-        rank_source: z.undefined().optional(),
-        rank_chain: z.array(z.never()).length(0),
-      }),
-      entry.extend({
-        inherits: z.literal(true),
-        rank_source: z.string(),
-        rank_chain: z.array(z.object({ issue: z.string(), blocked_by: z.string() })),
-      }),
-    ])),
-    stack_lending: z.array(z.object({
-      issue: z.string(),
-      pull_request: pullRequest,
-      lender: z.string(),
-      lender_pull_request: pullRequest,
-      stack: pullRequest.extend({ trunk: z.string() }),
-      pass_at: timestamp,
-    })),
+    order: z.array(
+      z.discriminatedUnion("inherits", [
+        entry.extend({
+          inherits: z.literal(false),
+          rank_source: z.undefined().optional(),
+          rank_chain: z.array(z.never()).length(0),
+        }),
+        entry.extend({
+          inherits: z.literal(true),
+          rank_source: z.string(),
+          rank_chain: z.array(z.object({ issue: z.string(), blocked_by: z.string() })),
+        }),
+      ])
+    ),
+    stack_lending: z.array(
+      z.object({
+        issue: z.string(),
+        pull_request: pullRequest,
+        lender: z.string(),
+        lender_pull_request: pullRequest,
+        stack: pullRequest.extend({ trunk: z.string() }),
+        pass_at: timestamp,
+      })
+    ),
     read_at: timestamp,
   }),
   z.object({
@@ -85,15 +93,11 @@ const answerSchema: z.ZodType<DeliveryRankAnswer> = z.union([
   }),
 ]);
 
-export function issuesListRankQueryKey(issues: readonly string[]) {
-  return ["issues-list-rank", ...issues] as const;
-}
-
 /** Each page's ordered keys identify its read, independently of the list address or its row
  *  objects. A retitle therefore keeps the answer; changed page keys read only that page anew. */
 export function issueListRankQuery(issues: readonly string[]) {
   return queryOptions({
-    ...EVENT_FRESH,
+    staleTime: Number.POSITIVE_INFINITY,
     queryKey: issuesListRankQueryKey(issues),
     queryFn: async ({ signal }): Promise<DeliveryRankAnswer> => {
       const parsed = answerSchema.safeParse(await api.readDeliveryRank(issues, signal));
@@ -150,9 +154,11 @@ const waitingForPages = new WeakSet<Query>();
 
 function pageHasRankKeys(page: Query, rank: Query): boolean {
   const items = (page.state.data as ListIssuesV2Page | undefined)?.items;
-  return items != null &&
+  return (
+    items != null &&
     items.length === rank.queryKey.length - 1 &&
-    items.every((issue, at) => issue.key === rank.queryKey[at + 1]);
+    items.every((issue, at) => issue.key === rank.queryKey[at + 1])
+  );
 }
 
 /** A rank-changing event may also reread its list page. Wait until the shared scheduler's
@@ -174,23 +180,30 @@ function deferRankRefresh(rank: Query, client: QueryClient | undefined): boolean
     queued = false;
     const present = cache.get(rank.queryHash) === rank;
     if (present) {
-      const held = pages.filter(({ query }) =>
-        cache.get(query.queryHash) === query && query.isActive()
+      const held = pages.filter(
+        ({ query }) => cache.get(query.queryHash) === query && query.isActive()
       );
-      if (held.some(({ query, errors }) =>
-        query.state.fetchStatus !== "idle" ||
-        (query.state.isInvalidated && query.state.errorUpdateCount === errors)
-      )) return;
+      if (
+        held.some(
+          ({ query, errors }) =>
+            query.state.fetchStatus !== "idle" ||
+            (query.state.isInvalidated && query.state.errorUpdateCount === errors)
+        )
+      )
+        return;
       // React may not have detached the old-key observer yet. Keep that answer stale
       // without starting a read of keys the page no longer holds.
       if (!held.some(({ query }) => pageHasRankKeys(query, rank)) && rank.isActive()) return;
     }
     stop();
     waitingForPages.delete(rank);
-    if (present) refreshQueries(client, [{
-      exact: true,
-      queryKey: issuesListRankQueryKey(rank.queryKey.slice(1) as string[]),
-    }]);
+    if (present)
+      refreshQueries(client, [
+        {
+          exact: true,
+          queryKey: issuesListRankQueryKey(rank.queryKey.slice(1) as string[]),
+        },
+      ]);
   };
   const schedule = () => {
     if (queued) return;
@@ -219,36 +232,39 @@ export function issuesListRankRefreshTargets(
     event.type === "issue.closed";
   if (!access && (!write || event.issue_key === null)) return [];
   const moved = (field: string) => changes === undefined || changes.has(field);
-  return [{
-    queryKey: ["issues-list-rank"],
-    when: (data, query, client) => {
-      if (data === undefined) return false;
-      if (access) return !deferRankRefresh(query, client);
-      const key = event.issue_key;
-      if (key === null) return false;
-      const answer = data as DeliveryRankAnswer;
-      const scope = new Set(query.queryKey.slice(1));
-      const done = new Set<string>();
-      if ("order" in answer) {
-        for (const entry of answer.order) {
-          for (const input of entry.rank_inputs) scope.add(input);
-          for (const boundary of entry.done_boundary) {
-            scope.add(boundary);
-            done.add(boundary);
+  return [
+    {
+      queryKey: ["issues-list-rank"],
+      when: (data, query, client) => {
+        if (data === undefined) return false;
+        if (access) return !deferRankRefresh(query, client);
+        const key = event.issue_key;
+        if (key === null) return false;
+        const answer = data as DeliveryRankAnswer;
+        const scope = new Set(query.queryKey.slice(1));
+        const done = new Set<string>();
+        if ("order" in answer) {
+          for (const entry of answer.order) {
+            for (const input of entry.rank_inputs) scope.add(input);
+            for (const boundary of entry.done_boundary) {
+              scope.add(boundary);
+              done.add(boundary);
+            }
           }
         }
-      }
-      if (moved("blocked_by") && blockers?.some((key) => scope.has(key)))
-        return !deferRankRefresh(query, client);
-      if (!scope.has(key)) return false;
-      return (
-        moved("rank") ||
-        moved("blocked_by") ||
-        moved("closed_at") ||
-        event.type === "issue.closed" ||
-        (moved("status") &&
-          (("status" in event.payload && event.payload.status === "done") || done.has(key)))
-      ) && !deferRankRefresh(query, client);
+        if (moved("blocked_by") && blockers?.some((key) => scope.has(key)))
+          return !deferRankRefresh(query, client);
+        if (!scope.has(key)) return false;
+        return (
+          (moved("rank") ||
+            moved("blocked_by") ||
+            moved("closed_at") ||
+            event.type === "issue.closed" ||
+            (moved("status") &&
+              (("status" in event.payload && event.payload.status === "done") || done.has(key)))) &&
+          !deferRankRefresh(query, client)
+        );
+      },
     },
-  }];
+  ];
 }

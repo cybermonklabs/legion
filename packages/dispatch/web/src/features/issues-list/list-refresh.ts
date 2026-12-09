@@ -16,8 +16,8 @@ import {
   compareListPriorities,
   type ListIssue,
   type ListPosition,
-  listIssuePredicate,
   listHierarchyMembership,
+  listIssuePredicate,
   listLogin,
   listProjectFilter,
 } from "./list-order";
@@ -253,9 +253,11 @@ function affectedOffsets(
     // can precede every loaded row; on exit the first held descendant bounds the shifted tail.
     if (hierarchy !== false) tail(0);
     for (const page of pages) {
-      if (page.answer.items?.some((row) =>
-        row.ancestors === undefined || row.ancestors.includes(event.issue_key!)
-      )) {
+      if (
+        page.answer.items?.some(
+          (row) => row.ancestors === undefined || row.ancestors.includes(event.issue_key!)
+        )
+      ) {
         tail(page.offset);
         break;
       }

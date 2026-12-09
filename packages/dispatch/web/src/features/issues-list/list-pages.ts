@@ -4,14 +4,13 @@ import { api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/cl
 import { boardMovesSettled } from "../../api/queries";
 import { EVENT_FRESH } from "../refs/reference-target";
 import {
+  ISSUE_LIST_PAGE_SIZE,
   issuesListQueryKey,
   type ListAddress,
   listParameters,
   listParameterValues,
 } from "./list-declaration";
 import type { ListIssue } from "./list-order";
-
-export const ISSUE_LIST_PAGE_SIZE = 100;
 
 /** Values come from the declaration, including Mine/Triage's fixed filters. The v2 document
  *  checks each parameter's type; no v1 list or unbounded read serves this feature. */
@@ -56,11 +55,7 @@ export interface IssueListPages {
   readonly loadNext: () => void;
   /** Retries failed observed pages only, keeping successful earlier pages on screen. */
   readonly refetch: () => Promise<void>;
-  readonly error: Error | null;
   readonly state: "loading" | "empty" | "ready" | "error";
-  readonly isPending: boolean;
-  readonly isError: boolean;
-  readonly isFetching: boolean;
   readonly isLoadingNext: boolean;
 }
 
@@ -82,7 +77,16 @@ export function useIssueListPages(address: ListAddress): IssueListPages {
   const pages = reads.map((read) => read.data);
   // A failed or pending continuation leaves the earlier pages visible. No page after a gap is
   // joined: the next offset is requested only after the previous offset has answered.
-  const joined = pages.flatMap((page) => page?.items ?? []);
+  // Keep row-derived controls and table models stable when only observer state changes.
+  const previous = useRef<{ pages: typeof pages; joined: ListIssue[] } | undefined>(undefined);
+  const cached = previous.current;
+  const joined =
+    cached !== undefined &&
+    cached.pages.length === pages.length &&
+    pages.every((page, index) => page === cached.pages[index])
+      ? cached.joined
+      : pages.flatMap((page) => page?.items ?? []);
+  if (cached?.joined !== joined) previous.current = { pages, joined };
   const first = pages[0];
   const last = pages[count - 1];
   const hasMore = last !== undefined && last.offset + (last.items?.length ?? 0) < last.total;
@@ -116,11 +120,7 @@ export function useIssueListPages(address: ListAddress): IssueListPages {
     hasMore,
     loadNext,
     refetch: retry,
-    error: failed?.error ?? null,
     state,
-    isPending: first === undefined && failed === undefined,
-    isError: failed !== undefined,
-    isFetching: fetching,
     isLoadingNext: count > 1 && reads[count - 1]!.isPending,
   };
 }

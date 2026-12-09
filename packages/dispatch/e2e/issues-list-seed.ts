@@ -49,6 +49,11 @@ import {
 
 import type { IssueSummary, UpdateIssueInput } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
+import type {
+  ListGrouping,
+  ListSort,
+  ListView,
+} from "../web/src/features/issues-list/list-declaration";
 import { statusLabel } from "../web/src/features/project/board-model";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
@@ -319,8 +324,13 @@ export interface IssuesListHierarchySeed {
  *  seed's roots. No issue takes its parent's rank, and the root has no epic label. */
 export async function seedIssuesListHierarchy(): Promise<IssuesListHierarchySeed> {
   const base = await seedIssuesList();
-  const make = async (project: string, title: string, parent?: string, labels: string[] = [], priority?: number) =>
-    (await createIssue({ project, title, parent, labels, priority })).key;
+  const make = async (
+    project: string,
+    title: string,
+    parent?: string,
+    labels: string[] = [],
+    priority?: number
+  ) => (await createIssue({ project, title, parent, labels, priority })).key;
   const p = await make(LIST_PROJECTS.a, "Hierarchy root");
   const c1 = await make(LIST_PROJECTS.a, "First child", p);
   const c2 = await make(LIST_PROJECTS.b, "Cross-project child", p);
@@ -332,7 +342,8 @@ export async function seedIssuesListHierarchy(): Promise<IssuesListHierarchySeed
   const children = await eachLimited(
     Array.from({ length: 300 }, (_, index) => index),
     WRITES_IN_FLIGHT,
-    (index) => make(index % 2 === 0 ? LIST_PROJECTS.a : LIST_PROJECTS.b, `Branch child ${index}`, c2)
+    (index) =>
+      make(index % 2 === 0 ? LIST_PROJECTS.a : LIST_PROJECTS.b, `Branch child ${index}`, c2)
   );
   const separators = base.issues.filter((issue) => issue.project !== LIST_PROJECTS.c);
   const ordered = [k, c2, ...children, g1, p, c1];
@@ -367,11 +378,6 @@ export async function referenceIssues(seed: IssuesListSeed): Promise<ReferenceIs
   ).toEqual([]);
   return reference;
 }
-
-/** The views, groupings and orders of the list, by the address words the declaration gives them. */
-export type ListView = "mine" | "triage" | "pinned" | "all";
-export type ListGrouping = "none" | "project" | "status" | "priority";
-export type ListSort = "rank" | "priority" | "-updated" | "-created";
 
 /** One list, in the address's words: what a row opens, and what the reference computes. */
 export interface ListShape {
@@ -745,43 +751,90 @@ export function watchListReads(page: Page): ListReads {
   };
 }
 
-/** The rows and group rows the list draws now, top to bottom, as `row:<KEY>` and
- *  `group:<value>`. An element carrying `data-issue-key` that is not a row fails it. */
-export function drawnEntries(page: Page): Promise<string[]> {
-  return page.locator("[data-issue-key], [data-list-group]").evaluateAll((elements) =>
-    elements
-      .map((element) => {
+/** One element the list draws now, with what says where the page put it:
+ *  its place among the sampled elements in document order (`domOrder`),
+ *  its list and table indexes, its box, its transform and position,
+ *  the label of the table holding it,
+ *  and the scroll of the nearest box around it a reader scrolls,
+ *  or of the document where none is. */
+interface DrawnElement {
+  readonly ariaRowIndex: string | null;
+  readonly bottom: number;
+  readonly dataIndex: string | null;
+  readonly domOrder: number;
+  readonly entry: string;
+  readonly position: string;
+  readonly scrollHeight: number | null;
+  readonly scrollTop: number | null;
+  readonly table: string | null;
+  readonly top: number;
+  readonly transform: string;
+}
+
+/** The rows and group rows the list draws now, top to bottom,
+ *  each as a `DrawnElement` whose `entry` is `row:<KEY>` or `group:<value>`.
+ *  An element carrying `data-issue-key` that is not a row fails it. */
+// Query inside the evaluation: a locator's query and evaluation are two round trips, and a virtualized list can unmount rows between them.
+function drawnSample(page: Page): Promise<DrawnElement[]> {
+  return page.evaluate(() => {
+    const elements = document.querySelectorAll("[data-issue-key], [data-list-group]");
+    return [...elements]
+      .map((element, domOrder) => {
         const key = element.getAttribute("data-issue-key");
         if (key !== null && element.tagName !== "TR" && element.getAttribute("role") !== "row") {
           throw new Error(`data-issue-key="${key}" is on a ${element.tagName}, not on a row`);
         }
+        let scroller = element.parentElement;
+        while (
+          scroller !== null &&
+          !/^(auto|scroll|overlay)$/.test(getComputedStyle(scroller).overflowY)
+        ) {
+          scroller = scroller.parentElement;
+        }
+        const scrolls = scroller ?? document.scrollingElement;
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
         return {
+          ariaRowIndex: element.getAttribute("aria-rowindex"),
+          bottom: rect.bottom,
+          dataIndex: element.getAttribute("data-index"),
+          domOrder,
           entry: key === null ? `group:${element.getAttribute("data-list-group")}` : `row:${key}`,
-          top: element.getBoundingClientRect().top,
+          position: style.position,
+          scrollHeight: scrolls?.scrollHeight ?? null,
+          scrollTop: scrolls?.scrollTop ?? null,
+          table: element.closest("table")?.getAttribute("aria-label") ?? null,
+          top: rect.top,
+          transform: style.transform,
         };
       })
-      .sort((left, right) => left.top - right.top)
-      .map(({ entry }) => entry)
-  );
+      .sort((left, right) => left.top - right.top);
+  });
+}
+
+/** The rows and group rows the list draws now, top to bottom, as `row:<KEY>` and
+ *  `group:<value>`. An element carrying `data-issue-key` that is not a row fails it. */
+export async function drawnEntries(page: Page): Promise<string[]> {
+  return (await drawnSample(page)).map(({ entry }) => entry);
 }
 
 /** Scrolls every scroller around the list's first drawn entry, and the window, to its top: a
  *  scroll up reads nothing, since every page above was read on the way down. */
 export async function scrollListToTop(page: Page): Promise<void> {
-  await page
-    .locator("[data-issue-key], [data-list-group]")
-    .first()
-    .evaluate((entry) => {
-      for (let node = entry.parentElement; node !== null; node = node.parentElement) {
-        if (node.scrollHeight > node.clientHeight) node.scrollTop = 0;
-      }
-      window.scrollTo(0, 0);
-    });
+  await page.evaluate(() => {
+    const entry = document.querySelectorAll("[data-issue-key], [data-list-group]")[0];
+    if (entry === undefined) return;
+    for (let node = entry.parentElement; node !== null; node = node.parentElement) {
+      if (node.scrollHeight > node.clientHeight) node.scrollTop = 0;
+    }
+    window.scrollTo(0, 0);
+  });
 }
 
 /** Scrolls the lowest entry the list draws to the top of the view, as a reader reads on. */
 async function scrollPastDrawn(page: Page): Promise<void> {
-  await page.locator("[data-issue-key], [data-list-group]").evaluateAll((elements) => {
+  await page.evaluate(() => {
+    const elements = document.querySelectorAll("[data-issue-key], [data-list-group]");
     let lowest: Element | undefined;
     for (const element of elements) {
       if (
@@ -793,6 +846,17 @@ async function scrollPastDrawn(page: Page): Promise<void> {
     }
     lowest?.scrollIntoView({ block: "start" });
   });
+}
+
+/** A window `mergeDrawn` refuses.
+ *  `named` is how many of the window's first entries its message names. */
+class WindowRefused extends Error {
+  readonly named: number;
+
+  constructor(message: string, named: number) {
+    super(message);
+    this.named = named;
+  }
 }
 
 /** Adds to `entries` what `drawn`, a window of the list read after `entries`, holds past them,
@@ -809,14 +873,16 @@ function mergeDrawn(entries: string[], drawn: readonly string[]): number {
   const at = drawn.lastIndexOf(entries[last] as string);
   if (at === -1) {
     if (drawn.every((entry) => entries.includes(entry))) return 0;
-    throw new Error(
-      `the list drew ${drawn.slice(0, 3).join(", ")}… sharing no entry with the rows read before (last ${entries[last]})`
+    throw new WindowRefused(
+      `the list drew ${drawn.slice(0, 3).join(", ")}… sharing no entry with the rows read before (last ${entries[last]})`,
+      3
     );
   }
   for (let back = 1; back <= at && last - back >= 0; back += 1) {
     if (entries[last - back] !== drawn[at - back]) {
-      throw new Error(
-        `the list's order changed while it was read: ${drawn.slice(0, at + 1).join(", ")} after ${entries.slice(last - at).join(", ")}`
+      throw new WindowRefused(
+        `the list's order changed while it was read: ${drawn.slice(0, at + 1).join(", ")} after ${entries.slice(last - at).join(", ")}`,
+        at + 1
       );
     }
   }
@@ -827,10 +893,13 @@ function mergeDrawn(entries: string[], drawn: readonly string[]): number {
 
 /**
  * Reads the list from its top as a reader scrolls it: each turn waits until the list's reads have
- * settled, reads the drawn window once two reads a poll apart agree, and scrolls its lowest entry
- * to the top, so the list reads each next page as the view nears it. It ends when `until` drawn
- * rows have been read, or, without `until`, when two turns in a row add nothing: the list's end.
+ * settled and merges every sampled drawn window in chronological order until two reads a poll
+ * apart agree. It then scrolls the lowest drawn entry to the top, so the list reads each next page
+ * as the view nears it. It ends when `until` drawn rows have been read, or, without `until`, when
+ * two turns in a row add nothing across all their samples: the list's end.
  * The list must show at least one row.
+ * A window that fails the read fails it with a line for each drawn entry its failure names,
+ * as the page drew it (`DrawnElement`).
  */
 export async function readList(page: Page, reads: ListReads, until?: number): Promise<string[]> {
   await expect(listRows(page).first()).toBeVisible();
@@ -838,10 +907,20 @@ export async function readList(page: Page, reads: ListReads, until?: number): Pr
   const entries: string[] = [];
   for (let unchanged = 0; unchanged < 2; ) {
     await reads.settled();
-    const added = mergeDrawn(
-      entries,
-      await settledValue("the list's drawn rows", () => drawnEntries(page))
-    );
+    const before = entries.length;
+    await settledValue("the list's drawn rows", async () => {
+      const sample = await drawnSample(page);
+      const drawn = sample.map(({ entry }) => entry);
+      try {
+        mergeDrawn(entries, drawn);
+      } catch (error) {
+        if (!(error instanceof WindowRefused)) throw error;
+        const named = sample.slice(0, error.named).map((element) => JSON.stringify(element));
+        throw new Error([error.message, "as drawn, top to bottom:", ...named].join("\n"));
+      }
+      return drawn;
+    });
+    const added = entries.length - before;
     if (until !== undefined && rowKeys(entries).length >= until) return entries;
     unchanged = added === 0 ? unchanged + 1 : 0;
     await scrollPastDrawn(page);
