@@ -16,6 +16,7 @@ type modeStepStore struct {
 	excluded       map[int][]string
 	exclusionError error
 	stagingClaims  int
+	treeReads      int
 }
 
 func (s *modeStepStore) LatestJudgement(context.Context, string) (int64, error) { return 0, nil }
@@ -37,7 +38,11 @@ func (s *modeStepStore) UnfinishedTreeChecks(context.Context, string, int) ([]me
 	return nil, botPassAt, nil
 }
 func (s *modeStepStore) NewMergeGroups(context.Context, string, int) ([]mergebot.MergeGroup, error) {
+	s.treeReads++
 	return nil, nil
+}
+func (s *modeStepStore) TreeChecksToReconcile(context.Context, string, int) ([]mergebot.TreeCheck, time.Time, error) {
+	return nil, botPassAt, nil
 }
 
 func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
@@ -46,6 +51,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s := &modeStepStore{excluded: map[int][]string{1: {botHead(1)}}}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
+				GitHub: newFakeReads(t), Writes: &modeWritePaths{},
 				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
@@ -53,6 +59,9 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 			in.Evaluation.Judgement = 1
 			bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
 			bot.Step(t.Context())
+			if (s.treeReads != 0) != (mode == mergebot.ModeLand) {
+				t.Fatalf("mode %s read new tree checks %d times; only land must invoke the tree step", mode, s.treeReads)
+			}
 			if mode == mergebot.ModeOff {
 				if len(s.groups) != 0 || s.stagingClaims != 0 {
 					t.Fatal("off mode performed work")
