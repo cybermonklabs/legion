@@ -865,15 +865,14 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     // does with it is the browser's own decision.
     const fetched = Promise.withResolvers<unknown>();
     const gate = Promise.withResolvers<void>();
-    await page.route(
-      (url) => url.pathname.endsWith(`/repositories/${inFlight.repo}/snippet`),
-      async (route) => {
-        const response = await route.fetch();
-        fetched.resolve(await response.json());
-        await gate.promise;
-        await route.fulfill({ response });
-      }
-    );
+    const inFlightRoute = (url: URL) =>
+      url.pathname.endsWith(`/repositories/${inFlight.repo}/snippet`);
+    await page.route(inFlightRoute, async (route) => {
+      const response = await route.fetch();
+      fetched.resolve(await response.json());
+      await gate.promise;
+      await route.fulfill({ response });
+    });
     const retainedHref = linkOf(retained);
     const inFlightHref = linkOf(inFlight);
     const drawn = await drawLinks(page, projects[2] ?? "", [retainedHref, inFlightHref], 1);
@@ -907,6 +906,9 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     );
     gate.resolve();
     await delivered;
+    // The route holds only the read it gated: the reads the navigations below start go to the
+    // server, and none is left in a handler when the test ends.
+    await page.unroute(inFlightRoute);
     // Neither the answer the page retained nor the one that arrived after the change draws.
     await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
     for (const href of [retainedHref, inFlightHref])
