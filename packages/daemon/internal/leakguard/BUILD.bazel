@@ -80,6 +80,7 @@ go_test(
         "objects_test.go",
         "parent_held_test.go",
         "parent_read_test.go",
+        "prepush_step_test.go",
         "privatecopy_test.go",
         "push_test.go",
         "repository_test.go",
@@ -109,6 +110,7 @@ go_test(
     ],
     embed = [":leakguard"],
     deps = [
+        "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
@@ -118,6 +120,7 @@ go_test(
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
