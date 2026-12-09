@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -219,4 +220,73 @@ func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, 
 		}
 		return reading{Running: pids}, false
 	}).Queued
+}
+
+const sessionsByNameAndStatement = `
+	select pid from pg_stat_activity
+	where datname = current_database() and application_name = $1 and query = $2
+`
+
+// SessionsBehind returns the sessions of database with exactly application as their
+// application_name and statement as their current statement that queue behind holder's lock,
+// directly or behind an earlier waiter (QueuedBehind). It reads pg_stat_activity through the pool
+// for a fresh view, and the queue through holder's connection. The result has no promised order.
+func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) ([]uint32, error) {
+	rows, err := database.Pool.Query(ctx, sessionsByNameAndStatement, application, statement)
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
+	}
+	pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
+	}
+	queued := pids[:0]
+	for _, pid := range pids {
+		behind, err := QueuedBehind(ctx, holder, pid)
+		if err != nil {
+			return nil, err
+		}
+		if behind {
+			queued = append(queued, pid)
+		}
+	}
+	return queued, nil
+}
+
+// WaitForSessionBehind waits for a session with exactly application as its application_name and
+// statement as its current statement to queue behind holder's lock, excluding every PID in except.
+// It returns a matching PID without relying on row order. Its shared-wait give-up records both the
+// candidate and queued PIDs, including excluded ones, so a wait that finds only those explains why.
+func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, application, statement string, except ...uint32) uint32 {
+	t.Helper()
+	ctx := context.Background()
+	type reading struct {
+		Candidates []uint32
+		Queued     []uint32
+		Selected   uint32
+	}
+	return testwait.Until(t, fmt.Sprintf("a session named %q running %q to queue behind the lock", application, statement), func() (reading, bool) {
+		rows, err := database.Pool.Query(ctx, sessionsByNameAndStatement, application, statement)
+		if err != nil {
+			t.Fatalf("read the sessions named %q running %q: %v", application, statement, err)
+		}
+		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			t.Fatalf("read the sessions named %q running %q: %v", application, statement, err)
+		}
+		last := reading{Candidates: pids}
+		for _, pid := range pids {
+			queued, err := QueuedBehind(ctx, holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				last.Queued = append(last.Queued, pid)
+				if last.Selected == 0 && !slices.Contains(except, pid) {
+					last.Selected = pid
+				}
+			}
+		}
+		return last, last.Selected != 0
+	}).Selected
 }
