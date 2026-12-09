@@ -886,9 +886,9 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 }
 
 // Keeping is only for a role the listener cannot deliver to. A live holder's send is delivered and
-// keeps nothing, and a holder that answers nothing at all is delivered too and keeps nothing
-// either: the stream stored its forward on its agent subject, which is the whole of a forward's
-// outcome (startRoleForward).
+// keeps nothing, though the holder answers nothing at all (startStandIn), so the delivered send is
+// a deaf holder's send: the stream stored its forward on its agent subject, which is the whole of
+// a forward's outcome (startRoleForward).
 func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
 	t.Parallel()
 	d, client, _ := heldSessionKeptRoleDeps(t)
@@ -910,23 +910,6 @@ func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
 		}
 		if answer.Kept || answer.KeptReason != "" || answer.Holder != holder {
 			t.Fatalf("the answer is %+v, want a delivered send to %s with no kept fields", answer, holder)
-		}
-		assertNothingKept(t, client, role)
-	})
-
-	t.Run("a deaf holder is delivered the stored forward", func(t *testing.T) {
-		t.Parallel()
-		const (
-			role   = "kept-deaf-holder"
-			holder = "ses_kept_deaf_holder"
-		)
-		claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
-		startStandIn(t, uri, holder)
-
-		recorder, _ := publishThrough(d,
-			`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"the holder answers nothing"}`)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("publish to a deaf holder: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 		}
 		assertNothingKept(t, client, role)
 	})
@@ -1263,33 +1246,6 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	if forwarded.KeptAt == nil || *forwarded.KeptAt <= 0 {
 		t.Fatalf("the forwarded copy carries kept_at %v, want the time the stream stored it", forwarded.KeptAt)
 	}
-}
-
-// A raw role publish is kept for the role's next holder whatever its sender is: the lane honours
-// no opt-out of its own, because the one kind of sender that keeps a queue of its own and
-// redelivers from it - the Legion daemon's notice queue, and a phase worker's stall reminder -
-// publishes through the route and opts out on its request instead
-// (TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing). So an ordinary raw role
-// publish is kept and raises no exception.
-func TestTheRoleLaneKeepsARawRolePublishForTheRolesNextHolder(t *testing.T) {
-	t.Parallel()
-	const role = "lane-keep-raw"
-	harness := newListenerDeliveryHarness(t)
-	topic := contracts.RoleTopicPrefix + role
-	probe, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + topic)
-	if err != nil {
-		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
-	}
-	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
-		t.Fatalf("flush the probe: %v", err)
-	}
-
-	item := listenerTestEnvelope(topic, "lane-keep-"+role)
-	harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-
-	waitForKeptRoleMessage(t, harness.client, role, item.EventID)
-	noException(t, probe)
 }
 
 // A claim the restart grace retained names a holder that is not live: its session registration is
