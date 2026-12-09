@@ -2067,7 +2067,9 @@ test("a later refused Retry of an older question back does not inherit an Answer
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
-    const field = card.getByLabelText("Your answer");
+    // While the Retry of the question back is out the action asks back again, so the box is named
+    // for the question back.
+    const field = card.getByLabelText("Ask a question back");
     act(() => field.focus());
     await act(async () => {
       retried.reject(new ApiError(400, { error: "Dispatch refused this comment again." }));

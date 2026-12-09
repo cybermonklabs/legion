@@ -27,7 +27,7 @@ export interface AskCardMenu {
    *  `b`), which Escape takes it out of. */
   readonly askingBack: boolean;
   /** Whether the action sends what the box holds as a question back: while the reader asks back,
-   *  and on an ask that offers options while none is picked. */
+   *  and on an ask that offers options while none is picked and no answer of it is out. */
   readonly asksBack: boolean;
   /** Returns the runner that opens Define on the words selected now, or undefined when Define
    *  does not take the selection (none selected, or words inside `AskAnchorHeader`'s
@@ -54,8 +54,10 @@ export interface AskCardMenu {
  * On an ask that offers options - a question with options, and an approval request - an answer is
  * an option, or Other with the reader's own words, so what the box holds while no option is picked
  * is a question back: the action reads Ask back until an option is picked, and Answer after, and
- * the menu holds no Ask back. `b` still puts the box to asking back, over a picked option too,
- * until Escape or the question back lands. On an ask that offers no options the box's text is the
+ * the menu holds no Ask back. While an answer of the ask is out - the form's own, or a kept one's
+ * Retry, which a card drawn for the ask again holds no pick of - the action is that answer's, and
+ * reads "Answering…". `b` still puts the box to asking back, over a picked option too, until
+ * Escape or the question back lands. On an ask that offers no options the box's text is the
  * answer: the action is Answer, and Ask back is the menu's.
  */
 export function useAskCardMenu({
@@ -138,7 +140,7 @@ export function useAskCardMenu({
   const asksBack =
     isOpen &&
     !changing &&
-    (askingBack || (offersOptions && selected.length === 0 && !otherSelected));
+    (askingBack || (offersOptions && selected.length === 0 && !otherSelected && !answerOut));
   const startAskBack = () => {
     setQuestionChoice(false);
     setAskingBack(true);
