@@ -26,6 +26,7 @@ go_test(
         "server_origins_test.go",
         "test_executables_test.go",
         "test_support_test.go",
+        "transaction_sources_test.go",
         "visible_markdown_copy_test.go",
         "visible_markdown_test.go",
         "without_jit_test.go",
@@ -36,7 +37,7 @@ go_test(
     # textcheck_packages_walk_test's (both below).
     args = [
         "-test.skip",
-        "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound|TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
@@ -72,7 +73,7 @@ go_test_part(
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound|TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],
     data = ["//:tree"],
     tags = [

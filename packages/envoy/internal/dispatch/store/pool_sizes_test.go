@@ -7,12 +7,12 @@ import (
 )
 
 // PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
-// the same size, the health probe's and the registry's pools of one connection each and the
-// listener connections (listenerConnections): a pool added to the sum and not here would open at
-// production's size in a test process whatever its budget.
+// the same size, the health probe's, the transaction observer's and the registry's pools of one
+// connection each and the listener connections (listenerConnections): a pool added to the sum and
+// not here would open at production's size in a test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + registryPoolSize + listenerConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + observerPoolSize + registryPoolSize + listenerConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
@@ -54,20 +54,20 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 }
 
-// OpenWithin opens each pool PoolSizes names at the size its budget gives, and the lease pool's
+// OpenServer opens each pool PoolSizes names at the size its budget gives, and the lease pool's
 // callers are still held to LeasePoolSize, the wiring a deployment runs, whatever connections the
-// budget left them.
-func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
+// budget left them. The transaction observer's pool holds its one connection whatever the budget.
+func TestOpenServerSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
-	const budget = 20
+	budget := MinBudget()
 	want, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenWithin(context.Background(), testDatabaseURL(t), MinBudget()-1); err == nil {
-		t.Errorf("OpenWithin a budget of %d, below MinBudget, opened", MinBudget()-1)
+	if _, err := OpenServer(context.Background(), testDatabaseURL(t), MinBudget()-1); err == nil {
+		t.Errorf("OpenServer a budget of %d, below MinBudget, opened", MinBudget()-1)
 	}
-	database, err := OpenWithin(context.Background(), testDatabaseURL(t), budget)
+	database, err := OpenServer(context.Background(), watchedDatabase(t), budget)
 	if err != nil {
 		t.Fatalf("open within a budget of %d: %v", budget, err)
 	}
@@ -75,6 +75,9 @@ func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 	pool := database.Pool
 	if pool.Sizes() != want {
 		t.Errorf("Sizes = %+v, want %+v", pool.Sizes(), want)
+	}
+	if got := pool.observer.Config().MaxConns; got != observerPoolSize {
+		t.Errorf("the observer's pool holds at most %d connections, want %d", got, observerPoolSize)
 	}
 
 	rooms, err := pool.Rooms()

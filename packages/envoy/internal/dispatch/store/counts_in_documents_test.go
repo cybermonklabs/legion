@@ -1,6 +1,6 @@
 package store
 
-//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, textTreePoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
+//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, textTreePoolSize, healthPoolSize, observerPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
 //ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table and connection sum it states must equal the same constants
 
 import (
@@ -100,9 +100,13 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: healthPoolSize, Says: "the health pool's row of the pool table"},
 		{File: site, Pattern: number + ` for the health check`,
 			Number: healthPoolSize, Says: "the connection for the health check"},
+		{File: readme, Pattern: `\| Transaction observer \(` + "`observerPoolSize`" + `\) \| ` + number + ` \|`,
+			Number: observerPoolSize, Says: "the transaction observer's row of the pool table"},
+		{File: site, Pattern: `for the health check, ` + number + ` that reads how long its database transactions stay\s+open`,
+			Number: observerPoolSize, Says: "the connection that reads how long transactions stay open"},
 		{File: readme, Pattern: `\| Outbox \(` + "`outboxPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: outboxPoolSize, Says: "the outbox pool's row of the pool table"},
-		{File: site, Pattern: `for the health check, ` + number + ` for publishing`,
+		{File: site, Pattern: `transactions stay\s+open, ` + number + ` for publishing`,
 			Number: outboxPoolSize, Says: "the connections for publishing notifications"},
 		{File: readme, Pattern: `\| Horizon \(` + "`horizonPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: horizonPoolSize, Says: "the horizon pool's row of the pool table"},
@@ -153,6 +157,7 @@ func sumTerms(t *testing.T, root, readme, number string) []docnumbers.Stated {
 		{compactionPoolSize, "the compaction pool"},
 		{textTreePoolSize, "the display tree fill's pool"},
 		{healthPoolSize, "the health pool"},
+		{observerPoolSize, "the transaction observer's pool"},
 		{outboxPoolSize, "the outbox pool"},
 		{horizonPoolSize, "the horizon pool"},
 		{registryPoolSize, "the registry pool"},
