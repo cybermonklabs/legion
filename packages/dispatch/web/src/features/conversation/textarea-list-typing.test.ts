@@ -86,24 +86,71 @@ for (const [before, item, after] of [
   });
 }
 
-// Anywhere else typing is the browser's own: before the outer marker or in its padding, in or
-// after the inner marker, in the inner item's words, on a line of one marker, on a task's line,
-// whose box GFM reads as the outer item's and whose words then hold the dash, on a line of three
-// dashes, which is a rule, and in code. Where the editor has a place there, the start of an
-// item's first paragraph, the box's own typing writes what GFM reads as the Markdown the editor
-// writes after the same typing; `item` counts that item in document order, or is null.
+// A caret before the outer item's words on a line of two markers, at the line's start or in its
+// indent, quote prefix, marker or padding, stands at the start of those words, as the list keys
+// read it: the document editor has no place before them. The words typed there go in at that
+// start, as at the caret right before the inner marker, and the edit there replaces nothing, so
+// the line keeps its prefix and outer marker and one undo gives back the text as it was. `|` marks
+// the caret before and after the typing, and `item` counts, in document order, the item the
+// editor types in.
+for (const [before, item, after] of [
+  ["|- - Bravo", 0, "- Zed|\n  - Bravo"],
+  ["-| - Bravo", 0, "- Zed|\n  - Bravo"],
+  ["- Alpha\n|- - Bravo", 1, "- Alpha\n- Zed|\n  - Bravo"],
+  ["- Alpha\n-| - Bravo", 1, "- Alpha\n- Zed|\n  - Bravo"],
+  ["|1. - Bravo", 0, "1. Zed|\n   - Bravo"],
+  ["1|. - Bravo", 0, "1. Zed|\n   - Bravo"],
+  ["1.| - Bravo", 0, "1. Zed|\n   - Bravo"],
+  ["|> - - Bravo", 0, "> - Zed|\n>   - Bravo"],
+  [">| - - Bravo", 0, "> - Zed|\n>   - Bravo"],
+  ["> |- - Bravo", 0, "> - Zed|\n>   - Bravo"],
+  ["> -| - Bravo", 0, "> - Zed|\n>   - Bravo"],
+  ["|> 1. - Bravo", 0, "> 1. Zed|\n>    - Bravo"],
+  ["- Alpha\n|  - - Bravo", 1, "- Alpha\n  - Zed|\n    - Bravo"],
+  ["- Alpha\n  |- - Bravo", 1, "- Alpha\n  - Zed|\n    - Bravo"],
+  ["- | - Bravo", 0, "-  Zed|\n   - Bravo"],
+  ["|- 2. Bravo", 0, "- Zed|\n\n  2. Bravo"],
+  ["|- - ", 0, "- Zed|\n\n  - "],
+  ["|- - - Bravo", 0, "- Zed|\n  - - Bravo"],
+] as const) {
+  test(`typing before the outer item's words on a line of two markers writes them at their start: ${JSON.stringify(before)}`, async () => {
+    const caret = before.indexOf("|");
+    const text = before.replace("|", "");
+    const to = after.indexOf("|");
+    const typed = after.replace("|", "");
+    const edit = listTypingEdit(text, caret, "Zed");
+    expect(edit).toBeDefined();
+    if (edit === undefined) throw new Error("No typing edit");
+    expect([edit.start, edit.end]).toEqual([to - "Zed".length, to - "Zed".length]);
+    expect(applyTyping(text, edit)).toEqual({ caret: to, text: typed });
+    const editor = await editorTyping(text, item, "Zed");
+    expect(editor.empty).toBe(true);
+    expect(gfmItems(typed)).toEqual(gfmItems(editor.saved));
+  });
+}
+
+// Anywhere else typing is the browser's own: in or after the inner marker, in the inner item's
+// words, on a line of one marker, its start included, on a task's line, whose box GFM reads as the
+// outer item's and whose words then hold the dash, its start included, on a line of three dashes,
+// which is a rule, and in code. Where the editor has a place there, the start of an item's first
+// paragraph, the box's own typing writes what GFM reads as the Markdown the editor writes after
+// the same typing; `item` counts that item in document order, or is null, as where the browser
+// types before a marker and the editor at the start of its item's words.
 for (const [before, item] of [
-  ["|- - Bravo", null],
-  ["-| - Bravo", null],
   ["- -| Bravo", null],
   ["- - |Bravo", 1],
   ["- - Bra|vo", null],
   ["- - Bravo|", null],
   ["- |Bravo", 0],
+  ["|- Bravo", null],
   ["- [ ] |- Bravo", 0],
+  ["|- [ ] - Bravo", null],
   ["- |- -", null],
+  ["|- - -", null],
   ["```\n- |- Bravo", null],
+  ["```\n|- - Bravo", null],
   ["    - |- Bravo", null],
+  ["|    - - Bravo", null],
 ] as const) {
   test(`typing stays the browser's own: ${JSON.stringify(before)}`, async () => {
     const caret = before.indexOf("|");
@@ -144,29 +191,40 @@ function typeInto(field: HTMLTextAreaElement, data: string, init: InputEventInit
   return !field.dispatchEvent(input);
 }
 
-// The first character typed there goes in, with the inner marker's new line and indent, as one
-// native insertText, and the box takes it in place of the browser's own typing; the command's own
-// `beforeinput` is the command's and is not taken again. The caret then stands after the typed
-// character, where the next characters are the browser's own typing.
-test("typing before the inner marker makes one insertText and leaves the caret after the typed words", () => {
-  const field = document.createElement("textarea");
-  field.value = "- Alpha\n- - Bravo";
-  field.setSelectionRange(10, 10);
-  const listInput = (event: InputEvent) => textareaListInput(event, field);
-  field.addEventListener("beforeinput", listInput);
-  const { commands, restore } = standInExecCommand(field);
-  try {
-    expect(typeInto(field, "Z")).toBe(true);
-    expect(commands).toEqual([["insertText", "Z\n  "]]);
-    expect(field.value).toBe("- Alpha\n- Z\n  - Bravo");
-    expect([field.selectionStart, field.selectionEnd]).toEqual([11, 11]);
-    expect(typeInto(field, "e")).toBe(false);
-    expect(commands).toHaveLength(1);
-  } finally {
-    restore();
-    field.removeEventListener("beforeinput", listInput);
-  }
-});
+// The first character typed there, or before the outer item's words on their line, goes in at the
+// start of those words, with the inner marker's new line and indent, as one native insertText, and
+// the box takes it in place of the browser's own typing; the command's own `beforeinput` is the
+// command's and is not taken again. The caret then stands after the typed character, where the
+// next characters are the browser's own typing. `|` marks the caret before and after the typing.
+for (const [before, command, after] of [
+  ["- Alpha\n|- - Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
+  ["- Alpha\n-| - Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
+  ["- Alpha\n- |- Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
+  ["|> 1. - Bravo", "Z\n>    ", "> 1. Z|\n>    - Bravo"],
+] as const) {
+  test(`typing before the inner marker makes one insertText and leaves the caret after the typed words: ${JSON.stringify(before)}`, () => {
+    const field = document.createElement("textarea");
+    field.value = before.replace("|", "");
+    field.setSelectionRange(before.indexOf("|"), before.indexOf("|"));
+    const listInput = (event: InputEvent) => textareaListInput(event, field);
+    field.addEventListener("beforeinput", listInput);
+    const { commands, restore } = standInExecCommand(field);
+    try {
+      expect(typeInto(field, "Z")).toBe(true);
+      expect(commands).toEqual([["insertText", command]]);
+      expect(field.value).toBe(after.replace("|", ""));
+      expect([field.selectionStart, field.selectionEnd]).toEqual([
+        after.indexOf("|"),
+        after.indexOf("|"),
+      ]);
+      expect(typeInto(field, "e")).toBe(false);
+      expect(commands).toHaveLength(1);
+    } finally {
+      restore();
+      field.removeEventListener("beforeinput", listInput);
+    }
+  });
+}
 
 // Typing there leaves alone an input of a box that takes no typing, of a composition, one another
 // listener took, one over a selection, an input of another kind, a typed blank, and one the box's

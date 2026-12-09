@@ -629,12 +629,14 @@ for (const { after, at, before, blocks, items, path, rule, to, typed, word } of 
 // Words typed at the start of the outer item's words on a line of two markers, right before the
 // inner marker, go on the outer item's own line, and the inner marker moves to a line of its own
 // at the outer item's content column, as the document editor's outer item holds an empty
-// paragraph before its sublist. One character typed there, or a whole word inserted as one input,
-// goes in with the new line and indent as one native insertText. The caret ends after those
-// words, and one undo restores the text before that input. The box keeps the focus.
+// paragraph before its sublist. The literal start of that line stands at the start of the outer
+// item's words, as the editor has no place before them: words typed there go in at that start
+// and the line keeps its outer marker. One character typed there, or a whole word inserted as one
+// input, goes in with the new line and indent as one native insertText. The caret ends after
+// those words, and one undo restores the text before that input. The box keeps the focus.
 for (const typing of ["pressSequentially", "insertText"] as const) {
-  // SLOW(>=2s): Opens a real comment, types before the inner marker of a line of two markers, and undoes the typing.
-  test(`comment: words typed before the inner marker of a line of two markers go on the outer item's line: ${typing}`, async ({
+  // SLOW(>=2s): Opens a real comment, types at the start of a line of two markers and before its inner marker, and undoes each typing.
+  test(`comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: ${typing}`, async ({
     page,
   }) => {
     const world = await seedWritingBoxes();
@@ -647,22 +649,24 @@ for (const typing of ["pressSequentially", "insertText"] as const) {
       ["", null, 1, null],
       ["Bravo", "", 2, null],
     ]);
-    await caret(field, "- Alpha\n- ".length);
-    await expectCaret(field, "- Alpha\n- ".length);
     const word = typing === "pressSequentially" ? "Z" : "Zed";
-    if (typing === "pressSequentially") await field.pressSequentially("Z");
-    else await page.keyboard.insertText("Zed");
     const typed = `- Alpha\n- ${word}\n  - Bravo`;
-    await expect(field).toHaveValue(typed);
-    await expectCaret(field, `- Alpha\n- ${word}`.length);
     expect(gfmItems(typed)).toEqual([
       ["Alpha", null, 1, null],
       [word, null, 1, null],
       ["Bravo", word, 2, null],
     ]);
-    await field.press("ControlOrMeta+z");
-    await expect(field).toHaveValue(before);
-    await expect(field).toBeFocused();
+    for (const at of ["- Alpha\n".length, "- Alpha\n- ".length]) {
+      await caret(field, at);
+      await expectCaret(field, at);
+      if (typing === "pressSequentially") await field.pressSequentially(word);
+      else await page.keyboard.insertText(word);
+      await expect(field).toHaveValue(typed);
+      await expectCaret(field, `- Alpha\n- ${word}`.length);
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(before);
+      await expect(field).toBeFocused();
+    }
   });
 }
 

@@ -1633,44 +1633,48 @@ function interruptsParagraph(head: ListMarker): boolean {
 
 /** What typing `data` at `caret` writes where the caret stands at the start of the words of an
  *  item whose content opens, on its own marker line, with the marker of the first item of its
- *  sublist, as after the first `- ` of `- - Bravo`, the place the list keys put the caret before
- *  that item's words (`itemPlace`). The Proof editor's item holds an empty paragraph before that
- *  sublist, and the words typed there go into it. So the box writes `data` on the item's marker
- *  line and moves the inner marker to a line of its own, inside the line's quotes and at the
+ *  sublist, as after the first `- ` of `- - Bravo`. A caret before those words on their line, at
+ *  its start or in its indent, quote prefix, marker or padding, stands at their start too, as the
+ *  list keys read it (`itemPlace`): the Proof editor has no place before them. The Proof editor's
+ *  item holds an empty paragraph before that sublist, and the words typed there go into it. So
+ *  the box writes `data` at the start of the item's words, keeping what stands before them on the
+ *  line, and moves the inner marker to a line of its own, inside the line's quotes and at the
  *  column it stood at, the item's content column, so the sublist stays where it was
  *  (`innerLead`). Where the inner item cannot start right after the typed words' line
  *  (`interruptsParagraph`), a blank line, inside the quotes, goes between them, as the editor
- *  writes one, so it stays an item. The caret ends after `data`. Undefined anywhere else, where
- *  the typing is the browser's own, and for `data` that starts with a blank or a line break,
- *  which are no words: a blank there widens the marker's padding, which keeps the sublist the
- *  item's first block. */
+ *  writes one, so it stays an item. The edit replaces nothing, so its undo gives back the text as
+ *  it was. The caret ends after `data`. Undefined anywhere else, where the typing is the
+ *  browser's own, and for `data` that starts with a blank or a line break, which are no words: a
+ *  blank there widens the marker's padding, which keeps the sublist the item's first block. */
 export function listTypingEdit(text: string, caret: number, data: string): NewlineEdit | undefined {
   if (!/^[^ \t\r\n]/.test(data)) return undefined;
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
+  if (candidate === undefined) return undefined;
   // Every insertion of typing comes here, so the place is read from the line alone before any
-  // parse: a marker right at the caret, past the line's first.
-  if (candidate === undefined || caret <= candidate.at) return undefined;
-  if (markerLine(text, caret, 0)?.at !== caret) return undefined;
-  // The item whose words start at the caret, an inner one where three markers share the line.
-  const located = caretLineItem(text, start, caret, candidate);
+  // parse: a marker right at the place, past the line's first. A caret before the words of the
+  // line's first marker stands at their start.
+  const place = Math.max(caret, candidate.at + candidate.token.length + candidate.padding.length);
+  if (markerLine(text, place, 0)?.at !== place) return undefined;
+  // The item whose words start at the place, an inner one where three markers share the line.
+  const located = caretLineItem(text, start, place, candidate);
   if (located === undefined) return undefined;
   const { found, head } = located;
   const sublist = found.item.children[0];
   if (
-    head.at + head.token.length + head.padding.length !== caret ||
+    head.at + head.token.length + head.padding.length !== place ||
     sublist?.type !== "list" ||
-    sublist.children[0]?.position?.start.offset !== caret
+    sublist.children[0]?.position?.start.offset !== place
   ) {
     return undefined;
   }
-  const inner = innerMarker(text, start, caret, found.quotes);
+  const inner = innerMarker(text, start, place, found.quotes);
   if (inner === undefined) return undefined;
   const blank = interruptsParagraph(inner) ? "" : quotedBlankLine(text, start, inner);
   return {
-    caret: caret + data.length,
-    end: caret,
-    start: caret,
+    caret: place + data.length,
+    end: place,
+    start: place,
     text: `${data}\n${blank}${innerLead(text, start, inner)}`,
   };
 }
@@ -1821,13 +1825,13 @@ export function textareaListNewline(
 /** Typing in a list (`listTypingEdit`), from the box's native `beforeinput`, which the host
  *  listens for itself: React's `onBeforeInput` is the `textInput` event, which carries no input
  *  type. The first characters typed at the start of the words of an item whose sublist's marker
- *  follows its own on the line go in, with the line break and indent before that marker, as one
- *  native insertText, whose undo the browser keeps, in place of the browser's own typing; the
- *  caret then stands after them, where the next characters are the browser's own typing again.
- *  Any other input is the browser's: an input of another kind, of a composition or over a
- *  selection, the input of a list edit's own command (`listCommand`), any input in a box that
- *  takes no typing now, and one past the box's `maxLength`, which the browser's own typing cuts
- *  to what fits. */
+ *  follows its own on the line, or before those words on that line, go in at their start, with
+ *  the line break and indent before that marker, as one native insertText, whose undo the browser
+ *  keeps, in place of the browser's own typing; the caret then stands after them, where the next
+ *  characters are the browser's own typing again. Any other input is the browser's: an input of
+ *  another kind, of a composition or over a selection, the input of a list edit's own command
+ *  (`listCommand`), any input in a box that takes no typing now, and one past the box's
+ *  `maxLength`, which the browser's own typing cuts to what fits. */
 export function textareaListInput(event: InputEvent, field: HTMLTextAreaElement): boolean {
   if (listCommandRuns || event.inputType !== "insertText" || event.data === null) return false;
   const { selectionStart, selectionEnd } = field;
@@ -1836,7 +1840,8 @@ export function textareaListInput(event: InputEvent, field: HTMLTextAreaElement)
   if (edit === undefined) return false;
   if (exceedsMaxLength(field, edit)) return false;
   // A collapsed insertText joins the typing before it into one undo step. Selecting, the caret
-  // alone included, closes that typing first, so undo restores the words typed before.
+  // alone included, closes that typing first, so undo restores the words typed before. It also
+  // puts the caret at the start of the item's words where it stood before them on their line.
   field.setSelectionRange(edit.start, edit.end);
   if (!listCommand(field, "insertText", edit.text)) {
     field.setSelectionRange(selectionStart, selectionEnd);
