@@ -10,7 +10,7 @@ With a long test name and a socket under it, or under a directory made from it (
   `testtmp.Dir(t, longest)` is a fresh directory of the test's own, removed when the test ends, where `longest` is the longest path the test puts inside it, written relative to the directory (`"g9/.s.PGSQL.5432"`);
   `testtmp.Socket(t, name)` is the path of a socket named `name` in such a directory.
   `Dir` makes the directory under `TMPDIR` and measures what `longest` would come to there;
-  only when that passes 107 bytes, or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Logf` when it does.
+  only when that passes the system's limit (`maxSocketPath`: 107 bytes on Linux, 103 on macOS and on any system it cites no header for), or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Logf` when it does.
   Each module's `internal/testtmp` keeps a test that fails a new `os.TempDir()`, or a new `os.MkdirTemp` whose first argument is a string literal naming a directory, anywhere in that module's tests.
   It reads no other shape: a directory named by a variable or a constant, or an `os.CreateTemp`, is left to review.
 
