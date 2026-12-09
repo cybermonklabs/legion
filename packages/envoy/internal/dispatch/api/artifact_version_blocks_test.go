@@ -166,10 +166,10 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // A plan document can define a role with a plan_role block, and a version read lists it beside the
 // plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
 // byte range whose markdown holds its body, the role's prompt, headings and lists included. This
-// build reads plan_role from block schema version 13 and creates it only from version 15
-// (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it: 400
-// INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The same server then
-// takes the upload once the process creates what its manifest stages for the next version
+// build, at block schema version 15, reads plan_role from version 13 and creates it only from
+// version 16 (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it:
+// 400 INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The same server
+// then takes the upload once the process creates what its manifest stages for the next version
 // (pmdoc.CreateStagedForTest), as the release that creates plan_role would, and the read is proved
 // on the version it wrote.
 func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {

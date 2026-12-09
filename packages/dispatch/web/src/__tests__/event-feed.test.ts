@@ -601,6 +601,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["inbox", "projects"],
     spares: ["replies"],
   },
+  // Moving CORE-1 can change its approval gate, and the Inbox caches its open ask.
   "a reparent refreshes every issue detail and the panels of the old parent and the new": {
     event: event(
       "issue.updated",
@@ -620,8 +621,9 @@ const rules: Record<string, Rule> = {
       "prioritySummary",
       "advancesWork",
       "parkedWork",
+      "inbox",
     ],
-    spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "inbox", "pinned"],
+    spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "pinned"],
   },
   "a component change refreshes every issue detail and the component tree": {
     event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["components"] })),
@@ -1222,23 +1224,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary", "detail"],
     spares: ["projects", "inbox", "docSummary", "parentSummary"],
   },
-  "the first upload of an issue's decisions document refreshes the issue's decisions": {
-    event: event("artifact.created", {
-      artifact: { id: "artifact-4", name: "decisions.md", role: "decisions", slug: "decisions-md" },
-    }),
-    refreshes: ["decisions", "summary", "detail"],
-    spares: ["projects", "inbox", "docSummary"],
-  },
-  // A server built before document roles sends the decisions document with no role, and names it
-  // by its slug alone.
-  "the first upload of a decisions document with no role refreshes the issue's decisions": {
-    event: event("artifact.created", {
-      artifact: { id: "artifact-4", name: "decisions.md", slug: "decisions-md" },
-    }),
-    refreshes: ["decisions", "summary", "detail"],
-    spares: ["projects", "inbox", "docSummary"],
-  },
-  "the upload of another document of the issue leaves the issue's decisions alone": {
+  "the upload of a document of the issue leaves the issue's decisions alone": {
     event: event("artifact.created", {
       artifact: { id: "artifact-4", name: "notes.md", slug: "notes-md" },
     }),
@@ -1679,6 +1665,7 @@ const rules: Record<string, Rule> = {
   },
   // An update can move the project's default repository, which every issue of the project that
   // names no repository resolves to: every loaded issue list and issue detail reads again.
+  // The project's gated steps can also change, and the Inbox caches rows of CORE.
   "a project's update refreshes the project list and every issue list and detail, and leaves the defaults read alone":
     {
       event: event(
@@ -1699,8 +1686,9 @@ const rules: Record<string, Rule> = {
         "pinned",
         "detail",
         "unrelatedDetail",
+        "inbox",
       ],
-      spares: ["projectDefaultAssignees", "inbox"],
+      spares: ["projectDefaultAssignees"],
     },
   // A message's correction names the logins with a row on its thread, as its create does: a
   // viewer it does not name, and who did not write it, reads no thread row again.
@@ -2231,6 +2219,8 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "ask.edited": event("ask.edited", { anchor: null, id: "ask-1" }),
   "ask.follower_added": event("ask.follower_added", { ask_id: "ask-1", session_id: "s1" }),
   "ask.follower_removed": event("ask.follower_removed", { ask_id: "ask-1", session_id: "s1" }),
+  "ask.rewriting": event("ask.rewriting", { id: "ask-1" }),
+  "ask.rewrite_failed": event("ask.rewrite_failed", { id: "ask-1" }),
   "ask.handed_back": event("ask.handed_back", { anchor: null, id: "ask-1" }),
   "ask.opened": event("ask.opened", { anchor: null, id: "ask-1" }),
   "ask.resolved": event("ask.resolved", { anchor: null, id: "ask-1" }),
@@ -2251,6 +2241,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     artifact_id: "artifact-3",
     block_id: "b-1",
     changed_version: 2,
+  }),
+  "document.retired": event("document.retired", {
+    artifact_id: "artifact-3",
+    name: "decisions.md",
+    reason: "Converted to decision blocks.",
+    ref_key: "CORE-1/decisions-md",
+    role: "decisions",
+    superseded_approval: null,
+    versions_through: 2,
   }),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",

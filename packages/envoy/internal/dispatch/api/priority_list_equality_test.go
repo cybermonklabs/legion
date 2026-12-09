@@ -206,7 +206,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the /api/v2 text of source %d it must send", target, source)
 		}
 		page := &issuePage{}
-		walked := listStatementAnswer(t, mergeBase, listIssuesV2PageQuery, sent.arguments, page, false)
+		walked := listStatementAnswer(t, mergeBase, listingTextsV2.walk.paged, sent.arguments, page, false)
 		if walked.total == 0 {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 		}

@@ -50,6 +50,9 @@ import { reorder, type TableLayoutModel } from "./table-layout";
  *  a column's definition into what the row shows. */
 export { flexRender };
 
+/** The extra rows drawn past each edge of a virtual window, here and in the Dismissed Inbox. */
+export const WINDOW_OVERSCAN = 12;
+
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
@@ -315,7 +318,7 @@ export function useDataTable<Row>({
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
     initialRect: { width: 1000, height: 600 },
-    overscan: 12,
+    overscan: WINDOW_OVERSCAN,
   });
 
   const focusRow = useRowKeymap({
