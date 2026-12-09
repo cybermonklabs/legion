@@ -6,11 +6,11 @@
 # Cases (each prints one PASS or FAIL line, and the problems it found):
 #   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
 #                              ci_ok_classes.py reads them off its if: (CI_OK_EXEMPT, run on
-#                              every change, or selected by an output of changes), and each job
-#                              an output selects has a unit: a BAZEL_UNIT and its BAZEL_TARGETS
-#                              in the env: of a sub-job of the workflow it calls, or of its
-#                              inline job, as `bazel/bazel-select.sh units` reads them, the
-#                              reader the first job's answer uses
+#                              every change, or selected by an output of changes).
+#                              A graph-backed selected job has a unit: BAZEL_UNIT and
+#                              BAZEL_TARGETS in its inline job or a sub-job of its called workflow,
+#                              as `bazel/bazel-select.sh units` reads them.
+#                              A policy-only native fallback needs no execution unit.
 #                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
 #                              Each config a
 #                              bazel-test step of a unit names among its flags (--config=<x>) is
@@ -60,10 +60,10 @@
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
 #                              it.
-#   every-test-target-in-a-unit each test target of the graph is held by a unit of some job, so the
-#                              job that unit belongs to runs it when the tool reaches it, or is
-#                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
-#                              change.
+#   every-test-target-in-a-unit each test target is held by a modelled unit, or its tests run
+#                              through an actual native fallback command, or ALWAYS_RUN_STEPS
+#                              names the always-run step that runs it.
+#                              Prepared native step targets remain declarations, not execution.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
@@ -142,7 +142,7 @@ import yaml
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
-from ci_ok_classes import classes  # noqa: E402  (the reading of the classes ci-ok makes)
+from ci_ok_classes import classes, native_fallbacks  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
@@ -215,9 +215,14 @@ def ci_context():
     ci = load(".github/workflows/ci.yaml")
     ci_jobs = ci["jobs"]
     ci_classes = classes(ci)
-    # The jobs the tool models: each job an output of changes selects.
+    # Keep native callers here too: their step files still need declarations.
     ci_modelled = [name for name in ci_jobs if name in ci_classes["selected_by"]]
     return ci_jobs, ci_classes, ci_modelled
+
+
+@cache
+def ci_native():
+    return native_fallbacks(load(".github/workflows/ci.yaml"), ci_context()[1])
 
 
 @cache
@@ -240,6 +245,80 @@ def where_units(name):
     jobs, _, _ = ci_context()
     uses = jobs[name].get("uses")
     return f"a sub-job of {uses[2:]}" if isinstance(uses, str) and uses.startswith("./") else "its env:"
+
+
+
+def missing_execution_unit(name, units, native):
+    return not units and name not in native
+
+
+def pin_targets(name, units, native):
+    targets = [expression(entry["patterns"]) for _, entry in sorted(units.items())]
+    if name in native:
+        targets.append(f"//.github/ci/jobs:{name}_steps")
+    return " + ".join(targets)
+
+
+@cache
+def native_declarations():
+    """Native source holders for lint; live framework inventories belong to coverage-list."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("coverage_list", "bazel/coverage-list.py")
+    coverage = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(coverage)
+    checkout = coverage.Checkout(Path.cwd())
+    document = load(".github/workflows/ci.yaml")
+    native = ci_native()
+    rows = set()
+    for job in native:
+        for _, step in coverage.job_steps(checkout, document, job, ".github/workflows/ci.yaml", set(), native_only=True):
+            rows |= coverage.native_step_tests(checkout, step, list_live=False)
+    return coverage, checkout, rows, native
+
+
+def prepared_native_target(label, rule, coverage, checkout, rows, native):
+    if not native:
+        return False
+    if label in {f"//.github/ci/jobs:{name}_steps" for name in native}:
+        return True
+    command = coverage.checkout_command(rule)
+    if command is not None and ("native-command", command) in rows:
+        return True
+    if rule["kind"] == "go_test":
+        import go_legs
+
+        package = label[2:].partition(":")[0] or "."
+        names = set()
+        for source in rule["srcs"]:
+            path = path_of(source)
+            if path and path.endswith("_test.go"):
+                names.update(coverage.GO_TEST_DECL.findall(checkout.text(path)))
+        run_pattern = bazel_patterns.flag_value(rule["args"], "-test.run")
+        skip_pattern = bazel_patterns.flag_value(rule["args"], "-test.skip")
+        names = {name for name in names
+                 if name != "TestMain" and not name.startswith("Benchmark")
+                 and (run_pattern is None or re.search(run_pattern, name))
+                 and (skip_pattern is None or not re.search(skip_pattern, name))}
+        for kind, lister in rows:
+            if kind != "go-lister":
+                continue
+            module, job, skips = lister
+            try:
+                relative = Path(package).relative_to(module).as_posix()
+            except ValueError:
+                continue
+            entry = load(go_legs.LEGS)[module]
+            assigned = (relative in go_legs.job_packages(entry.get(job))
+                        or entry.get(go_legs.UNLISTED) == job and go_legs.unlisted(entry, [relative]))
+            if not assigned:
+                continue
+            if skips and (not names or any(re.search(pattern, name) for pattern in skips for name in names)):
+                continue
+            return True
+        return False
+    tests = coverage.holds(label, rule, {coverage.go_mode(checkout.expand([]))}, checkout)
+    return bool(tests) and tests <= rows
 
 
 def bazelrc_configs():
@@ -446,6 +525,7 @@ def step_files(name):
 
 def every_job_has_a_class():
     _, ci_classes, modelled = ci_context()
+    native = ci_native()
     units_by_job = ci_units()
     configs = bazelrc_configs()
     named = set()
@@ -457,8 +537,10 @@ def every_job_has_a_class():
         problems.append(f"{name}: ci-ok reads no one class off its if:, which tests the outputs {', '.join(outputs) or 'none'}")
     for name in modelled:
         units = units_by_job.get(name) or {}
-        if not units:
+        if missing_execution_unit(name, units, native):
             problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
+            continue
+        if not units:
             continue
         steps_target = f"//.github/ci/jobs:{name}_steps"
         for unit, entry in sorted(units.items()):
@@ -650,6 +732,7 @@ def lock_inputs():
 def pin_inputs():
     _, _, modelled = ci_context()
     units_by_job = ci_units()
+    native = ci_native()
     held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
@@ -664,16 +747,18 @@ def pin_inputs():
             if pin not in step_files(name):
                 continue
             units = units_by_job.get(name) or {}
-            if not units:
+            if missing_execution_unit(name, units, native):
                 problems.append(f"{name}: its steps read {pin}, and it has no unit whose target could hold it")
                 continue
-            readers[name] = " + ".join(expression(entry["patterns"]) for _, entry in sorted(units.items()))
+            readers[name] = pin_targets(name, units, native)
         if not readers:
             continue
         holders, _ = query(f'rdeps({" + ".join(readers.values())}, "{label_of(pin)}")')
         holder_set = set(holders) if holders is not None else None
         for name, targets in readers.items():
-            held = unit_targets(units_by_job[name], rules)
+            held = unit_targets(units_by_job.get(name, {}), rules)
+            if name in native and held is not None:
+                held.add(f"//.github/ci/jobs:{name}_steps")
             if holder_set is not None and held and held & holder_set:
                 continue
             found, error = query(f'({targets}) intersect rdeps({targets}, "{label_of(pin)}")')
@@ -704,7 +789,11 @@ def every_test_target_in_a_unit():
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return
+    coverage, checkout, native_rows, native = native_declarations()
+    rules = coverage.query_rules("set(" + " ".join(unheld) + ")") if unheld else {}
     for label in sorted(unheld):
+        if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
+            continue
         held = ALWAYS_RUN_STEPS.get(label)
         if held is None:
             problems.append(f"{label}: no unit of any job holds it, so no job runs it")
