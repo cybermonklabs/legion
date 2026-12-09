@@ -54,7 +54,7 @@ const (
 	CommitPullFailed
 )
 
-// String names the hold for a log line and a test's failure message.
+// String names the hold for a test's failure message.
 func (h CommitPullHold) String() string {
 	switch h {
 	case CommitPullInFlight:

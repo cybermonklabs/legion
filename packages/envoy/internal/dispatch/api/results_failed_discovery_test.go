@@ -23,14 +23,17 @@ import (
 
 // results_failed_discovery_test.go holds what a results read answers where it could not learn
 // which pull requests carry a result's commit, and what it keeps of what it did learn. GitHub
+// failing the read of the repository itself for a reason other than the App not seeing it, GitHub
 // failing the read of the commit's pull requests, GitHub failing the read of a pull request's
-// commit messages, so that its head is stored without its attribution, and Dispatch's own read of
-// the heads it stores at the commit failing each leave open whether that commit heads a pull
-// request of the issue. So the result is not known, and neither is the answer of each
-// `before_merge` check whose heads that read could have added to, while each head the check
-// already names keeps the state its own results give it. A read whose GitHub answer came back and
-// whose store of it failed answers from that answer, and a read cancelled while it held a commit's
-// claim lets the claim go, so the next read asks GitHub at once.
+// commit messages, so that its head, at the commit or past it, is stored without its attribution,
+// and Dispatch's own read of the heads it stores at the commit failing each leave open whether
+// that commit heads a pull request of the issue. So the result is not known, and neither is the
+// answer of each `before_merge` check whose heads that read could have added to, while each head
+// the check already names keeps the state its own results give it. A deleted fork's pull request,
+// whose every read names no head repository, is attributed from every source it will have and
+// leaves nothing open. A read whose GitHub answer came back and whose store of it failed answers
+// from that answer, and a read cancelled while it held a commit's claim lets the claim go, so the
+// next read asks GitHub at once.
 
 // The commits of the results whose pull requests a row's reads ask GitHub for: two of parityRepo
 // and one of parityLinkedRepo, each the head of no pull request Dispatch stores when it is
@@ -375,6 +378,58 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		})
 	})
 
+	t.Run("a pull request GitHub names for the commit, headed past it, whose commit messages GitHub fails to list reads unknown for read_failed, and a read inside the writer's failed claim asks GitHub nothing and reads the same", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.namesPullPast()
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+			read, asked := rig.read(t, caller, "the read whose pull request past the commit is attributed without its commit messages")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			wantAsked(t, asked, messagesKey(parityRepo, 62), 1)
+			notKnown(t, rig, read, head)
+			if caller == discoveryReadOnly {
+				// The read-only read took no claim, so the writer's read after it claims the commit
+				// and asks GitHub itself.
+				read, asked = rig.read(t, discoveryWriter, "the writer's read after the read-only one")
+				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+				notKnown(t, rig, read, head)
+			}
+			row := fmt.Sprintf("pull request head %s#62 at %s, base main, open, issue none", parityRepo, pastHeadCommit)
+			if rows := parityRows(t, rig.stack.rig.database); !rows[row] {
+				t.Errorf("the writer's read left the rows %v, want %s among them", slices.Sorted(maps.Keys(rows)), row)
+			}
+			rig.clock.advance(time.Minute)
+			for _, inside := range discoveryCallers {
+				read, asked := rig.read(t, inside, "a read inside the writer's failed claim")
+				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+				wantAsked(t, asked, messagesKey(parityRepo, 62), 0)
+				notKnown(t, rig, read, head)
+			}
+		})
+	})
+
+	t.Run("control: a pull request GitHub names for the commit, headed past it, whose commit messages name the issue is a subject, and the check answers from it", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.namesPullPast()
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryAnswered(fmt.Sprintf(`[{"sha":%q,"commit":{"message":%q}}]`, pastHeadCommit, rig.issue+": the work")))
+			read, asked := rig.read(t, caller, "the read whose pull request past the commit its commit messages attribute")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			wantAsked(t, asked, messagesKey(parityRepo, 62), 1)
+			past := fmt.Sprintf("pull request 62 at %.7s", pastHeadCommit)
+			rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
+			rig.wantStands(t, read, "k1", passAtSecond, model.CommitOtherCommit)
+			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+			rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+			wantPass(t, read, "k1", model.PassStandsNo, head+": yes", past+": no (no_result)")
+			wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)", past+": no (no_result)")
+		})
+	})
+
 	t.Run("control: a row at the result's commit", func(t *testing.T) {
 		t.Parallel()
 		atRow := fmt.Sprintf("pull request 62 at %.7s", unheadedCommit)
@@ -427,6 +482,34 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		}
 	})
 
+	t.Run("a deleted fork's pull request at the result's commit, whose read names no head repository, is attributed for good: the check answers from that attribution, reads no read_failed, and a later read asks GitHub nothing for it", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			// Titled after the issue, which a head outside the repository attributes nobody by.
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+deletedForkPull(63, unheadedCommit, rig.issue+" the work")+"]"))
+			read, asked := rig.read(t, caller, "the read whose discovery names a deleted fork's pull request at the commit")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			keptAnswer(t, rig, read, head)
+			if caller == discoveryReadOnly {
+				read, _ = rig.read(t, discoveryWriter, "the writer's read that stores the deleted fork's row")
+				keptAnswer(t, rig, read, head)
+			}
+			row := fmt.Sprintf("pull request head %s#63 at %s, base main, open, issue none", parityRepo, unheadedCommit)
+			if rows := parityRows(t, rig.stack.rig.database); !rows[row] {
+				t.Errorf("the writer's read left the rows %v, want %s among them", slices.Sorted(maps.Keys(rows)), row)
+			}
+			// Past the claim's span the stored row answers alone.
+			rig.clock.advance(delivery.CommitPullReadStaleAfter)
+			for _, later := range discoveryCallers {
+				read, asked := rig.read(t, later, "a read past the claim's span")
+				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+				keptAnswer(t, rig, read, head)
+			}
+		})
+	})
+
 	t.Run("an issue with no open pull request that passes at its last merge's final head", func(t *testing.T) {
 		t.Parallel()
 		t.Run("commit-pulls answers 500 for a result whose discovery could add an open head, so the check reads unknown for read_failed, its merged basis and subject kept", func(t *testing.T) {
@@ -473,6 +556,54 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			read, _ := rig.read(t, caller, "the read whose discovery GitHub answers 500")
 			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
 			rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+		})
+	})
+
+	t.Run("the read of the repository answers 500, so every result no basis names reads unknown for read_failed and so does each check whose heads its discovery could add to, and the read after GitHub recovers asks the repository again", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			repository := parityRepository + " of " + parityRepo
+			rig.github.answer(repository, discoveryServerError)
+			read, asked := rig.read(t, caller, "the read whose read of the repository GitHub answers 500")
+			wantAsked(t, asked, repository, 1)
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			notKnown(t, rig, read, head)
+			rig.github.answer(repository, parityRepositoryAnswered)
+			read, asked = rig.read(t, caller, "the read once GitHub answers the repository again")
+			wantAsked(t, asked, repository, 1)
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			keptAnswer(t, rig, read, head)
+		})
+	})
+
+	t.Run("the read of the repository answers a rate limit, so every result no basis names reads unknown for read_failed and so does each check whose heads its discovery could add to, and the read once the limit lapses asks the repository again", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			repository := parityRepository + " of " + parityRepo
+			rig.github.answer(repository, discoveryRateLimited)
+			read, asked := rig.read(t, caller, "the read whose read of the repository GitHub answers a rate limit")
+			wantAsked(t, asked, repository, 1)
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			notKnown(t, rig, read, head)
+			// The limit lapses, which the test makes so by deleting it from the ledger every
+			// process obeys, and GitHub answers the repository again.
+			ledger := ratelimit.New(rig.stack.rig.database.Pool)
+			limit, found, err := ledger.Get(t.Context(), githubapp.InstallationScope(standInInstallation))
+			if err != nil || !found {
+				t.Fatalf("read the installation's rate limit: found %v, error %v; want the limit the repository's read met", found, err)
+			}
+			if err := ledger.Clear(t.Context(), limit); err != nil {
+				t.Fatalf("let the installation's rate limit lapse: %v", err)
+			}
+			rig.github.answer(repository, parityRepositoryAnswered)
+			read, asked = rig.read(t, caller, "the read once the limit lapses")
+			wantAsked(t, asked, repository, 1)
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			keptAnswer(t, rig, read, head)
 		})
 	})
 
@@ -964,6 +1095,31 @@ func (r *discoveryRig) recordLinked(t *testing.T) {
 func (r *discoveryRig) namesUnattributedPull() {
 	r.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+parityOpenPullTitled(62, unheadedCommit, "Tidy the build")+"]"))
 }
+
+// pastHeadCommit is the head of pull request 62 where GitHub names it for unheadedCommit with its
+// head past that commit (namesPullPast): a commit no result is recorded at.
+const pastHeadCommit = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+
+// namesPullPast makes GitHub name, for unheadedCommit, pull request 62 of parityRepo, open and
+// headed past that commit at pastHeadCommit, whose title, body and branch name no issue, so its
+// attribution reads its commit messages (delivery's attributeHead).
+func (r *discoveryRig) namesPullPast() {
+	r.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+parityOpenPullTitled(62, pastHeadCommit, "Tidy the build")+"]"))
+}
+
+// deletedForkPull is one open pull request of parityRepo as GitHub's answer naming a commit's pull
+// requests lists it once the fork its head branch lived in is deleted: headed at head, titled
+// title, its body empty and its head repository null.
+func deletedForkPull(number int, head, title string) string {
+	return fmt.Sprintf(`{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
+		"head":{"ref":"legion/x","sha":%q,"repo":null},"base":{"ref":"main"}}`,
+		number, title, parityRepo, number, head)
+}
+
+// parityRepositoryAnswered is GitHub answering the read of parityRepo as the stand-in's script
+// does: its name and its default branch, main.
+var parityRepositoryAnswered = discoveryAnswered(fmt.Sprintf(`{"full_name":%q,"default_branch":"main"}`, parityRepo))
 
 // read is one read of the rig's issue's results by caller, at the clock's moment, and the requests
 // it made of the stand-in, by key.

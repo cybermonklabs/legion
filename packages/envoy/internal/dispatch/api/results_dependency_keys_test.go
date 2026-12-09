@@ -270,7 +270,11 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 //
 // A process that reads after a writer's read stored what it learned fetches no key a stored fact
 // answers. Two reads at once log the fetches of both together and assert no bound on them, since
-// the stand-in cannot tell which read made a request.
+// the stand-in cannot tell which read made a request. A read whose merge-time refresh of a pull
+// request (refreshMerge) and whose discovery of a result's commit both attribute that pull request
+// from its commit messages pages its commits once, a writer's and a read-only caller's alike
+// (newRefreshedPullFixture): the refresh reads them through the read's own memo
+// (comparisonReader.messages).
 //
 // The controls are the reader's memos: without the commits memo (onBranch), a read-only read
 // fetches whether main carries keyedOnMain twice, where a writer's second ask reads the
@@ -297,6 +301,26 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a merge-time refresh and a discovery that name one pull request", func(t *testing.T) {
+		t.Parallel()
+		for _, caller := range discoveryCallers {
+			t.Run(caller.who, func(t *testing.T) {
+				t.Parallel()
+				fixture := newRefreshedPullFixture(t)
+				_, requests := fixture.origin.read(t, fixture, caller, "the read that refreshes pull request 52 and discovers it")
+				ledger := ledgerOf(requests)
+				for _, asked := range []keyedKey{
+					{row: pullRow, key: pullKey(parityRepo, "52")},
+					{row: commitPullsRow, key: pullsKey(parityRepo, refreshedResultCommit)},
+					{row: pullCommitsRow, key: messagesKey(parityRepo, 52)},
+				} {
+					if counted := ledger[asked]; counted == nil || counted.fetches != 1 {
+						t.Errorf("the read fetched %s %v, want one fetch: the refresh and the discovery each need it", asked.key, counted)
+					}
+				}
+			})
+		}
+	})
 	t.Run("a key a stored fact answers", func(t *testing.T) {
 		t.Parallel()
 		fixture := newKeyedFixture(t, false)
@@ -759,6 +783,53 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	github.carries[onBranchKey(parityRepo, "main", keyedOnMain)] = true
 	github.carries[holdsKey(parityRepo, keyedOnMain, keyedMerge)] = true
 	github.runs[checkRunsKey(parityRepo, keyedHead)] = []map[string]any{completedRun(1, ciCheckRun, "success")}
+	return fixture
+}
+
+// The commits of newRefreshedPullFixture: the final head of its pull request 52, the merge
+// commit 52 merged as, and the commit of k1's pass, which 52 carries behind its head.
+const (
+	refreshedPullHead     = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+	refreshedPullMerge    = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+	refreshedResultCommit = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+)
+
+// newRefreshedPullFixture builds a Dispatch on the key table's stand-in whose issue, of
+// parityRepo, holds pull requests 51 and 52 merged into main and none open, and k1's pass at
+// refreshedResultCommit. 52's row holds no time of merge and was judged by the rule before this
+// build's, so a read that orders the two refreshes it from GitHub (refreshMerge). Once the pass is
+// recorded, GitHub answers 52 merged at refreshedPullHead, titled with no issue's key, and names
+// it for refreshedResultCommit, so the refresh of 52 and the discovery of the pass's commit both
+// attribute it from its commit messages (delivery's attributeHead).
+func newRefreshedPullFixture(t *testing.T) *keyedFixture {
+	t.Helper()
+	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, false)}
+	fixture.origin = fixture.process(t, nil)
+	handler, database := fixture.origin.rig.handler, fixture.origin.rig.database
+	fixture.issue = issueInRepository(t, handler, "KEYR", parityRepo, "Work whose merge a read refreshes").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+fixture.issue, "verification.md", parityBeforeMergeCheck)
+	writeHeadOnBase(t, database, parityRepo, 51, keyedMergedHead, "merged", fixture.issue, "main")
+	writeHeadOnBase(t, database, parityRepo, 52, refreshedPullHead, "merged", fixture.issue, "main")
+	if _, err := database.Pool.Exec(t.Context(),
+		`update pull_request_heads set merged_at = null, attribution_rule = 0 where repo = $1 and number = 52`, parityRepo); err != nil {
+		t.Fatalf("store %s#52 with no time of merge, judged by an older rule: %v", parityRepo, err)
+	}
+	if response := recordResult(t, handler, fixture.issue, resultBody("k1", "pass", refreshedResultCommit, nil)); response.Code != http.StatusCreated {
+		t.Fatalf("record k1's pass at %s: status=%d body=%s", refreshedResultCommit, response.Code, response.Body.String())
+	}
+	settleAndQuiesce(t, fixture.origin.rig, fixture.origin.documentClock)
+	github := fixture.github
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	merge := linkedMerge{
+		title: "Tidy the build", headRef: "legion/tidy", headSHA: refreshedPullHead, base: "main",
+		mergeCommit: refreshedPullMerge, mergedAt: "2026-11-20T12:00:00Z",
+	}
+	github.merged[pullKey(parityRepo, "52")] = merge
+	github.pulls[pullsKey(parityRepo, refreshedResultCommit)] = fmt.Sprintf(`[{"number":52,"title":%q,"body":"",
+		"html_url":"https://github.com/%s/pull/52","state":"closed","merged_at":%q,"merge_commit_sha":%q,
+		"updated_at":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
+		merge.title, parityRepo, merge.mergedAt, merge.mergeCommit, linkedReadUpdatedAt, merge.headRef, merge.headSHA, parityRepo)
 	return fixture
 }
 

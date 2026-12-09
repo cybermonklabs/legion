@@ -24,7 +24,7 @@ import (
 // subject. Where none is open, the subject is the final head of the merged one that merged last
 // (mergedInOrder). Where Dispatch cannot tell which of them merged last, it names no subject and
 // marks the comparison unordered, and each merged head stays a basis. An issue with no pull
-// request compares with nothing, and nothingReason says which of the three kinds of nothing it is.
+// request compares with nothing, and nothingReason says which of the four kinds of nothing it is.
 //
 // scope is the scope of the repository a check CI proves names in `ci_repo` (ciRepoScope), and ""
 // for every other check. Where it names one, the heads are the issue's pull requests in that

@@ -1023,10 +1023,11 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // the pull request's commits again: one read fetches each key from GitHub once. A results read
 // attributes side by side in its speculative reads (api/results_comparison.go,
 // comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
-// that read's answer. The reader makes one and drops it with its request, so no answer reaches
-// another request (ReadCommitPulls). Nil holds nothing and reads every time, which every other
-// caller of the attribution passes: the record-time read-through, the reconcile, the intakes and
-// the results read's merge-time refresh (api/results_merge.go, refreshMerge).
+// that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
+// refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
+// makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
+// Nil holds nothing and reads every time, which every other caller of the attribution passes: the
+// record-time read-through, the reconcile and the intakes.
 type CommitMessageReads struct {
 	mu    sync.Mutex
 	reads map[pullRequestKey]*commitMessageRead

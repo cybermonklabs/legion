@@ -93,7 +93,8 @@ type BranchCommit struct {
 // accepted cost of not spending one GitHub compare read per result commit on every read of the
 // Verification tab: the tab refetches an issue's results on every result.recorded, and a
 // branch is rewritten far more rarely than its results are read. A repository's default branch,
-// and the empty answer that says the App cannot read it, are believed for the same span.
+// and the answer that the App cannot see the repository, are believed for the same span; a read
+// of the repository that failed holds no later read off GitHub (branchOf).
 const BranchCommitStaleAfter = 5 * time.Minute
 
 // Branches holds, across reads, each repository's default branch and what the compare reads of
@@ -159,49 +160,87 @@ type compareHold struct {
 	answeredAt time.Time
 }
 
-// cachedBranch is what this process last learned about one repository's default branch: the
-// newest name GitHub gave for it, whether the newest read could say at all, and when that read
-// was made. A read that cannot say holds the name it already had rather than replacing it with
-// nothing: the name is what a stored answer in branch_commits is keyed under, so keeping it
-// lets a commit Dispatch has already answered for go on answering while the App cannot be read
-// (ApplyCommitOnBranch), which is what it did before an answer was keyed by a branch at all. The
-// pair is held as long as any other answer, so an unreadable repository is not asked about on
-// every read.
-type cachedBranch struct {
-	branch   string
-	readable bool
-	readAt   time.Time
+// RepositoryRead is what the newest read of a repository's default branch said of Dispatch's
+// access to the repository (DefaultBranchOf). The three are kept apart because each is a
+// different thing for a results read to do. A repository the App cannot see is an answer about
+// the App's grant, which no retry changes until someone gives the App the repository, and the
+// results read names it repository_unreadable. A read that failed says nothing about the
+// repository, so the results read takes it for a read of its own that failed, read_failed, and
+// the next read asks again (api/results_comparison.go, comparisonReader.defaultBranchIn).
+type RepositoryRead int
+
+const (
+	// RepositoryUnseen is the App not seeing the repository, exactly cannotSeeRepository (the App
+	// installed on no repository covering it, its token refused it, or the deployment holding no
+	// App key), and a process holding no GitHub client, which can ask nothing.
+	RepositoryUnseen RepositoryRead = iota
+	// RepositoryReadable is GitHub naming the repository's default branch.
+	RepositoryReadable
+	// RepositoryReadFailed is the read failing for any other reason: a 5xx, a rate limit, a
+	// timeout, a transport failure, an answer naming no default branch or a request that ended.
+	RepositoryReadFailed
+)
+
+func (r RepositoryRead) String() string {
+	switch r {
+	case RepositoryReadable:
+		return "readable"
+	case RepositoryReadFailed:
+		return "read failed"
+	default:
+		return "unseen"
+	}
 }
 
-// DefaultBranchOf is the default branch this process last resolved for repoFull, and whether
-// the newest read of it could say. The results read names that branch among the branches a
-// check compares its results with, so it needs the name and not only the yes
-// (api/results_comparison.go). The name is "" where no read of this process ever named one,
-// which a deployment holding no App key makes of every repository; such a read answers false
-// as well.
+// cachedBranch is what this process last learned about one repository's default branch: the
+// newest name GitHub gave for it, what the newest read said of Dispatch's access to the
+// repository, and when that read was made. A read that cannot name the branch holds the name it
+// already had rather than replacing it with nothing: the name is what a stored answer in
+// branch_commits is keyed under, so keeping it lets a commit Dispatch has already answered for
+// go on answering while the App cannot be read (ApplyCommitOnBranch), which is what it did
+// before an answer was keyed by a branch at all. The entry is held as long as any other answer,
+// so a repository the App cannot see is not asked about on every read; a read that failed is
+// believed by the steps of the read that met it alone (branchOf).
+type cachedBranch struct {
+	branch string
+	read   RepositoryRead
+	readAt time.Time
+}
+
+// DefaultBranchOf is the default branch this process last resolved for repoFull, and what the
+// newest read of the repository said of Dispatch's access to it. The results read names that
+// branch among the branches a check compares its results with, so it needs the name and not
+// only the access (api/results_comparison.go). The name is "" where no read of this process ever
+// named one, which a deployment holding no App key makes of every repository; such a read
+// answers RepositoryUnseen as well.
 //
-// The yes is whether the App can read repoFull right now: it answered that repository's
-// default branch, within BranchCommitStaleAfter of now. Reading the default branch is the one
-// read that says whether Dispatch can see the repository at all, whatever branch a caller
-// goes on to ask about (branchOf). It is false for a repository the App is not installed on,
-// one its token is refused, a deployment holding no App key, and a read that failed. All of
-// them mean Dispatch cannot see the repository, which is no answer about the work rather than
-// a verdict about it.
+// RepositoryReadable is the App having answered that repository's default branch within
+// BranchCommitStaleAfter of now. Reading the default branch is the one read that says whether
+// Dispatch can see the repository at all, whatever branch a caller goes on to ask about
+// (branchOf). RepositoryUnseen is a repository the App is not installed on, one its token is
+// refused, and a deployment holding no App key: Dispatch cannot see the repository, which is no
+// answer about the work rather than a verdict about it. RepositoryReadFailed is a read that
+// failed for any other reason, which says nothing about the repository either.
+//
+// It is the read of a repository a results read makes before it asks about any branch of it
+// (api's comparisonReader.defaultBranchIn), so where the newest read failed it asks GitHub again
+// however fresh that failure is: a failure is believed by the steps of the read that met it
+// alone (branchOf), and the next read asks the repository again.
 func (c *Branches) DefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, repoFull string, now time.Time,
-) (string, bool) {
-	return c.branchOf(ctx, client, nil, repoFull, now)
+) (string, RepositoryRead) {
+	return c.branchOf(ctx, client, nil, repoFull, now, true)
 }
 
 // ReadDefaultBranchOf is DefaultBranchOf for a read-only caller's results read, which keeps
 // nothing after its request (api/results_comparison.go, comparisonReader.defaultBranchIn). It
-// reads the cache and GitHub exactly as DefaultBranchOf does, and where DefaultBranchOf would put
-// GitHub's answer in the cache it carries it in carry, for the rest of that request alone, which
-// its later reads read before the cache (branchOf).
+// reads the cache and GitHub exactly as DefaultBranchOf does, a failed read asked again among
+// them, and where DefaultBranchOf would put GitHub's answer in the cache it carries it in carry,
+// for the rest of that request alone, which its later reads read before the cache (branchOf).
 func (c *Branches) ReadDefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time,
-) (string, bool) {
-	return c.branchOf(ctx, client, carry, repoFull, now)
+) (string, RepositoryRead) {
+	return c.branchOf(ctx, client, carry, repoFull, now, true)
 }
 
 // ApplyCommitOnBranch answers what Dispatch can say about branch of repoFull carrying sha: one
@@ -354,7 +393,7 @@ func (c *Branches) PrefetchDefaultBranchCommit(
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time,
 ) *BranchComparison {
 	held, fresh := c.get(carry, repoFull, now)
-	if !fresh || !held.readable || held.branch != branch {
+	if !fresh || held.read != RepositoryReadable || held.branch != branch {
 		return nil
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
@@ -387,22 +426,24 @@ func (c *Branches) readCommitOnBranch(
 	repoFull, branch, sha string,
 	now time.Time, fetched *BranchComparison,
 ) branchRead {
-	// readable is what the newest read of the repository could say, which the two callers of
-	// the repository's own default branch ask for: the one naming no branch, which branchOf
-	// names that branch for as well, and the one spelling the branch out, which asks the same
-	// question of the same branch and so is gated on the same read. A caller naming any other
-	// branch has asked nothing of the repository, so the compare read below is what finds out.
-	readable := true
+	// read is what the newest read of the repository said, which the two callers of the
+	// repository's own default branch ask for: the one naming no branch, which branchOf names
+	// that branch for as well, and the one spelling the branch out, which asks the same question
+	// of the same branch and so is gated on the same read. A caller naming any other branch has
+	// asked nothing of the repository, so the compare read below is what finds out. A results
+	// read asks this after its own read of the repository (DefaultBranchOf), so a failure that
+	// read met is believed here and the repository is not asked twice (branchOf).
+	read := RepositoryReadable
 	switch {
 	case branch == DefaultBranch:
-		if branch, readable = c.branchOf(ctx, client, carry, repoFull, now); branch == "" {
+		if branch, read = c.branchOf(ctx, client, carry, repoFull, now, false); branch == "" {
 			return branchRead{answer: BranchUnknown}
 		}
 	case c.isDefaultBranch(carry, repoBranch{repo: repoFull, branch: branch}):
 		// The caller's own name stands: branchOf is read here for whether the repository can
 		// be read at all, and a default branch renamed away from this one since leaves it an
 		// ordinary named branch rather than quietly measuring against another branch.
-		_, readable = c.branchOf(ctx, client, carry, repoFull, now)
+		_, read = c.branchOf(ctx, client, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
 	if err != nil {
@@ -415,12 +456,13 @@ func (c *Branches) readCommitOnBranch(
 	if found && stored.stands(now) {
 		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
 	}
-	if !readable {
-		// The newest read of this repository could say nothing, so a compare read of it would
-		// be refused too: the stored row was the whole of what could answer. It is
-		// BranchUnknown and not BranchUnseen because that read fails for every reason a read
-		// fails for — a 5xx and a rate limit as much as the App having lost the repository —
-		// and branchOf keeps no account of which (cachedBranch).
+	if read != RepositoryReadable {
+		// The newest read of this repository could not name its default branch, so a compare
+		// read of it would be refused or fail too: the stored row was the whole of what could
+		// answer. It is BranchUnknown whichever that read said, the App not seeing the
+		// repository or a read that failed: BranchUnseen is a compare read's refusal of one
+		// branch, which lets the walk go on to the next branch, and none was made. The caller
+		// tells the two apart by its own read of the repository (DefaultBranchOf).
 		return branchRead{answer: BranchUnknown}
 	}
 	pair := repoBranch{repo: repoFull, branch: branch}
@@ -463,37 +505,46 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 	return BranchDoesNotCarry
 }
 
-// branchOf is the default branch this process holds for repoFull and whether the newest read of
-// it could say at all. The name is the newest GitHub gave, kept across a read that could not say
-// and "" where no read ever named one (cachedBranch); both are held for BranchCommitStaleAfter.
+// branchOf is the default branch this process holds for repoFull and what the newest read of it
+// said of Dispatch's access to the repository (RepositoryRead). The name is the newest GitHub
+// gave, kept across a read that could not name it and "" where no read ever named one
+// (cachedBranch); each answer is held for BranchCommitStaleAfter.
 //
 // branchOf answers the two together because a caller needs both. The results read names the
-// branch it compared against, and asks whether the newest read could say at all
-// (DefaultBranchOf). That yes is the whole of what "can Dispatch see this repository" means.
-// ApplyCommitOnBranch wants the name even when the newest read could not say, since a
-// branch_commits row is keyed by a branch and the name has to come from somewhere before that
-// row can be asked for at all.
+// branch it compared against, and asks what the newest read said (DefaultBranchOf), which is the
+// whole of what "can Dispatch see this repository" means. ApplyCommitOnBranch wants the name
+// even when the newest read could not name it, since a branch_commits row is keyed by a branch
+// and the name has to come from somewhere before that row can be asked for at all.
+//
+// A read that failed is held as any other answer is, and askFailed says whether it is asked
+// again rather than believed. A read's own read of the repository asks it again
+// (DefaultBranchOf, ReadDefaultBranchOf), and the steps after it believe it (readCommitOnBranch):
+// a results read reads the repository before it asks about any branch of it
+// (api/results_comparison.go, comparisonReader.defaultBranchIn), so it asks the repository once,
+// and the failure it met holds no later read off GitHub.
 //
 // carry is a read-only read's (ReadDefaultBranchOf, ApplyCommitOnBranch), and nil for a
 // writer's: what it carries for the repository is read before what this process holds, and what
 // GitHub answers is carried in it in place of the cache, so the read-only read's later steps read
 // its own read where a writer's later steps read the entry the writer's read put.
-func (c *Branches) branchOf(ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time) (string, bool) {
-	if held, fresh := c.get(carry, repoFull, now); fresh {
-		return held.branch, held.readable
+func (c *Branches) branchOf(
+	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
+) (string, RepositoryRead) {
+	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
+		return held.branch, held.read
 	}
-	branch := ""
+	branch, read := "", RepositoryUnseen
 	if client != nil {
-		read, err := repositoryDefaultBranch(ctx, client, repoFull)
-		if err != nil {
-			if !cannotSeeRepository(err) {
-				slog.Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
-			}
-		} else {
-			branch = read
+		named, err := repositoryDefaultBranch(ctx, client, repoFull)
+		switch {
+		case err == nil:
+			branch, read = named, RepositoryReadable
+		case !cannotSeeRepository(err):
+			slog.Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
+			read = RepositoryReadFailed
 		}
 	}
-	return c.put(carry, repoFull, branch, now), branch != ""
+	return c.put(carry, repoFull, branch, read, now), read
 }
 
 // get is what this process holds about repo's default branch, exactly as put left it, and
@@ -508,16 +559,16 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 	return held, true
 }
 
-// put records what GitHub said about repo's default branch at now and answers the name held
-// afterwards. A read that could not say leaves the name standing and marks the repository
-// unreadable, for the reason cachedBranch gives. A read-only read's answer is recorded in carry,
-// on what heldLocked finds, and this process's cache is left as it was.
-func (c *Branches) put(carry *BranchCarry, repo, branch string, now time.Time) string {
+// put records what GitHub said about repo's default branch at now, read, and answers the name
+// held afterwards. A read that could not name the branch leaves the name standing, for the reason
+// cachedBranch gives. A read-only read's answer is recorded in carry, on what heldLocked finds,
+// and this process's cache is left as it was.
+func (c *Branches) put(carry *BranchCarry, repo, branch string, read RepositoryRead, now time.Time) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held, _ := c.heldLocked(carry, repo)
 	held.readAt = now
-	held.readable = branch != ""
+	held.read = read
 	if branch != "" {
 		held.branch = branch
 	}
@@ -556,7 +607,7 @@ func (c *Branches) heldLocked(carry *BranchCarry, repo string) (cachedBranch, bo
 // none goes; it is asked again once the branch is resolved, for the hold.
 //
 // The name answers whether or not the read that learned it still stands, since cachedBranch
-// keeps a name across a read that could say nothing and a name learned five minutes ago is
+// keeps a name across a read that could not name it and a name learned five minutes ago is
 // still the one every `default_branch` result of the repository is measured against. A default
 // branch renamed since costs compare reads of a branch GitHub no longer holds until the next
 // read of the repository names the new one, which is the side to be wrong on: the other side

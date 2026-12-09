@@ -125,7 +125,7 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 	}
 
 	now := eventAt.Add(time.Hour)
-	pulls, err := unrenamed().ReadPullRequestHead(ctx, pool, fake.newTestClient(), "acme/widgets", 182, now, HeadAnswers{})
+	pulls, err := unrenamed().ReadPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/widgets", 182, now, HeadAnswers{})
 	if err != nil {
 		t.Fatalf("read #182, which GitHub answers 404 for: %v", err)
 	}
@@ -138,5 +138,60 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 	}
 	if !stamp.AttributionComplete {
 		t.Fatalf("the stamp of #182 = %+v, want it complete: a complete write stored the row, and a stamp keeps its completeness", stamp)
+	}
+}
+
+// TestAGitHubReadOfADeletedForksPullRequestIsComplete: GitHub's own read of a pull request whose
+// fork was deleted names no head repository, so its title, body and branch are every source its
+// attribution will ever have (attributePayload). The read-through of the commit's pull requests
+// (ReadThroughCommitPulls) and the refresh of the pull request (RefreshPullRequestHead) each store
+// its row complete and read, credited to nobody whatever its title names, and page no commit
+// messages. An envelope naming no head repository stays incomplete
+// (TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution).
+func TestAGitHubReadOfADeletedForksPullRequestIsComplete(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedHeadIssue(t, ctx, pool, 83)
+	const sha = "8383838383838383838383838383838383838383"
+	deletedFork := func(number int) map[string]any {
+		return map[string]any{
+			"number": number, "title": "HEAD-83 the work", "body": "",
+			"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"state":    "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
+			"head": map[string]any{"ref": "legion/HEAD-83", "sha": sha, "repo": nil},
+			"base": map[string]any{"ref": "main"},
+		}
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{deletedFork(183)})
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/184", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, deletedFork(184))
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("#%s's commit messages were paged; a head outside the repository reads none", r.PathValue("number"))
+		mustEncode(t, w, []any{})
+	})
+	client := fake.newTestClient()
+	if _, _, err := unrenamed().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
+		t.Fatalf("read through the pull requests of %s: %v", sha, err)
+	}
+	if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 184, time.Now()); err != nil {
+		t.Fatalf("refresh #184: %v", err)
+	}
+	for _, number := range []int{183, 184} {
+		var complete, checked bool
+		var credited *string
+		if err := pool.QueryRow(ctx, `
+			select attribution_complete, checked_at is not null, issue_key
+			from pull_request_heads where repo = 'acme/widgets' and number = $1
+		`, number).Scan(&complete, &checked, &credited); err != nil {
+			t.Fatalf("read #%d: %v", number, err)
+		}
+		if !complete || !checked || credited != nil {
+			t.Errorf("#%d stores complete %v, read %v, issue %v; want complete, read and credited to nobody: "+
+				"GitHub's read of a deleted fork's pull request holds every source its attribution will have", number, complete, checked, credited)
+		}
 	}
 }

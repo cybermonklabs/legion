@@ -117,9 +117,10 @@ func (s *server) resultsNow() time.Time {
 // about. A branch check Dispatch can name a branch for goes on comparing with it while the
 // App cannot read the repository, since the stored answer is keyed by that name and a yes
 // stands for good (branchBases). Dispatch's own failed read is model.ReasonReadFailed for the
-// same reason: the read of the merges of an issue, and the resolve of the repository the check's
-// issue names at all (repositoryOf), among them. A database hiccup must not make a reviewer
-// refuse an approval.
+// same reason: the read of the merges of an issue, the resolve of the repository the check's
+// issue names at all (repositoryOf), and a read of the repository itself that failed for any
+// reason but the App not seeing it, a 5xx or a rate limit (delivery.RepositoryReadFailed), among
+// them. A database hiccup or a GitHub one must not make a reviewer refuse an approval.
 //
 // Where the reader was given a commit (?at=), that one commit is the only basis of every check
 // of the issue and the comparison makes no read of GitHub at all: the reader asked what the
@@ -200,16 +201,20 @@ type comparisonReader struct {
 	// after the first application, and the second issue's discovery fails where the first's did.
 	askedPulls map[[2]string]bool
 	// messages is this read's memo of the commit-message reads its attributions make, shared by
-	// its speculative reads and its walk, so the read pages one pull request's commits once
-	// however many of its commits name that pull request (delivery.CommitMessageReads). It is
-	// dropped with the read.
+	// its speculative reads, its walk and its merge-time refreshes (fills), so the read pages one
+	// pull request's commits once however many of its commits name that pull request, and whether
+	// or not a refresh of it named it first (delivery.CommitMessageReads). It is dropped with the
+	// read.
 	messages delivery.CommitMessageReads
 	// failedDiscoveries is, by check issue, the repositories, lowercased, where a discovery of a
-	// result commit's pull requests failed in this read (discoveryFailed): GitHub's answer did not
-	// come, the read of the stored heads failed, a claim's failed mark refused the read, or the
-	// commit still holds a row whose attribution an incomplete write left, crediting another issue
-	// or none. Each `before_merge` check of the issue that reads such a repository compares unread
-	// (headBases), since the pull request the discovery missed may be one of its heads.
+	// result commit's pull requests failed in this read (discoveryFailed): the read of the
+	// repository itself failed for a reason other than the App not seeing it, GitHub's answer did
+	// not come, the read of the stored heads failed, a claim's failed mark refused the read,
+	// GitHub named a pull request headed past the commit whose attribution its read could not
+	// complete and which credits another issue or none, or the commit still holds a row whose
+	// attribution an incomplete write left, crediting another issue or none. Each `before_merge`
+	// check of the issue that reads such a repository compares unread (headBases), since the pull
+	// request the discovery missed may be one of its heads.
 	failedDiscoveries map[string]map[string]bool
 	// completionMark is how many claims had completed when the reader was made, before it read any
 	// bases (delivery.CommitPullReads.Completions): a pair another read's claim completed after it
@@ -311,12 +316,12 @@ type repositoryAnswer struct {
 }
 
 // defaultBranchAnswer is what the App last said about one repository: the name of its default
-// branch and whether that read could say at all (delivery.Branches.DefaultBranchOf). The name
-// is kept beside the yes because the surface names the branch it compared against, and the
-// walk asks about it under that name.
+// branch and what that read said of Dispatch's access to it (delivery.Branches.DefaultBranchOf).
+// The name is kept beside the access because the surface names the branch it compared against,
+// and the walk asks about it under that name.
 type defaultBranchAnswer struct {
-	branch   string
-	readable bool
+	branch string
+	read   delivery.RepositoryRead
 }
 
 func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
@@ -336,7 +341,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		// Taken before any bases are read, so a completion it counts is in every one of them.
 		completionMark: s.commitPulls.Completions(),
 	}
-	reader.fills.readOnly, reader.fills.answers = reader.readOnly, &reader.answers
+	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
 	return reader
 }
 
@@ -403,7 +408,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check mode
 	}
 	repo := *own.repo
 	basis := compared.bases[0]
-	if named := c.defaults[repo]; !named.readable || named.branch != basis.Branch {
+	if named := c.defaults[repo]; named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
 		return
 	}
 	var keys [][3]string
@@ -602,19 +607,18 @@ func (c *comparisonReader) branchesIn(ctx context.Context, check model.CheckBloc
 	return compared
 }
 
-// nothingReason tells the three kinds of nothing apart for a check that named no basis: a
+// nothingReason tells the four kinds of nothing apart for a check that named no basis: a
 // resolve of the issue's repository that did not answer, an issue resolving to no repository,
-// which has no pull request and no branch to compare with, and one whose repository the App
-// cannot read, which has a comparison Dispatch cannot make. The middle one leaves a pass
-// standing at nothing, which is a no. The other two are unknown, and a reviewer reads each as
-// a question Dispatch could not answer rather than as a verdict about the work: the App is
-// the one to give the repository to, and a read of Dispatch's own that failed is one to make
-// again.
+// which has no pull request and no branch to compare with, one whose repository the App cannot
+// see, which has a comparison Dispatch cannot make, and one whose repository's read failed for
+// another reason (delivery.RepositoryReadFailed). The second leaves a pass standing at nothing,
+// which is a no. The other three are unknown, and a reviewer reads each as a question Dispatch
+// could not answer rather than as a verdict about the work: the App is the one to give the
+// repository to, and a read that failed, Dispatch's own or GitHub's, is one to make again.
 //
 // The resolve is read before the App's own read because an issue whose repository Dispatch
-// cannot name has no repository for the App to be asked about: defaultBranchOf answers no
-// branch and no for it, which read as the App's refusal would turn every failed resolve into
-// model.ReasonRepositoryUnreadable.
+// cannot name has no repository for the App to be asked about, and a failed resolve read as the
+// App's refusal would be model.ReasonRepositoryUnreadable.
 func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) string {
 	repo, answered := c.repositoryOf(ctx, issueKey)
 	if !answered {
@@ -623,8 +627,11 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 	if repo == nil {
 		return model.ReasonNoPullRequestOrBranch
 	}
-	if _, readable := c.defaultBranchOf(ctx, issueKey); !readable {
+	switch _, read := c.defaultBranchIn(ctx, *repo); read {
+	case delivery.RepositoryUnseen:
 		return model.ReasonRepositoryUnreadable
+	case delivery.RepositoryReadFailed:
+		return model.ReasonReadFailed
 	}
 	return model.ReasonNoPullRequestOrBranch
 }
@@ -735,9 +742,9 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []mod
 				continue
 			}
 			issues[issueCommit] = true
-			repo, readable := c.readThroughRepository(ctx, result)
+			repo, read := c.readThroughRepository(ctx, result)
 			key := [2]string{repo, result.CommitSHA}
-			if !readable || planned[key] {
+			if read != delivery.RepositoryReadable || planned[key] {
 				continue
 			}
 			planned[key] = true
@@ -790,9 +797,11 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []mod
 //
 // A `before_merge` result whose commit is taken to be of a linked repository
 // (commitRepositoryOf) is decided by that repository, as its record and its read-through are:
-// unknown with model.ReasonRepositoryUnreadable where the App cannot read it, and another commit
+// unknown with model.ReasonRepositoryUnreadable where the App cannot see it, unknown for
+// model.ReasonReadFailed naming it where its read failed for another reason, which the
+// read-through records as a failed discovery in it (readThroughHead), and another commit
 // otherwise, since a read-through of that repository would have taught Dispatch a pull request
-// headed at the commit (commitRepository.readable, the answer readThroughRepository reads for
+// headed at the commit (commitRepository.read, the answer readThroughRepository reads for
 // readThroughHead too). The issue's own repository has nothing to say about a commit of another
 // repository: read through it, a result there would stand unknown for good wherever the App
 // cannot read the issue's own.
@@ -843,16 +852,16 @@ func (c *comparisonReader) commitStands(
 	if check.When == docs.CheckWhenBeforeMerge {
 		// The heads are the whole of this check's comparison, and none of them is this commit.
 		// Three answers Dispatch cannot give stand against reading that as another commit: a
-		// repository the App cannot read, where nothing can have taught Dispatch this commit's
-		// pull request; a discovery of a result commit's pull requests that failed this read,
-		// whose missed pull request may head this commit (compared.unread); and a read of
-		// Dispatch's own that did not answer. The repository is the one the commit is taken to be
-		// of: a linked one, whose own read gives the reason and which an answer of that read
-		// names, and else the issue's own, whose reason nothingReason gives and tells from an
-		// issue that resolves to no repository, where the heads Dispatch holds are every head it
-		// will ever hold.
+		// repository the App cannot see, where nothing can have taught Dispatch this commit's
+		// pull request; a discovery of a result commit's pull requests that failed this read, a
+		// read of the repository that failed among them, whose missed pull request may head this
+		// commit (compared.unread); and a read of Dispatch's own that did not answer. The
+		// repository is the one the commit is taken to be of: a linked one, whose own read gives
+		// the reason and which an answer of that read names, and else the issue's own, whose
+		// reason nothingReason gives and tells from an issue that resolves to no repository,
+		// where the heads Dispatch holds are every head it will ever hold.
 		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
-		if owner.linked != "" && !owner.readable {
+		if owner.linked != "" && owner.read == delivery.RepositoryUnseen {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: owner.linked}
 		}
 		if compared.unread != "" {
@@ -932,7 +941,8 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 // branch can still place it. A failed branch read or a missing final branch leaves the answer
 // unknown if none places it; branches with known absent merges are not asked about at all.
 // Stored branch and containment answers remain usable when the App cannot read the repository.
-// Unknown names repository_unreadable where the App lacks access, and read_failed otherwise.
+// Unknown names repository_unreadable where the App cannot see the repository, and read_failed
+// otherwise, a read of the repository that failed for another reason among them.
 func (c *comparisonReader) onNamedBranch(
 	ctx context.Context, check model.CheckBlock, compared comparison, result model.CheckResult,
 ) model.ResultCommitStands {
@@ -948,7 +958,7 @@ func (c *comparisonReader) onNamedBranch(
 		}
 		walked, named = owner.linked, owner.linked
 	}
-	defaultBranch, readable := c.defaultBranchIn(ctx, walked)
+	defaultBranch, read := c.defaultBranchIn(ctx, walked)
 	unknown, asked := false, false
 	answer := delivery.BranchDoesNotCarry
 	for index, basis := range compared.bases {
@@ -980,7 +990,7 @@ func (c *comparisonReader) onNamedBranch(
 	}
 	if asked && (unknown || answer == delivery.BranchUnseen || defaultBranch == noDefaultBranchNamed) {
 		reason := model.ReasonReadFailed
-		if !readable && !unknown {
+		if read == delivery.RepositoryUnseen && !unknown {
 			reason = model.ReasonRepositoryUnreadable
 		}
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason, Repo: named}
@@ -1020,8 +1030,9 @@ func (c *comparisonReader) onNamedBranch(
 //     bases lack, since no basis names the commit, and another read may have stored it after this
 //     read took its bases, so the read reads them again.
 //   - Or a read within the last delivery.CommitPullSettledFor has asked GitHub about that
-//     repository and commit and been told of a pull request whose head is another commit
-//     (delivery.CommitPullReads.Settle, a completed hold Claim refuses from): GitHub has
+//     repository and commit and been told of a pull request whose head is another commit, every
+//     such pull request read from every source of its attribution or credited to the result's
+//     issue (delivery.CommitPullReads.Settle, a completed hold Claim refuses from): GitHub has
 //     answered about this commit for now — its answer put the pull request's head past it — so
 //     the answer is believed for that span and nothing a read inside it can learn repairs the
 //     result. It is a span and not for ever because a pull request opened later can have its
@@ -1048,41 +1059,54 @@ func (c *comparisonReader) onNamedBranch(
 // and completes the claim, or settles it where GitHub named a pull request whose head is another
 // commit (storeClaimed). An ask of GitHub that fails, after the part attributed before the failure
 // is stored, fails the claim (Fail), which holds every read inside the span off GitHub with the
-// discovery failed. A store that fails after GitHub answered leaves the answer in answers, so this
-// request answers as though it had stored it, and releases the claim, so the next read asks
-// GitHub at once; what the store wrote before it failed stands. A request that ends while it holds
-// the claim releases it and records nothing.
+// discovery failed, and so does an answer naming a pull request headed past the commit whose
+// attribution its read could not complete and which credits another issue or none
+// (unattributedPast): that pull request may be the issue's, and no settle may stand on it. A store
+// that fails after GitHub answered leaves the answer in answers, so this request answers as
+// though it had stored it, and releases the claim, so the next read asks GitHub at once; what the
+// store wrote before it failed stands. A request that ends while it holds the claim releases it
+// and records nothing.
 //
-// A discovery fails where GitHub's answer did not come (a 5xx after its retries, a refusal, a rate
-// limit or the client's hold of one), the stored-heads read failed, a failed claim refused it, or,
-// after the read-through, the commit still holds a row unattributed for the result's issue
-// (delivery.HeadStoredAt's unattributed): the pull request a write could not attribute
-// may be the issue's. Its checks then compare unread (failedDiscoveries, headBases), never as
-// though the commit headed no pull request; a cancelled request is no failed discovery.
+// A discovery fails where the read of the repository failed for a reason other than the App not
+// seeing it (delivery.RepositoryReadFailed, readThroughRepository), GitHub's answer did not come
+// (a 5xx after its retries, a refusal, a rate limit or the client's hold of one), the stored-heads
+// read failed, a failed claim refused it, GitHub's answer named a pull request headed past the
+// commit whose attribution its read could not complete and which credits another issue or none,
+// or, after the read-through, the commit still holds a row unattributed for the result's issue
+// (delivery.HeadStoredAt's unattributed): the pull request a read could not attribute may be the
+// issue's. Its checks then compare unread (failedDiscoveries, headBases), never as though the
+// commit headed no pull request; a cancelled request is no failed discovery.
 //
 // Two tests cost nothing and bound the rest. A deployment holding no App key can ask nothing.
 // A repository Dispatch cannot see is the unknown answer whatever GitHub would say, and the
 // read of its default branch is the test (readThroughRepository), made once per repository per
 // read of the results (defaultBranchIn's memo): for the issue's own repository it is the test
-// commitStands makes next, so it decides here first and costs nothing twice. It also answers
-// false for an issue resolving to no repository and for a resolve that did not answer, which is
-// why the repository read there has one.
+// commitStands makes next, so it decides here first and costs nothing twice. A read of it that
+// failed for another reason is a failed discovery in that repository, recorded here with no ask
+// of the commit's pull requests, since the pull request the read would have taught Dispatch may
+// be one of the issue's heads. An issue resolving to no repository and a resolve that did not
+// answer have no repository to read, and readThroughRepository answers them as one the App cannot
+// see, which nothingReason then tells apart.
 //
 // The read is against the repository the result's commit is taken to be of (commitRepositoryOf):
 // a linked repository the result's row names, under its canonical name, and else the canonical
 // repository the check's issue resolves to (repositoryOf), the same issue headBases asks the
 // stored rows about. Asked of the issue's own repository, a commit only a linked repository
 // holds answers 422 on every read, and a linked pull request whose head reaches that commit
-// after the record would never be learned. The readable test is that repository's own.
+// after the record would never be learned. The read of the repository is that repository's own.
 func (c *comparisonReader) readThroughHead(ctx context.Context, result model.CheckResult, reads map[[2]string]commitPullRead) bool {
 	if c.server.deps.GitHub == nil {
 		return false
 	}
-	repo, readable := c.readThroughRepository(ctx, result)
-	if !readable {
+	issue, sha := result.CheckIssueKey, result.CommitSHA
+	repo, read := c.readThroughRepository(ctx, result)
+	switch read {
+	case delivery.RepositoryReadFailed:
+		c.discoveryFailed(issue, repo)
+		return true
+	case delivery.RepositoryUnseen:
 		return false
 	}
-	issue, sha := result.CheckIssueKey, result.CommitSHA
 	if c.server.resultsReadingThrough != nil {
 		c.server.resultsReadingThrough(ctx, repo, sha)
 	}
@@ -1109,7 +1133,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result model.Che
 	if c.server.resultsClaiming != nil {
 		c.server.resultsClaiming(ctx, repo, sha)
 	}
-	discovered := c.discover(ctx, repo, sha, reads[pair])
+	discovered := c.discover(ctx, repo, sha, issue, reads[pair])
 	if discovered.cancelled {
 		return false
 	}
@@ -1133,16 +1157,16 @@ type commitDiscovery struct {
 	learned, failed, cancelled, recheck bool
 }
 
-// discover reads one commit's pull requests through once nothing stored holds it off GitHub: under
-// the claim a writer's read is granted (storeClaimed), and else as what holds the pair says
-// (readThroughHead).
-func (c *comparisonReader) discover(ctx context.Context, repo, sha string, read commitPullRead) commitDiscovery {
+// discover reads one commit's pull requests through for issue's result once nothing stored holds
+// it off GitHub: under the claim a writer's read is granted (storeClaimed), and else as what holds
+// the pair says (readThroughHead).
+func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string, read commitPullRead) commitDiscovery {
 	now := c.server.resultsNow()
 	if !c.readOnly && c.server.commitPulls.Claim(repo, sha, now) {
 		if c.server.resultsClaimed != nil {
 			c.server.resultsClaimed(ctx, repo, sha)
 		}
-		return c.storeClaimed(ctx, repo, sha, now, read)
+		return c.storeClaimed(ctx, repo, sha, issue, now, read)
 	}
 	switch c.server.commitPulls.Held(repo, sha, now) {
 	case delivery.CommitPullCompleted:
@@ -1157,7 +1181,7 @@ func (c *comparisonReader) discover(ctx context.Context, repo, sha string, read 
 	}
 	// A claim in flight, or nothing: a read-only caller's read takes no claim, and a claim that
 	// refused a writer's read can have ended between the two reads of it.
-	return c.answerAlone(ctx, repo, sha, now, read)
+	return c.answerAlone(ctx, repo, sha, issue, now, read)
 }
 
 // pullsOf is GitHub's answer for sha's pull requests in repo as the read applies it at now: its
@@ -1178,8 +1202,10 @@ func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 }
 
 // storeClaimed applies GitHub's answer for sha's pull requests in repo under the claim a writer's
-// read was granted at claimed, and ends the claim by what came of it (readThroughHead).
-func (c *comparisonReader) storeClaimed(ctx context.Context, repo, sha string, claimed time.Time, read commitPullRead) commitDiscovery {
+// read was granted at claimed, and ends the claim by what came of it for issue's result
+// (readThroughHead): an ask of GitHub that failed, and an answer holding a head past the commit
+// that may be the issue's pull request (unattributedPast), each fail it.
+func (c *comparisonReader) storeClaimed(ctx context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
 	claims := &c.server.commitPulls
 	pulls, readErr := c.pullsOf(ctx, repo, sha, claimed, read)
 	if ctx.Err() != nil {
@@ -1187,38 +1213,41 @@ func (c *comparisonReader) storeClaimed(ctx context.Context, repo, sha string, c
 		return commitDiscovery{cancelled: true}
 	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, pulls)
-	switch {
-	case storeErr != nil && ctx.Err() != nil:
+	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
+	}
+	if readErr != nil {
+		logFailedDiscovery(repo, sha, readErr)
+	}
+	failed := readErr != nil || unattributedPast(pulls, sha, issue)
+	switch {
 	case storeErr != nil:
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			"repo", repo, "commit", sha, "error", storeErr)
 		c.answers.Add(pulls)
-		if readErr != nil {
-			logFailedDiscovery(repo, sha, readErr)
+		if failed {
 			claims.Fail(repo, sha, claimed)
 			return commitDiscovery{learned: true, failed: true}
 		}
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha)}
-	case readErr != nil:
-		logFailedDiscovery(repo, sha, readErr)
+	case failed:
 		claims.Fail(repo, sha, claimed)
 		return commitDiscovery{learned: written > 0, failed: true}
-	}
-	if written > 0 && !pulls.AtHead {
+	case written > 0 && !pulls.AtHead:
 		claims.Settle(repo, sha, claimed)
-	} else {
+	default:
 		claims.Complete(repo, sha, claimed)
 	}
 	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha)}
 }
 
-// answerAlone answers sha's pull requests in repo for this request alone (readThroughHead): it adds
-// GitHub's answer to answers, stores nothing and takes no claim, and a read of GitHub that fails
-// is a failed discovery that records nothing in the claims.
-func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) commitDiscovery {
+// answerAlone answers sha's pull requests in repo for issue's result for this request alone
+// (readThroughHead): it adds GitHub's answer to answers, stores nothing and takes no claim, and a
+// read of GitHub that fails, or an answer holding a head past the commit that may be the issue's
+// pull request (unattributedPast), is a failed discovery that records nothing in the claims.
+func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue string, now time.Time, read commitPullRead) commitDiscovery {
 	pulls, readErr := c.pullsOf(ctx, repo, sha, now, read)
 	if ctx.Err() != nil {
 		return commitDiscovery{cancelled: true}
@@ -1229,14 +1258,33 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha string, no
 		logFailedDiscovery(repo, sha, readErr)
 		return commitDiscovery{learned: learned, failed: true}
 	}
+	if unattributedPast(pulls, sha, issue) {
+		return commitDiscovery{learned: learned, failed: true}
+	}
 	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha)}
 }
 
 // unattributedAt is whether pulls holds a head at sha whose attribution its read could not
 // complete, the one answer that can leave a row at the commit unattributed (delivery.HeadStoredAt).
+// The stored row decides such a head after the read (readThroughHead), since a row an earlier
+// complete write credited to the issue stays its basis whatever an incomplete write lays on it.
 func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
 	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
 		return head.HeadSHA == sha && !head.AttributionComplete
+	})
+}
+
+// unattributedPast is whether pulls holds a head past sha, at another commit than the one asked
+// about, whose attribution its read could not complete and which does not credit issueKey. Such a
+// pull request may be the issue's, since the source its read could not read may name the issue,
+// and then its head is one the issue's checks compare with and the commit is behind it: a result
+// there is no other commit but an answer Dispatch could not read. No stored row at the commit
+// stands for it (HeadStoredAt reads the rows at sha alone), so the commit's discovery fails
+// (readThroughHead), and a writer's claim on the pair fails rather than settles, holding every
+// read inside its span off GitHub with the discovery failed.
+func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
+	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
+		return head.HeadSHA != sha && !head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
 	})
 }
 
@@ -1277,21 +1325,23 @@ func (c *comparisonReader) discoveryFailedFor(issueKey, scope string) bool {
 }
 
 // readThroughRepository is the repository readThroughHead reads a result's commit through, and
-// whether that read can be made at all, by whose the commit is taken to be (commitRepositoryOf):
-// a linked repository, where the App can read it (commitRepository.readable, the one answer
-// commitStands decides a `before_merge` result by as well); and else the repository the check's
-// issue resolves to, where the App answered that repository's default branch, which also answers
-// false for an issue resolving to no repository and for a resolve that did not answer, the memo
-// commitStands reads next.
-func (c *comparisonReader) readThroughRepository(ctx context.Context, result model.CheckResult) (string, bool) {
+// what the read of that repository said (delivery.RepositoryRead), by whose the commit is taken
+// to be (commitRepositoryOf): a linked repository (commitRepository.read, the one answer
+// commitStands decides a `before_merge` result by as well), and else the repository the check's
+// issue resolves to, its default branch read through the memo commitStands reads next
+// (defaultBranchIn). An issue resolving to no repository and a resolve that did not answer name
+// no repository, and answer delivery.RepositoryUnseen, since there is none to read; nothingReason
+// tells both from a repository the App cannot see.
+func (c *comparisonReader) readThroughRepository(ctx context.Context, result model.CheckResult) (string, delivery.RepositoryRead) {
 	if owner := c.commitRepositoryOf(ctx, result.CheckIssueKey, result.CommitRepo); owner.linked != "" {
-		return owner.linked, owner.readable
+		return owner.linked, owner.read
 	}
-	if _, readable := c.defaultBranchOf(ctx, result.CheckIssueKey); !readable {
-		return "", false
+	repo, answered := c.repositoryOf(ctx, result.CheckIssueKey)
+	if !answered || repo == nil {
+		return "", delivery.RepositoryUnseen
 	}
-	repo, _ := c.repositoryOf(ctx, result.CheckIssueKey)
-	return *repo, true
+	_, read := c.defaultBranchIn(ctx, *repo)
+	return *repo, read
 }
 
 // headStoredAt is delivery.HeadStoredAt of one commit for issueKey's result, with this request's
@@ -1326,44 +1376,29 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 	return repo, answered
 }
 
-// defaultBranchOf is the default branch of the repository the check's issue resolves to and
-// whether Dispatch can read that repository at all: it resolves to one, and the App answered
-// that repository's default branch (delivery.Branches.DefaultBranchOf). It is read once per
-// repository per read of the results. An issue resolving to no repository answers no branch
-// and no, and so does a resolve that did not answer: there is no name to ask the App about
-// either way. The two are told apart before this answer is read and never by it
-// (nothingReason), so a resolve Dispatch could not make is never read as the App's own
-// refusal.
-func (c *comparisonReader) defaultBranchOf(ctx context.Context, issueKey string) (string, bool) {
-	repo, answered := c.repositoryOf(ctx, issueKey)
-	if !answered || repo == nil {
-		return "", false
-	}
-	return c.defaultBranchIn(ctx, *repo)
-}
-
-// defaultBranchIn is defaultBranchOf for a repository named outright: the repository's default
-// branch and whether the App answered it, read once per repository per read of the results.
-// defaultBranchOf names the repository the check's issue resolves to, and commitRepositoryOf and
-// onNamedBranch name the repository a result's row takes its commit to be of. The memo is the
-// same for both, so a repository that is both is read once. A writer's read puts what GitHub
-// answered in the process's cache (delivery.Branches.DefaultBranchOf); a read-only caller's read
-// carries it for the rest of its own request instead (carried,
-// delivery.Branches.ReadDefaultBranchOf), where its branch reads read it as a writer's read their
-// cache entry.
-func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, bool) {
+// defaultBranchIn is the default branch of repo and what the App's read of it said of Dispatch's
+// access to it (delivery.Branches.DefaultBranchOf), read once per repository per read of the
+// results: nothingReason and readThroughRepository name the repository the check's issue resolves
+// to, once its resolve has answered, and commitRepositoryOf and onNamedBranch name the repository
+// a result's row takes its commit to be of. The memo is the same for all of them, so a repository
+// that is both is read once, and a read of it that failed is the answer of this read alone:
+// delivery asks the repository again at the next read. A writer's read puts what GitHub answered
+// in the process's cache (delivery.Branches.DefaultBranchOf); a read-only caller's read carries it
+// for the rest of its own request instead (carried, delivery.Branches.ReadDefaultBranchOf), where
+// its branch reads read it as a writer's read their cache entry.
+func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	if answer, memoized := c.defaults[repo]; memoized {
-		return answer.branch, answer.readable
+		return answer.branch, answer.read
 	}
 	var branch string
-	var readable bool
+	var read delivery.RepositoryRead
 	if c.readOnly {
-		branch, readable = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.GitHub, &c.carried, repo, c.server.resultsNow())
+		branch, read = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.GitHub, &c.carried, repo, c.server.resultsNow())
 	} else {
-		branch, readable = c.server.branches.DefaultBranchOf(ctx, c.server.deps.GitHub, repo, c.server.resultsNow())
+		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.GitHub, repo, c.server.resultsNow())
 	}
-	c.defaults[repo] = defaultBranchAnswer{branch: branch, readable: readable}
-	return branch, readable
+	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
+	return branch, read
 }
 
 // onBranch is delivery's answer about one commit of one branch, read once per read of the

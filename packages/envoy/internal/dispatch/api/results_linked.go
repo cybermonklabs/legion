@@ -429,11 +429,12 @@ type commitRepository struct {
 	// where the commit is of the repository the check's issue resolves to, which no answer about
 	// it names.
 	linked string
-	// readable says the App answered the default branch of linked (defaultBranchIn): the one
-	// answer to whether Dispatch can read a linked repository, which commitStands decides a
-	// `before_merge` result by and readThroughRepository decides its read-through by. It is false
-	// where linked is "", since no linked repository is read then.
-	readable bool
+	// read is what the App's read of the default branch of linked said of Dispatch's access to it
+	// (defaultBranchIn): the one answer to whether Dispatch can read a linked repository, which
+	// commitStands decides a `before_merge` result by and readThroughRepository decides its
+	// read-through by, a repository the App cannot see kept apart from a read that failed. It is
+	// the zero value where linked is "", since no linked repository is read then.
+	read delivery.RepositoryRead
 }
 
 // commitRepositoryOf is whose the commit of a result of the check of issueKey is taken to be,
@@ -456,13 +457,13 @@ type commitRepository struct {
 // and once the issue has come to resolve to it, the result is read as every other result of the
 // issue is, and no answer about it names a repository.
 //
-// For a linked repository, it also reads whether the App can read that repository (readable),
+// For a linked repository, it also reads what the App's read of that repository said (read),
 // from defaultBranchIn's memo. Every reader of such a repository reads that memo for it next
 // anyway, so the answer costs no GitHub call they would not make.
 func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
 	owner := commitRepository{linked: c.commitRepositoryName(ctx, issueKey, commitRepo)}
 	if owner.linked != "" {
-		_, owner.readable = c.defaultBranchIn(ctx, owner.linked)
+		_, owner.read = c.defaultBranchIn(ctx, owner.linked)
 	}
 	return owner
 }
@@ -483,7 +484,11 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 }
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
-// and the merge a result there must hold. The memo is per issue, when and repository.
+// and the merge a result there must hold. The memo is per issue, when and repository. Where it
+// names no branch and branchesIn gives no reason, as for a linked repository no read named a
+// default branch for, the reason is that repository's own read (defaultBranchIn):
+// model.ReasonReadFailed where that read failed for a reason other than the App not seeing the
+// repository (delivery.RepositoryReadFailed), and model.ReasonRepositoryUnreadable otherwise.
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
@@ -501,6 +506,9 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.Ch
 	compared := c.branchesIn(ctx, check, repo, true, len(own.pulls) > 0 || len(linked.repos) > 0)
 	if len(compared.bases) == 0 && compared.reason == "" {
 		compared = noBases(model.ReasonRepositoryUnreadable)
+		if _, read := c.defaultBranchIn(ctx, repo); read == delivery.RepositoryReadFailed {
+			compared = noBases(model.ReasonReadFailed)
+		}
 	}
 	c.linkedBases[key] = compared
 	return compared
