@@ -72,6 +72,7 @@ var checkKinds = map[string]checkClass{
 	},
 	"artifact_reviews.artifact_reviews_kind_check":                             words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
 	"artifacts.artifacts_role_check":                                           reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
+	"ask_rewrites.ask_rewrites_state_check":                                    words("model.RewriteStates", goWords(&model.RewriteStates), false),
 	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
@@ -112,6 +113,18 @@ var checkKinds = map[string]checkClass{
 	"search_text_versions.search_text_versions_body_from_check":                words("textversions.BodySources", goWords(&textversions.BodySources), false),
 	"search_text_versions.search_text_versions_kind_check":                     words("textversions.ItemKinds", goWords(&textversions.ItemKinds), false),
 	"spec_check_run_reads.spec_check_run_reads_outcome_check":                  words("specresults.ReadOutcomes", goWords(&specresults.ReadOutcomes), false),
+	"word_questions.word_questions_source_check": reserving(
+		words("store.WordQuestionSources", goWords(&store.WordQuestionSources), false),
+		"Migration 20261119050003 reserves event for event classification; RecordDefineUse is the only writer and writes define.", "event"),
+	"word_questions.word_questions_state_check": reserving(
+		words("store.WordQuestionStates", goWords(&store.WordQuestionStates), false),
+		"Migration 20261119050003 reserves pending and failed for event classification; RecordDefineUse is the only writer and writes done.", "pending", "failed"),
+	"writing_check_events.writing_check_events_outcome_check": reserving(
+		words("store.WritingCheckOutcomes", goWords(&store.WritingCheckOutcomes), false),
+		"Migrations 20261119050001 and 20261119050002 reserve writing-check and automated-reviewer outcomes; only Rewrite requests have a writer.",
+		"findings", "exempt_person", "exempt_daemon", "exempt_system", "exempt_unread_upload",
+		"exempt_generated", "exempt_person_typed", "exempt_no_reader", "clean", "held", "passed",
+		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
@@ -162,6 +175,7 @@ var checkKinds = map[string]checkClass{
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
 	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("the mint route does not write this legacy project list or apply its cardinality limit"),
+	"artifact_reviews.artifact_reviews_carries_version_check":                         numericInvariant,
 	"artifact_reviews.artifact_reviews_content_sha256_hex":                            onlySQL("the database's review trigger and hash function produce the digest; no Go writer validates the stored grammar"),
 	"artifact_reviews.artifact_reviews_content_sha256_source_check":                   onlySQL("database triggers set review digest provenance during insert or backfill; Go reads it but does not validate the pairing"),
 	"artifact_reviews.artifact_reviews_event_seq_positive":                            numericInvariant,
@@ -178,6 +192,7 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_one_owner":                                                             rowInvariant,
 	"asks.asks_options_array":                                                         onlySQL("the Go writer marshals a list; it does not validate that the result is a JSON array"),
 	"asks.asks_resolution_state_check":                                                rowInvariant,
+	"ask_rewrites.ask_rewrites_finished":                                              rowInvariant,
 	"ask_blocks.ask_blocks_check":                                                     rowInvariant,
 	"block_grammar_owed.block_grammar_owed_kind_check":                                onlySQL("migrations seed this queue; Go drains it but does not choose its stored kinds"),
 	"broker_revocations.broker_revocations_check":                                     rowInvariant,
@@ -193,6 +208,7 @@ var checkKinds = map[string]checkClass{
 	"comments.comments_one_owner":                                                     rowInvariant,
 	"comments.comments_turn_requires_ask":                                             rowInvariant,
 	"comments.comments_turn_value":                                                    onlySQL("writers choose the turn literal from the author; no Go set for the persisted turn"),
+	"definitions.definitions_one_subject":                                             rowInvariant,
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,
 	"delivery_settings.delivery_settings_production_job_names_check":                  onlySQL("settings normalize names and supply a default; no Go validator checks cardinality and NULL elements of the stored array together"),
@@ -310,6 +326,10 @@ var checkKinds = map[string]checkClass{
 	"spec_check_run_reads.spec_check_run_reads_run_id_check":                          numericInvariant,
 	"suggestion_outcome_cursor.suggestion_outcome_cursor_singleton_check":             singleton,
 	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
+	"word_questions.word_questions_event":                                             rowInvariant,
+	"word_questions.word_questions_verdict":                                           rowInvariant,
+	"word_questions.word_questions_verdict_check":                                     onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
+	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,
