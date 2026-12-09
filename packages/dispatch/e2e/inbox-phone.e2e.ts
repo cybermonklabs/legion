@@ -363,7 +363,7 @@ test("on a phone an opened item's card body starts within 92 px of the top, unde
     const strip = view.locator("[data-inbox-reading-bar]");
     await expect(strip).toBeVisible();
     await expect(strip).not.toContainText("HIGH");
-    await expect(view.getByTestId(`ask-${seed.longId}`)).toHaveAccessibleName("Urgency: High");
+    await expect(longCard).toHaveAccessibleName("Urgency: High");
     const stripEdges = await edges(strip);
     numbers.stripHeight = stripEdges.bottom - stripEdges.top;
     expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
