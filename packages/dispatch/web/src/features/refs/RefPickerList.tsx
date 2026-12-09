@@ -356,18 +356,19 @@ function sameRowsThrough(
  * The reference picker's flat list. The host owns the field and applies each insertion.
  */
 export function RefPickerList({
-  hostHeight,
   id,
+  layoutAbove,
   onTake,
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
-  /** The fitted height of a field before this list in the host's flow. Its existing fit supplies
-   *  this value, so unchanged typing needs no geometry read to check whether the list moved. */
-  hostHeight?: number;
   /** What the box that opened it points `aria-controls` at, so the two are one widget to a
    *  reader who cannot see them. */
   id?: string;
+  /** What the host draws above this list in the page's flow, as one value that changes whenever
+   *  that content can change height: a field's fitted height and the target chips under it. A
+   *  change places the active row again; equal values need no geometry read to check for a move. */
+  layoutAbove?: string;
   /** Applies the pick to the host's own draft: the picker decides what to write and where, and
    *  the host writes it. */
   onTake: (insertion: RefPickerInsertion) => void;
@@ -382,8 +383,8 @@ export function RefPickerList({
   const tooltips = useTooltips();
   const placed = useRef<
     | {
-        hostHeight: number | undefined;
         index: number;
+        layoutAbove: string | undefined;
         rows: readonly RefPickerRow[];
         words: RefPickerWords;
       }
@@ -393,8 +394,8 @@ export function RefPickerList({
     picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
   // A composer draws this list in the page's flow. Record its moves through `placeInView` so
   // landing corrections can distinguish them from the reader's own scroll.
-  // A field fit or a refresh can move the active row without changing its id or index.
-  // Compare the host's fitted height and the ordered prefix, without measuring unchanged typing.
+  // Content above the list or a refresh can move the active row without changing its id or index.
+  // Compare the host's layout value and the ordered prefix, without measuring unchanged typing.
   useLayoutEffect(() => {
     if (!picker.open || activeIndex === -1) {
       placed.current = undefined;
@@ -403,7 +404,7 @@ export function RefPickerList({
     const previous = placed.current;
     if (
       previous !== undefined &&
-      previous.hostHeight === hostHeight &&
+      previous.layoutAbove === layoutAbove &&
       previous.index === activeIndex &&
       previous.words.parts.blocks.control === words.parts.blocks.control &&
       previous.words.parts.documents.control === words.parts.documents.control &&
@@ -412,15 +413,15 @@ export function RefPickerList({
       return;
     }
     placed.current = {
-      hostHeight,
       index: activeIndex,
+      layoutAbove,
       rows: picker.rows,
       words,
     };
     if (activeOption.current !== null) {
       placeInView(activeOption.current, { block: "nearest" });
     }
-  }, [picker.open, activeIndex, picker.rows, hostHeight, words]);
+  }, [picker.open, activeIndex, picker.rows, layoutAbove, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);

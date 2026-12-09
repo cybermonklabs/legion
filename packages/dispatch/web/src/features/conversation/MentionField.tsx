@@ -482,9 +482,11 @@ export function MentionField({
         </ul>
       )}
       {look === undefined ? (
+        // The list follows the field and its target chips in the page's flow, so a change of the
+        // fitted height or of the chips moves it. Targets are addresses, which hold no space.
         <RefPickerList
-          hostHeight={inlineHeight}
           id={listboxId}
+          layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
           onTake={takePick}
           picker={picker}
           words={pickerWords}

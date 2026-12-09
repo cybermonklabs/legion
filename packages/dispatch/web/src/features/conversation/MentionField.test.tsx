@@ -302,6 +302,51 @@ test("a growing inline field re-places an unchanged active option but same-heigh
   }
 });
 
+test("a same-height paste that adds or removes a party link re-places the active option once", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    Object.defineProperty(field, "scrollHeight", { configurable: true, get: () => 26 });
+    await user.click(field);
+    await user.keyboard("@pla");
+    await screen.findByRole("option", PLANNER_ROW);
+    const active = screen.getByRole("option", { selected: true });
+    const content = screen.getAllByRole("option").map((row) => row.textContent);
+    expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
+    expect(field.style.height).toBe("26px");
+    placed.mockClear();
+
+    // The chip row appears between the field and the list; the query, rows and height stay.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste("[@Planner](dispatch://agent/planner-session) @pla");
+    expect(screen.getByRole("list", { name: "Mention targets" })).toBeInTheDocument();
+    expect(field.style.height).toBe("26px");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+
+    placed.mockClear();
+    await user.keyboard("n");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+
+    // Removing the only link takes the chip row away, which moves the list back up.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste("@plan");
+    expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
+    expect(field.style.height).toBe("26px");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+  } finally {
+    host.restore();
+    placed.mockRestore();
+  }
+});
+
 /** A look line's geometry: 26px lines, one character per 10px, and `scrollHeight` floored by the
  *  current box height, as in a browser. Each scroll-height read records the height it saw, so a
  *  row can distinguish a fit at the held height from one after a destructive reset to `auto`. */
