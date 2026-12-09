@@ -489,6 +489,15 @@ The small seed uses the server's API, and each surface's classification, deliver
 The row attaches those readings as JSON; the code-effects read and the shared list-parts census remain separate checks.
 This real-stack row has no pull-request lane tag.
 
+## The shared table's reader position
+
+`bun run e2e -- e2e/issues-list-scroll.e2e.ts --project=chromium --project=iphone` exercises real row growth, insertion and reordering.
+The row holds a delivery-rank answer, focuses a mounted issue, then releases the answer so the row's content grows.
+It checks the row's position, identity and focus, and reads the full list with strict order and gap checks.
+The frame regression in `web/src/features/shell/ViewportAnchor.test.tsx` also covers a commit before the growth notification.
+A valid saved position takes precedence over visibility measured after that growth.
+An actual reader scroll still selects the position in the reader's new view.
+
 ## The Issues list's quiet-event check
 
 `e2e/issues-list-events.e2e.ts` is check c-quiet of the Issues list contract (Verification v19).

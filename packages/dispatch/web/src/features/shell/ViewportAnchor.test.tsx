@@ -21,7 +21,12 @@ import { ControlRow } from "../../components/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { thePageLeftItThere } from "../doc/readers-place";
-import { type AnchorRow, ViewportAnchor } from "./ViewportAnchor";
+import {
+  type AnchorRow,
+  claimBox,
+  ViewportAnchor,
+  type ViewportAnchorProps,
+} from "./ViewportAnchor";
 
 const ROW_HEIGHT = 50;
 const LIST_TOP = 100;
@@ -57,11 +62,13 @@ function CommitProbe(): null {
 function List({
   arriving,
   banner = false,
+  beforeCorrection,
   children,
   enabled,
   groups,
   headings,
   leaving,
+  onHeldPlaceChange,
   ownsScrollAnchoring,
   rows,
   scroller,
@@ -72,6 +79,7 @@ function List({
   /** Whether a banner BANNER_HEIGHT tall stands above the list, as the Inbox's header stands
    *  above its rows. */
   banner?: boolean;
+  beforeCorrection?: ViewportAnchorProps["beforeCorrection"];
   /** Drawn inside the anchor after the rows, so its layout effects run in each of the list's
    *  commits before the anchor keeps its place. */
   children?: ReactNode;
@@ -83,6 +91,7 @@ function List({
   headings?: readonly string[];
   /** The rows a press of the reader's is taking away, as the host names them. */
   leaving?: (id: string) => boolean;
+  onHeldPlaceChange?: ViewportAnchorProps["onHeldPlaceChange"];
   /** Whether the anchor alone keeps the box's scroll while a place is kept there. */
   ownsScrollAnchoring?: boolean;
   rows: string[];
@@ -95,10 +104,12 @@ function List({
   const list = (
     <ViewportAnchor
       arriving={arriving}
+      beforeCorrection={beforeCorrection}
       enabled={enabled}
       group="data-group"
       item="data-row"
       leaving={leaving}
+      onHeldPlaceChange={onHeldPlaceChange}
       ownsScrollAnchoring={ownsScrollAnchoring}
       ref={anchor}
       scroller={scroller}
@@ -484,6 +495,132 @@ test("rows scrolling in an element are pinned by that element's scrollTop, and t
     expect(scroller.scrollTop).toBe(200);
     expect(window.scrollY).toBe(0);
   } finally {
+    view.unmount();
+  }
+});
+
+test("a host records current sizes before a commit correction or an observed correction moves the box", () => {
+  const sizes = installResizeObserver();
+  const before: { offset: number; top: number | undefined }[] = [];
+  const beforeCorrection = () => {
+    before.push({ offset: scrollBox().scrollTop, top: viewportTop("r7") });
+  };
+  const view = render(
+    <List beforeCorrection={beforeCorrection} rows={ids(12)} scroller={scrollerRef} />
+  );
+  try {
+    const scroller = scrollerRef.current;
+    if (scroller === null) throw new Error("scroller missing");
+    scroller.scrollTop = 100;
+    const row = document.querySelector<HTMLElement>('[data-row="r7"]');
+    if (row === null) throw new Error("r7 missing");
+    anchor.current?.keepRow(row);
+    const top = viewportTop("r7");
+    view.rerender(
+      <List beforeCorrection={beforeCorrection} rows={["new", ...ids(12)]} scroller={scrollerRef} />
+    );
+    expect(before).toEqual([{ offset: 100, top: (top ?? 0) + ROW_HEIGHT }]);
+    expect(viewportTop("r7")).toBe(top);
+
+    listTop += ROW_HEIGHT;
+    sizes.resize();
+    expect(before.at(-1)).toEqual({ offset: 150, top: (top ?? 0) + ROW_HEIGHT });
+    expect(viewportTop("r7")).toBe(top);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
+test("the compensation hand-off ends on release, a claimed box and unmount", () => {
+  const changes: boolean[] = [];
+  const onHeldPlaceChange = (held: boolean) => changes.push(held);
+  const view = render(
+    <List onHeldPlaceChange={onHeldPlaceChange} rows={ids(12)} scroller={scrollerRef} />
+  );
+  let releaseClaim: (() => void) | undefined;
+  try {
+    const scroller = scrollerRef.current;
+    const row = document.querySelector<HTMLElement>('[data-row="r7"]');
+    if (scroller === null || row === null) throw new Error("row or scroller missing");
+    scroller.scrollTop = 100;
+    anchor.current?.keepRow(row);
+    anchor.current?.keepRow(row);
+    expect(changes).toEqual([true]);
+    anchor.current?.keepRow(null);
+    expect(changes).toEqual([true, false]);
+    anchor.current?.keepRow(row);
+    releaseClaim = claimBox(scroller, () => {});
+    expect(changes).toEqual([true, false, true, false]);
+    anchor.current?.keepRow(row);
+    expect(changes.at(-1)).toBe(false);
+    releaseClaim();
+    anchor.current?.keepRow(row);
+    expect(changes.at(-1)).toBe(true);
+    view.unmount();
+    expect(changes).toEqual([true, false, true, false, true, false]);
+  } finally {
+    releaseClaim?.();
+    view.unmount();
+  }
+});
+
+test("a disabled or missing held row returns compensation without reviving the old place", () => {
+  const sizes = installResizeObserver();
+  const changes: boolean[] = [];
+  const onHeldPlaceChange = (held: boolean) => changes.push(held);
+  let enabled = true;
+  const draw = (drawn = ids(12)) => (
+    <List
+      enabled={() => enabled}
+      onHeldPlaceChange={onHeldPlaceChange}
+      rows={drawn}
+      scroller={scrollerRef}
+    />
+  );
+  const view = render(draw());
+  try {
+    const scroller = scrollerRef.current;
+    const row = document.querySelector<HTMLElement>('[data-row="r7"]');
+    if (scroller === null || row === null) throw new Error("row or scroller missing");
+    scroller.scrollTop = 100;
+    anchor.current?.keepRow(row);
+    enabled = false;
+    view.rerender(draw());
+    expect(changes).toEqual([true, false]);
+    listTop += ROW_HEIGHT;
+    sizes.resize();
+    expect(scroller.scrollTop).toBe(100);
+    enabled = true;
+    view.rerender(draw());
+    expect(changes).toEqual([true, false]);
+    anchor.current?.keepRow(row);
+    view.rerender(draw(ids(12).filter((id) => id !== "r7")));
+    expect(changes).toEqual([true, false, true, false]);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
+test("replacing the hand-off callback or the scroller ref releases the previous owner", () => {
+  const changes: string[] = [];
+  const first = (held: boolean) => changes.push(`first:${held}`);
+  const second = (held: boolean) => changes.push(`second:${held}`);
+  const view = render(<List onHeldPlaceChange={first} rows={ids(12)} scroller={scrollerRef} />);
+  const scroller = scrollerRef.current;
+  try {
+    const row = document.querySelector<HTMLElement>('[data-row="r7"]');
+    if (scroller === null || row === null) throw new Error("row or scroller missing");
+    scroller.scrollTop = 100;
+    anchor.current?.keepRow(row);
+    view.rerender(<List onHeldPlaceChange={second} rows={ids(12)} scroller={scrollerRef} />);
+    expect(changes).toEqual(["first:true", "first:false", "second:true"]);
+    scrollerRef.current = document.createElement("div");
+    view.rerender(<List onHeldPlaceChange={second} rows={ids(12)} scroller={scrollerRef} />);
+    expect(changes).toEqual(["first:true", "first:false", "second:true", "second:false"]);
+  } finally {
+    scrollerRef.current = scroller;
     view.unmount();
   }
 });
@@ -1436,6 +1573,39 @@ test("a scroll event raised before the frame observes a change of height makes t
     expect(box.scroller.scrollTop).toBe(700);
     box.resized();
     expect(controlTop("r10")).toBe(280);
+    expect(box.scroller.scrollTop).toBe(700);
+  } finally {
+    box.unmount();
+  }
+});
+
+// A commit between unseen growth and its notifications keeps the saved place, not another row
+// selected from the already-shifted layout.
+test("a commit before the frame observes a change of height that took the focused row out of the view puts that row back at its kept place", () => {
+  const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
+  try {
+    readerOnR10(box.scroller);
+    const row = rowOf("r10");
+    const control = controlOf("r10");
+    listTop += 400;
+    expect(viewportTop("r10")).toBe(650);
+    box.rerender(ids(31));
+    expect(controlTop("r10"), "the commit left the focused row where the change moved it").toBe(
+      280
+    );
+    expect(viewportTop("r10")).toBe(250);
+    expect(box.scroller.scrollTop).toBe(700);
+    expect(rowOf("r10")).toBe(row);
+    expect(document.activeElement).toBe(control);
+
+    // The frame then reports the anchor's own scroll and observes the root's new size.
+    fireEvent.scroll(box.scroller);
+    box.resized();
+    box.frameEnds();
+    expect(controlTop("r10")).toBe(280);
+    expect(viewportTop("r10")).toBe(250);
+    expect(rowOf("r10")).toBe(row);
+    expect(document.activeElement).toBe(control);
     expect(box.scroller.scrollTop).toBe(700);
   } finally {
     box.unmount();
