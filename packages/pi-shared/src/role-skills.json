@@ -1,10 +1,11 @@
 {
-  "//": "The skills each Legion role sees, by row: `legion` names skills of the repository's skills/ that @sjawhar/pi-legion ships, and each other key names skills of the community package of that name, which @sjawhar/pi-legion bundles and claude-envoy's build copies from its pinned release. role-skills.ts says how each harness delivers a row. Every skill a session finds from another source (pi-envoy's, the repository's, the deployment's) stays visible beside its row. The architect's row holds every other row's skills but the retro's, because it can work any step of its plan itself.",
+  "//": "The skills each Legion role sees, by row: `legion` names skills of the repository's skills/ that @sjawhar/pi-legion ships, and each other key names skills of the community package of that name, which @sjawhar/pi-legion bundles and claude-envoy's build copies from its pinned release. role-skills.ts says how each harness delivers a row. Every skill a session finds from another source (pi-envoy's, the repository's, the deployment's) stays visible beside its row. The architect's row includes the step skills and legion-retro for enabled owner work and owner retro.",
   "architect": {
     "legion": [
       "legion-fast-feedback",
       "legion-plan-review",
       "legion-pr-state",
+      "legion-retro",
       "legion-stalled-work"
     ],
     "superpowers": [
@@ -23,7 +24,7 @@
     "compound-engineering": ["ce-doc-review", "ce-dogfood", "ce-simplify-code", "ce-strategy"]
   },
   "planner": {
-    "legion": ["legion-fast-feedback", "legion-plan-review"],
+    "legion": ["legion-fast-feedback", "legion-plan-review", "legion-pr-state"],
     "superpowers": ["writing-plans"],
     "compound-engineering": ["ce-doc-review"]
   },
@@ -42,7 +43,7 @@
     "compound-engineering": ["ce-simplify-code"]
   },
   "tester": {
-    "legion": ["legion-fast-feedback", "legion-pr-state"],
+    "legion": ["legion-fast-feedback", "legion-plan-review", "legion-pr-state"],
     "superpowers": [
       "systematic-debugging",
       "test-driven-development",
@@ -51,7 +52,7 @@
     "compound-engineering": ["ce-dogfood"]
   },
   "reviewer": {
-    "legion": ["legion-pr-state"],
+    "legion": ["legion-plan-review", "legion-pr-state"],
     "superpowers": ["requesting-code-review", "verification-before-completion", "writing-skills"],
     "compound-engineering": []
   },
@@ -61,7 +62,7 @@
     "compound-engineering": []
   },
   "controller": {
-    "legion": [],
+    "legion": ["legion-pr-state"],
     "superpowers": ["dispatching-parallel-agents"],
     "compound-engineering": []
   }

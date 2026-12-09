@@ -1,6 +1,6 @@
 # A base that is another issue's branch
 
-Read it before you merge or enqueue a pull request whose base is not the default branch.
+Read this before accepting, merging or enqueuing work stacked on another issue's branch.
 
 A pull request whose base is the recorded head of another Legion issue's pull request, in this project and repository, merges only into the default branch.
 This holds whatever the state of that other pull request.
@@ -19,3 +19,10 @@ Any other base merges as the repository's rules say.
    Tell the architect once, with the pull request and its base, and end each turn with a `WAITING` line that names the base.
    Merge only once the base's change is on the default branch and the pull request targets the default branch.
    A deleted base can retarget the pull request there.
+
+## Acceptance of stacked work
+
+Wait for `base-merged` and for the pull request to target the default branch.
+Read its diff from the prerequisite's merge commit.
+These acceptance conditions create no unconditional base-merge trigger.
+Use `skill://legion-pr-state/references/merge-the-base.md` for needed-code integration and resulting evidence.

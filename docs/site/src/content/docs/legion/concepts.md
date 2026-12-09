@@ -329,6 +329,11 @@ in the daemon's configuration, four by default; an issue that finds no free slot
 a labelled `todo` root takes its place in that line by its Dispatch priority and then in the
 project board's order.
 
+The current release still refuses plans with several merging tasks.
+After the separate many-merges lift, each task that merges has its own merge.
+If task B merged while task D still implements, the issue is not done and keeps its admission slot.
+After every task finishes, the checks of the issue's goal can still hold its close without retaining that slot.
+
 A P0 issue, one Dispatch resolves to P0 (its own priority, else the priority of the nearest issue
 above it on its Dispatch parent chain that has one), needs no free slot: it starts at the next
 admission pass outside the cap, and the cap counts only the issues holding a slot that are not P0.
@@ -1073,13 +1078,17 @@ The earlier run's checks close as not run when its new merge opens a check or wh
 Checks of different merges in the same run stay open together; the close waits for each one.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
-the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
-look ends and the checking role's claim is suspended. The pod goes once no role of the issue has
-had a turn for ten minutes, as [Phase workers](#phase-workers) says — and its disk with it, since
-an issue's disk belongs to its pod — while the conversation is kept in the session database. At
-the time the agent named, a pod comes back and the same session takes the
-next look. A time less than 60 seconds ahead becomes 60 seconds ahead, and a time at or after the
-check's own bound starts no look of its own, because the look at that bound already stands.
+the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again.
+The look ends without ending another task of the issue.
+The current release defers an earlier run's check while that issue runs again.
+After parallel merges are enabled, a pending look of an earlier task's merge keeps the pod while other issue work runs.
+Its next look starts at the named time, not after the issue leaves the workflow.
+This does not lift the current refusal of plans with several merging tasks.
+With no other work, the checking claim can be suspended and the ordinary idle-release rules apply.
+If the pod is released, its disk goes with it and the conversation remains in the session database.
+The named wake then brings a pod back for the same session.
+A time less than 60 seconds ahead becomes 60 seconds ahead.
+A time at or after the check's own bound starts no separate look, because that bound already has one.
 Nothing else wakes an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
 A look is bounded at two hours, and a look nobody reported — its two hours or a hold the

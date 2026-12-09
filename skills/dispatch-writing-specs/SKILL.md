@@ -39,6 +39,11 @@ Use a `:::check` block only where it can show a real failure.
 Its fields are `serves`, `surface`, `run`, `when` and `negative_control`, the failure it shows.
 A `run` that names tests names specific tests or files.
 A whole suite names its CI job in `ci_check`, takes no `run`, and belongs to CI.
+For a live `after_merge` or `default_branch` check, first read `dispatch deploys --repo <repo>`.
+Write both `subject` and `program` only when it lists the applicable program.
+Use `subject=production`, or `subject=graph` for Dispatch's stored graph.
+If no program is listed, or either attribute is refused, write neither mark.
+Unmarked checks retain ordinary branch semantics.
 
 `serves` and `needs` name a block of this issue or an ancestor.
 Another agent can tell from these alone what to deliver and what failure each check shows.

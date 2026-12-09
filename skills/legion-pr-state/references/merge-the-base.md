@@ -63,7 +63,7 @@ A merge of the base needs a trigger of `skill://legion-pr-state` part 4, which a
 
 The step that decides each non-CI check judges it at the head a base merge left.
 A running step does so in its round.
-A finished step's worker does so when asked on its recorded agent's role topic, with no handoff and no completion: its phase does not restart.
+Ask the finished deciding worker through its run's stored claim token, with no handoff, completion or phase restart.
 It carries an unaffected pass with the earlier head, the impact reason and the exact original `negative_control`, and runs an affected check again with its control.
 A pass whose record alone is missing there is a missing record: record the carry, with no new run and no new round.
 
@@ -91,14 +91,17 @@ A `BEHIND` trigger needs an approved head on a strict base with no merge queue.
 An earlier request stays pending and allows no merge until all three hold.
 
 1. The architect writes the request in the plan task's thread, else on the issue: the trigger, the head and the base's SHA.
-2. It sends the request's link to the implementer's role topic with `envoy_publish`.
+2. Send the link to the implementation agent's stored claim topic under `skill://legion-pr-state/references/step-protocol.md`.
 3. The implementer merges once in `$LEGION_WORKSPACE` as steps 1 to 7 say, with no handoff and no completion.
 4. Nobody waits for an acknowledgement, and no phase restarts.
    In `reviewing`, the reviewer reads the pushed head.
    In `accepting`, the architect decides the new head by case 3.
 
-## While another role merges
+## While another agent merges
 
-A merge-forward message can hold your work while another role merges: stop writing the workspace or your review, and complete nothing at the old head.
-On the landing, or a `HANDOFF_HEAD_MERGED_FORWARD` refusal, which completed nothing and moved no phase, read the merge and go on at the new head.
-Where your phase writes a handoff, write a new one naming that head, then complete; never resend the refused record or completion.
+A hold stops writes, review and old-head completion unless you are the merging agent.
+Keep the turn and your own background jobs.
+Only the current reviewer step's agent receives its review hold.
+After landing or `HANDOFF_HEAD_MERGED_FORWARD`, read and continue at the named head.
+That refusal completed nothing and moved no phase.
+Where required, write a new handoff there. Never resend the refused record.

@@ -44,6 +44,15 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `.github/workflows/ci.yaml`: the CI router; its header says how a job joins it.
 
+## Task merges and completion
+
+The current release refuses plans with several merging tasks.
+After the separate many-merges lift, a merge completes its task, not the whole issue.
+If task B merged while task D still implements, the issue is not done and retains its admission slot.
+The issue closes only after every task finishes and the checks of its goal pass.
+An issue waiting only for those checks holds no admission slot.
+The production-check and admission sections of `docs/site/src/content/docs/legion/concepts.md` describe the staged lifecycle.
+
 ## Pull requests and merging
 
 - `CONTRIBUTING.md` holds the pull request process: the title, the CI labels, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.

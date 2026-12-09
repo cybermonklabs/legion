@@ -1007,15 +1007,23 @@ export function createLegionTool(deps: {
         "as the daemon's other notices are, and changes nothing itself. A call the tool sends again after a daemon " +
         "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
-        "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
-        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a step may carry a key after its role, as in " +
+        "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. The current public release takes one " +
+        "`plan_task` with serial steps, with implementer before tester, reviewer and acceptance:owner. It retains the owner-key, " +
+        "unkeyed-acceptance, missing-implementer, repeated-role and ordering refusals at registration and project-default loading. " +
+        "The default stays planner implementer tester reviewer acceptance:owner. Every + join remains refused. After separate " +
+        "join enablement, tester+reviewer or reviewer+tester uses one head and waits for both reports, with the first step's standing " +
+        "phase. No other join is supported by that design. The enabled default is planner implementer tester+reviewer acceptance:owner. " +
+        "A step may carry a key after its role, as in " +
         "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
         "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
         "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
         "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
         "each key and the name of its agent, a key keeping the name " +
-        "it held and any other agent taking the name of its first step's role, but still runs each step in the agent of its role. A " +
+        "it held and any other agent taking the name of its first step's role. Before cross-role execution is enabled, this stored " +
+        "identity does not share a session across roles. After enablement, one key has one agent, claim and session across roles, " +
+        "with each step's own role prompt and GitHub App. A step with no key has its own agent. A lost keyed session starts fresh " +
+        "on the same claim and tells the architect once that recovery is enabled. " +
+        "A same-key join remains refused only while its incremental release lacks sequential execution by that one agent. A " +
         "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
         "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
         "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
@@ -1027,8 +1035,9 @@ export function createLegionTool(deps: {
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first; a version that needs a name that another agent or key " +
-        "of the plan holds, a key's from an earlier version among them; and a plan of an issue " +
+        "or changes more of it than its text: stop it with stop_task first; before numbered-name assignment is enabled, a version " +
+        "needing a name another agent or retained key holds. After that assignment is enabled, a collision alone instead selects " +
+        "the first free <role>-<n> from 2, preserving the key's earlier name; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
         "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +
@@ -1042,8 +1051,15 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
-        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the issue is " +
-        "held, `holdReason` task-stopped, until a later version of the plan, given with register_plan, changes or replaces that task, " +
+        "Owner-alone assignment and execution remain staged and refused until separately enabled. For an enabled recorded " +
+        "owner-alone assignment, give no plan because Legion refuses or does not take the owner's plan (PLAN_NOT_TAKEN). " +
+        "It runs one default task with one implementer:owner step. The issue's own architect does that work in its own session, " +
+        "writes, commits, pushes and opens its pull request, then does its retro in that same session. Legion starts no planner, " +
+        "implementer, tester or reviewer worker for that task. Its merger and production check remain Legion's own work. " +
+        "Only a text-only version of the running task default is accepted. Other plans and stops remain PLAN_NOT_TAKEN, repeated " +
+        "calls included. Fresh-acceptance launch remains disabled and acceptance:owner remains available. " +
+        "stop_task (issue, task) stops the named plan task of a recorded issue. In the current one-task release this holds the " +
+        "issue, with holdReason task-stopped, until an allowed later plan changes or replaces that task, " +
         "or, on a root, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
         "gate and its line, as any task does before its first step); retry_or_escalate does not start it again (TASK_STOPPED). On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, the newest plan you gave or the " +
@@ -1054,7 +1070,9 @@ export function createLegionTool(deps: {
         "(TASK_AWAITING_PERSON: change its task with a later version of the plan, or stop it once the person has answered) and a stop " +
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
-        "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
+        "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). After parallel-task " +
+        "enablement, only the stopped task and its dependents wait. Other tasks continue. A stopped task in accepting, retro or " +
+        "merging retains a slot only with a live effective-review binding. A stop ends an assigned fix but keeps its work branches. " +
         "sign_off is the architect's acceptance of an issue in accepting, moving its task to its next step, or, where the " +
         "acceptance is the task's last step, to merging, starting the merger and the retro together. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
@@ -1066,9 +1084,10 @@ export function createLegionTool(deps: {
         "during the wait); it also refuses it while an issue beneath it is still in the workflow and not in verifying " +
         "(SIGNOFF_CHILD_IN_WORKFLOW, naming each one), since a parent is accepted only once no issue beneath it is still in the " +
         "workflow and not in verifying. Parent acceptance requires its own qualifying evidence, with a tested base commit " +
-        "proven to contain every needed child's merge. Follow the architect prompt's acceptance procedure for insufficient " +
-        "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +
-        "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
+        "proven to contain every needed child's merge. Read skill://legion-pr-state/references/parent-evidence.md through the " +
+        "architect prompt. It defines preceding-tester, preceding-reviewer and integration-only implementation routes, independent " +
+        "decisions, already-merged parents and placement. A carry missing only its earlier tested base is a missing record: its " +
+        "finished deciding worker repairs it without a new run or phase restart. An unrelated later base commit needs no new round. " +
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +

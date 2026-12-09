@@ -1,17 +1,19 @@
 # Check results
 
-Read it whole when part 5 of `skill://legion-pr-state` sends you here: before you decide, qualify, record or carry a check's result, make a tester or reviewer cleanup, or write or mark a live check.
+Read this whole before deciding, qualifying, recording or carrying results, making tester/reviewer cleanup, or authoring live checks.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.
    `--at` substitutes one named commit for the issue's required heads, including its supported repository scope.
    Use it only for diagnosis, then return to the ordinary read for decisions.
-   A `before_merge` check needs a pass at every open issue pull-request head.
-   With none open, it needs a pass at the final head of the last pull request to merge.
-   `ci_repo` limits a CI check to that repository's heads.
-   No pull request is not a pass.
-   An unordered merged set or a failed read leaves the answer unknown.
-   Results at other heads do not decide those gates.
+   While parts remain open, use the approved check-to-part/head mapping. Claim no issue-wide aggregate pass.
+   Judge assigned checks at each actual part head. Wait for no writable `branches` attribute.
+   Before the last merge, every before-merge obligation needs a qualifying pass at its own final head.
+   With none open, the final head decides the issue's standing answer and close.
+   Without approved allocation, use all applicable open heads, else the last merged PR's final head.
+   `ci_repo` limits a CI check to that repository. No pull request is not a pass.
+   An unordered merge set or failed read leaves the answer unknown. Other heads decide nothing.
+   Apply branch scope only after its code is enabled, as the scope reference below says.
    `after_merge` and `default_branch` checks run at their own times, not in a testing round.
    Copy each head's printed `Pull request line` into that head's own pull request body.
 
@@ -32,9 +34,14 @@ Read it whole when part 5 of `skill://legion-pr-state` sends you here: before yo
    A CI-derived pass counts for both implementer and tester.
 
 3. **Record what the run observed.**
-   Read observed values from the tested head's own output, never an external expected list or file.
-   Expected values can come from outside the head.
-   A negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse.
+   Run each non-CI check on its named real surface with its negative control.
+   A unit test is no result for that surface.
+   Record with `dispatch result --issue <issue> --check <id> --role <role> --commit <head>`.
+   Capture output. A run without it confirms or clears nothing.
+   Use a copy of the checked head for shared-workspace checks. Confirm unchanged inputs before recording.
+   Read observations from that head's output, never an external expected list.
+   Expected values may come from outside the head.
+   The control breaks the proved behaviour: remove its rule/property, or supply input that the rule must refuse.
    Merely wrong, empty or missing input is insufficient.
 
 4. **At a changed head, run each check whose inputs the change can affect.**
@@ -73,9 +80,9 @@ Read it whole when part 5 of `skill://legion-pr-state` sends you here: before yo
    Keep each repository's workflow-file, protection and last-push-approval restrictions.
 
 6. **Mark live checks only where compatible.**
-   For a live `after_merge` or `default_branch` check, use `subject=production`, or `subject=graph` for Dispatch's stored graph.
-   Add `program` only when `dispatch deploys --repo <repo>` lists the applicable program.
-   If none is listed, or either attribute is refused, write neither attribute.
+   Write both `subject` and `program` only when `dispatch deploys --repo <repo>` lists the applicable program.
+   Use `subject=production`, or `subject=graph` for Dispatch's stored graph.
+   If no program is listed, or either attribute is refused, write neither mark.
    Unmarked checks keep ordinary branch semantics.
 
 7. **Record a live observation at the current program deploy commit shown by `dispatch results`.**
@@ -91,3 +98,8 @@ Read it whole when part 5 of `skill://legion-pr-state` sends you here: before yo
    Other `after_merge` results need a commit containing the merge on a compared branch.
    A new deployment or changed observation input requires a new live observation.
    Unchanged pre-merge inputs retain the unaffected-carry rule of step 4.
+
+## Enabled branch scope
+
+After branch scoping is enabled, read `skill://legion-pr-state/references/check-scope.md`.
+It defines branch/repository matching, final merged heads and whole-issue deferral.

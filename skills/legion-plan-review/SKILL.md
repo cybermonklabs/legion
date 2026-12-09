@@ -1,6 +1,6 @@
 ---
 name: legion-plan-review
-description: "Use when a plan version is finished and must be reviewed before it is approved, registered or handed to the roles that build it."
+description: "Use when reviewing a finished plan, registering it, answering a plan refusal, changing a task, or handling an owner step."
 ---
 
 # Plan review
@@ -11,6 +11,15 @@ Find each fault of a finished plan that would derail the work. Use several fresh
 - both `plan-reviewer` calls and each lens that found something read the final version
 - each finding is fixed in the plan or answered with evidence
 - both `plan-reviewer` calls answer `approved` for that version
+
+## Registration and task guidance
+
+Read `skill://legion-plan-review/references/plan-registration.md` before registration, refusals, step-key choices, or `default` and `owner-alone` assignments.
+Read `skill://legion-plan-review/references/plan-roles.md` before defining or changing a role.
+Read `skill://legion-plan-review/references/task-lifecycle.md` before task changes, stops, restarts or lifecycle notices.
+Read `skill://legion-plan-review/references/owner-steps.md` before an owner step or owner retro.
+These references distinguish current refusals from separately enabled behaviour.
+An architect's own plan is not sent through the review procedure below.
 
 ## Steps
 

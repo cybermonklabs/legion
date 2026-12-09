@@ -5,7 +5,11 @@ Read this in a Legion pane before you touch a role claim, or when a Legion role 
 - The Legion plugin claims your assigned role through a daemon-minted role token, at your session's first turn or at a bound (30 s by default), whichever comes first (`packages/pi-shared/src/legion-claim-core.ts` in cybermonklabs/legion).
   Never call `envoy_role_set` or subscribe to your role topic yourself.
 
-- Never build a role token from an issue number or title: the `roleToken` helper of `@legion/contracts` in cybermonklabs/legion builds it from the project token, the issue key and the role.
+- Read the actual step run's claim token from `dispatch steps --issue <KEY>` before sending it a role message.
+  Use `notifications.role.<claim-token>`, never a recipient inferred from the role.
+  `roleToken` identifies only that role's first agent.
+  A numbered agent or a cross-role keyed agent can have another token.
+  Use the architect topic that `Legion addressing` supplies.
 
 - A Legion claim is last-claim-wins.
   It survives parking and worker re-creation, and stays through the issue's linger after close (`linger_hours`).

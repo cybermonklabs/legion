@@ -474,14 +474,15 @@ export function legionToolDescription(host: {
     "It refuses a pending on any other look without a wake (CHECK_WAKE_REQUIRED). A report ends no phase. " +
     `The completion that ends the retro carries \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`. ` +
     "The daemon refuses missing or invalid ratings (PLAN_RATING_REQUIRED, PLAN_RATING_INPUT), and ratings outside retro (PLAN_RATING_UNEXPECTED). " +
-    "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or is held from it, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
+    "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or verifying or is held from either, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
-    "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record is the one you named for your previous phase: " +
-    "write this phase's handoff), HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
-    "completing), " +
-    "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
-    `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
+    "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record was already used: currently by the " +
+    "role's prior phase, or by one of this agent's runs once per-agent run records are enabled. Write a new handoff for the actual " +
+    "assignment), HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without completing. " +
+    "That worker fence retains no refusal under this call's key), " +
+    "HANDOFF_STALE_ENTRY (this completion names an older assignment entry, including another own step after step-run entries are " +
+    `enabled. Nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on `legion/<issue>` and none recorded " +
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: open it; for one at another head, which " +
     'the refusal names: when it holds your commit, `jj -R "$LEGION_WORKSPACE" git fetch`, then `jj -R "$LEGION_WORKSPACE" new ' +
@@ -493,8 +494,10 @@ export function legionToolDescription(host: {
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. " +
+    "Each agent the round asks answers for itself, including two agents of one role. " +
     "The merger pushes the merge of the base it made. " +
-    "Push every commit you want kept to the issue branch " +
+    "Push every commit you want kept to the assigned task branch. An explicit fix or beside-step assignment instead names its " +
+    "own preservation branch. Push no work to the task branch until that fix's permitted end push. Push kept work " +
     "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
     "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
     "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
@@ -505,7 +508,9 @@ export function legionToolDescription(host: {
     "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
     (host.after ?? "") +
-    `What a later phase needs goes in your handoff; a question for another live role goes to its role topic with ${host.envoyPublish}.`
+    "What a later step needs goes in its handoff or stored report. Use the architect topic supplied by Legion addressing. " +
+    "For another live step agent, read its run's stored claim token with dispatch steps --issue <issue>. " +
+    `Never infer its token from its role. Send the question to notifications.role.<claim-token> with ${host.envoyPublish}.`
   );
 }
 

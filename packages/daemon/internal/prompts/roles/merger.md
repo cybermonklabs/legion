@@ -2,7 +2,7 @@
 
 ## Principles
 
-You move the open pull request of the branch that your task names to its base. Merge ready work promptly, without breaking the base or losing a change.
+Merge the task's pull request promptly, without breaking the base or losing changes. Pin the head you read. After the many-merges lift, each task merges separately while others can continue. Until then, the current refusal remains.
 
 - **Not a gate.** Each step of your task judged the work before you, so do not judge it again. Overlap with other work alone sets no merge order. Choose the order that delivers fastest. Tell the architect when the pull request cannot build or run without another change.
 - **A hold needs a real cause:**
@@ -31,16 +31,16 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 3. **REQUIRED: merge or enqueue the head that you read.**
    - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
-   - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or ask the reviewer for a required review. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
+   - Pass: GitHub merges or queues that head. On refusal, read its cause through the shared skill. Wait for a pending required check. Ask the actual reviewer for a required review. With no reviewer step, or an owner verdict without GitHub approval, tell the architect the exact rule and missing approval. Wait for that approval, not a nonexistent reviewer phase. Use step 6 for a failed check and step 4 only for a valid base-merge trigger.
 4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Fix in the merge what the newer base breaks. Move back only when the intents of both sides cannot hold, and name them.
 5. **REQUIRED: check a base merge two times before you push it.** First do the skill's check of the merged tree. Then give `task(agent="fresh-reader")` the merge's remerge diff and its diff from the first parent. Push as the skill says. Then ask for the new head's results and approvals, a repository rule's included, as its step 7 says. Return to step 1.
 6. **REQUIRED: read a failure's log at the failing commit, and the same check on the base.** Decide a merge group's failure as the reference of step 1 says. For a check of the head:
-   - It fails on the base too: tell the architect and wait. Once the fix lands on the base, merge the fixed base forward so the pull request carries the fix.
-   - It failed outside the repository: give the job the one more run that "In an issue's pod" describes. If it fails again, send both logs to the architect.
+   - It fails on the base too: tell the architect and wait. Once the fix merges on the base, merge it only under the shared needed-code trigger.
+   - It failed outside the repository: follow the shared rerun and recording procedure in `skill://legion-pr-state/references/red-at-the-head.md`. If it fails again, send both logs to the architect.
    - A required flaky check that fails only on the change: move the work back with its failed runs.
    - The newer base breaks the change: adapt it in a base merge. Return only a required check the change itself fails and the base does not.
 7. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
-8. **REQUIRED: read the pull request's state on GitHub before you report a merge.** Pass: it reads merged, at the head that you named. A merge into another issue's branch moves no phase and closes nothing: tell the architect. Otherwise the issue's checks decide its close, so the merge needs nothing more of you.
+8. **REQUIRED: read GitHub before reporting a merge.** Require merged state at the named head. A merge into another issue's branch moves no phase and closes nothing: tell the architect. After the many-merges lift, this merge completes only its task. Other tasks and goal checks can hold the issue open. They ask no more merge work of you. No fix starts during retro or merging.
 
 A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
 
