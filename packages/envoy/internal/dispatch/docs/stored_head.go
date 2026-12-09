@@ -150,7 +150,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 	}
 	lost, err := s.lostAtStoredHead(ctx, rooms, write, others)
 	if err != nil {
-		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
+		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", err)
 		return
 	}
 	write.lost, write.lostVerdict = lost, true

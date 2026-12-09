@@ -1333,7 +1333,7 @@ func blockContent(node *pmdoc.Node) string {
 	}
 	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
 	if err != nil {
-		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", docs.LoggedError(err))
+		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", err)
 		return ""
 	}
 	return markdown

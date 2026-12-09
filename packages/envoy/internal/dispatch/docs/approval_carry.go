@@ -764,7 +764,7 @@ func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, e
 		return err
 	}
 	logTo(logger).Warn("dispatch: skip carrying an approval over a document version outside the Proof schema",
-		"room", artifactID, "version", number, "error", LoggedError(err))
+		"room", artifactID, "version", number, "error", err)
 	return nil
 }
 

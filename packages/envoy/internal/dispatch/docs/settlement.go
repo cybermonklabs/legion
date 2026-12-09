@@ -130,9 +130,9 @@ func (st *settlement) savedNothing(versioning bool) bool {
 func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool {
 	switch {
 	case errors.Is(err, ErrDocNewerContent):
-		logTo(logger).Warn("dispatch: settle document holding an element this build cannot read; no version written; a build that reads the element writes it", "room", room, "error", LoggedError(err))
+		logTo(logger).Warn("dispatch: settle document holding an element this build cannot read; no version written; a build that reads the element writes it", "room", room, "error", err)
 	case errors.Is(err, ErrDocSchema):
-		logTo(logger).Error("dispatch: settle document outside Proof schema", "room", room, "error", LoggedError(err))
+		logTo(logger).Error("dispatch: settle document outside Proof schema", "room", room, "error", err)
 	default:
 		return false
 	}

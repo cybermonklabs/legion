@@ -58,7 +58,6 @@ go_library(
         "growth.go",
         "ledger.go",
         "livewrite.go",
-        "logged_fault.go",
         "lostedit.go",
         "marks.go",
         "mutation.go",
