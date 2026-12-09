@@ -30,7 +30,7 @@ const {
  */
 export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 
-/** A real Dispatch server, built from the selected checkout, on a database of its own. */
+/** A real Dispatch server on a database of its own. */
 export interface DispatchStack {
   /** The server's base URL, `http://127.0.0.1:<port>`, as `DISPATCH_URL` takes it. */
   readonly url: string;
