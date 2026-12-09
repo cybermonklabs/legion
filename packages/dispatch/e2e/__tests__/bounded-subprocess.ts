@@ -582,6 +582,12 @@ interface Running {
   readonly token: string;
 }
 
+interface YieldingCollaborators {
+  /** Sees each process table before this kill signals from it. The timeout diagnostic takes the
+   * first one, while every later read remains part of the kill's race-free cleanup. */
+  readonly observe?: (table: readonly Listed[] | undefined) => void;
+}
+
 /** One kill's loop, as `stopTree` describes it, which both kills run: it yields `"read"` where it
  *  needs the process table, which its driver hands back to `next`, and `"pause"` where it waits
  *  `execPause` before it reads again. `stopTree` answers each in one synchronous pass, and
@@ -690,12 +696,10 @@ function stopTree(run: Running): void {
  *  `Subprocess.kill` then sends nothing: traced on bun 1.4.4, the `kill` of a child the runtime
  *  had seen exit made no `kill` or `pidfd_send_signal` call, and that of a running one made
  *  `kill(pid, SIGKILL)`. So the child's pid is still signalled only while the runtime has not seen
- *  it exit. `observe`, where passed, sees each process table before this kill signals from it:
- *  the timeout diagnostic takes the first one, while every later read remains part of the kill's
- *  race-free cleanup. */
+ *  it exit. */
 async function stopTreeYielding(
   run: Running,
-  observe?: (table: readonly Listed[] | undefined) => void
+  { observe }: YieldingCollaborators = {}
 ): Promise<void> {
   const steps = killSteps(run);
   let step = steps.next();
@@ -970,9 +974,15 @@ export function named({ argv, env, from }: Child): string {
 }
 
 /** What one bounded child did. `code` is its exit status and `named` what the cost line called
- *  it, which a caller that refuses a non-zero exit builds its message from. */
+ *  it, which a caller that refuses a non-zero exit builds its message from. `endedAt` is when the
+ *  child and both its pipes had ended, `Date.now()` in milliseconds, read before the kill of what
+ *  the child left: the child's own end, for a row that holds a child to a time. The kill reads the
+ *  process table, which takes seconds on a machine of many processes (`processTableYielding`), so
+ *  the time `runBounded` answers at is the child's end and that kill, and the cost line's time is
+ *  both. */
 interface BoundedRun {
   readonly code: number;
+  readonly endedAt: number;
   readonly named: string;
   readonly stderr: string;
   readonly stdout: string;
@@ -1085,12 +1095,17 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   ]);
   let stuck = false;
   let stuckProcesses = "";
+  // Read once the child and its pipes ended, before its kill; a stuck child throws instead.
+  let endedAt = Number.NaN;
   try {
     const settled = await beforeDeadline(whole, performance.now() + bounds[bound]);
+    endedAt = Date.now();
     if (settled === pastDeadline) {
       stuck = true;
-      await stopTreeYielding(run, (table) => {
-        if (stuckProcesses === "") stuckProcesses = runningAtBound(run, table);
+      await stopTreeYielding(run, {
+        observe: (table) => {
+          if (stuckProcesses === "") stuckProcesses = runningAtBound(run, table);
+        },
       });
       if ((await beforeDeadline(whole, performance.now() + pipeGrace)) === pastDeadline) {
         // Each pending read ends as the end of its stream would; what each pipe carried so far
@@ -1137,5 +1152,5 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
         `${wroteTo("stdout", stdout)}\n${wroteTo("stderr", stderr)}`
     );
   }
-  return { code: await child.exited, named: name, stderr, stdout };
+  return { code: await child.exited, endedAt, named: name, stderr, stdout };
 }
