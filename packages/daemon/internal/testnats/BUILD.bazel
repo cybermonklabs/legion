@@ -48,3 +48,15 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
+
+# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
+# targets (//.github/ci/jobs).
+# keep
+exports_files(
+    [
+        "nats.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
