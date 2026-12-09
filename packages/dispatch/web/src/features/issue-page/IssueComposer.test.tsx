@@ -84,6 +84,7 @@ import {
 } from "./composer-fixture";
 import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
+import { htmlBoxes, waitForRows } from "./outline-fixtures";
 import type { OutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import {
@@ -318,6 +319,7 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
     expect(createComment).toHaveBeenCalledWith(KEY, { body: "Is the box done?" }, keyedAttempt)
   );
   expect(createAsk).not.toHaveBeenCalled();
+  await waitForRows(document.body);
 });
 
 // R1: while a view is on or a document is open the box is hidden, never unmounted, so what the
@@ -394,6 +396,7 @@ test("under a view or a document the box is hidden until the reader asks to writ
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
+  await waitForRows(document.body);
 });
 
 // The kept lines name the way back by a control's words: the box's control that writes on the
@@ -424,6 +427,7 @@ test("a Reply keeps a comment half-typed in the box at rest", async () => {
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe("Half a thought");
   expect(keptLines()).toEqual([]);
+  await waitForRows(document.body);
 });
 
 // The same finding: a Reply on another row is a move of the page's, which carries nothing, so a
@@ -459,6 +463,7 @@ test("a Reply on another row keeps the reply typed for its own row, and that row
   await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
   expect(writeField().value).toBe("My reply to bob");
   expect(keptLines()).toEqual([]);
+  await waitForRows(document.body);
 });
 
 /** What the reader writes in the box for a target the cases below take away. */
@@ -580,6 +585,7 @@ for (const target of GONE_TARGETS) {
           kept: [],
         },
       });
+      await waitForRows(document.body);
     });
   }
 }
@@ -591,25 +597,29 @@ test("two drafts kept on one statement's row, for its words before a new version
   const user = userEvent.setup();
   const errors = stub(spyOn(console, "error"));
   const page = renderPage();
-  await keepFor(user, page, "spec#b-r1", "On the first words");
-  page.redrawOutline(outlineRewritten(STATEMENT_REWRITTEN));
-  await waitFor(() => expect(goneDrafts()).toHaveLength(1));
-  await keepFor(user, page, "spec#b-r1", "On the second words");
-  const once = { gone: goneDrafts().map(({ draft }) => draft), kept: keptLines() };
+  try {
+    await keepFor(user, page, "spec#b-r1", "On the first words");
+    page.redrawOutline(outlineRewritten(STATEMENT_REWRITTEN));
+    await waitFor(() => expect(goneDrafts()).toHaveLength(1));
+    await keepFor(user, page, "spec#b-r1", "On the second words");
+    const once = { gone: goneDrafts().map(({ draft }) => draft), kept: keptLines() };
 
-  page.redrawOutline(outlineRewritten(REWRITTEN_AGAIN));
-  await waitFor(() => expect(goneDrafts()).toHaveLength(2));
-  expect({
-    keys: errors.mock.calls
-      .map((call) => call.map(String).join(" "))
-      .filter((said) => said.includes("same key")),
-    once,
-    twice: { gone: goneDrafts().map(({ draft }) => draft), kept: keptLines() },
-  }).toEqual({
-    keys: [],
-    once: { gone: ["On the first words"], kept: [KEPT_FOR_STATEMENT] },
-    twice: { gone: ["On the first words", "On the second words"], kept: [] },
-  });
+    page.redrawOutline(outlineRewritten(REWRITTEN_AGAIN));
+    await waitFor(() => expect(goneDrafts()).toHaveLength(2));
+    expect({
+      keys: errors.mock.calls
+        .map((call) => call.map(String).join(" "))
+        .filter((said) => said.includes("same key")),
+      once,
+      twice: { gone: goneDrafts().map(({ draft }) => draft), kept: keptLines() },
+    }).toEqual({
+      keys: [],
+      once: { gone: ["On the first words"], kept: [KEPT_FOR_STATEMENT] },
+      twice: { gone: ["On the first words", "On the second words"], kept: [] },
+    });
+  } finally {
+    page.view.unmount();
+  }
 });
 
 // The same keying: a draft kept for one statement goes from the box's kept lines when that
@@ -645,6 +655,7 @@ test("a statement draft that goes takes its kept line with it while drafts kept 
       kept: [keptReplyLine("bob", "message"), KEPT_FOR_STATEMENT],
     },
   });
+  await waitForRows(document.body);
 });
 
 /** The outline with the planner's comment after its others: a Reply on it starts the box with a
@@ -695,6 +706,7 @@ test("a Reply on a person's comment after one on an agent's takes the agent's me
   expect(key).toBe(KEY);
   expect(input).toEqual({ body: "Thanks", reply_to: "comment-1" });
   expect(draft).toBe("");
+  await waitForRows(document.body);
 });
 
 // The same finding: the line's control that writes on the issue instead, Escape, and `r` on a
@@ -718,6 +730,7 @@ test("ending a reply to an agent's comment takes the agent's mention out of the 
   await page.press(user, "spec#b-r1", "r");
   await waitFor(() => expect(targetWords()).toBe(replyingTo(undefined, "requirement")));
   expect(writeField().value).toBe("");
+  await waitForRows(document.body);
 });
 
 /** Turns the box to bob's comment with `r` and back to the planner's with its `r`: moves of the
@@ -759,6 +772,7 @@ test("ending a reply to an agent's comment keeps the words typed straight after 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe("please look again");
+  await waitForRows(document.body);
 });
 
 // The same finding: a mention of the agent the reader wrote themself is their own aim. A Reply on
@@ -795,6 +809,7 @@ test("a mention of the agent the reader wrote stays when the reader ends the rep
     body: `cc ${PLANNER_SEED}`,
     delivery: "steer",
   });
+  await waitForRows(document.body);
 });
 
 // A finding of the reviewer's on the same rule: the box takes out only the mention it wrote,
@@ -828,6 +843,7 @@ test("a link to the agent the reader writes after their own word, in place of th
     delivery: "steer",
   });
   expect(draft).toBe(`cc ${PLANNER_SEED}`);
+  await waitForRows(document.body);
 });
 
 /** The draft of a reader who empties the box after a Reply on the planner's comment and writes
@@ -856,6 +872,7 @@ test("a link to the agent the reader writes at the front, in place of the box's 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
+  await waitForRows(document.body);
 });
 
 // The same finding through a move of the host's: the draft kept for the reply keeps no mention of
@@ -872,6 +889,7 @@ test("a link to the agent the reader writes at the front, in place of the box's 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
+  await waitForRows(document.body);
 });
 
 // The mentions the box wrote for a reply are read where a draft is kept, as the box holds them
@@ -895,6 +913,7 @@ test("a reply carried to the issue with the reader's words before the agent's me
   const kept = unsentDraftsOf(page.client).readAway(composerNameOf(["issue-composer", KEY]), null);
   expect(kept?.draft.body).toBe(`cc ${PLANNER_PREFILL}`);
   expect(kept?.seeds).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 /** The draft of the refused reply to the planner's comment in the grid below, by who wrote its
@@ -1036,6 +1055,7 @@ test("a refused reply let go stays on the issue through a Reply on bob's comment
   expect(away).toEqual({ refused: true, retry: false, text: "hello" });
   expect(draft).toBe("hello");
   expect(sent).toEqual({ body: "hello" });
+  await waitForRows(document.body);
 });
 
 test("a refused reply ended takes out the agent's link the box wrote", async () => {
@@ -1045,6 +1065,7 @@ test("a refused reply ended takes out the agent's link the box wrote", async () 
   });
   expect(draft).toBe("hello");
   expect(sent).toEqual({ body: "hello" });
+  await waitForRows(document.body);
 });
 
 test("a refused reply retried keeps the agent's link the box wrote", async () => {
@@ -1054,6 +1075,7 @@ test("a refused reply retried keeps the agent's link the box wrote", async () =>
   });
   expect(draft).toBe(PLANNER_HELLO);
   expect(sent).toEqual({ body: PLANNER_HELLO, delivery: "steer", reply_to: "comment-3" });
+  await waitForRows(document.body);
 });
 
 test("a refused reply let go stays on the issue through a Reply on bob's comment, with the reader's own link to the agent", async () => {
@@ -1064,6 +1086,7 @@ test("a refused reply let go stays on the issue through a Reply on bob's comment
   expect(away).toEqual({ refused: true, retry: false, text: OWN_HELLO });
   expect(draft).toBe(OWN_HELLO);
   expect(sent).toEqual({ body: OWN_HELLO, delivery: "steer" });
+  await waitForRows(document.body);
 });
 
 test("a refused reply ended keeps the reader's own link to the agent", async () => {
@@ -1073,6 +1096,7 @@ test("a refused reply ended keeps the reader's own link to the agent", async () 
   });
   expect(draft).toBe(OWN_HELLO);
   expect(sent).toEqual({ body: OWN_HELLO, delivery: "steer" });
+  await waitForRows(document.body);
 });
 
 test("a refused reply retried keeps the reader's own link to the agent", async () => {
@@ -1082,6 +1106,7 @@ test("a refused reply retried keeps the reader's own link to the agent", async (
   });
   expect(draft).toBe(OWN_HELLO);
   expect(sent).toEqual({ body: OWN_HELLO, delivery: "steer", reply_to: "comment-3" });
+  await waitForRows(document.body);
 });
 
 test("a box mounted again over a refused reply let go keeps it on the issue through a Reply on bob's comment, without the agent's link the box wrote", async () => {
@@ -1092,6 +1117,7 @@ test("a box mounted again over a refused reply let go keeps it on the issue thro
   expect(away).toEqual({ refused: true, retry: false, text: "hello" });
   expect(draft).toBe("hello");
   expect(sent).toEqual({ body: "hello" });
+  await waitForRows(document.body);
 });
 
 test("a box mounted again over a refused reply ended takes out the agent's link the box wrote", async () => {
@@ -1101,6 +1127,7 @@ test("a box mounted again over a refused reply ended takes out the agent's link 
   });
   expect(draft).toBe("hello");
   expect(sent).toEqual({ body: "hello" });
+  await waitForRows(document.body);
 });
 
 test("a box mounted again over a refused reply retried keeps the agent's link the box wrote", async () => {
@@ -1110,6 +1137,7 @@ test("a box mounted again over a refused reply retried keeps the agent's link th
   });
   expect(draft).toBe(PLANNER_HELLO);
   expect(sent).toEqual({ body: PLANNER_HELLO, delivery: "steer", reply_to: "comment-3" });
+  await waitForRows(document.body);
 });
 
 test("a box mounted again over a refused reply let go keeps it on the issue through a Reply on bob's comment, with the reader's own link to the agent", async () => {
@@ -1120,6 +1148,7 @@ test("a box mounted again over a refused reply let go keeps it on the issue thro
   expect(away).toEqual({ refused: true, retry: false, text: OWN_HELLO });
   expect(draft).toBe(OWN_HELLO);
   expect(sent).toEqual({ body: OWN_HELLO, delivery: "steer" });
+  await waitForRows(document.body);
 });
 
 // The architect's case: the finding's own probe.
@@ -1130,6 +1159,7 @@ test("the reader's own link at the front survives a remount and an ended target"
   });
   expect(draft).toBe(OWN_HELLO);
   expect(sent).toEqual({ body: OWN_HELLO, delivery: "steer" });
+  await waitForRows(document.body);
 });
 
 test("a box mounted again over a refused reply retried keeps the reader's own link to the agent", async () => {
@@ -1139,6 +1169,7 @@ test("a box mounted again over a refused reply retried keeps the reader's own li
   });
   expect(draft).toBe(OWN_HELLO);
   expect(sent).toEqual({ body: OWN_HELLO, delivery: "steer", reply_to: "comment-3" });
+  await waitForRows(document.body);
 });
 
 // The tester's finding through a box mounted again over a refused reply: what the reader writes
@@ -1171,6 +1202,7 @@ test("a link to the agent the reader writes at the front over a refused reply, i
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
+  await waitForRows(document.body);
 });
 
 // The same finding through a box mounted again over the draft kept for the reply, with no
@@ -1193,6 +1225,7 @@ test("a link to the agent the reader writes at the front, in place of the box's 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
+  await waitForRows(document.body);
 });
 
 // R5: the box answers no ask (`OutlineWriter.answer`). The writer's answer to an open question,
@@ -1204,6 +1237,7 @@ test("a link to the agent the reader writes at the front, in place of the box's 
 test("the writer's answer, its change and an option's press open nothing in the box and put no caret in it", async () => {
   const user = userEvent.setup();
   const page = renderPage();
+  await waitForRows(page.view.container);
   await user.click(writeField());
   await user.keyboard("Half a thought");
   const presses = [
@@ -1227,6 +1261,7 @@ test("the writer's answer, its change and an option's press open nothing in the 
       expect(kinds(), name).toHaveLength(2);
       expect(writeField().value, name).toBe("Half a thought");
     }
+    await waitForRows(page.view.container);
   } finally {
     frames.release();
   }
@@ -1262,6 +1297,7 @@ test("an edit saves the comment's words", async () => {
   // The outline draws the comment again from the read that answers after the save.
   expect(commentsRead.mock.calls.length).toBeGreaterThan(readsBefore);
   await waitFor(() => expect(focusedRowId()).toBe("comment-2"));
+  await waitForRows(document.body);
 });
 
 // R7 and decision 527: with the look, the field's description and the list of mention targets
@@ -1331,6 +1367,7 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   const line = within(session).getByText(PLANNER.id);
   expect(line).not.toHaveClass("sr-only");
   expect(line).toHaveAttribute("aria-hidden", "true");
+  await waitForRows(document.body);
 });
 
 // R7, and the root spec's R6 (no tooltip on the page) and R19 (nothing lost): today's composers
@@ -1375,6 +1412,7 @@ test("two sessions that share a title draw words on screen in the box's picker t
     onScreen[0],
     "the two sessions' rows draw the same words on screen, so a sighted reader cannot tell which session each is"
   ).not.toBe(onScreen[1]);
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding 6079442155, its first thread: the box's list, off screen, of who its
@@ -1397,6 +1435,7 @@ test("the box's list of who a comment is delivered to reads a stopped session by
       .getAllByRole("listitem")
       .map((item) => item.textContent)
   ).toEqual(["Planner", CONTROL_LABELS.unnamed_author, "planner"]);
+  await waitForRows(document.body);
 });
 
 // Decision 548: the box's picker names the image a party's row draws its agent as (`RowAgent`) by
@@ -1433,6 +1472,7 @@ test("the box's picker names the image of a session nobody titled by the page's 
   });
   // What a screen reader reads the row by, which takes the image's name in place of its words.
   expect(row).not.toHaveAccessibleName(new RegExp(UNTITLED_ROLE.short, "u"));
+  await waitForRows(document.body);
 });
 
 // The Design's "focused row": the box publishes how far up from the screen's foot it reaches
@@ -1467,13 +1507,14 @@ test("the box sets the foot height while drawn and removes it while hidden", asy
   await act(async () => page.writer().clear());
   expect(section).toHaveAttribute("hidden");
   expect(footHeight()).toBe("");
+  await waitForRows(document.body);
 });
 
 // The reach the box publishes is its own height wherever it stands. At the outline's end the read
 // mark, which the reach moves down (`slots/foot.tsx`), can make the page longer than the box's
 // place, so a box that has just shrunk stands above the screen's foot; a reach read off that
 // place would hold the mark there, and the box above the foot, until the box next changed size.
-test("the box publishes its own height while it stands above the screen's foot", () => {
+test("the box publishes its own height while it stands above the screen's foot", async () => {
   const page = renderPage({ viewOn: true });
   const section = composerBox();
   // A box of one line, 54 px tall, whose foot stands 15 px above the screen's.
@@ -1481,6 +1522,8 @@ test("the box publishes its own height while it stands above the screen's foot",
   page.redraw({});
   expect(section).not.toHaveAttribute("hidden");
   expect(footHeight()).toBe("54px");
+  // The outline drawn back on goes on drawing its rows in tasks of its own (`row-paint.ts`).
+  await waitForRows(page.view.container);
 });
 
 // IC:92: the line that writes on the issue stays mounted while the box edits a comment, so what
@@ -1502,6 +1545,7 @@ test("a comment typed in the box is still there after an edit ends", async () =>
   await waitFor(() => expect(page.writer().editing).toBeUndefined());
   expect(writeField().closest("[hidden]")).toBeNull();
   expect(writeField().value).toBe("Half a thought");
+  await waitForRows(document.body);
 });
 
 // Departure 1 of the plan: under a view no outline is drawn to consume a landing, so a write sent
@@ -1532,6 +1576,7 @@ test("under a view a sent write leaves no landing and gives the focus back where
   expect(page.writer().landing).toBeUndefined();
   expect(page.writer().reply).toBeNull();
   expect(composerBox()).toHaveAttribute("hidden");
+  await waitForRows(document.body);
 });
 
 // R11: `r` on a statement aims the box at it: the target line names it by the page's word for its
@@ -1565,6 +1610,7 @@ test("a statement's target line names its kind, and its comment carries its word
   // new row under the statement.
   expect(page.writer().landing).toBeUndefined();
   await waitFor(() => expect(focusedRowId()).toBe("spec#b-r1"));
+  await waitForRows(document.body);
 });
 
 // R11: the target line names a statement by the author its node holds, where it holds one, and
@@ -1594,6 +1640,7 @@ test("a statement's target line names the first author its node lists, and no on
   await waitFor(() => expect(targetWords()).toBe(replyingTo(undefined, "requirement")));
   expect(page.writer().statement?.row).toBe("spec#b-r1");
   for (const part of STATEMENT_QUOTE.split(". ")) expect(targetWords()).not.toContain(part);
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding 4593511280: a move of the page's carries nothing, so a refusal stays
@@ -1660,6 +1707,7 @@ test("a refused comment on a statement keeps its words and its statement, throug
   await waitFor(() => expect(again.writer().statement).toBeUndefined());
   expect(again.writer().landing).toBeUndefined();
   await waitFor(() => expect(focusedRowId()).toBe("spec#b-r1"));
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding 5942007779: a comment on a statement sent from a box that mounted again
@@ -1698,9 +1746,7 @@ test("a comment on a statement sent again from a box mounted over its refused se
   // The statement's row is drawn below the screen, so landing on it has to scroll to it.
   const scrolled = stub(spyOn(window, "scrollBy").mockImplementation(() => {}));
   stub(
-    spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: HTMLElement
-    ) {
+    htmlBoxes(function () {
       return this.dataset.nodeId === "spec#b-r1" ? new DOMRect(0, 2000, 800, 24) : new DOMRect();
     })
   );
@@ -1712,6 +1758,7 @@ test("a comment on a statement sent again from a box mounted over its refused se
   // own move (`readers-place.ts`'s `moveTheBox`).
   const floor = window.innerHeight - (Number.parseFloat(footHeight()) || 0);
   expect(scrolled).toHaveBeenCalledWith(0, 2024 - floor + 8);
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding 4593511306: a statement whose words its document holds twice is
@@ -1739,6 +1786,7 @@ test("a statement held twice is refused in the page's words, with no Retry and t
   expect(within(composerBox()).queryByRole("button", { name: "Retry" })).toBeNull();
   expect(writeField().value).toBe("Agreed");
   expect(targetWords()).toBe(replyingTo(undefined, "requirement"));
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding PRRT_kwDORFy7ds64Sg45: a comment on a statement refused with
@@ -1783,6 +1831,7 @@ test("a refused statement let go with the target line's control frees a Reply", 
   const held = heldSends(page.client).get(["issue-composer", KEY]);
   expect(held?.status).toBe("refused");
   expect(held?.request.statement).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding PRRT_kwDORFy7ds64Sg4-: a reply Dispatch refused keeps the box on the
@@ -1823,6 +1872,7 @@ test("r on a statement keeps the box on a refused reply, and the send carries th
     body: "My reply to bob",
     reply_to: "comment-1",
   });
+  await waitForRows(document.body);
 });
 
 /** What the refused-reply helpers below use of a page `renderPage` drew. */
@@ -1863,6 +1913,7 @@ test("an Edit keeps the box on a refused reply", async () => {
   await refuseReply(user, page);
   await act(async () => page.writer().edit("comment-2", "My own words"));
   await onRefusedReply(page);
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding 5942007779: the issue's own Reply keeps the box on a refused reply as
@@ -1883,6 +1934,7 @@ test("the issue's own Reply keeps the box on a refused reply", async () => {
   const held = heldSends(page.client).get(["issue-composer", KEY]);
   expect(held?.status).toBe("refused");
   expect(held?.request.replyTo?.id).toBe("comment-1");
+  await waitForRows(document.body);
 });
 
 // The same for a comment on a statement Dispatch refused: the issue's own Reply keeps the box on
@@ -1912,6 +1964,7 @@ test("the issue's own Reply keeps the box on a refused comment on a statement", 
     quote: STATEMENT_QUOTE,
     row: "spec#b-r1",
   });
+  await waitForRows(document.body);
 });
 
 // Ending a refused reply in the box lets it go, as ending a statement does: the target line's
@@ -1939,6 +1992,7 @@ test("a refused reply let go with the target line's control frees a Reply on ano
   const held = heldSends(page.client).get(["issue-composer", KEY]);
   expect(held?.status).toBe("refused");
   expect(held?.request.replyTo).toBeNull();
+  await waitForRows(document.body);
 });
 
 // A reply the reader stopped may have reached Dispatch, so a Retry of it goes under its own key.
@@ -1987,7 +2041,11 @@ test("a stopped reply let go with the target line's control is sent under a new 
     expect(bounds?.key).toBeDefined();
     expect(bounds?.key).not.toBe(createComment.mock.calls[0]?.[2]?.key);
   } finally {
-    realClock();
+    try {
+      cleanup();
+    } finally {
+      realClock();
+    }
   }
 });
 
@@ -2047,6 +2105,7 @@ test("a reply open when its comment is deleted is refused before Send, and a pre
   expect(createComment).not.toHaveBeenCalled();
   expect(writeField().value).toBe("Ship it.");
   expect(targetWords()).toBe(replyingTo("bob", "comment"));
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding 6079442155, its second thread: why Send refuses, drawn once the reader
@@ -2087,6 +2146,7 @@ test("Send's reason drawn after a press goes when the box moves to another targe
   await waitFor(() => expect(page.writer().editing).toBeUndefined());
   expect(send()).toHaveAccessibleDescription("");
   expect(composerBox().textContent ?? "").not.toContain(empty);
+  await waitForRows(document.body);
 });
 
 // R3: the target line names the entry a reply answers by its author and the page's word for its
@@ -2105,6 +2165,7 @@ test("the target line names the entry by its author and its kind, and draws none
     expect(page.writer().reply?.id, row).toBe(row);
     expect(targetWords(), row).not.toContain(words);
   }
+  await waitForRows(document.body);
 });
 
 // R3: the target line names a person who acted through a session as the page names an author
@@ -2125,6 +2186,7 @@ test("the target line names a person who acted through a session as the page nam
     )
   );
   expect(page.writer().reply?.id).toBe("comment-4");
+  await waitForRows(document.body);
 });
 
 // The ruling on the reviewer's finding 6079442155, its eighth thread: the state mark before an
@@ -2167,6 +2229,7 @@ test("the target line names an agent's state mark in the page's words, in each s
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,
   });
+  await waitForRows(page.view.container);
 });
 
 /** What `element` and everything inside it draw in a colour of the dashboard's palette, which
@@ -2253,7 +2316,11 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
     await act(async () => answer.resolve(commentRecord("comment-9", ALICE, "Agreed")));
     await waitFor(() => expect(writeField().value).toBe(""));
   } finally {
-    realClock();
+    try {
+      cleanup();
+    } finally {
+      realClock();
+    }
   }
 });
 
@@ -2365,6 +2432,7 @@ function dotOf(nodeId: string): HTMLElement {
 test("the current point follows the box's target as it is set and ended", async () => {
   const user = userEvent.setup();
   const page = renderPage({}, timedOutline());
+  await waitForRows(page.view.container);
   expect(drawnPoint()).toEqual(pointOn("comment-2"));
 
   await page.press(user, "comment-1", "r");
@@ -2382,6 +2450,7 @@ test("the current point follows the box's target as it is set and ended", async 
   );
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(drawnPoint()).toEqual(pointOn("comment-2"));
+  await waitForRows(document.body);
 });
 
 // R12: a new act landing moves the point to it - here the read a landed comment makes, which
@@ -2389,6 +2458,7 @@ test("the current point follows the box's target as it is set and ended", async 
 // focus: the focus stays on the row the reader is on, and the point's row is no tab stop.
 test("a new act landing moves the current point to it, and the mark takes no focus", async () => {
   const page = renderPage({}, timedOutline());
+  await waitForRows(page.view.container);
   expect(drawnPoint()).toEqual(pointOn("comment-2"));
   await act(async () => rowOf("comment-1").focus());
   const focused = document.activeElement;
@@ -2398,6 +2468,7 @@ test("a new act landing moves the current point to it, and the mark takes no foc
   await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-3")));
   expect(document.activeElement).toBe(focused);
   expect(rowOf("comment-3")).toHaveAttribute("tabindex", "-1");
+  await waitForRows(document.body);
 });
 
 // R12: with nothing aimed, a question that waits on the reader is the point, though the reader's
@@ -2406,6 +2477,7 @@ test("a new act landing moves the current point to it, and the mark takes no foc
 // lands.
 test("the current point is the question that waits on the reader, then the newest act once it is answered", async () => {
   const page = renderPage({}, questionOutline({}));
+  await waitForRows(page.view.container);
   expect(drawnPoint()).toEqual(pointOn("ask-1"));
 
   const answered: Partial<TreeNode> = {
@@ -2422,6 +2494,7 @@ test("the current point is the question that waits on the reader, then the newes
     questionOutline(answered, madeAt(commentNode("comment-3", BOB, "Newer words"), hour(4)))
   );
   await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-3")));
+  await waitForRows(document.body);
 });
 
 // R12: while the point's row is folded away, each row above it on its path carries the path's
@@ -2430,7 +2503,8 @@ test("the current point is the question that waits on the reader, then the newes
 // Fold, pressed by hand, puts the path back, and its Unfold the point.
 test("the rows above a folded-away point carry the path's ring, and its own row the point's", async () => {
   const user = userEvent.setup();
-  renderPage({}, branchOutline());
+  const page = renderPage({}, branchOutline());
+  await waitForRows(page.view.container);
   // The page opens with bob's comment folded, the newest act two levels under it.
   expect(drawnPoint()).toEqual(pathThrough("comment-1"));
   expect(dotOf("comment-1")).toHaveClass(pagePathRingFolded);
@@ -2456,6 +2530,7 @@ test("the rows above a folded-away point carry the path's ring, and its own row 
   await toggle(CONTROL_LABELS.unfold);
   await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-1b")));
   expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
+  await waitForRows(document.body);
 });
 
 /** Every string `value` holds, however deeply, in the order it holds them. */
@@ -2809,9 +2884,12 @@ test("every string the box draws, in each of its states, is a word or sentence o
     await drawn(`${interrupted.before}${KEY_HOURS}${interrupted.after}`);
     found.push(...unlisted("a comment a reload ended"));
   } finally {
-    realClock();
+    try {
+      cleanup();
+    } finally {
+      realClock();
+    }
   }
-  cleanup();
 
   // At rest, Send refuses the empty draft and says nothing of why until the reader presses it;
   // the press says it on the box's own line, which Send names as its description.
@@ -3254,9 +3332,12 @@ test("every string the box draws, in each of its states, is a word or sentence o
     await drawn(expired);
     found.push(...unlisted("an upload stopped a day ago"));
   } finally {
-    realClock();
+    try {
+      cleanup();
+    } finally {
+      realClock();
+    }
   }
-  cleanup();
 
   // A reply past its deadline, its attempt unanswered; stopping while that attempt is out;
   // stopped once the attempt ends with no verdict of Dispatch's; a day later, once Dispatch has
@@ -3305,7 +3386,11 @@ test("every string the box draws, in each of its states, is a word or sentence o
     await drawn(`${stopped.moved.before}${address.reply}${stopped.moved.after}`);
     found.push(...unlisted("a stopped send carried to the issue"));
   } finally {
-    realClock();
+    try {
+      cleanup();
+    } finally {
+      realClock();
+    }
   }
 
   expect(found).toEqual([]);

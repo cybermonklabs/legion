@@ -19,6 +19,7 @@ import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
 import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
+import { ROW_PAINT_PENDING_ATTRIBUTE } from "../features/issue-page/row-paint";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
@@ -174,6 +175,10 @@ configure({
   },
 });
 
+// The mark an outline carries while it holds rows it has not drawn yet: the pending line its
+// queue publishes (`IssueTree.tsx`, `row-paint.ts`).
+const ROWS_STILL_TO_DRAW = `[${ROW_PAINT_PENDING_ATTRIBUTE}]`;
+
 // A route a test answers - `answerRoute` above this seam, `answerRequests` at it - is that test's:
 // the next test answers its own.
 afterEach(resetRouteAnswers);
@@ -324,6 +329,40 @@ afterEach(() => {
 // would otherwise skip it.
 afterEach(restoreQuietConsoleError);
 
+// A row whose body ends while an outline on the page still holds rows it has not drawn fails,
+// through the checks at the end of this file: the queue's later tasks would run after the body,
+// outside `act`, and only the runs in which one of them ran before the row's cleanup showed it,
+// as an act message. The note is taken by an `afterEach` that this file's `beforeEach` registers
+// for each row, which runs right after the row's body and before every `afterEach` of the row's
+// file and of this preload, Testing Library's cleanup among them (measured on Bun 1.4.4, as the
+// row-deadline preload says of its own mark), so the outline is still on the page to be read. It
+// only reads the document: it moves no clock, runs no task and enters no `act`, so it draws no
+// row and ends no queue. A queue task that ran between the body's end and the note ran outside
+// `act`, which the act check reports; where none did, the outline's pending line is still there,
+// which this check reports. So a row that ends with rows still to draw fails on every run. No row
+// under `web/src` is concurrent, where Bun refuses a hook registered inside the row; one that
+// became so would fail here at once. After the behavioral assertions, wait for the rows explicitly
+// with `waitForRows` (`outline-fixtures.ts`), or unmount in the body's `finally` to cancel them.
+let outlineStillDrawing = false;
+beforeEach(() => {
+  outlineStillDrawing = false;
+  afterEach(() => {
+    outlineStillDrawing = document.querySelector(ROWS_STILL_TO_DRAW) !== null;
+  });
+});
+const reportRowsStillToDraw = () => {
+  const drawing = outlineStillDrawing;
+  outlineStillDrawing = false;
+  if (!drawing) return;
+  throw new Error(
+    "the row's body ended with an outline still holding rows to draw " +
+      "(`[data-row-paint-pending]`, `row-paint.ts`), whose later tasks run after it, outside " +
+      "act: after the behavioral assertions, await `waitForRows` " +
+      "(`features/issue-page/outline-fixtures.ts`), or unmount in the body's finally to cancel " +
+      "the queue; see docs/testing/a-dispatch-unit-test-ends-with-the-outline-drawn.md"
+  );
+};
+
 // A row in which React printed an act message fails with what React printed (`act-warnings.ts`).
 // The hook order this rests on, measured on Bun 1.4.4: after a row, its file's `afterEach` hooks
 // run and then this preload's, in the order they were registered, and an `afterEach` that throws
@@ -331,9 +370,10 @@ afterEach(restoreQuietConsoleError);
 // preload `afterAll` that throws is reported as `(fail) (unnamed)` under the file and skips every
 // preload `afterAll` after it.
 //
-// So the `afterEach` below, the preload's last, runs the network report and then the act check,
-// and throws what failed, as one error when both did: as two `afterEach` hooks, the first to throw
-// would skip the other. Placed earlier, a check that throws would leave the next row what every
+// So the `afterEach` below, the preload's last, runs the network report, the check of rows still
+// to draw and then the act check, and throws what failed, as one error when more than one did: as
+// separate `afterEach` hooks, the first to throw would skip the others. Placed earlier, a check
+// that throws would leave the next row what every
 // reset above clears, the fake clock and the quiet spy. That hook charges an act message to the
 // row that printed it, that row's earlier `afterEach` hooks included. A message printed between
 // two rows, or in a row whose check was skipped because one of the file's own `afterEach` hooks
@@ -370,11 +410,15 @@ const reportReachedNetwork = () => {
   throw new Error(`requests reached the network, answered by nothing: ${reached.join(", ")}`);
 };
 
-/** Runs the network report and then the act check, which charges what it found to `where`, and
- *  throws what failed: one error when both did. */
+/** Runs the network report, the check of rows still to draw and then the act check, which
+ *  charges what it found to `where`, and throws what failed: one error when more than one did. */
 function runChecks(where: string): void {
   const failures: Error[] = [];
-  for (const check of [reportReachedNetwork, () => failOnActMessages(where)]) {
+  for (const check of [
+    reportReachedNetwork,
+    reportRowsStillToDraw,
+    () => failOnActMessages(where),
+  ]) {
     try {
       check();
     } catch (failure) {

@@ -23,7 +23,7 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildDispatchReference } from "../../refs/routes";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { presetPath } from "../issue-address";
-import { framesByHand, TWO_THREADS } from "../outline-fixtures";
+import { framesByHand, TWO_THREADS, waitForRows } from "../outline-fixtures";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { EMPTY_STATE_LINES, STATE_LINES } from "../page-words";
 import { FAILED_READ_RETRY } from "../slots/failed-read-line";
@@ -76,10 +76,12 @@ test("no words draw the empty issue's line, and words that match nothing the no-
   expect(await emptyLineOf(drawStage(""))).toBe(EMPTY_STATE_LINES.decisions);
   cleanup();
   expect(await emptyLineOf(drawStage("?q=zzz"))).toBe(EMPTY_STATE_LINES.no_match);
+  await waitForRows(document.body);
 });
 
 test("words of spaces alone draw the empty issue's line, as no words do", async () => {
   expect(await emptyLineOf(drawStage("?q=%20%20"))).toBe(EMPTY_STATE_LINES.decisions);
+  await waitForRows(document.body);
 });
 
 // An address beside the Decisions view names a node of the outline. Where the view's tree holds
@@ -96,8 +98,13 @@ test("a comment the issue holds none of, named beside the Decisions view, draws 
       view.container.querySelector("[data-decisions-body]"),
       "the view was drawn beside the line"
     ).toBeNull();
+    await waitForRows(view.container);
   } finally {
-    read.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      read.mockRestore();
+    }
   }
 });
 
@@ -126,6 +133,7 @@ test("a block no node carries, named on the Decisions view's address, draws the 
     view.container.querySelector("[data-decisions-body]"),
     "the view was drawn beside the line"
   ).toBeNull();
+  await waitForRows(document.body);
 });
 
 // A comment the tree holds, named beside the Decisions view, is the view's to land on: it draws the
@@ -147,6 +155,7 @@ test("a comment the tree holds, named beside the Decisions view, keeps the view,
     await act(async () => messagesOut.resolve([]));
     expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
     expect(focusedRow(), "the focus left the comment's row").toBe("reply-b");
+    await waitForRows(document.body);
   } finally {
     comments.mockRestore();
   }
@@ -228,6 +237,7 @@ test("a person's write-up of an answered question, named on the Decisions view's
       view.container.querySelector(`[data-node-id="${WRITE_UP_NODE}"]`),
       "the view drew the write-up as a row"
     ).toBeNull();
+    await waitForRows(document.body);
   } finally {
     asks.mockRestore();
     decisions.mockRestore();
@@ -257,6 +267,7 @@ test("a write-up's address waits for the asks read, which answers after the deci
         `the write-up's address left the focus elsewhere once the asks answered; the stage drew ${drawnSlot(view)}`
       ).toBe("ask-answered")
     );
+    await waitForRows(document.body);
   } finally {
     asks.mockRestore();
     decisions.mockRestore();
@@ -286,8 +297,12 @@ test("a write-up's address under words its question does not hold draws the outl
     );
     expect(focusedRow(), "the focus left the write-up's row").toBe(WRITE_UP_NODE);
   } finally {
-    asks.mockRestore();
-    decisions.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      asks.mockRestore();
+      decisions.mockRestore();
+    }
   }
 });
 
@@ -348,6 +363,7 @@ test("a press while the view is drawn keeps the focus on the control pressed, wh
       control,
       `a press while the view was drawn lost the focus to ${focusedRow() ?? document.activeElement?.tagName}`
     ).toHaveFocus();
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -382,8 +398,13 @@ test("`j` on a row of the Decisions view, before it draws the outline's line for
     ).toHaveFocus();
     await act(async () => commentsOut.resolve([]));
     await goneLineTakesFocus(view, "the comments answering after `j`");
+    await waitForRows(view.container);
   } finally {
-    read.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      read.mockRestore();
+    }
   }
 });
 
@@ -413,8 +434,13 @@ test("Enter on the Retry of the Decisions view's refused decisions read, before 
     await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
     await act(async () => decisionsOut.resolve(decisionsRead([decision("d1")])));
     await goneLineTakesFocus(view, "the decisions read answering after Enter on its Retry");
+    await waitForRows(view.container);
   } finally {
-    read.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      read.mockRestore();
+    }
   }
 });
 
@@ -471,21 +497,25 @@ test("coming back to the outline from Decisions after the app's staleTime asks w
   client.setQueryData(referenceTargetsQuery(named).queryKey, { targets: [] }, answered);
   const held: { navigate?: NavigateFunction } = {};
   const view = drawStage("", { client, held, issue });
-  expect(await emptyLineOf(view)).toBe(EMPTY_STATE_LINES.decisions);
-  expect(who, "the Decisions view asked who is reading").not.toHaveBeenCalled();
-  // The reader leaves the view for the outline at the second thread's reply, as a link to it
-  // does: the outline opens that thread, and the reply's row draws the thread's read mark.
-  await act(async () => held.navigate?.(`${presetPath(KEY, "conversation")}?comment=reply-b`));
-  await waitFor(() =>
-    expect(
-      view.container.querySelector('[data-issue-body] [data-thread-read="head-b"]'),
-      `the stage drew ${drawnSlot(view)}, with no read mark of the second thread`
-    ).not.toBeNull()
-  );
-  // Each read the outline's mount asks for is sent from its observer's effect: a flush of effects
-  // and microtasks once the mark is drawn sends any not yet sent.
-  await act(async () => {});
-  expect(who, "the outline drawn again asked who is reading").not.toHaveBeenCalled();
+  try {
+    expect(await emptyLineOf(view)).toBe(EMPTY_STATE_LINES.decisions);
+    expect(who, "the Decisions view asked who is reading").not.toHaveBeenCalled();
+    // The reader leaves the view for the outline at the second thread's reply, as a link to it
+    // does: the outline opens that thread, and the reply's row draws the thread's read mark.
+    await act(async () => held.navigate?.(`${presetPath(KEY, "conversation")}?comment=reply-b`));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-issue-body] [data-thread-read="head-b"]'),
+        `the stage drew ${drawnSlot(view)}, with no read mark of the second thread`
+      ).not.toBeNull()
+    );
+    // Each read the outline's mount asks for is sent from its observer's effect: a flush of effects
+    // and microtasks once the mark is drawn sends any not yet sent.
+    await act(async () => {});
+    expect(who, "the outline drawn again asked who is reading").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
 });
 
 /** How many times `read`, the stub of one read, is asked for as `node` is drawn, under the app's
@@ -610,6 +640,7 @@ test("under the Decisions view and words, a fragment the browser changes under o
     view.container.querySelector("[data-decisions-body]"),
     "the write-up's fragment drew the Decisions view beside the outline"
   ).toBeNull();
+  await waitForRows(view.container);
 });
 
 // A read the view draws no line of its own for, refused, is no row of the view. The Decisions
@@ -625,6 +656,7 @@ test("the comments read refused, a comment named beside the Decisions view draws
     view.container.querySelector("[data-decisions-body]"),
     "the Decisions view was drawn beside the outline"
   ).toBeNull();
+  await waitForRows(view.container);
 });
 
 // The Decisions view drew its rows' references from the page's names and said nothing when their
@@ -662,4 +694,5 @@ test("under the Decisions view, a failed names read draws the outline's names li
     expect(namesLine(), "the Decisions view's names line stayed once the names answered").toBeNull()
   );
   expect(names.mock.calls.length, "the Retry did not ask the names again").toBe(2);
+  await waitForRows(document.body);
 });

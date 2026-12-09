@@ -1,6 +1,6 @@
 import { spyOn } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -326,7 +326,7 @@ function Page({
 
 /** The box's page as `drawBoxPage` draws it, and the moves a test makes on it. */
 export interface BoxPage {
-  /** Focuses the row of `nodeId` and presses `key` there, as the reader does. */
+  /** Once the row of `nodeId` is drawn, focuses it and presses `key` there, as the reader does. */
   readonly press: (user: UserEvent, nodeId: string, key: string) => Promise<void>;
   /** Draws the box in another place on the same mount: a view turned on or off, a document
    *  opened, the issue closed. */
@@ -372,7 +372,7 @@ export function drawBoxPage(
   const view = render(draw(place));
   return {
     press: async (user, nodeId, key) => {
-      const row = rowOf(nodeId);
+      const row = await waitFor(() => rowOf(nodeId));
       await act(async () => row.focus());
       await user.keyboard(key);
     },

@@ -80,8 +80,9 @@ function commentRow(view: RenderResult): Promise<HTMLElement> {
     const drawn = view.container.querySelector<HTMLElement>(
       '[data-node-row][data-node-id="comment-1"]'
     );
-    expect(drawn?.querySelector("a[href]"), "the comment's row drew no link").not.toBeNull();
-    return drawn as HTMLElement;
+    if (drawn === null) throw new Error("the comment's row has not been drawn");
+    expect(drawn.querySelector("a[href]"), "the comment's row drew no link").not.toBeNull();
+    return drawn;
   });
 }
 

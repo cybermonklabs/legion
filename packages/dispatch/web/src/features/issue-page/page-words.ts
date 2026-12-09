@@ -676,6 +676,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
+  /** Acknowledges an outline draw before its rows begin arriving in task slices. */
+  rows_drawing: "Drawing rows…",
 } as const);
 
 /**

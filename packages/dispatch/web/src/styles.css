@@ -61,6 +61,30 @@
   height: var(--foot-clearance);
 }
 
+/* The outline retains every row and its whole text for find and assistive access. The browser
+   lays out a distant row only when it is needed, remembering its measured height afterwards. */
+[data-row-paint-tree] > [role="treeitem"] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 36px;
+}
+
+[data-row-paint-tree] > [role="treeitem"]:focus-within {
+  content-visibility: visible;
+}
+
+/* Rows near either side of an address landing are laid out before its place is read
+   (`IssueTree.tsx`'s `LAID_OUT_ATTRIBUTE`), so its scroll room is not an intrinsic-size estimate. */
+[data-row-paint-tree] > [data-row-laid-out] {
+  content-visibility: visible;
+}
+
+/* Partial rows are not yet the outline's end. While the new issue page acknowledges rows
+   still to draw, its end marker has no layout box to move or start a read dwell. Once drawing
+   finishes, the marker returns with its original one-pixel box and one-second read dwell. */
+[data-issue-page]:has([data-row-paint-pending]) [data-outline-end] {
+  display: none;
+}
+
 /* The app's colour tokens, each named for what it is: every colour a class of
    `theme/classes.ts` or `theme/shell-classes.ts` draws, and every colour of this file's own
    rules. A class names a token (`bg-surface`, `text-ink-primary`) and a rule reads one

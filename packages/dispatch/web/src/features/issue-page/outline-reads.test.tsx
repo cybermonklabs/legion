@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
-import { TWO_THREADS, waitInAct } from "./outline-fixtures";
+import { TWO_THREADS, waitForRows, waitInAct } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
@@ -116,6 +116,7 @@ test("the body and a second caller of the outline's reads send each read once an
       sent(),
       "the second caller mounted again past 30 s read the outline's reads again"
     ).toEqual(SENT_ONCE);
+    await waitForRows(document.body);
   } finally {
     setSystemTime();
     body.mockRestore();

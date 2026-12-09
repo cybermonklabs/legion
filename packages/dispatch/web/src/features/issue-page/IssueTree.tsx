@@ -4,15 +4,18 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { whoAmIQuery } from "../../api/queries";
+import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
+import { isHuman } from "../../hooks/useIsHuman";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { keepTheReadersPlace, moveTheScroll } from "../doc/readers-place";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -28,6 +31,7 @@ import {
   FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
+  publishedHeight,
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
@@ -46,9 +50,10 @@ import {
 } from "./outline-writer";
 import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, nodeStateWord } from "./page-words";
+import { CONTROL_LABELS, nodeStateWord, STATE_LINES } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
+import { type Arrival, ROW_PAINT_PENDING_ATTRIBUTE, type RowPaint, useRowPaint } from "./row-paint";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -63,6 +68,7 @@ import {
 } from "./tree-focus";
 import {
   DRAWN_LEVELS,
+  type DrawnRow,
   NARROW_LEVELS,
   NOTHING_OPENED,
   type OpenedBranches,
@@ -257,6 +263,15 @@ export function IssueTree({
   const [foldedInEverything, setFoldedInEverything] = useState<ReadonlySet<string>>(NO_FOLDS);
   // The node a key is taking the reader to, once the row it asked for is on the page.
   const [wanted, setWanted] = useState<string | undefined>(undefined);
+  const wantedActs = useRef<AbortController | undefined>(undefined);
+  const wantedFrom = useRef<Element | null>(null);
+  useEffect(() => () => wantedActs.current?.abort(), []);
+  const want = useCallback((id: string) => {
+    wantedActs.current?.abort();
+    wantedActs.current = abortOnReaderAct();
+    wantedFrom.current = document.activeElement;
+    setWanted(id);
+  }, []);
   // The last zoom the reader made, which the effect that places a zoom places once its rows and
   // the focus are on the page (`zoomTo`): whether it draws the crumb line (`lined`). Each zoom is
   // a new value, so a zoom made before the last one's placing has been drawn is placed too, and
@@ -274,8 +289,14 @@ export function IssueTree({
   const navigate = useNavigate();
   const takeRequest = useTakeOutlineRequest();
   // The reader, whose own new words a write from the line takes them to.
-  const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
+  const principal = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
+  const reader = principal?.login;
   const body = useRef<HTMLDivElement | null>(null);
+  const { paint, pending } = useRowPaint();
+  useEffect(() => {
+    const tree = body.current;
+    if (pending && tree !== null) return keepTheReadersPlace(tree);
+  }, [pending]);
   const crumbLine = useRef<HTMLParagraphElement | null>(null);
   // The failed reads' lines over the tree, and the one whose Retry the page opens on where no
   // question that waits on the reader is drawn (`opening`): the asks', which bring the questions
@@ -432,6 +453,18 @@ export function IssueTree({
     rootedAt === undefined ? [] : zoomBreadcrumb(root, rootedAt);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
   const threads = useMemo(() => threadMarks(root), [root]);
+  // Own the unread-set read before any row's deferred mount, as ThreadsView does for its
+  // records. A ThreadReadMark then joins this read instead of starting it in a later paint task.
+  // Its dwell still starts only when the marker on the drawn row is visible. The marks read its
+  // answer and the tree reads none of it, so an answer redraws the marks and not the whole tree
+  // (`notifyOnChangeProps`); the read is fetched, and fetched again on its events, all the same.
+  const marking = rows.some((row) => row.kind === "node" && threads.has(row.node.id));
+  useQuery({
+    ...myRepliesOwnerQuery({ issue: root.id }),
+    ...EVENT_FRESH,
+    enabled: marking && isHuman(principal),
+    notifyOnChangeProps: [],
+  });
   // The rows that carry the conversation's current point (R12). `rows` is a new list at every
   // render, so there is nothing to memoise this on.
   const points = pointMarks(rows, point);
@@ -598,10 +631,10 @@ export function IssueTree({
     (id: string): readonly string[] => {
       const above = (pathTo(root, id) ?? []).slice(0, -1).map((node) => node.id);
       unfoldPath(above);
-      setWanted(id);
+      want(id);
       return above;
     },
-    [root, unfoldPath]
+    [root, unfoldPath, want]
   );
   // Takes the reader to one node, wherever it is: the path down to it is unfolded, a zoom it
   // sits outside of is left, and the row takes the focus once this render has drawn it.
@@ -645,9 +678,26 @@ export function IssueTree({
 
   useEffect(() => {
     if (wanted === undefined) return;
+    if (wantedActs.current?.signal.aborted === true) {
+      setWanted(undefined);
+      return;
+    }
+    if (document.activeElement !== wantedFrom.current && !focusIsLoose(body.current)) {
+      setWanted(undefined);
+      return;
+    }
+    const wantedRow = nodeRowOf(rows, wanted);
+    if (wantedRow === undefined) {
+      setWanted(undefined);
+      return;
+    }
+    const key = rowKeyOf(wantedRow);
+    const row = body.current?.querySelector<HTMLElement>(rowSelectorOf(key));
+    if (row === null || row === undefined)
+      return arriveWhileWaiting(paint, body.current, key, true);
     setWanted(undefined);
-    body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted))?.focus();
-  }, [wanted]);
+    row.focus();
+  }, [paint, rows, wanted]);
 
   // A zoom draws the crumb line above the rows it roots the tree at, and the line is the way
   // back out, so it is brought below the band that stays at the top by the page's one rule
@@ -666,9 +716,23 @@ export function IssueTree({
   // zoom moved the focus to is another element, which placed itself. This runs after the effect
   // above, which focuses the row a zoom key asked for, so the row it reads is that one.
   const zoomHold = useRef<AbortController | undefined>(undefined);
+  const placedZoom = useRef(zoomMade);
   useEffect(() => () => zoomHold.current?.abort(), []);
   useEffect(() => {
-    if (zoomMade === undefined) return;
+    if (zoomMade === undefined || placedZoom.current === zoomMade) return;
+    if (wanted !== undefined) {
+      if (wantedActs.current?.signal.aborted === true) {
+        placedZoom.current = zoomMade;
+        zoomLanding.current = false;
+        return;
+      }
+      // The node's rows are still to be drawn: the batch that draws one of them runs this again.
+      const waiting = rows.filter((row) => row.kind === "node" && row.node.id === wanted);
+      if (waiting.length > 0 && body.current?.querySelector(nodeRowSelectorOf(wanted)) === null) {
+        return paint.awaitDraw(waiting.map(rowKeyOf));
+      }
+    }
+    placedZoom.current = zoomMade;
     if (!zoomMade.lined) {
       const kept = zoomKept.current;
       zoomKept.current = null;
@@ -684,7 +748,7 @@ export function IssueTree({
     if (line !== null) bringOnScreen(line);
     const row = focusedRowIn(body.current);
     if (row !== null && !firstLineOnScreen(row)) bringOnScreen(row);
-  }, [zoomMade]);
+  }, [paint, rows, wanted, zoomMade]);
 
   // The cycle key draws bodies, or whole branches, above the focused row and moves no focus, so
   // nothing placed the row as the rows above it grew and pushed it off the screen: at 1440 by
@@ -713,12 +777,12 @@ export function IssueTree({
     if (request === undefined || !takeRequest(request)) return;
     if (request.focusBranch && request.id !== undefined) {
       setZoom(request.id);
-      setWanted(request.id);
+      want(request.id);
       return;
     }
     setZoom(undefined);
     if (request.id !== undefined) goToNode(request.id);
-  }, [goToNode, request, takeRequest]);
+  }, [goToNode, request, takeRequest, want]);
 
   // The first row of the children's group, which their own address names (`issue-address.ts`'s
   // `pathToTarget`); undefined where the tree the view left holds no child.
@@ -774,12 +838,27 @@ export function IssueTree({
   // after they have left it that is the row they left, so Shift+Tab brings them back to it.
   const keys = rows.map(rowKeyOf);
   const first = rows[0];
-  const tabStop =
+  const intendedStop =
     stop !== undefined && keys.includes(stop)
       ? stop
       : first === undefined
         ? undefined
         : rowKeyOf(first);
+  // While that row's first draw is queued, keep one of the mounted rows in the tab order.
+  const stopDrawn =
+    intendedStop === undefined || body.current?.querySelector(rowSelectorOf(intendedStop)) !== null;
+  const mountedStop = stopDrawn
+    ? intendedStop
+    : [...(body.current?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])].find((row) =>
+        keys.includes(row.dataset.rowKey ?? "")
+      )?.dataset.rowKey;
+  const tabStop = mountedStop ?? intendedStop;
+  // Keep this wait independent of focus cancellation: the tree must remain a tab stop.
+  // With no mounted row yet, publish the next batch so one of its rows can take the stop.
+  useEffect(() => {
+    if (stopDrawn || intendedStop === undefined) return;
+    return paint.awaitDraw(mountedStop === undefined ? undefined : [intendedStop]);
+  }, [intendedStop, mountedStop, paint, stopDrawn]);
 
   // An address that names a node puts the focus on it, in the frame after the commit that draws
   // its row (`landOnRow`). The row is not on the page until the read that holds it has answered,
@@ -814,22 +893,26 @@ export function IssueTree({
   const landingAsked = useRef<
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
+  // The row an address landed on, and its top where the landing left it (`landOnRow`).
+  const landingPlace = useRef<{ readonly row: HTMLElement; readonly top: number } | undefined>(
+    undefined
+  );
   const targetId = target?.id;
   useEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
     const loose = focusIsLoose(body.current);
     if (held !== undefined && (held.acts.signal.aborted || !loose)) return;
-    const selector =
-      targetId === rootId
-        ? tabStop === undefined
-          ? undefined
-          : rowSelectorOf(tabStop)
-        : rows.some((row) => row.kind === "node" && row.node.id === targetId)
-          ? nodeRowSelectorOf(targetId)
-          : undefined;
-    const row = selector === undefined ? null : body.current?.querySelector<HTMLElement>(selector);
-    if (row === null || row === undefined) return;
+    const named = targetId === rootId ? undefined : nodeRowOf(rows, targetId);
+    const landsOn =
+      targetId === rootId ? tabStop : named === undefined ? undefined : rowKeyOf(named);
+    if (landsOn === undefined) return;
+    const row = body.current?.querySelector<HTMLElement>(rowSelectorOf(landsOn));
+    if (row === null || row === undefined) {
+      // The reader has acted since the following: the landing will do nothing to the page.
+      if (held === undefined && addressActs?.current?.signal.aborted === true) return;
+      return arriveWhileWaiting(paint, body.current, landsOn, true);
+    }
     if (held === undefined) {
       taken.current?.acts.abort();
       const acted = addressActs?.current;
@@ -845,18 +928,71 @@ export function IssueTree({
     const asked = landingAsked.current;
     if (asked?.row === row && !asked.signal.aborted) return;
     const landed = landingReport === undefined ? undefined : () => reportHere(landingReport);
-    landingAsked.current = { row, signal: landOnRow(row, onScreenHold, landed).signal };
+    const landing = landOnRow(row, onScreenHold, landed, (top) => {
+      landingPlace.current = { row, top };
+    });
+    // Drawn as the landing will leave it until its frame, or until the reader's act ends it.
+    arriveUntil(paint, landsOn, true, landing.signal);
+    landingAsked.current = { row, signal: landing.signal };
   }, [
     addressActs,
     focusReveal,
     landingKey,
     landingReport,
+    paint,
     reportHere,
     rootId,
     rows,
     tabStop,
     targetId,
   ]);
+
+  // Lay out the rows near both sides of the landing before reading its place. Rows above must
+  // not grow in the frame after that read. Rows below must provide their real scroll room:
+  // at their skipped height the page can clamp the correction, leaving the row too low for a
+  // frame until those rows are laid out. Count actual heights, not a fixed number of rows.
+  // Both render effects and batches without a tree render use the last committed landing inputs.
+  const laidOut = useRef(new Set<Element>());
+  const landingRow = useRef<{
+    readonly acts: RefObject<AbortController | undefined> | undefined;
+    readonly following: string | undefined;
+    readonly key: string | undefined;
+  }>({ acts: undefined, following: undefined, key: undefined });
+  const placeLanding = useCallback(() => {
+    const { acts, following, key } = landingRow.current;
+    const held = taken.current;
+    const ended =
+      acts?.current?.signal.aborted === true ||
+      (held !== undefined && held.key === following && held.acts.signal.aborted);
+    const element =
+      ended || key === undefined ? null : body.current?.querySelector(rowSelectorOf(key));
+    const next =
+      element === null || element === undefined
+        ? new Set<Element>()
+        : layoutLandingRows(element, laidOut.current);
+    for (const row of laidOut.current) {
+      if (!next.has(row)) row.removeAttribute(LAID_OUT_ATTRIBUTE);
+    }
+    laidOut.current = next;
+    const place = landingPlace.current;
+    if (place === undefined) return;
+    if (ended || !place.row.isConnected) {
+      landingPlace.current = undefined;
+      return;
+    }
+    const moved = place.row.getBoundingClientRect().top - place.top;
+    if (moved !== 0) moveTheScroll(place.row, moved);
+  }, []);
+  useLayoutEffect(() => {
+    const named =
+      landingKey === undefined || !focusReveal || targetId === undefined || targetId === rootId
+        ? undefined
+        : nodeRowOf(rows, targetId);
+    const key = named === undefined ? undefined : rowKeyOf(named);
+    paint.drawFrom(key, keys);
+    landingRow.current = { acts: addressActs, following: landingKey, key };
+    placeLanding();
+  });
 
   // The page opens with the keyboard focus on the first open question that waits on the reader,
   // in the outline's own order, its path unfolded and its row in the viewport; where none waits
@@ -897,7 +1033,7 @@ export function IssueTree({
     failed?: boolean;
     landing?: { readonly from: Element | null; readonly signal: AbortSignal };
     lost?: boolean;
-    next?: { readonly frame: number; readonly row: HTMLElement };
+    next?: { readonly arrival: Arrival; readonly frame: number; readonly row: HTMLElement };
     placed?: string;
     question?: string;
     row?: HTMLElement;
@@ -998,11 +1134,16 @@ export function IssueTree({
     }
     if (question !== undefined) {
       // The first row's focus the next frame was to give is the question's now.
-      if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+      if (held.next !== undefined) cancelNext(paint, held.next);
       held.next = undefined;
       const openedOn = held.question !== undefined;
       held.question = question;
       if (questionRow === null || questionRow === undefined) {
+        // A row the fold already draws is still arriving in task slices.
+        const drawnQuestion = nodeRowOf(rows, question);
+        if (drawnQuestion !== undefined) {
+          return arriveWhileWaiting(paint, body.current, rowKeyOf(drawnQuestion), true);
+        }
         if (!openedOn) {
           holdOnFocus.current = question;
           goToNode(question);
@@ -1023,7 +1164,10 @@ export function IssueTree({
       if (questionRow.contains(active)) return;
       if (landingWaits && questionRow === held.row) return;
       held.row = questionRow;
-      held.landing = { from: active, signal: landOnRow(questionRow, onScreenHold).signal };
+      const landing = landOnRow(questionRow, onScreenHold);
+      const questionKey = questionRow.dataset.rowKey;
+      if (questionKey !== undefined) arriveUntil(paint, questionKey, true, landing.signal);
+      held.landing = { from: active, signal: landing.signal };
       return;
     }
     // Once placed, the focus is the placed node's: a row drawn above it later takes none. A
@@ -1043,14 +1187,25 @@ export function IssueTree({
     const key = rowKeyOf(first);
     const placed = first.node.id;
     const row = body.current?.querySelector<HTMLElement>(rowSelectorOf(key));
+    if (row === null || row === undefined) {
+      if (held.next !== undefined && held.next.row.dataset.rowKey !== key) {
+        cancelNext(paint, held.next);
+        held.next = undefined;
+      }
+      return arriveWhileWaiting(paint, body.current, key, false);
+    }
     // The row the next frame is to focus is still the first.
-    if (row === null || row === undefined || row === held.next?.row) return;
-    if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+    if (row === held.next?.row) return;
+    if (held.next !== undefined) cancelNext(paint, held.next);
     held.next = undefined;
     // The row the opening focused is still the first, and holds the focus.
     if (row === held.row) return;
+    // Drawn as the opening's focus will leave it - its body open, placing itself nowhere - until
+    // the frame that gives it that focus.
+    const arrival = paint.arrive(key, false);
     const frame = requestAnimationFrame(() => {
       held.next = undefined;
+      paint.arrived(arrival);
       if (held.done || !row.isConnected) return;
       // A focus something else took before the frame - a script's, which redraws no tree -
       // ends the opening as it would have once the row held it.
@@ -1064,8 +1219,8 @@ export function IssueTree({
       row.focus({ preventScroll: true });
       openingRow.current = undefined;
     });
-    held.next = { frame, row };
-  }, [goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+    held.next = { arrival, frame, row };
+  }, [goToNode, paint, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
 
   // A read can answer without the node whose row holds the focus - a comment deleted - and the
   // row then leaves the tree with the focus, which the browser drops to the page's body. Whether
@@ -1172,6 +1327,11 @@ export function IssueTree({
         // The nearest row is the one now at the dropped row's place, or the last where none is.
         const nearest = nearestRowIn(tree, order, held.index);
         if (nearest !== null) moveToRow(nearest);
+        else {
+          const key = order[Math.min(held.index, order.length - 1)];
+          const next = rows.find((row) => row.kind === "node" && rowKeyOf(row) === key);
+          if (next?.kind === "node") unfoldTo(next.node.id);
+        }
       } else {
         leave();
         setFocusedNode(undefined);
@@ -1182,7 +1342,7 @@ export function IssueTree({
     ownAct.current = noteAfterDraw(ownAct.current, root, editingRow);
     const focused = focusedRowNote(tree, order);
     heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
-  }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing]);
+  }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing, unfoldTo]);
 
   // A write from the line at the foot takes the reader to what they wrote: their newest
   // node under what the write answered - the reply, the comment, the question - its branch
@@ -1270,6 +1430,16 @@ export function IssueTree({
     };
   }, [landing]);
 
+  const { acknowledgment, place: placeAcknowledgment } = useDrawingRows(body, pending);
+  // One callback fixes the order even after resubscription: landing geometry before pending text.
+  useLayoutEffect(
+    () =>
+      paint.afterBatch(() => {
+        placeLanding();
+        placeAcknowledgment();
+      }),
+    [paint, placeAcknowledgment, placeLanding]
+  );
   const outline = (
     <div className="mb-3 flex min-w-0 flex-col">
       {/* Over the tree and never in it: an alert inside the tree would break its structure of
@@ -1364,7 +1534,9 @@ export function IssueTree({
       )}
       <div
         aria-label={CONTROL_LABELS.tree}
+        aria-busy={pending}
         className="flex min-w-0 flex-col"
+        data-row-paint-tree=""
         onBlur={releaseFocus}
         // A press in the tree, whose focus the row takes once the press is over (`press`).
         onMouseDown={press.onMouseDown}
@@ -1389,6 +1561,7 @@ export function IssueTree({
             // one level under the node it is read from, so an opened branch deeper than that is
             // one counted line, which opens its nodes in place too. Zooming is `.`'s alone.
             onToggle={(node, expanded) => unfold(node.id, expanded !== true)}
+            paint={paint}
             pinned={pinned}
             points={points}
             {...(report === undefined
@@ -1406,6 +1579,7 @@ export function IssueTree({
           />
         </ChangeDraftsProvider>
       </div>
+      {acknowledgment}
       {root.children.length === 0 && readsHeld && emptyLine !== undefined ? (
         <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
           {emptyLine}
@@ -1422,6 +1596,90 @@ export function IssueTree({
 
 /** No branch folded in the cycle's last state: the state it starts in each time. */
 const NO_FOLDS: ReadonlySet<string> = new Set();
+
+/** A row near an address landing is laid out before its place is read (`layoutLandingRows`). */
+const LAID_OUT_ATTRIBUTE = "data-row-laid-out";
+
+/** The browser can begin laying out skipped rows before they enter the viewport. Keep three
+ *  screens on each side of the named row at their real height before its place is read. */
+const LANDING_SCREENS = 3;
+
+function layoutLandingRows(row: Element, previous: ReadonlySet<Element>): Set<Element> {
+  const laidOut = new Set([row]);
+  if (!previous.has(row)) row.setAttribute(LAID_OUT_ATTRIBUTE, "");
+  const reach = LANDING_SCREENS * window.innerHeight;
+  for (const direction of ["previousElementSibling", "nextElementSibling"] as const) {
+    let next = row[direction];
+    let height = 0;
+    let batch = 1;
+    while (next !== null && height < reach) {
+      const taken: Element[] = [];
+      for (let count = 0; next !== null && count < batch; count += 1) {
+        const element: Element = next;
+        next = element[direction];
+        laidOut.add(element);
+        if (!previous.has(element)) element.setAttribute(LAID_OUT_ATTRIBUTE, "");
+        taken.push(element);
+      }
+      // One layout per batch, not one per row. Doubling bounds the number of layouts while
+      // avoiding the cost of laying out screens' worth of long rows counted as 36 px each.
+      for (const element of taken) height += element.getBoundingClientRect().height;
+      if (height === 0) break; // No layout, as in a DOM-only renderer.
+      batch *= 2;
+    }
+  }
+  return laidOut;
+}
+
+/** The acknowledgment reserves space after the rows. Its fixed text follows that space by a
+ *  transform, which moves it without a layout shift. Expose its placement for batch geometry. */
+function useDrawingRows(
+  tree: RefObject<HTMLElement | null>,
+  pending: boolean
+): { readonly acknowledgment: ReactNode; readonly place: () => void } {
+  const anchor = useRef<HTMLDivElement | null>(null);
+  const line = useRef<HTMLParagraphElement | null>(null);
+  const place = useCallback(() => {
+    const space = anchor.current;
+    const text = line.current;
+    if (space === null || text === null) return;
+    const box = space.getBoundingClientRect();
+    const width = `${box.width}px`;
+    const transform = `translate(${box.left}px, ${box.top}px)`;
+    if (text.style.width !== width) text.style.width = width;
+    if (text.style.transform !== transform) text.style.transform = transform;
+  }, []);
+  // Called after the tree's landing correction in this commit, before observers sample the
+  // frame. The observer also follows later layout changes, such as a font or picture arriving.
+  useLayoutEffect(place);
+  useLayoutEffect(() => {
+    if (!pending) return;
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    if (tree.current !== null) sizes?.observe(tree.current);
+    sizes?.observe(document.body);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, { capture: true, passive: true });
+    return () => {
+      sizes?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [pending, place, tree]);
+  const acknowledgment = !pending ? null : (
+    <div className="invisible h-7 shrink-0 [overflow-anchor:none]" ref={anchor}>
+      <p
+        className="visible fixed top-0 left-0 py-1 text-sm"
+        {...{ [ROW_PAINT_PENDING_ATTRIBUTE]: "" }}
+        ref={line}
+        role="status"
+        {...pageChrome}
+      >
+        {STATE_LINES.rows_drawing}
+      </p>
+    </div>
+  );
+  return { acknowledgment, place };
+}
 
 /**
  * The events of the reader's keys and presses, which the tree counts to tell whether the reader
@@ -1459,6 +1717,63 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
       {line === undefined ? null : <EditedMark at={node.editedAt} marks={pageChrome} />}
     </>
   );
+}
+
+/**
+ * Prepares the row's body for the waiting focus and wakes the effect when its batch draws.
+ * A reader act or a focus move away cancels the arrival. Wake the next batch in that case so
+ * wanted focus and zoom placement observe the cancellation without waiting for the row.
+ */
+function arriveWhileWaiting(
+  paint: RowPaint,
+  tree: HTMLElement | null,
+  key: string,
+  placesItself: boolean
+): () => void {
+  const arrival = paint.arrive(key, placesItself);
+  const drawn = paint.awaitDraw([key]);
+  let next: (() => void) | undefined;
+  const end = () => {
+    paint.arrived(arrival);
+    next ??= paint.awaitDraw();
+  };
+  const from = document.activeElement;
+  const ended = abortOnReaderAct(end);
+  window.addEventListener(
+    "focusin",
+    () => {
+      if (document.activeElement !== from && !focusIsLoose(tree)) end();
+    },
+    { capture: true, signal: ended.signal }
+  );
+  return () => {
+    ended.abort();
+    paint.arrived(arrival);
+    drawn();
+    next?.();
+  };
+}
+
+/** Draws row `key` as a landing will leave it (`RowPaint`'s `arrive`) until `landing` ends, by
+ *  its frame or by the reader's act. */
+function arriveUntil(
+  paint: RowPaint,
+  key: string,
+  placesItself: boolean,
+  landing: AbortSignal
+): void {
+  const arrival = paint.arrive(key, placesItself);
+  landing.addEventListener("abort", () => paint.arrived(arrival), { once: true });
+}
+
+/** Cancels the frame the opening asked to focus a row in, and ends the arrival that row is drawn
+ *  by until then. */
+function cancelNext(
+  paint: RowPaint,
+  next: { readonly arrival: Arrival; readonly frame: number }
+): void {
+  cancelAnimationFrame(next.frame);
+  paint.arrived(next.arrival);
 }
 
 /**
@@ -1500,7 +1815,8 @@ export function holdOnScreen(row: HTMLElement): AbortController {
  * Until the frame the landing is what `held` holds, so a later landing, the hold of another row
  * or the tree leaving the page ends it, and so does the reader's own act (`READER_ACTS`): the
  * focus is then where they put it. Answers the landing, which the frame ends as it comes.
- * `landed` is called once the row holds the focus the frame gave it, and only then.
+ * `landed` is called once the row holds the focus the frame gave it, and only then; `placed` is
+ * told the row's top once the frame has brought it on screen, the place the landing leaves it.
  *
  * It is exported for the Plan view's chart, which is to land on the row an address names as the
  * outline does, and for the Spec view's tree, which does the same.
@@ -1508,7 +1824,8 @@ export function holdOnScreen(row: HTMLElement): AbortController {
 export function landOnRow(
   row: HTMLElement,
   held: RefObject<AbortController | undefined>,
-  landed?: () => void
+  landed?: () => void,
+  placed?: (top: number) => void
 ): AbortController {
   held.current?.abort();
   const landing = abortOnReaderAct();
@@ -1524,7 +1841,8 @@ export function landOnRow(
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
     row.focus({ preventScroll: true });
     if (row.contains(document.activeElement)) landed?.();
-    bringOnScreen(row);
+    const box = bringOnScreen(row);
+    placed?.((box ?? row.getBoundingClientRect()).top);
     holdInPlaceOf(row, held);
   });
   landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
@@ -1540,15 +1858,23 @@ function holdInPlaceOf(row: HTMLElement, held: RefObject<AbortController | undef
 
 /** Whether the first line of `row` - the line its bullet stands on - is whole on screen: below
  *  the band that stays at the top and above the box at the foot, by the heights the page
- *  publishes for them, as `bringOnScreen` reads them. */
+ *  publishes for them, as `bringOnScreen` reads them (`publishedHeight`). */
 function firstLineOnScreen(row: HTMLElement): boolean {
   const line = (
     row.querySelector<HTMLElement>("[data-node-bullet]") ?? row
   ).getBoundingClientRect();
-  const published = getComputedStyle(document.documentElement);
-  const band = Number.parseFloat(published.getPropertyValue(IDENTITY_HEIGHT_PROPERTY)) || 0;
-  const foot = Number.parseFloat(published.getPropertyValue(FOOT_HEIGHT_PROPERTY)) || 0;
+  const band = publishedHeight(IDENTITY_HEIGHT_PROPERTY);
+  const foot = publishedHeight(FOOT_HEIGHT_PROPERTY);
   return line.top >= band && line.bottom <= window.innerHeight - foot;
+}
+
+/** A row of the outline that draws a node, rather than a branch's counted line. */
+type DrawnNodeRow = Extract<DrawnRow, { readonly kind: "node" }>;
+
+/** The row that draws node `id`, the first where the node stands at more than one place, or
+ *  undefined where the rows draw it nowhere. */
+function nodeRowOf(rows: readonly DrawnRow[], id: string): DrawnNodeRow | undefined {
+  return rows.find((row): row is DrawnNodeRow => row.kind === "node" && row.node.id === id);
 }
 
 /**

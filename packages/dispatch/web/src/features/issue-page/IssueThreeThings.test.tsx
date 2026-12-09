@@ -29,6 +29,7 @@ import { IssueTree } from "./IssueTree";
 import { presetPath } from "./issue-address";
 import { buildIssueTree, type TreeNode } from "./issue-tree";
 import { type LineNames, useIssueNames } from "./one-line";
+import { waitForRows } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
 import {
   type CheckState,
@@ -1269,6 +1270,7 @@ test("a requirement, a decision and the head of a fully read issue draw no gap t
     const requirement = blockNodeId("spec", "r1");
     const settled = blockNodeId("spec", "d1");
     await waitFor(() => expect(rowsFor(view.container, requirement).length).toBe(1));
+    await waitForRows(view.container);
     expect(rowsFor(view.container, settled).length).toBe(1);
     const kinds = (element: Element | undefined) =>
       [...(element?.querySelectorAll("[data-gap]") ?? [])].map((gap) =>

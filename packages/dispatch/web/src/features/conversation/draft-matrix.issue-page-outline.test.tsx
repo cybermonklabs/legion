@@ -123,6 +123,7 @@ import {
   writeField,
 } from "../issue-page/composer-fixture";
 import type { TreeNode } from "../issue-page/issue-tree";
+import { waitForRows } from "../issue-page/outline-fixtures";
 import type { OutlineWriter } from "../issue-page/outline-writer";
 import { COMPOSER_ANSWER_WORDS, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -294,6 +295,8 @@ async function openBox(
     });
   }
   let page = drawBoxPage(client, BOX_READS);
+  // The outline draws its rows in tasks after the render (`row-paint.ts`).
+  await waitForRows(page.view.container);
   return {
     client: () => client,
     comeBack: () => {
@@ -436,6 +439,7 @@ for (const held of HELD) {
           : { aimed: "comment-1", kept: [], ...expectedBack(held) },
       back: expectedBack(held),
     });
+    await waitForRows(document.body);
   });
 }
 
@@ -447,23 +451,27 @@ for (const held of HELD) {
 for (const held of ["refused", "stopped"] as const) {
   test(`${HOST} · host moves it over a refusal (elsewhere), then back · ${held}`, async () => {
     const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
-    await holdOnIssue(box, held);
-    await box.press("comment-1", "r");
-    await waitFor(() => expect(aimedAt(box)).toBe("comment-1"));
-    const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
-    expect(send).toHaveAccessibleDescription(WRITTEN_FOR_ISSUE);
-    const away = {
-      refused: send.getAttribute("aria-disabled") === "true",
-      retry: retryOffered(),
-      text: writeField().value,
-    };
-    await act(async () => box.writer().writeOnIssue());
-    await writerFocused();
-    await waitFor(() => expect(aimedAt(box)).toBeNull());
-    expect({ away, back: { ...writeHeld(), retry: retryOffered() } }).toEqual({
-      away: { refused: true, retry: false, text: BODY },
-      back: { ...expectedBack(held), retry: true },
-    });
+    try {
+      await holdOnIssue(box, held);
+      await box.press("comment-1", "r");
+      await waitFor(() => expect(aimedAt(box)).toBe("comment-1"));
+      const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
+      expect(send).toHaveAccessibleDescription(WRITTEN_FOR_ISSUE);
+      const away = {
+        refused: send.getAttribute("aria-disabled") === "true",
+        retry: retryOffered(),
+        text: writeField().value,
+      };
+      await act(async () => box.writer().writeOnIssue());
+      await writerFocused();
+      await waitFor(() => expect(aimedAt(box)).toBeNull());
+      expect({ away, back: { ...writeHeld(), retry: retryOffered() } }).toEqual({
+        away: { refused: true, retry: false, text: BODY },
+        back: { ...expectedBack(held), retry: true },
+      });
+    } finally {
+      box.leave();
+    }
   });
 }
 
@@ -487,6 +495,7 @@ for (const held of HELD) {
           : { aimed: STATEMENT_ROW, kept: [], ...expectedBack(held) },
       back: { ...expectedBack(held), retry: held !== "typed" },
     });
+    await waitForRows(document.body);
   });
 }
 
@@ -510,6 +519,7 @@ test(`${HOST} · a reply kept for a row, then a read drops that row · typed`, a
     away: { kept: [KEPT_FOR_BOB], note: "none", text: "" },
     back: { kept: [], ...expectedBack("typed") },
   });
+  await waitForRows(document.body);
 });
 
 // A new version that rewrites the statement's words makes its Reply aim the box at the new words,
@@ -531,6 +541,7 @@ test(`${HOST} · a statement's comment kept, then a new version rewrites it · t
     away: { kept: [KEPT_FOR_STATEMENT], note: "none", text: "" },
     back: { kept: [], ...expectedBack("typed") },
   });
+  await waitForRows(document.body);
 });
 
 /** The box's own ends of its target: the target line's control, and Escape in the line. */
@@ -594,6 +605,7 @@ for (const { end, name } of OWN_ENDS) {
         retry: expect.not.stringMatching(`^${STOPPED_REPLY.request.sendKey}$`),
       });
       expect(createComment.mock.calls[tried]?.[1]).toEqual({ body: BODY });
+      await waitForRows(document.body);
     });
   }
 }
@@ -660,6 +672,7 @@ for (const held of HELD) {
         text: BODY,
       },
     });
+    await waitForRows(document.body);
   });
 }
 
@@ -678,6 +691,7 @@ for (const held of HELD) {
     await box.user.keyboard("{Escape}");
     await waitFor(() => expect(box.writer().editing).toBeUndefined());
     expect({ away, back: writeHeld() }).toEqual({ away: true, back: expectedBack(held) });
+    await waitForRows(document.body);
   });
 }
 
@@ -703,6 +717,8 @@ for (const { name, place } of AWAY_PLACES) {
         away: held === "typed",
         back: expectedBack(held),
       });
+      // The outline drawn back draws its rows in tasks of its own (`row-paint.ts`).
+      await waitForRows(document.body);
     });
   }
 }
@@ -720,6 +736,8 @@ for (const held of HELD) {
       away: expectedBack(held),
       back: expectedBack(held),
     });
+    // The outline drawn again for the open issue draws its rows in tasks of its own.
+    await waitForRows(document.body);
   });
 }
 
@@ -736,6 +754,7 @@ for (const held of HELD) {
       await waitFor(() => expect(box.writer().kind).toBe(kind));
     }
     expect(writeHeld()).toEqual(expectedBack(held));
+    await waitForRows(document.body);
   });
 }
 
@@ -746,10 +765,14 @@ for (const held of HELD) {
 for (const held of HELD) {
   test(`${HOST} · issue left, then back · ${held}`, async () => {
     const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
-    await holdOnIssue(box, held);
-    box.leave();
-    box.comeBack();
-    await waitFor(() => expect(writeHeld()).toEqual(expectedBack(held)));
+    try {
+      await holdOnIssue(box, held);
+      box.leave();
+      box.comeBack();
+      await waitFor(() => expect(writeHeld()).toEqual(expectedBack(held)));
+    } finally {
+      box.leave();
+    }
   });
 }
 
@@ -758,9 +781,13 @@ for (const held of HELD) {
 for (const held of HELD) {
   test(`${HOST} · the page reloaded, then back · ${held}`, async () => {
     const box = await openBox(seeded(held, STOPPED_ON_ISSUE));
-    await holdOnIssue(box, held);
-    box.reload();
-    await waitFor(() => expect(writeHeld()).toEqual(expectedBack(held)));
+    try {
+      await holdOnIssue(box, held);
+      box.reload();
+      await waitFor(() => expect(writeHeld()).toEqual(expectedBack(held)));
+    } finally {
+      box.leave();
+    }
   });
 }
 
@@ -779,6 +806,7 @@ for (const held of HELD) {
     await waitFor(() => expect(box.writer().editing).toBeUndefined());
     await openEdit(box);
     await waitFor(() => expect(editHeld()).toEqual(expectedBack(held)));
+    await waitForRows(document.body);
   });
 }
 
@@ -793,6 +821,7 @@ for (const held of HELD) {
     await waitFor(() => expect(box.writer().editing).toBeUndefined());
     await openEdit(box);
     await waitFor(() => expect(editHeld()).toEqual(expectedBack(held)));
+    await waitForRows(document.body);
   });
 }
 
@@ -808,6 +837,7 @@ for (const held of HELD) {
     await openEdit(box);
     await waitFor(() => expect(editHeld()).toEqual(expectedBack(held)));
     expect(away).toEqual({ note: "none", text: OTHER_OWN_WORDS });
+    await waitForRows(document.body);
   });
 }
 
@@ -816,12 +846,16 @@ for (const held of HELD) {
 for (const held of HELD) {
   test(`${EDITING} · issue left, then Edit again · ${held}`, async () => {
     const box = await openBox(seeded(held, STOPPED_EDIT));
-    await holdInEdit(box, held);
-    box.leave();
-    box.comeBack();
-    await waitFor(() => expect(box.writer().editing).toBeUndefined());
-    await openEdit(box);
-    await waitFor(() => expect(editHeld()).toEqual(expectedBack(held)));
+    try {
+      await holdInEdit(box, held);
+      box.leave();
+      box.comeBack();
+      await waitFor(() => expect(box.writer().editing).toBeUndefined());
+      await openEdit(box);
+      await waitFor(() => expect(editHeld()).toEqual(expectedBack(held)));
+    } finally {
+      box.leave();
+    }
   });
 }
 
@@ -830,9 +864,13 @@ for (const held of HELD) {
 for (const held of HELD) {
   test(`${EDITING} · the page reloaded, then Edit again · ${held}`, async () => {
     const box = await openBox(seeded(held, STOPPED_EDIT));
-    await holdInEdit(box, held);
-    box.reload();
-    await openEdit(box);
-    await waitFor(() => expect(editHeld()).toEqual(expectedBack(held)));
+    try {
+      await holdInEdit(box, held);
+      box.reload();
+      await openEdit(box);
+      await waitFor(() => expect(editHeld()).toEqual(expectedBack(held)));
+    } finally {
+      box.leave();
+    }
   });
 }

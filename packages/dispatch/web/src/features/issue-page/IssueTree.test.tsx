@@ -25,7 +25,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -33,7 +33,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { jump, realClock, settle } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -94,7 +94,14 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import * as nodeCaret from "./node-caret";
 import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
 import { lineOrKindWord } from "./node-line";
-import { framesByHand, readComment, TWO_THREADS, waitInAct } from "./outline-fixtures";
+import {
+  framesByHand,
+  htmlBoxes,
+  readComment,
+  TWO_THREADS,
+  waitForRows,
+  waitInAct,
+} from "./outline-fixtures";
 import {
   OutlineRequestProvider,
   useAskOutline,
@@ -119,6 +126,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
+import { ROW_PAINT_PENDING_ATTRIBUTE } from "./row-paint";
 import { EditorBox } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
@@ -742,6 +750,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
     artifacts: [specDocument],
     decisions: decisionsRead([decision]),
   });
+  await waitForRows(view.container);
   try {
     const [row] = rowsFor(view.container, "spec#b-d1");
     if (row === undefined) throw new Error("the decision has no row");
@@ -769,6 +778,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
     await user.keyboard("{Shift>}C{/Shift}");
     const field = await view.findByRole("textbox", { name: "Your change" });
     await waitFor(() => expect(document.activeElement).toBe(field));
+    await waitForRows(document.body);
   } finally {
     kept.mockRestore();
   }
@@ -795,6 +805,7 @@ test("Enter sends the change the reader typed, instead of putting a caret in the
     artifacts: [specDocument],
     decisions: decisionsRead([decision]),
   });
+  await waitForRows(view.container);
   try {
     const [row] = rowsFor(view.container, "spec#b-d1");
     await act(async () => row?.focus());
@@ -810,6 +821,7 @@ test("Enter sends the change the reader typed, instead of putting a caret in the
     expect(sent.mock.calls[0]?.[0]).toBe(KEY);
     // Nothing went into an editor: the row's Enter never fired.
     expect(view.edited.filter((artifactId) => artifactId !== undefined)).toEqual([]);
+    await waitForRows(document.body);
   } finally {
     sent.mockRestore();
     read.mockRestore();
@@ -851,6 +863,7 @@ test("Keep keeps the focus on its decision's row while its write is out, and aft
     artifacts: [specDocument],
     decisions: decisionsRead([decision]),
   });
+  await waitForRows(view.container);
   try {
     const [row] = rowsFor(view.container, "spec#b-d1");
     if (row === undefined) throw new Error("the decision has no row");
@@ -869,6 +882,7 @@ test("Keep keeps the focus on its decision's row while its write is out, and aft
     await waitFor(() => expect(view.queryByRole("button", { name: "Keep" })).toBeNull());
     expect(document.activeElement).toBe(row);
     expect(view.getByRole("button", { name: "Change" })).toBeTruthy();
+    await waitForRows(document.body);
   } finally {
     kept.mockRestore();
   }
@@ -886,6 +900,7 @@ test("Send change keeps the focus on its decision's row while the comment is out
     artifacts: [specDocument],
     decisions: decisionsRead([decision]),
   });
+  await waitForRows(view.container);
   try {
     const [row] = rowsFor(view.container, "spec#b-d1");
     if (row === undefined) throw new Error("the decision has no row");
@@ -907,6 +922,7 @@ test("Send change keeps the focus on its decision's row while the comment is out
     await waitFor(() => expect(view.queryByRole("textbox", { name: "Your change" })).toBeNull());
     expect(document.activeElement).toBe(row);
     expect(view.getByRole("button", { name: "Change" })).toBeTruthy();
+    await waitForRows(document.body);
   } finally {
     sent.mockRestore();
     read.mockRestore();
@@ -932,6 +948,7 @@ test("a Change the reader typed in comes back with its decision's body", async (
     artifacts: [specDocument],
     decisions: decisionsRead([decision]),
   });
+  await waitForRows(view.container);
   const [row] = rowsFor(view.container, "spec#b-d1");
   if (row === undefined) throw new Error("the decision has no row");
   await act(async () => row.focus());
@@ -952,6 +969,7 @@ test("a Change the reader typed in comes back with its decision's body", async (
   await waitFor(() => expect(focusedRow(view.container)).toBe("spec#b-d1"));
   const back = await view.findByRole("textbox", { name: "Your change" });
   expect((back as HTMLTextAreaElement).value).toBe("Say more about the flag.");
+  await waitForRows(document.body);
 });
 
 // A press focuses what it lands on as it goes down, and the row taking the
@@ -996,6 +1014,7 @@ test("a press on a row draws nothing new until it ends, and then the row opens",
   await waitFor(() => expect(pressed.querySelector("[data-node-body]")).not.toBeNull());
   expect(pressed.querySelector("[data-row-acts]")).not.toBeNull();
   expect(first.querySelector("[data-node-body]")).toBeNull();
+  await waitForRows(document.body);
 });
 
 // The architect's ruling on a press, as amended: a press on a control outside the outline - a
@@ -1058,6 +1077,7 @@ test("a press on a control outside the outline keeps the focused row's body thro
   );
   expect(first.querySelector("[data-row-acts]")).toBeNull();
   expect(first.querySelector("[data-node-card]")?.className).not.toContain(pageFocusedRow);
+  await waitForRows(document.body);
 });
 
 // Tab is no press, so the focus leaving the outline by it lets go of the row at once - its body,
@@ -1097,6 +1117,7 @@ test("Tab out of the outline lets go of the row at once: no body, no focused loo
   ).not.toContain(pageFocusedRow);
   expect(first.querySelector("[data-node-body]")).toBeNull();
   expect(first.querySelector("[data-row-acts]")).toBeNull();
+  await waitForRows(document.body);
 });
 
 // Decision 570: where Details stands beside the outline, the first Tab stop after a row is the
@@ -1140,6 +1161,7 @@ test("Tab from a row into the box at the page's foot, through it and on into Det
     view.focusedNode()?.id,
     "the focus going on from the box at the page's foot into Details let go of the row's facts"
   ).toBe("comment-1");
+  await waitForRows(document.body);
 });
 
 // The focus going on from the box at the page's foot to anywhere but Details or the outline is
@@ -1177,6 +1199,7 @@ test("the focus leaving the box at the page's foot for a control outside Details
     view.focusedNode(),
     "the focus leaving the box at the page's foot for a control outside Details kept the row's facts"
   ).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 // Escape anywhere on the page closes at once the body a press outside the outline keeps, with
@@ -1220,6 +1243,7 @@ test("Escape closes the body a press outside the outline keeps, from the page or
   await user.keyboard("{Escape}");
   expect(document.activeElement).toBe(document.body);
   await waitFor(() => expect(first.querySelector("[data-node-body]")).toBeNull());
+  await waitForRows(document.body);
 });
 
 // Safari focuses no button a press lands on, so a press on a control outside the outline takes
@@ -1281,6 +1305,7 @@ test("a press outside the outline that leaves the focus on no control keeps the 
   );
   expect(first.querySelector("[data-row-acts]")).toBeNull();
   expect(first.querySelector("[data-node-card]")?.className).not.toContain(pageFocusedRow);
+  await waitForRows(document.body);
 });
 
 // WCAG 2.1.1: every control of a row is out of the tab order, so `f` steps through the focused
@@ -1360,6 +1385,7 @@ test("f steps through a row's chips, links and then the controls no key presses"
     await user.keyboard("{Enter}");
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(reference));
     expect(await stop()).toBe("The spec block");
+    await waitForRows(document.body);
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: original });
     summary.mockRestore();
@@ -1419,6 +1445,7 @@ test("an open question's option is reached by f and picked by Enter", async () =
   expect(
     container.querySelector(`[data-pick-option="${label}"]`)?.getAttribute("aria-pressed")
   ).toBe("true");
+  await waitForRows(document.body);
 });
 
 // Home on the first row moves the focus to no other row, and from a chip `f` stopped on, the row
@@ -1452,9 +1479,7 @@ test("Home from a chip of the first row brings the row back on screen after the 
   // off: 400 px above the window's top. Every other box, and that one before, is empty.
   let scrolledOff = false;
   const off = { bottom: -360, top: -400 };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     return scrolledOff && this.matches('[data-node-row][data-node-id="comment-1"]')
       ? new DOMRect(0, off.top, 800, off.bottom - off.top)
       : new DOMRect();
@@ -1477,6 +1502,7 @@ test("Home from a chip of the first row brings the row back on screen after the 
     const by = scrolled.mock.calls[0]?.[1] ?? 0;
     expect(off.top - by).toBeGreaterThanOrEqual(0);
     expect(off.bottom - by).toBeLessThanOrEqual(window.innerHeight);
+    await waitForRows(document.body);
   } finally {
     boxes.mockRestore();
     scrolled.mockRestore();
@@ -1599,6 +1625,7 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     expect(focusedRow(container), "j on the code block did not move to the next row").toBe(
       "comment-2"
     );
+    await waitForRows(document.body);
   } finally {
     sheet.remove();
     restoreOverflow();
@@ -1647,6 +1674,7 @@ test("a statement's and a check's rows carry data-editable, a comment's, a resul
   });
   const marked = async (isClosed: boolean): Promise<(string | undefined)[]> => {
     const view = renderTree(root, { artifacts, isClosed });
+    await waitForRows(view.container);
     try {
       // The check's own branch arrives folded; the reader opens it to draw its result.
       const [check] = rowsFor(view.container, "verification#b-c1");
@@ -1702,6 +1730,7 @@ test("the rows of a document its room admitted read-only carry no data-editable,
   });
   const every = ["spec#b-r1", "spec#b-r2", "verification#b-c1"];
   const view = renderTree(root, { artifacts });
+  await waitForRows(view.container);
   const marked = () =>
     [...view.container.querySelectorAll<HTMLElement>("[data-node-row][data-editable]")].map(
       (row) => row.dataset.nodeId
@@ -1710,12 +1739,14 @@ test("the rows of a document its room admitted read-only carry no data-editable,
     expect(marked(), "before any room has answered, a block's row is not marked").toEqual(every);
 
     await view.admit(specDocument.id, true);
+    await waitForRows(view.container);
     expect(
       marked(),
       "a row of the document its room admitted read-only is marked as taking typing, or another document's row is not"
     ).toEqual(["verification#b-c1"]);
 
     await view.admit(specDocument.id, false);
+    await waitForRows(view.container);
     expect(
       marked(),
       "a row of the document its room admitted to write again is not marked as taking typing"
@@ -1755,6 +1786,7 @@ test("Escape leaves the caret for the placement it was taken from, not the node'
     type: "issue",
   });
   const view = renderTree(root, { artifacts: [specDocument] });
+  await waitForRows(view.container);
   const placements = rowsFor(view.container, "spec#b-c1");
   expect(placements.length).toBe(2);
   const second = placements[1];
@@ -1766,6 +1798,7 @@ test("Escape leaves the caret for the placement it was taken from, not the node'
   await user.keyboard("{Escape}");
   await waitFor(() => expect(view.edited.at(-1)).toBeUndefined());
   expect(document.activeElement).toBe(second);
+  await waitForRows(document.body);
 });
 
 /** An Escape that ends an input-method composition, as the browser sends it to `target`. */
@@ -1797,6 +1830,7 @@ test("an Escape that ends an input-method composition in a row's editor leaves t
     type: "issue",
   });
   const view = renderTree(root, { artifacts: [specDocument] });
+  await waitForRows(view.container);
   const [row] = rowsFor(view.container, "spec#b-r1");
   if (row === undefined) throw new Error("the statement's row is not drawn");
   await act(async () => row.focus());
@@ -1815,6 +1849,7 @@ test("an Escape that ends an input-method composition in a row's editor leaves t
     expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
   );
   expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
+  await waitForRows(document.body);
 });
 
 // Safari sends the Escape that ends a composition after the composition's end, unmarked -
@@ -1843,6 +1878,7 @@ test("an Escape that ends an input-method composition in a row's editor, sent un
     expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
   );
   expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
+  await waitForRows(document.body);
 });
 
 // A press on another row while a row is edited ends the editing once the press is over, as Tab
@@ -1873,6 +1909,7 @@ test("a press on another row ends the editing, and Escape there leaves the outli
   await waitFor(() =>
     expect(view.edited.at(-1), "the press on another row did not end the editing").toBeUndefined()
   );
+  await waitForRows(document.body);
 });
 
 // A press outside the outline leaves the row edited. Enter on the row being edited set the editing
@@ -1915,6 +1952,7 @@ test("a press outside the outline, then Enter on the row being edited, puts the 
     ).toBe(true)
   );
   expect(view.edited.at(-1), "the editing is not on").toBe("artifact-spec");
+  await waitForRows(document.body);
 });
 
 // A press the editing goes on through is the editor's own: one on a control the editor draws in
@@ -1966,6 +2004,7 @@ test("a press on a control in the row's editor box keeps the editing, and a pres
       "a press on the outline outside the editor's box did not end the editing"
     ).toEqual([undefined, false])
   );
+  await waitForRows(document.body);
 });
 
 // A press in Details while a row is edited ended the editing once it was over, as any press
@@ -2008,6 +2047,7 @@ test("a press in Details keeps the row's editing, and a press on another row of 
   expect(focusedRow(view.container), "the focus left the row the press put it on").toBe(
     "comment-1"
   );
+  await waitForRows(document.body);
 });
 
 // Details takes the focus from the row's editor as it opens, and a press on Details' own words
@@ -2052,6 +2092,7 @@ test("the focus given back to a row's editor after a press in Details brings the
     [$head.parent.attrs.blockId, $head.parentOffset],
     "the editor's own caret is not where the reader left it"
   ).toEqual(["r1", 5]);
+  await waitForRows(document.body);
 });
 
 /** Gives `editable` the focus as a script does - Details' Close gives it back to where Details
@@ -2125,6 +2166,7 @@ for (const [name, comeBack] of COMING_BACK) {
         selected(),
         "a caret the editor moved below the statement before the reader acted did not go back to its start"
       ).toEqual(["r1:0", "r1:0"]);
+      await waitForRows(document.body);
     } finally {
       load.mockRestore();
     }
@@ -2171,6 +2213,7 @@ test("a press on a control that keeps the focus where it was, as the fold contro
     document.activeElement === editable,
     "the press on the fold control took the focus out of the row's editor"
   ).toBe(true);
+  await waitForRows(document.body);
 });
 
 // The focus can come back to the row being edited with the editing still on - a script's focus
@@ -2194,6 +2237,7 @@ test("Enter on the row being edited, the focus back on the row, puts the caret i
     ).toBe(true)
   );
   expect(view.edited.at(-1), "Enter ended the editing").toBe("artifact-spec");
+  await waitForRows(document.body);
 });
 
 // The row being edited listens for Escape before its editor does, so the editor cannot cancel
@@ -2221,6 +2265,7 @@ test("an Escape on another row while a row is edited leaves the outline, and giv
     "Escape on another row left the focus on a row, not off the outline"
   ).toBeUndefined();
   await user.pointer({ keys: "[/MouseLeft]" });
+  await waitForRows(document.body);
 });
 
 // A focus that reaches another row of the tree with no press - an address's landing on a node of
@@ -2252,6 +2297,7 @@ test("a script's focus on another row ends the editing, and a Tab out of the tre
     document.querySelector(`[${EDITOR_BOX_ATTRIBUTE}]`),
     "the editor's box is still drawn"
   ).toBeNull();
+  await waitForRows(document.body);
 });
 
 // The focus entering another row while a press is held is the press's to end with: the editing
@@ -2290,6 +2336,7 @@ test("a focus moved onto another row while a press in the row's editor is held e
   expect(focusedRow(view.container), "the focus left the row the script put it on").toBe(
     "comment-2"
   );
+  await waitForRows(document.body);
 });
 
 // The keymap's Escape for a row's editor named the row Enter took the caret from until its own
@@ -2315,6 +2362,7 @@ test("Escape in an editor outside the outline, after a row's editing has ended, 
     "Escape in an editor outside the outline moved to a row"
   ).toBeUndefined();
   expect(document.activeElement === elsewhere, "Escape took the focus off the editor").toBe(true);
+  await waitForRows(document.body);
 });
 
 // The tester's red row on c-keys (`the caret Enter puts in a statement deep in its document
@@ -2337,9 +2385,7 @@ test("the row the reader is editing in places nothing of its own as it grows", a
   // The statement's row 100 px down and 40 px tall, whole on the screen, until it grows to three
   // windows' height, its foot far below the window's.
   let grown = false;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     return this.matches("[data-node-row]") && this.dataset.nodeId === "spec#b-r1"
       ? new DOMRect(0, 100, 800, grown ? 3 * window.innerHeight : 40)
       : new DOMRect();
@@ -2361,6 +2407,7 @@ test("the row the reader is editing in places nothing of its own as it grows", a
       scrolled,
       "the row being edited was put back on screen as it grew"
     ).not.toHaveBeenCalled();
+    await waitForRows(document.body);
   } finally {
     sizes.restore();
     boxes.mockRestore();
@@ -2456,6 +2503,7 @@ test("the row's editor opens at the node's block, in a box that ends at the foot
       scrolled.mock.calls[0]?.[1] ?? 0,
       "the page did not bring the low row's box over the foot"
     ).toBeGreaterThanOrEqual(layout.stands + cap - floor);
+    await waitForRows(document.body);
   } finally {
     page.restore();
   }
@@ -2480,6 +2528,7 @@ test("a row whose body stands under its editor's box is no taller than the room"
       `${page.room - layout.above - layout.below}px`
     );
     expect(page.scrolled, "the page around the row moved").not.toHaveBeenCalled();
+    await waitForRows(document.body);
   } finally {
     page.restore();
   }
@@ -2505,6 +2554,7 @@ test("a low row whose body stands under its editor's box takes half the room the
       page.scrolled.mock.calls[0]?.[1] ?? 0,
       "the page did not bring the low row's body over the foot"
     ).toBeGreaterThanOrEqual(layout.stands + cap + layout.below - page.floor);
+    await waitForRows(document.body);
   } finally {
     page.restore();
   }
@@ -2526,6 +2576,7 @@ test("a row whose body is taller than the room still holds its editor's box to t
       "the box under a body taller than the room is not three of the editor's lines"
     ).toBe(`${3 * EDITOR_LINE}px`);
     expect(page.scrolled, "the page moved though the box was on screen").not.toHaveBeenCalled();
+    await waitForRows(document.body);
   } finally {
     page.restore();
   }
@@ -2546,6 +2597,7 @@ test("a box held to three of the editor's lines reads a line of normal height as
       box.style.maxHeight,
       "the box of an editor whose lines are of normal height is not three lines of 1.2 times its font size"
     ).toBe("72px");
+    await waitForRows(document.body);
   } finally {
     page.restore();
   }
@@ -2572,6 +2624,7 @@ test("a body grown by the time the editor's drawing settles is counted when the 
       { timeout: 2_000 }
     );
     expect(page.scrolled, "the page around the row moved").not.toHaveBeenCalled();
+    await waitForRows(document.body);
   } finally {
     page.restore();
   }
@@ -2620,9 +2673,7 @@ function pageAroundEditingRow(layout: RowLayout): EditingPage {
     const cap = Number.parseFloat(box.style.maxHeight);
     return new DOMRect(0, layout.stands, 800, Number.isNaN(cap) ? layout.drawn : cap);
   };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     const held = this.matches("[data-node-row]")
       ? this.querySelector<HTMLElement>(`[${EDITOR_BOX_ATTRIBUTE}]`)
       : null;
@@ -2892,6 +2943,7 @@ test("the editor takes Enter's caret in a statement as its own in the task that 
   try {
     await editStatement(user, <ReportReadingEditor own={own} />);
     expect(own.block, "the editor's own selection is not in the statement's block").toBe("r1");
+    await waitForRows(document.body);
   } finally {
     restore();
   }
@@ -2914,6 +2966,7 @@ test("Enter on a statement whose block holds no text puts the caret in that bloc
     expect(own.block, "the editor's own selection is not in the empty statement's block").toBe(
       "r1"
     );
+    await waitForRows(document.body);
   } finally {
     restore();
   }
@@ -2962,6 +3015,7 @@ test("a key that takes the focus out of the row before its editor has drawn the 
     rowsFor(view.container, "spec#b-r1")[0]?.querySelector('[contenteditable="true"]') ?? null,
     "the statement's row still holds the editor"
   ).toBeNull();
+  await waitForRows(document.body);
 });
 
 // A key that leaves the focus on the row - Delete pressed the moment Enter is, as the browser row
@@ -2983,6 +3037,7 @@ test("a key that leaves the focus on the row before its editor has drawn the doc
     ).toBe(true)
   );
   expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
+  await waitForRows(document.body);
 });
 
 // The editor draws the document's blocks once it has read it, and may draw others before the
@@ -3016,6 +3071,7 @@ test("Enter puts no caret in the row's editor until it has drawn the node's own 
     ).toBe(true)
   );
   expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
+  await waitForRows(document.body);
 });
 
 // A press that takes the focus out of the outline before the row's editor has drawn the
@@ -3074,6 +3130,7 @@ test("a press out of the outline before the row's editor has drawn the document 
     expect(view.focusedNode()?.id, "the panel no longer holds the statement's facts").toBe(
       "spec#b-r1"
     );
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -3101,6 +3158,7 @@ test("a press out of the outline keeps the editing of a row whose editor never d
     statement.querySelector("[data-node-body]"),
     "the statement's row no longer draws its body"
   ).not.toBeNull();
+  await waitForRows(document.body);
 });
 
 // The class search of #4205's 2fffbc34: a key the reader pressed while a press out of the
@@ -3142,6 +3200,7 @@ test("a key pressed while a press out of the outline is held before the row's ca
     expect(view.edited.at(-1), "the editing ended once the editor's hold was on").toBe(
       "artifact-spec"
     );
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -3191,6 +3250,7 @@ test("a press on the row below before its editor has drawn the node's block land
 
   await waitFor(() => expect(view.edited.at(-1), "the editing did not end").toBeUndefined());
   expect(focusedRow(view.container), "the focus left the row pressed").toBe("comment-2");
+  await waitForRows(document.body);
 });
 
 // The row is looked at after each focus move off it, and not only after the reader's first act,
@@ -3226,6 +3286,7 @@ test("a later act that takes the focus out of the outline ends the editing of a 
     "the statement's row still looks focused"
   ).not.toContain(pageFocusedRow);
   expect(view.focusedNode(), "the panel still holds the statement's facts").toBeUndefined();
+  await waitForRows(document.body);
 });
 
 // A control inside the row is somewhere the reader moved to as well: `Shift+C` focuses a
@@ -3248,6 +3309,7 @@ test("a key that takes the focus to a control inside the row before its editor d
   await drawStatementBlocks(editable);
   await waitFor(() => expect(view.edited.at(-1), "the editing did not end").toBeUndefined());
   expect(document.activeElement, "the caret took the focus from the row's control").toBe(inner);
+  await waitForRows(document.body);
 });
 
 // The box the row's editor is drawn in is the row's own, unlike a control inside the row: a
@@ -3271,6 +3333,7 @@ test("a press inside the row's editor before it has drawn the node's block keeps
     ).toBe(true)
   );
   expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
+  await waitForRows(document.body);
 });
 
 // Only an act of the reader's ends the page's own placing of the caret. A focus a script gives a
@@ -3293,6 +3356,7 @@ test("a focus a script moves out of the row before its editor has drawn the docu
     ).toBe(true)
   );
   expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
+  await waitForRows(document.body);
 });
 
 // Two things the editor does to the caret Enter put in a node before the reader has done
@@ -3334,6 +3398,7 @@ test("a caret the editor drops or moves goes back to the node's block until the 
     window.getSelection()?.anchorOffset,
     "the caret was moved back after the reader acted"
   ).toBe(5);
+  await waitForRows(document.body);
 });
 
 /** The statement's document with words above the statement and words below it. */
@@ -3609,6 +3674,7 @@ test("Ctrl+Home and Ctrl+End in a row's editor stop at the node's block's start 
     expect(selected(), "Shift+Ctrl+Home did not extend the selection to the block's start").toEqual(
       ["r1:5", "r1:0"]
     );
+    await waitForRows(document.body);
   } finally {
     restore();
   }
@@ -3640,6 +3706,7 @@ test("Ctrl+A in a row's editor selects the node's block alone, and a Mac's is le
       false
     );
     expect(selected(), "a Mac's Meta+A selected other than the block's text").toEqual(whole);
+    await waitForRows(document.body);
   } finally {
     Reflect.deleteProperty(navigator, "platform");
   }
@@ -3701,6 +3768,7 @@ test("the keys that move past the node's block's edges stop at those edges", asy
       "r1:15",
       `r1:${end}`,
     ]);
+    await waitForRows(document.body);
   } finally {
     lines();
   }
@@ -3759,6 +3827,7 @@ test("Backspace at the node's block's start and Delete at its end join nothing t
   expect(blocksOf(view), "a letter typed inside the block did not go in").toEqual(
     withWords(before, "r1", "A staYtement of the spec.")
   );
+  await waitForRows(document.body);
 });
 
 // Enter splits the block the caret is in, and in a block that is its own paragraph - a
@@ -3777,6 +3846,7 @@ test("Enter in a row's editor is refused where it would split the node's block i
   expect(blocksOf(view), "Shift+Enter put no line break in the paragraph").toEqual(
     withWords(before, "r1", "A sta\ntement of the spec.")
   );
+  await waitForRows(document.body);
 });
 
 // A typed block holds its paragraphs, and no split crosses its sides: Enter in it makes a
@@ -3825,6 +3895,7 @@ test("Enter and a paste of two paragraphs in a typed block of a row's editor mak
     [blocksOf(view)[0], blocksOf(view).at(-1)],
     "an edit in the requirement changed the blocks beside it"
   ).toEqual([before[0], before.at(-1)]);
+  await waitForRows(document.body);
 });
 
 // Milkdown lowers a heading a level for Delete or Backspace at its start (DowngradeHeading), makes
@@ -3859,6 +3930,7 @@ test("the keys that would change the node's heading's level or lines leave it as
   expect(view.state.doc.child(1).attrs.id, "the heading's name did not follow its words").toBe(
     "#a-heading"
   );
+  await waitForRows(document.body);
 });
 
 // A decision is a `decision` block whose heading and words are blocks of their own inside it, and
@@ -3942,6 +4014,7 @@ test("the keys that would change a block inside the node's decision leave it as 
   expect(shapes(blocksOf(view)), "a letter typed in the heading did not go in").toEqual(
     inside(typed, "heading 3", "ShipY behind a flag")
   );
+  await waitForRows(document.body);
 });
 
 // The editor answers Backspace, Delete and Enter itself, on its own selection. Milkdown lowers a
@@ -3986,6 +4059,7 @@ for (const [key, side, at, remaining] of [
         blocksOf(view),
         `${key} right after ArrowRight did not delete the letter ${side} the caret`
       ).toEqual(withWords(before, "r1", remaining));
+      await waitForRows(document.body);
     } finally {
       restore();
     }
@@ -4039,6 +4113,7 @@ test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the lett
     expect(editor.getMarkdown(), "Ctrl+B did not bold the two letters selected").toBe(
       before.replace("Bold the", "**Bo**ld the")
     );
+    await waitForRows(document.body);
   } finally {
     restore();
   }
@@ -4090,6 +4165,7 @@ test("an input method's key has the row's editor read no caret, and a plain Back
       blocksOf(view),
       "Backspace after the composition did not delete the letter before the caret"
     ).toEqual(withWords(before, "r1", "A heading"));
+    await waitForRows(document.body);
   } finally {
     restore();
   }
@@ -4131,6 +4207,7 @@ test("Ctrl+C on a touch selection the row's editor holds leaves its action bar s
   const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
   pressIn(editable, "c", { [mod]: true });
   expect(bar(), "Ctrl+C on the selection the editor holds hid the action bar").toBe("flex");
+  await waitForRows(document.body);
 });
 
 // Milkdown's block shortcuts make the block the caret is in another: Ctrl+Alt+1 a heading,
@@ -4159,6 +4236,7 @@ test("the editor's block shortcuts leave the node's paragraph, and the blocks ar
   expect(blocksOf(view), "`# ` typed at the paragraph's start made it a heading").toEqual(
     withWords(before, "r1", "#A statement of the spec.")
   );
+  await waitForRows(document.body);
 });
 
 /** A list item `blockId` holding `block`. */
@@ -4199,6 +4277,7 @@ test("Tab and Shift+Tab in a list item leave the node's block in its list item",
     });
     expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
   }
+  await waitForRows(document.body);
 });
 
 // `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) reads the caret from the page before
@@ -4256,6 +4335,7 @@ test("Tab right after the caret moved to the next item of the node's list sinks 
       "4 The third item.",
       "0 The words below the statement.",
     ]);
+    await waitForRows(document.body);
   } finally {
     restore();
   }
@@ -4309,6 +4389,7 @@ test("Tab and Shift+Tab sink an item of the node's numbered list and lift it bac
     top
   );
   expect(view.state.doc.child(1).attrs.order, "the node's list numbers from another start").toBe(4);
+  await waitForRows(document.body);
 });
 
 /** A plan task `blockId` of `words`, which serves the words above the statement: the editor draws
@@ -4371,6 +4452,7 @@ test("Tab from the row's editor goes past a control another block draws to the f
   await waitFor(() =>
     expect(rowLetGo(row), "the row kept its editing, its body or its focused look").toBe(true)
   );
+  await waitForRows(document.body);
 });
 
 // Shift+Tab from the row's editor goes past every control the editor draws outside the node's
@@ -4413,6 +4495,7 @@ test("Shift+Tab from the row's editor goes to the row past a control another blo
   );
   await nextFrame();
   expect(document.activeElement === row, "the focus left the row as the editing ended").toBe(true);
+  await waitForRows(document.body);
 });
 
 // A Tab pressed in an input method's composition is the input method's - marked `isComposing`,
@@ -4450,6 +4533,7 @@ test.each([
     await waitFor(() =>
       expect(view.edited.at(-1), "a plain Tab did not end the editing").toBeUndefined()
     );
+    await waitForRows(document.body);
   }
 );
 
@@ -4486,6 +4570,7 @@ test("Tab from the row's editor stops at a link the node's own block draws, and 
   await waitFor(() =>
     expect(rowLetGo(row), "the row kept its editing, its body or its focused look").toBe(true)
   );
+  await waitForRows(document.body);
 });
 
 // The editor draws its action bar beside the editable, outside every block, but the bar's
@@ -4540,6 +4625,7 @@ test("Tab from the row's editor stops at each control of the action bar its sele
   await waitFor(() =>
     expect(rowLetGo(row), "the row kept its editing, its body or its focused look").toBe(true)
   );
+  await waitForRows(document.body);
 });
 
 // A document draws a button for each block with comments or asks on it, which shows them and puts
@@ -4601,6 +4687,7 @@ test("Tab from the row's editor stops at the references button of the node's own
   await waitFor(() =>
     expect(rowLetGo(row), "the row kept its editing, its body or its focused look").toBe(true)
   );
+  await waitForRows(document.body);
 });
 
 // A comment's quote is anchored to the innermost block that holds it: driving the page, a comment
@@ -4681,6 +4768,7 @@ test("Backspace and Delete at the start of a list's first item leave the node's 
     pressIn(editable, key);
     expect(blocksOf(view), `${key} at the item's start lifted it`).toEqual(before);
   }
+  await waitForRows(document.body);
 });
 
 // A collaborator's edit applies wherever it lands, words above the node's block and a block put
@@ -4714,6 +4802,7 @@ test("a collaborator's edit outside the node's block applies, and the block is h
   expect(blocksOf(view), "Backspace joined the moved block to the block now before it").toEqual(
     moved
   );
+  await waitForRows(document.body);
 });
 
 /** The words above the statement, in ProseMirror's JSON, as the room holds them once `mark` is
@@ -4772,6 +4861,7 @@ test("a mark set in the room over the words above the statement is drawn in the 
   ]);
   expect(blocksOf(view), "the mark changed the document's words").toEqual(before);
   expect(caretBlock(), "the mark took the caret out of the statement").toBe("r1");
+  await waitForRows(document.body);
 });
 
 // The one change of the text the editor's projection of the room's marks makes is to take out the
@@ -4822,6 +4912,7 @@ test("the span of a suggestion the room has accepted goes from the words above t
   expect(blocksOf(view), "the suggestion's span going changed the document's words").toEqual(
     before
   );
+  await waitForRows(document.body);
 });
 
 // A selection moved out of the node's block once the reader has acted - a press on another block
@@ -4868,6 +4959,7 @@ test("a selection moved out of the node's block comes back to the block's nearer
       "r1:5",
       `r1:${end}`,
     ]);
+    await waitForRows(document.body);
   } finally {
     restore();
   }
@@ -4910,6 +5002,7 @@ test("no key edits the document while the node's block of the row's editor is no
     const name = `${Object.keys(modifiers).join("+")} ${key}`;
     expect(!pressIn(editable, key, modifiers), `${name} refused: ${!refused}`).toBe(refused);
   }
+  await waitForRows(document.body);
 });
 
 // The editor's hold on its edits (`holdEditsToBlock`) is the caret's precondition. What the hold
@@ -4961,6 +5054,7 @@ test("the caret goes into the row's editor only once the editor holds its edits 
     expect(blocksOf(view), "the editor that took the caret does not hold its edits").toEqual(
       before
     );
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -5087,6 +5181,7 @@ for (const [name, modifiers] of [
       const leftToBrowser = pressIn(editable, "Tab", modifiers);
       expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
       expect(leftToBrowser, `${name} was not left to the browser`).toBe(true);
+      await waitForRows(document.body);
     } finally {
       load.mockRestore();
     }
@@ -5156,6 +5251,7 @@ test("a row whose editor's hold fails to load ends the editing and says its edit
         "the second Enter put no caret in the statement"
       ).toBe(true)
     );
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -5182,6 +5278,7 @@ test("a hold that fails to load before the row is handed an editor ends the edit
     );
     expect(view.edited.at(-1), "the editing did not end").toBeUndefined();
     expect(document.activeElement === row, "the focus is not on the statement's row").toBe(true);
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -5219,6 +5316,7 @@ test("a second Enter on the row while its editor's hold is loading starts no new
       ).toBeUndefined()
     );
     expect(document.activeElement, "the focus left the control it was moved to").toBe(control);
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -5269,6 +5367,7 @@ test("a press in Details while the row's editor is still loading keeps the editi
       document.activeElement === card,
       "the caret took the focus back from Details once the editor held its edits"
     ).toBe(true);
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -5326,6 +5425,7 @@ test("a hold that fails to load while a press in Details has put off the row's c
       editable.contains(window.getSelection()?.anchorNode ?? null),
       "a caret went into the editor whose hold failed to load"
     ).toBe(false);
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -5358,6 +5458,7 @@ test("a page that hands the row no editor gets no caret: the editing ends and th
     "a caret went into an editor the row was never handed"
   ).toBe(false);
   expect(document.activeElement === row, "the focus is not on the statement's row").toBe(true);
+  await waitForRows(document.body);
 });
 
 // The same for a page that hands the row no editor, which is seen a task after the editor has
@@ -5403,6 +5504,7 @@ test("a page that hands the row no editor, drawing the node's block after a pres
     editable.contains(window.getSelection()?.anchorNode ?? null),
     "a caret went into an editor the row was never handed"
   ).toBe(false);
+  await waitForRows(document.body);
 });
 
 // The class search of #4205's 7a922b76: a press in Details put off the row's caret, and a press
@@ -5452,6 +5554,7 @@ test("a hold that fails to load while a press on another row is held, after a pr
       "the row the press focused says its editor could not open"
     ).toBeUndefined();
     expect(focusedRow(view.container), "the focus left the row pressed").toBe("comment-2");
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -5511,6 +5614,7 @@ test("a hold that fails to load after a press on words outside the tree put off 
       reports(),
       "a row said its editor could not open as the editing ended, with the focus out of the tree"
     ).toEqual([]);
+    await waitForRows(document.body);
   } finally {
     load.mockRestore();
   }
@@ -5560,6 +5664,7 @@ for (const blur of [true, false]) {
         reports(),
         "a row said its editor could not open as the editing ended, with the focus out of the tree"
       ).toEqual([]);
+      await waitForRows(document.body);
     } finally {
       load.mockRestore();
     }
@@ -5597,6 +5702,7 @@ test("an editor that has drawn the node's block microtasks before the page hands
     await waitInAct(20);
     expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
     expect(rowReport(view.container), "the row said its editor could not open").toBeUndefined();
+    await waitForRows(document.body);
   } finally {
     handOver?.handle(undefined);
     handed.destroy();
@@ -5666,6 +5772,7 @@ test("an editor made again while the row is edited takes the caret back only onc
         true
       )
     );
+    await waitForRows(document.body);
   } finally {
     handOver?.handle(undefined);
     first.destroy();
@@ -5732,6 +5839,7 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
     await aTaskOn();
     expect(rowReport(view.container), "the row said its editor could not open").toBeUndefined();
     expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
+    await waitForRows(document.body);
   } finally {
     handOver?.handle(undefined);
     handed.destroy();
@@ -5782,6 +5890,7 @@ test("no edit of the editor's own goes in while its document holds no block of t
     ...before,
     "0 r1 paragraph: YA statement of the spec.",
   ]);
+  await waitForRows(document.body);
 });
 
 // The editor leaves typed text, and a key its keymap does not answer, to the browser, which edits
@@ -5807,6 +5916,7 @@ test("an edit the browser makes in the row's editor past the node's block is put
   expect(blocksOf(view), "an edit of the statement's words did not go in").toEqual(
     withWords(before, "r1", "A statement of the spec, edited.")
   );
+  await waitForRows(document.body);
 });
 
 /** Pastes `text`, and `html` where given, into the row's `editable` as a browser sends a paste. */
@@ -5843,6 +5953,7 @@ test("a paste into the row's paragraph is refused where it would make blocks bes
   expect(blocksOf(view), "two lines pasted inside the paragraph did not go in").toEqual(
     withWords(before, "r1", "A stapastedTwo\nlinestement of the spec.")
   );
+  await waitForRows(document.body);
 });
 
 // Two lines pasted into a heading put a line break in it, which stores as a heading of two lines:
@@ -5861,6 +5972,7 @@ test("a paste of two lines into the row's heading is refused, and one line goes 
   expect(blocksOf(view), "one line pasted at the heading's start did not go in").toEqual(
     withWords(before, "r1", "PastedA heading")
   );
+  await waitForRows(document.body);
 });
 
 // A drop edits the document where it lands, in whichever block that is, and words dragged out of
@@ -5907,6 +6019,7 @@ test("a drop into the row's editor outside the node's block, and a drag of its w
     // The editor's drop indicator hides itself 30 ms after a drop, which it is let do while the
     // editor stands.
     await waitInAct(50);
+    await waitForRows(document.body);
   } finally {
     points.mockRestore();
   }
@@ -5944,6 +6057,7 @@ test("on a Mac, Ctrl+H, Ctrl+D and Alt+D in a row's editor join nothing to the b
       false
     );
   }
+  await waitForRows(document.body);
 });
 
 // Escape gives the row the focus at once, and again in the next frame, once the editor has left
@@ -6036,6 +6150,7 @@ test("the frame after Escape gives the row back a focus the editor dropped, and 
       document.activeElement,
       "the frame after Escape left the focus the editor dropped on the page"
     ).toBe(statement);
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -6068,6 +6183,7 @@ test("q reaches every open question while the tree is read one node at a time", 
   await user.keyboard("q");
   await waitFor(() => expect(focusedRow(view.container)).toBe("ask-2"));
   expect(rowReport(view.container)).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 /** An issue of two comments, the first with a reply under it and the second with none. */
@@ -6104,9 +6220,7 @@ test("a zoom into a row taller than the window places its crumb line, and the ro
   let tall = 2 * window.innerHeight;
   // The row given the tall box: the row `.` zooms into, then the row `,` takes the focus to.
   let tallRow = "comment-1";
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     if (this.matches("p") && this.querySelector("[data-crumb]") !== null) {
       return new DOMRect(0, 10 - scrolledTo, 390, 20);
     }
@@ -6204,6 +6318,7 @@ test("a zoom into a row taller than the window places its crumb line, and the ro
     tall = 3 * window.innerHeight;
     await sizes.resized();
     expect(scrolledTo, "the row , took the focus to was put back at its top as it grew").toBe(out);
+    await waitForRows(document.body);
   } finally {
     sizes.restore();
     boxes.mockRestore();
@@ -6227,9 +6342,7 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
   // The one row given a box: how tall it is, and where it stands down the page. Every other row
   // is given none, which reads as whole on screen.
   let given = { height: 40, id: "comment-2", top: 300 };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     return this.matches("[data-node-row]") && this.dataset.nodeId === given.id
       ? new DOMRect(0, given.top - scrolledTo, 800, given.height)
       : new DOMRect();
@@ -6291,6 +6404,7 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
     expect(focusedRow(view.container)).toBe("comment-1");
     expect(scrolled, "the row , moved the focus to was placed twice").toHaveBeenCalledTimes(1);
     expect(scrolled).toHaveBeenCalledWith(0, window.innerHeight + 2000 - CLEARANCE);
+    await waitForRows(document.body);
   } finally {
     sizes.restore();
     boxes.mockRestore();
@@ -6311,9 +6425,7 @@ test(", from a row under the zoom's root places the root's row alone, not the ro
   // Where each row given a box stands down the page, 40 px tall; a row given none reads as whole
   // on screen.
   let tops: Readonly<Record<string, number>> = {};
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     const top = this.matches("[data-node-row]") ? tops[this.dataset.nodeId ?? ""] : undefined;
     return top === undefined ? new DOMRect() : new DOMRect(0, top - scrolledTo, 800, 40);
   });
@@ -6346,6 +6458,7 @@ test(", from a row under the zoom's root places the root's row alone, not the ro
       scrolled,
       "the zoom out brought on screen the row the focus left, not the row it is on"
     ).toHaveBeenCalledWith(0, 2000 + 40 + CLEARANCE);
+    await waitForRows(document.body);
   } finally {
     boxes.mockRestore();
     scrolled.mockRestore();
@@ -6367,9 +6480,7 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
   // until a press has started. Every other element is given no box, which reads as whole on
   // screen.
   let top: number | undefined;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     const row = this.closest<HTMLElement>("[data-node-row]");
     if (top === undefined || row?.dataset.nodeId !== "comment-1a") return new DOMRect();
     if (this === row) return new DOMRect(0, top - scrolledTo, 800, 40);
@@ -6464,9 +6575,7 @@ test("a press on a crumb keeps the row the reader is on drawn and focused where 
   // undefined until a press has started. Every other element is given no box, which reads as
   // whole on screen.
   let placed: { readonly id: string; readonly top: number } | undefined;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     const row = this.closest<HTMLElement>("[data-node-row]");
     if (placed === undefined || row?.dataset.nodeId !== placed.id) return new DOMRect();
     if (this === row) return new DOMRect(0, placed.top - scrolledTo, 800, 40);
@@ -6607,9 +6716,7 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
   // The second row 300 px down and whole on screen, until the bodies drawn above it push it below
   // the window's foot.
   let top = 300;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     return this.matches("[data-node-row]") && this.dataset.nodeId === "comment-2"
       ? new DOMRect(0, top, 800, 40)
       : new DOMRect();
@@ -6637,6 +6744,7 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
       scrolled,
       "the row the focus is in was not brought back on screen as the page grew"
     ).toHaveBeenCalledWith(0, 448);
+    await waitForRows(document.body);
   } finally {
     sizes.restore();
     boxes.mockRestore();
@@ -6668,6 +6776,7 @@ test("Right on the row the tree is zoomed to moves to its first child, or says n
   await user.keyboard("{ArrowRight}");
   await waitFor(() => expect(rowReport(view.container)).toBe(KEY_REPORTS.nothing_under));
   expect(focusedRow(view.container)).toBe("comment-2");
+  await waitForRows(document.body);
 });
 
 // At 390 by 664 Left on a child of the row the tree is zoomed to asked to zoom to that row,
@@ -6697,6 +6806,7 @@ test("Left on a child of the row the tree is zoomed to says the tree is zoomed t
   await user.keyboard("{ArrowLeft}");
   await waitFor(() => expect(view.container.querySelector("[data-crumb]")).toBeNull());
   expect(rowReport(view.container)).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 /** An issue whose outline holds a comment and then the group of its two children. */
@@ -6734,6 +6844,7 @@ test("t h puts the focus on the first child's row, and again after the reader mo
   await waitFor(() => expect(focusedRow(view.container)).toBe("CORE-3"));
   await user.keyboard("th");
   await waitFor(() => expect(focusedRow(view.container)).toBe("CORE-2"));
+  await waitForRows(document.body);
 });
 
 // A zoomed tree is rooted at the node the reader zoomed into, which holds no child, so the
@@ -6751,6 +6862,7 @@ test("t h from a zoom into a node puts the focus on the first child's row", asyn
   await user.keyboard("th");
   await waitFor(() => expect(focusedRow(view.container)).toBe("CORE-2"));
   expect(view.container.querySelector("[data-crumb]")).toBeNull();
+  await waitForRows(document.body);
 });
 
 // `t h` is offered only where the outline holds a child: on an issue with none it opens no
@@ -6774,6 +6886,7 @@ test("t h on an issue with no children changes nothing", async () => {
   expect(view.address()).toBe(before);
   expect(focusedRow(view.container)).toBe("comment-1");
   expect(rowReport(view.container)).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 // `.` zooms into the focused node, and the key then takes the reader to that node so its
@@ -6796,6 +6909,7 @@ test(". zooms into the focused node while the tree is read one node at a time", 
     type: "issue",
   });
   const view = renderTree(root);
+  await waitForRows(view.container);
   const [row] = rowsFor(view.container, "spec");
   if (row === undefined) throw new Error("the document has no row");
 
@@ -6812,6 +6926,7 @@ test(". zooms into the focused node while the tree is read one node at a time", 
   await user.keyboard(".");
   expect(rowsFor(view.container, "spec#b-r1").length).toBe(1);
   expect(rowsFor(view.container, KEY).length).toBe(0);
+  await waitForRows(document.body);
 });
 
 // Below 1024 px the outline draws one level under the node it is read from, and a deeper
@@ -6836,6 +6951,7 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
     type: "issue",
   });
   const view = renderTree(root);
+  await waitForRows(view.container);
   const head = rowsFor(view.container, "head")[0]?.querySelector<HTMLButtonElement>(
     'button[aria-label="Unfold"]'
   );
@@ -6860,6 +6976,7 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
   await waitFor(() => expect(rowsFor(view.container, "first")).toHaveLength(1));
   expect(rowsFor(view.container, "head")).toHaveLength(1);
   expect(view.container.querySelector("[data-crumb]")).toBeNull();
+  await waitForRows(document.body);
 });
 
 // A row's key is the path from the issue down to it, and it holds the pin, the open body
@@ -6882,6 +6999,7 @@ test("a row keeps its key, and its pin, through a zoom in and back out", async (
     type: "issue",
   });
   const view = renderTree(root);
+  await waitForRows(view.container);
   const [check] = rowsFor(view.container, "verification#b-c1");
   const [requirement] = rowsFor(view.container, "spec#b-r1");
   if (check === undefined || requirement === undefined) throw new Error("the tree drew no rows");
@@ -6911,6 +7029,7 @@ test("a row keeps its key, and its pin, through a zoom in and back out", async (
   expect(
     rowsFor(view.container, "verification#b-c1")[0]?.querySelector("[data-pinned]")
   ).toBeTruthy();
+  await waitForRows(document.body);
 });
 
 // The header is the issue, so the outline draws no row that repeats its key and title, and its
@@ -6928,12 +7047,14 @@ test("the outline draws no row of the issue, and opens with the focus on its fir
     type: "issue",
   });
   const view = renderTree(root);
+  await waitForRows(view.container);
   expect(rowsFor(view.container, KEY)).toHaveLength(0);
   const rows = [...view.container.querySelectorAll("[data-node-row]")];
   expect(rows.map((row) => row.getAttribute("data-node-id"))).toEqual(["comment-1", "ask-1"]);
   expect(rows.map((row) => row.getAttribute("aria-level"))).toEqual(["1", "1"]);
   // The open question waits on somebody else, so the first row is where the page opens.
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+  await waitForRows(document.body);
 });
 
 // The focused node is named in the panel by its own first line, as every place that names a node
@@ -6959,6 +7080,7 @@ test("a focused row whose node has no words names it by its kind, not its id", a
   await waitFor(() => expect(focusedRow(view.container)).toBe("plan#b-t1"));
   expect(view.focusedNode()?.id).toBe("plan#b-t1");
   expect(panelWords(view.focusedNode())).toBe("plan task");
+  await waitForRows(document.body);
 });
 
 // The page opens with the focus on the first open question that waits on the reader, in the
@@ -6984,7 +7106,11 @@ test("the page opens with the focus on the first open question that waits on the
     type: "issue",
   });
   const view = renderTree(root);
-  await waitFor(() => expect(focusedRow(view.container)).toBe("ask-mine"));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("ask-mine"));
+  } finally {
+    view.unmount();
+  }
 });
 
 // The question the page opens on takes the focus while the outline's other reads are still out,
@@ -7023,6 +7149,7 @@ test("the open question the page opens on is held on screen as the page grows, u
     scrolled.mockClear();
     await sizes.resized(document.body);
     expect(scrolled).not.toHaveBeenCalled();
+    await waitForRows(document.body);
   } finally {
     sizes.restore();
     scrolled.mockRestore();
@@ -7113,8 +7240,10 @@ test("a read that draws the first row's node nowhere gives the focus to the row 
       type: "issue",
     })
   );
+  await waitForRows(container);
   expect(rowsFor(container, "comment-1")).toHaveLength(1);
   await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  await waitForRows(document.body);
 });
 
 // The same where the read draws the row the opening focused again, under its new parent, and a
@@ -7148,12 +7277,14 @@ test("a focus a redraw drops while the page opens goes back to the same node's n
       type: "issue",
     })
   );
+  await waitForRows(container);
   const drawnAgain = rowsFor(container, "ask-theirs").map((row) => row.dataset.rowKey);
   expect(drawnAgain).toHaveLength(1);
   expect(drawnAgain).not.toContain(theirsKey);
   await waitFor(() =>
     expect(focusedRow(container), "the row drawn again lost the focus").toBe("ask-theirs")
   );
+  await waitForRows(document.body);
 });
 
 // The opening takes the focus back only from a row that has left the page. A row still on it
@@ -7175,6 +7306,7 @@ test("a focus taken off the opening's row while the row stays on the page ends t
       type: "issue",
     })
   );
+  await waitForRows(container);
   expect(rowsFor(container, "comment-0")).toHaveLength(1);
   expect(document.activeElement).toBe(document.body);
 });
@@ -7227,6 +7359,7 @@ test("the question the page opened on takes back a focus a redraw drops, and kee
     const questionKey = rowsFor(container, "ask-mine")[0]?.dataset.rowKey;
 
     tree.redraw(placedUnder(true));
+    await waitForRows(container);
     const drawnAgain = rowsFor(container, "ask-mine").map((row) => row.dataset.rowKey);
     expect(drawnAgain).toHaveLength(1);
     expect(drawnAgain).not.toContain(questionKey);
@@ -7239,6 +7372,7 @@ test("the question the page opened on takes back a focus a redraw drops, and kee
 
     // The answer arrives: the question is open no more, and waits on the reader no more.
     tree.redraw(placedUnder(false));
+    await waitForRows(container);
     await nextFrame();
     expect(
       focusedRow(container),
@@ -7282,6 +7416,7 @@ test("the question the opening unfolded again after its answer keeps the focus t
 
     // The answer folds the thread the frontier alone opened, and the opening unfolds it again.
     tree.redraw(node({ children: [thread(false)], id: KEY, type: "issue" }));
+    await waitForRows(container);
     await nextFrame();
     expect(focusedRow(container), "the answer moved the focus off the question").toBe("ask-mine");
     const unfolded = rowsFor(container, "ask-mine")[0];
@@ -7313,6 +7448,7 @@ test("the question the opening unfolded again after its answer keeps the focus t
         type: "issue",
       })
     );
+    await waitForRows(container);
     await nextFrame();
     expect(
       rowsFor(container, "ask-mine"),
@@ -7325,6 +7461,7 @@ test("the question the opening unfolded again after its answer keeps the focus t
       focusedRow(container),
       "the later read left the focus off the question: the answer's unfolding ended the opening"
     ).toBe("ask-mine");
+    await waitForRows(document.body);
   } finally {
     sizes.restore();
     scrolled.mockRestore();
@@ -7365,6 +7502,7 @@ test("a question the page opened on that leaves the tree is gone back to once, n
     }
     expect(rowsFor(container, "ask-1")).toHaveLength(0);
     expect(rowsFor(container, "comment-1")).toHaveLength(1);
+    await waitForRows(document.body);
   } finally {
     loop.mockRestore();
   }
@@ -7400,6 +7538,7 @@ test("an address's node takes the focus back until the reader acts, and not afte
   expect(document.activeElement, "a tree drawn after the reader acted took the focus back").toBe(
     document.body
   );
+  await waitForRows(document.body);
 });
 
 // The tester's red row on c-outline (`an issue opened by a link opens with the focus on its
@@ -7461,6 +7600,7 @@ test("an address's node takes the focus back from what holds the tree", async ()
       "the address's node left the focus on what holds the tree"
     ).toBe("comment-2")
   );
+  await waitForRows(document.body);
 });
 
 // A read that answers before the frame an address's landing waits for draws the tree again, and
@@ -7477,6 +7617,7 @@ test("a tree drawn again before an address's landing frame leaves the landing to
   const frames = framesByHand();
   try {
     const view = renderTree(root, { reveal: [root, named] });
+    await waitForRows(view.container);
     // The frames the render that drew the address's row asked for, the landing's among them.
     const first = frames.asked();
     view.redraw();
@@ -7486,6 +7627,7 @@ test("a tree drawn again before an address's landing frame leaves the landing to
       focusedRow(view.container),
       "the address's row took no focus in the frame its landing first asked for"
     ).toBe("comment-2");
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -7506,6 +7648,7 @@ test("a tree drawn again before the opening's first-row frame leaves the focus t
   const frames = framesByHand();
   try {
     const view = renderTree(root);
+    await waitForRows(view.container);
     // The frames the first render asked for, the first row's among them.
     const first = frames.asked();
     view.redraw();
@@ -7515,6 +7658,7 @@ test("a tree drawn again before the opening's first-row frame leaves the focus t
       focusedRow(view.container),
       "the first row took no focus in the frame the opening first asked for"
     ).toBe("comment-1");
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -7533,6 +7677,7 @@ test("a tree drawn again before the landing on the question the page opens on le
   const frames = framesByHand();
   try {
     const view = renderTree(root);
+    await waitForRows(view.container);
     // The frames the first render asked for, the question's landing among them.
     const first = frames.asked();
     view.redraw();
@@ -7542,6 +7687,7 @@ test("a tree drawn again before the landing on the question the page opens on le
       focusedRow(view.container),
       "the question took no focus in the frame its landing first asked for"
     ).toBe("ask-1");
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -7565,7 +7711,9 @@ test("a question whose read answers before the first row's frame takes the focus
   try {
     const tree = renderPageTree(node({ children: [first], id: KEY, type: "issue" }));
     const { container } = tree.view;
+    await waitForRows(container);
     tree.redraw(node({ children: [first, question], id: KEY, type: "issue" }));
+    await waitForRows(container);
     await frames.run();
     expect(focusedRow(container), "the question whose read answered took no focus").toBe("ask-1");
 
@@ -7586,11 +7734,13 @@ test("a question whose read answers before the first row's frame takes the focus
         type: "issue",
       })
     );
+    await waitForRows(container);
     await frames.run();
     expect(
       focusedRow(container),
       "the question's row drawn again lost the focus: the first row's frame ended the opening"
     ).toBe("ask-1");
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -7614,6 +7764,7 @@ test("a focus a script puts on a control before the question's landing frame sta
   try {
     const tree = renderPageTree(node({ children: [question], id: KEY, type: "issue" }));
     const { container } = tree.view;
+    await waitForRows(container);
     const asked = rowsFor(container, "ask-1")[0];
     await act(async () => control.focus());
     // A later read places the question under a node that has arrived since.
@@ -7632,6 +7783,7 @@ test("a focus a script puts on a control before the question's landing frame sta
         type: "issue",
       })
     );
+    await waitForRows(container);
     expect(rowsFor(container, "ask-1"), "the read drew the question's row nowhere").toHaveLength(1);
     expect(rowsFor(container, "ask-1")[0], "the read kept the question's row").not.toBe(asked);
     await frames.run();
@@ -7639,6 +7791,7 @@ test("a focus a script puts on a control before the question's landing frame sta
       document.activeElement,
       "the question's row drawn again took the focus from the control a script focused"
     ).toBe(control);
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -7662,6 +7815,7 @@ test("reads that draw the tree again while the question's landing waits end noth
     const asking = node({ children: [first, question], id: KEY, type: "issue" });
     const tree = renderPageTree(asking);
     const { container } = tree.view;
+    await waitForRows(container);
     // Other reads draw the tree again before the landing's frame.
     tree.redraw(asking);
     tree.redraw(asking);
@@ -7685,11 +7839,13 @@ test("reads that draw the tree again while the question's landing waits end noth
         type: "issue",
       })
     );
+    await waitForRows(container);
     await frames.run();
     expect(
       focusedRow(container),
       "the question's row drawn again lost the focus: a redraw while its landing waited ended the opening"
     ).toBe("ask-1");
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -7714,6 +7870,7 @@ test("a focus on the question's own row while its landing waits is still the ope
   try {
     const tree = renderPageTree(node({ children: [question], id: KEY, type: "issue" }));
     const { container } = tree.view;
+    await waitForRows(container);
     const asked = rowsFor(container, "ask-1")[0];
     await act(async () => asked?.focus());
     expect(focusedRow(container), "the script's focus is not on the question's row").toBe("ask-1");
@@ -7736,6 +7893,7 @@ test("a focus on the question's own row while its landing waits is still the ope
         type: "issue",
       })
     );
+    await waitForRows(container);
     expect(rowsFor(container, "ask-1"), "the read drew the question's row nowhere").toHaveLength(1);
     expect(rowsFor(container, "ask-1")[0], "the read kept the question's row").not.toBe(asked);
     await frames.run();
@@ -7743,6 +7901,7 @@ test("a focus on the question's own row while its landing waits is still the ope
       focusedRow(container),
       "the question's row drawn again lost the focus: the focus on it while its landing waited ended the opening"
     ).toBe("ask-1");
+    await waitForRows(document.body);
   } finally {
     frames.restore();
   }
@@ -7790,16 +7949,18 @@ test("a row the page lands on takes the focus in the next frame, without a scrol
   });
   const focusesOf = (row: HTMLElement | undefined) =>
     focuses.filter(({ element }) => element === row).map(({ options }) => options);
+  const frames = framesByHand();
   try {
     for (const [what, root, reveal, landsOn] of landings) {
       focuses.length = 0;
       const view = renderTree(root, reveal === undefined ? {} : { reveal });
+      await waitForRows(view.container);
       const row = rowsFor(view.container, landsOn)[0];
       expect(row, `${what} draws no row`).toBeDefined();
       expect(focusesOf(row), `${what} took the focus in the commit that drew it`).toEqual([]);
       expect(document.activeElement).toBe(document.body);
 
-      await nextFrame();
+      await frames.run();
       expect(focusedRow(view.container), `${what} has no focus after the next frame`).toBe(landsOn);
       expect(focusesOf(row), `${what} was focused with a scroll, or more than once`).toEqual([
         { preventScroll: true },
@@ -7812,6 +7973,7 @@ test("a row the page lands on takes the focus in the next frame, without a scrol
     focuses.length = 0;
     const tree = renderPageTree(node({ children: [first], id: KEY, type: "issue" }));
     const { container } = tree.view;
+    await waitForRows(container);
     const asked = rowsFor(container, "comment-1")[0];
     tree.redraw(
       node({
@@ -7820,10 +7982,11 @@ test("a row the page lands on takes the focus in the next frame, without a scrol
         type: "issue",
       })
     );
+    await waitForRows(container);
     expect(asked?.isConnected, "the read took the first row it was asked for off the page").toBe(
       true
     );
-    await nextFrame();
+    await frames.run();
     expect(focusedRow(container), "the row first when the frame came has no focus").toBe(
       "comment-0"
     );
@@ -7845,9 +8008,10 @@ test("a row the page lands on takes the focus in the next frame, without a scrol
       ] as const) {
         focuses.length = 0;
         const view = renderTree(root, reveal === undefined ? {} : { reveal });
+        await waitForRows(view.container);
         expect(document.activeElement).toBe(document.body);
         await act(async () => run());
-        await nextFrame();
+        await frames.run();
         expect(document.activeElement, `${what} took the focus from where ${came} left it`).toBe(
           stays
         );
@@ -7861,6 +8025,7 @@ test("a row the page lands on takes the focus in the next frame, without a scrol
     }
   } finally {
     focus.mockRestore();
+    frames.restore();
   }
 });
 
@@ -7885,9 +8050,7 @@ test("the first row the page opens on scrolls nothing, and the first j places th
   // box is empty.
   const tall = 2 * window.innerHeight;
   const second = { bottom: 100 + tall + 40, top: 100 + tall };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     const id = this.matches("[data-node-row]") ? this.dataset.nodeId : undefined;
     if (id === "comment-1") return new DOMRect(0, 100, 800, tall);
     if (id === "comment-2") return new DOMRect(0, second.top, 800, second.bottom - second.top);
@@ -7906,6 +8069,7 @@ test("the first row the page opens on scrolls nothing, and the first j places th
     const by = scrolled.mock.calls[0]?.[1] ?? 0;
     expect(second.top - by).toBeGreaterThanOrEqual(0);
     expect(second.bottom - by).toBeLessThanOrEqual(window.innerHeight);
+    await waitForRows(document.body);
   } finally {
     boxes.mockRestore();
     scrolled.mockRestore();
@@ -7934,6 +8098,7 @@ test("a key with nowhere to go says so at its row, until the next move", async (
   await user.keyboard("j");
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-2"));
   expect(rowReport(view.container)).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 /**
@@ -8003,10 +8168,12 @@ test("Home on the first row says it is the first row", async () => {
     on: "comment-1",
     report: KEY_REPORTS.first_row,
   });
+  await waitForRows(document.body);
 });
 
 test("k on the first row says it is the first row", async () => {
   await expectNowhereToGo({ key: "k", next: "j", on: "comment-1", report: KEY_REPORTS.first_row });
+  await waitForRows(document.body);
 });
 
 test("Up on the first row says it is the first row", async () => {
@@ -8016,6 +8183,7 @@ test("Up on the first row says it is the first row", async () => {
     on: "comment-1",
     report: KEY_REPORTS.first_row,
   });
+  await waitForRows(document.body);
 });
 
 test("End on the last row says it is the last row", async () => {
@@ -8026,6 +8194,7 @@ test("End on the last row says it is the last row", async () => {
     report: KEY_REPORTS.last_row,
     to: "{End}",
   });
+  await waitForRows(document.body);
 });
 
 test("j on the last row says it is the last row", async () => {
@@ -8036,6 +8205,7 @@ test("j on the last row says it is the last row", async () => {
     report: KEY_REPORTS.last_row,
     to: "j",
   });
+  await waitForRows(document.body);
 });
 
 test("Down on the last row says it is the last row", async () => {
@@ -8046,6 +8216,7 @@ test("Down on the last row says it is the last row", async () => {
     report: KEY_REPORTS.last_row,
     to: "j",
   });
+  await waitForRows(document.body);
 });
 
 test("Right on a row with nothing under it says so, the whole tree drawn or read one node at a time", async () => {
@@ -8056,6 +8227,7 @@ test("Right on a row with nothing under it says so, the whole tree drawn or read
     report: KEY_REPORTS.nothing_under,
     to: "j",
   });
+  await waitForRows(document.body);
 });
 
 test("Left on a top-level row of the whole tree with nothing to fold says the whole issue is drawn", async () => {
@@ -8065,6 +8237,7 @@ test("Left on a top-level row of the whole tree with nothing to fold says the wh
     on: "comment-1",
     report: KEY_REPORTS.whole_tree,
   });
+  await waitForRows(document.body);
 });
 
 test(". on the row the tree is zoomed to says the tree is zoomed to it already", async () => {
@@ -8076,6 +8249,7 @@ test(". on the row the tree is zoomed to says the tree is zoomed to it already",
     to: ".",
     zoomed: true,
   });
+  await waitForRows(document.body);
 });
 
 // Where the whole tree is drawn, Left on the row the tree is zoomed to folded nothing, since the
@@ -8091,6 +8265,7 @@ test("Left on the row the tree is zoomed to, the whole tree drawn, says the tree
     widths: [1440],
     zoomed: true,
   });
+  await waitForRows(document.body);
 });
 
 // A zoom the drawn tree no longer holds - the reader zoomed into a row, then a filter left that
@@ -8473,6 +8648,7 @@ test("an ask of the Contents pane is acted on once, across the tree being drawn 
   await tree.show(false);
   await tree.show(true);
   await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  await waitForRows(document.body);
 });
 
 // The Contents list asks the outline through the page's provider, and each call is a request of
@@ -8512,6 +8688,7 @@ test("a request sent with useAskOutline takes the outline to a node, or to its b
   await tree.ask("comment-2", false);
   await waitFor(() => expect(focusedRow(container)).toBe("comment-2"));
   expect(container.querySelector("[data-crumb]")).toBeNull();
+  await waitForRows(document.body);
 });
 
 // Focus branch, the Contents pane's toggle, is the page's, held above the outline by
@@ -8557,6 +8734,7 @@ test("an outline drawn again while Focus branch is on draws the last request's b
     await tree.show(false);
     await act(async () => control.focus());
     await tree.show(true);
+    await waitForRows(container);
     expect(
       [...container.querySelectorAll<HTMLElement>("[data-node-row]")].map(
         (row) => row.dataset.nodeId
@@ -8570,6 +8748,7 @@ test("an outline drawn again while Focus branch is on draws the last request's b
     await tree.ask("comment-1", false);
     await waitFor(() => expect(rowsFor(container, "comment-2")).toHaveLength(1));
     expect(container.querySelector("[data-crumb]")).toBeNull();
+    await waitForRows(document.body);
   } finally {
     control.remove();
   }
@@ -8616,6 +8795,7 @@ test("an outline drawn again on Focus branch's node opens on that node, not on a
   ).toEqual(["comment-1", "comment-1a"]);
   expect(rowsFor(container, "ask-1")).toHaveLength(0);
   expect(container.querySelector(`[data-crumb="${KEY}"]`)).not.toBeNull();
+  await waitForRows(document.body);
 });
 
 // The fold's half of a finding of the tester's: a reply the reader wrote under a folded branch
@@ -8663,6 +8843,7 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
   expect(rowsFor(container, "comment-2")).toHaveLength(1);
   expect(tree.writer()?.landing).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 // The reviewer's finding on the landing: one the writer already holds as the tree mounts was
@@ -8718,7 +8899,11 @@ test("a landing made while the outline was not drawn moves no focus when the out
     expect(focusedRow(container)).toBe("comment-1");
     expect(rowsFor(container, "comment-3")).toHaveLength(0);
   } finally {
-    realClock();
+    try {
+      tree.view.unmount();
+    } finally {
+      realClock();
+    }
   }
 });
 
@@ -8749,7 +8934,11 @@ test("a landing's late fallback leaves the focus where the reader moved it", asy
     expect(focusedRow(container)).toBe("comment-2");
     expect(tree.writer()?.landing).toBeUndefined();
   } finally {
-    realClock();
+    try {
+      tree.view.unmount();
+    } finally {
+      realClock();
+    }
   }
 });
 
@@ -8828,6 +9017,7 @@ test("a landing under a turn of the history is left to the history, and one unde
     )
   );
   expect(tree.writer()?.landing).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 // Decision 573: a person's reply to an agents' comment tied to no text takes that thread out of
@@ -8901,6 +9091,7 @@ test("a reply that takes an agents' comment thread out of the history lands on t
   );
   expect(rowsFor(container, agent.id), "the agent's comment is not drawn").toHaveLength(1);
   expect(tree.writer()?.landing).toBeUndefined();
+  await waitForRows(document.body);
 });
 
 // A landing under a node the outline draws no row of ends at once with the focus where it was,
@@ -8959,6 +9150,7 @@ test("a landing under a node the outline draws no row of, which the reply does n
     focusedRow(container),
     "the row drawn again took the reader to their earlier reply under it"
   ).toBe("comment-1");
+  await waitForRows(document.body);
 });
 
 // `r` sets the line at the foot to reply to the focused row, and `a` the writer's answer to the
@@ -9028,6 +9220,7 @@ test("r and a on the focused row set the page's writer", async () => {
     })
   );
   expect(tree.writer()?.reply).toBeNull();
+  await waitForRows(document.body);
 });
 
 // The architect's ruling on a node's one line: a crumb draws one line for a node, so it is the
@@ -9070,6 +9263,7 @@ test("a crumb is its node's first line cut at a word, and the issue's is its key
   expect(long.startsWith(crumb.slice(0, -1))).toBe(true);
   expect(long.charAt(crumb.length - 1)).toBe(" ");
   expect(crumbs[1]?.className).not.toContain("truncate");
+  await waitForRows(document.body);
 });
 
 // No node is named by its id. A crumb of a node with no words of its own, a plan task drawn
@@ -9104,6 +9298,7 @@ test("a crumb of a node with no words is its kind's word, not its id", async () 
     return found;
   });
   expect(crumbs[1]?.textContent).toBe(NODE_TYPE_NAMES.plan_task);
+  await waitForRows(document.body);
 });
 
 // R8 and issue page decision 350: a reference reads as its target's name, the short form gone. A
@@ -9186,6 +9381,7 @@ test("a row of the outline waits on the page's read for a reference the page ask
     view.publish(publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords("comment-1")).toContain(`See ${name} first.`));
     view.reread(tree(comment("comment-1"), comment("comment-2")));
+    await waitForRows(view.container);
     expect(rowWords("comment-2"), "a row drawn after the name came drew it later").toContain(
       `See ${name} first.`
     );
@@ -9218,6 +9414,7 @@ test("a chip drawn once the store holds its block's line draws it in the render 
   try {
     await waitFor(() => expect(chipOf("comment-1"), "the chip drew no line").toBe("Keep it"));
     view.reread(tree(row("comment-1"), row("comment-2")));
+    await waitForRows(view.container);
     expect(chipOf("comment-2"), "a chip drawn after its line came drew it later").toBe("Keep it");
   } finally {
     view.unmount();
@@ -9279,6 +9476,7 @@ test("a crumb of a deleted comment draws its deleted line, and an edited one's s
     edited: crumbs[2]?.textContent,
     storedTime: deleted?.textContent?.includes(deletedAt),
   }).toEqual({ deletedLine: true, edited: "Ship it. · edited", storedTime: false });
+  await waitForRows(document.body);
 });
 
 /** Seeds `client` with the reader and every read the body's tree is built from (`slots/body.tsx`),
@@ -9342,6 +9540,7 @@ test("the outline says the issue holds nothing only once the reads its nodes com
         "the outline does not say the issue holds nothing once every read has answered empty"
       ).toContain(EMPTY_STATE_LINES.conversation)
     );
+    await waitForRows(document.body);
   } finally {
     comments.mockRestore();
     names.mockRestore();
@@ -9420,6 +9619,7 @@ test("under a words filter the outline does not say nothing holds the words whil
       ).toHaveLength(1)
     );
     expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.no_match);
+    await waitForRows(document.body);
   } finally {
     blocks.mockRestore();
     names.mockRestore();
@@ -9463,6 +9663,7 @@ test("under a words filter the outline says nothing holds the words once the nam
       rowsFor(view.container, "spec#b-t1"),
       "the step was drawn though its words do not hold the filter's"
     ).toHaveLength(0);
+    await waitForRows(document.body);
   } finally {
     blocks.mockRestore();
     names.mockRestore();
@@ -9498,6 +9699,7 @@ test("with no filter the outline says the issue holds nothing while the names re
       client.isFetching({ queryKey: ["reference-targets"] }),
       "the names read is not out"
     ).toBe(1);
+    await waitForRows(document.body);
   } finally {
     blocks.mockRestore();
     names.mockRestore();
@@ -9576,6 +9778,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
     // Long enough for a read the mount started to have been sent.
     await waitInAct(50);
     expect(sent(), "the outline mounted again read again what it waits on").toBe(loaded);
+    await waitForRows(document.body);
   } finally {
     setSystemTime();
     for (const spy of [...reads, ...others]) spy.mockRestore();
@@ -9691,6 +9894,7 @@ test("Back to an address after a fold on its path draws its node again", async (
       ).toBe(1)
     );
     expect(rowsFor(container, "head-b")[0]?.getAttribute("aria-expanded")).toBe("true");
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
   }
@@ -9723,6 +9927,7 @@ test("a comment's address followed while the reader is zoomed into another branc
       container.querySelector("[data-crumb]"),
       "the zoom into the other branch stood after the following"
     ).toBeNull();
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
   }
@@ -9761,6 +9966,7 @@ test("the same address followed twice lands both times, and a redraw of it after
     expect(focusedRow(container), "a redraw of the same following landed on the node again").toBe(
       moved
     );
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
   }
@@ -9803,6 +10009,7 @@ test("an address naming an item no node holds draws the item's failure once the 
       `That link doesn't name a comment on ${KEY} — it may have been deleted.`
     );
     expect(body.view.queryByRole("tree"), "the outline is drawn beside the failure").toBeNull();
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -9857,6 +10064,7 @@ test("an item's failed line stays drawn, with the focus on it and the same alert
       "the item's alert was drawn again, which says a failure again that came only once"
     ).toBe(alert);
     expect(read, "the item was read again as the reads went out").toHaveBeenCalledTimes(1);
+    await waitForRows(document.body);
   } finally {
     blocks.mockRestore();
     names.mockRestore();
@@ -9896,8 +10104,12 @@ test("an address naming a turn of a thread the history holds lands on its neares
     ).not.toHaveBeenCalled();
     expect(body.view.queryByRole("heading", { name: "Comment not found" })).toBeNull();
   } finally {
-    names.mockRestore();
-    read.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      names.mockRestore();
+      read.mockRestore();
+    }
   }
 });
 
@@ -9971,6 +10183,7 @@ test("an agents-only turn's landing on the issue, kept while a document added to
       focusedRow(container),
       "the focus left the row the reader zoomed to once the added documents' blocks answered"
     ).toBe(zoomedOn);
+    await waitForRows(document.body);
   } finally {
     blocks.mockRestore();
     names.mockRestore();
@@ -10011,6 +10224,7 @@ test("an item's failure drawn after the reader pressed a key leaves the focus wh
         "the same address followed again, with no act since, left the focus off the failure's line"
       ).toBe(body.view.getByRole("heading", { name: "Comment not found" }))
     );
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -10118,6 +10332,7 @@ test("an item's failure drawn in place of the outline after the reader moved to 
         "the line that names no comment, drawn in place of the outline the reader had moved in, left the focus on the page's body"
       ).toBe(heading)
     );
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -10321,6 +10536,7 @@ test("a line drawn in place of the outline takes the focus though taking out the
         "the line that names no comment, drawn in place of the outline whose focused row fired focusout as it was taken out, left the focus on the page's body"
       ).toBe(heading)
     );
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -10366,6 +10582,7 @@ test("an item whose read failed draws a Retry that is busy while it reads again,
       body.view.getByRole("alert"),
       "the second failure left the first failure's alert standing, which says nothing again"
     ).not.toBe(first);
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -10487,6 +10704,8 @@ test("a failed names read draws its line over the tree with every row drawn, and
         ),
       OWN_WORDS
     );
+    // The rows arrive across tasks (`row-paint.ts`): a row not drawn yet was taken by nothing.
+    await waitForRows(container);
     const drawn = drawnRowIds(container);
     expect(drawn, "the failed names read took rows off the outline").toEqual(
       expect.arrayContaining(["head-a", "head-b"])
@@ -10497,6 +10716,7 @@ test("a failed names read draws its line over the tree with every row drawn, and
     expect(names.mock.calls.length, "the Retry did not ask the names again").toBe(2);
     expect(messages.mock.calls.length, "the names' Retry asked another read again").toBe(0);
     expect(drawnRowIds(container), "the rows changed once the names answered").toEqual(drawn);
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     messages.mockRestore();
@@ -10535,8 +10755,12 @@ test("a names line that stands again for a failure it counted is drawn without s
     ).not.toHaveAttribute("role");
     expect(body.view.queryByRole("alert"), "a line standing again spoke").toBeNull();
   } finally {
-    await act(async () => out.resolve({ targets: [] } as never));
-    names.mockRestore();
+    try {
+      cleanup();
+      await act(async () => out.resolve({ targets: [] } as never));
+    } finally {
+      names.mockRestore();
+    }
   }
 });
 
@@ -10568,6 +10792,8 @@ test("a failed asks read draws its line over the tree and opens the page on its 
       inTree: false,
       overTree: true,
     });
+    // The rows arrive across tasks (`row-paint.ts`): a row not drawn yet was taken by nothing.
+    await waitForRows(container);
     expect(drawnRowIds(container), "the failed asks read took the comments' rows away").toEqual(
       expect.arrayContaining(["head-a", "head-b"])
     );
@@ -10588,9 +10814,13 @@ test("a failed asks read draws its line over the tree and opens the page on its 
     expect(rowsFor(container, WAITING_QUESTION.id).length, "the question drew no row").toBe(1);
     await focusOnTabStopRow(container, "asks");
   } finally {
-    asks.mockRestore();
-    messages.mockRestore();
-    names.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      asks.mockRestore();
+      messages.mockRestore();
+      names.mockRestore();
+    }
   }
 });
 
@@ -10643,12 +10873,14 @@ async function namesLineOverView(preset: "plan" | "verification", view: string):
 // view, after its own reads' lines, and its Retry reads the names again.
 test("under the Verification view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
   await namesLineOverView("verification", "Verification view");
+  await waitForRows(document.body);
 });
 
 // The Plan view, the same: its bars, chips and steps wait on the page's names, and said nothing
 // when their read failed.
 test("under the Plan view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
   await namesLineOverView("plan", "Plan view");
+  await waitForRows(document.body);
 });
 
 /** Where the focus is in `container`: the id of the row that holds it, a failed read's Retry
@@ -10755,6 +10987,7 @@ test("a failed read's line stays drawn, busy, with the focus on its Retry while 
     await failedLinesGone(container, "asks");
     expect(rowsFor(container, WAITING_QUESTION.id).length, "the question drew no row").toBe(1);
     await focusOnTabStopRow(container, "asks");
+    await waitForRows(document.body);
   } finally {
     asks.mockRestore();
     messages.mockRestore();
@@ -10823,9 +11056,13 @@ test("a read whose refresh failed while it holds its answer draws no line, and a
       "the page opened after the asks' refresh failed drew a line, though the read holds its answer"
     ).toBe(0);
   } finally {
-    asks.mockRestore();
-    messages.mockRestore();
-    names.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      asks.mockRestore();
+      messages.mockRestore();
+      names.mockRestore();
+    }
   }
 });
 
@@ -10875,6 +11112,7 @@ test("a failed results read draws its line over the tree, and the page opens on 
     expect(focusPlace(container), "a frame after the opening moved its focus").toBe(
       WAITING_QUESTION.id
     );
+    await waitForRows(document.body);
   } finally {
     asks.mockRestore();
     names.mockRestore();
@@ -10921,9 +11159,13 @@ test("with the asks and the results reads failed, the page opens on the asks' Re
       onRetryOf(STATE_LINES.asks_unreadable)
     );
   } finally {
-    asks.mockRestore();
-    names.mockRestore();
-    results.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      asks.mockRestore();
+      names.mockRestore();
+      results.mockRestore();
+    }
   }
 });
 
@@ -10964,6 +11206,7 @@ test("with the asks read failed, the page opens on a question that waits on the 
     expect(focusPlace(container), "a frame after the opening moved its focus").toBe(
       WAITING_QUESTION.id
     );
+    await waitForRows(document.body);
   } finally {
     asks.mockRestore();
     names.mockRestore();
@@ -11019,6 +11262,7 @@ test("a failed asks read that answers with a question that waits before its Retr
       focusPlace(container),
       "the asks' line that left before its frame handed the opening on elsewhere than to the question that waits"
     ).toBe(WAITING_QUESTION.id);
+    await waitForRows(document.body);
   } finally {
     frames.restore();
     asks.mockRestore();
@@ -11068,6 +11312,7 @@ test("a failed comments read opens the page on its Retry where no question waits
     expect(focusPlace(container), "a frame after the opening moved its focus").toBe(
       onRetryOf(STATE_LINES.comments_unreadable)
     );
+    await waitForRows(document.body);
   } finally {
     asks.mockRestore();
     comments.mockRestore();
@@ -11145,9 +11390,13 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
     ).toBeNull();
     expect(names.mock.calls.length, "the names were read again while the asks read ran").toBe(1);
   } finally {
-    await act(async () => out.resolve([] as never));
-    asks.mockRestore();
-    names.mockRestore();
+    try {
+      cleanup();
+      await act(async () => out.resolve([] as never));
+    } finally {
+      asks.mockRestore();
+      names.mockRestore();
+    }
   }
 });
 
@@ -11229,9 +11478,13 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
       "the names' alert was drawn again, which says a failure again that came only once"
     ).toBe(alert);
   } finally {
-    await act(async () => namesOut.resolve({ targets: [] } as never));
-    asks.mockRestore();
-    names.mockRestore();
+    try {
+      cleanup();
+      await act(async () => namesOut.resolve({ targets: [] } as never));
+    } finally {
+      asks.mockRestore();
+      names.mockRestore();
+    }
   }
 });
 
@@ -11318,9 +11571,13 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
       "the names' Retry does not read busy while the one more read runs under the new addresses"
     ).toBe("true");
   } finally {
-    await act(async () => moreOut.resolve({ targets: [] } as never));
-    blocks.mockRestore();
-    names.mockRestore();
+    try {
+      cleanup();
+      await act(async () => moreOut.resolve({ targets: [] } as never));
+    } finally {
+      blocks.mockRestore();
+      names.mockRestore();
+    }
   }
 });
 
@@ -11412,9 +11669,13 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
       "the names' Retry does not read busy while the batched read is out"
     ).toBe("true");
   } finally {
-    await act(async () => batchedOut.resolve({ targets: [] } as never));
-    blocks.mockRestore();
-    names.mockRestore();
+    try {
+      cleanup();
+      await act(async () => batchedOut.resolve({ targets: [] } as never));
+    } finally {
+      blocks.mockRestore();
+      names.mockRestore();
+    }
   }
 });
 
@@ -11497,10 +11758,14 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
       namesBefore
     );
   } finally {
-    await act(async () => asksOut.resolve([] as never));
-    asks.mockRestore();
-    blocks.mockRestore();
-    names.mockRestore();
+    try {
+      cleanup();
+      await act(async () => asksOut.resolve([] as never));
+    } finally {
+      asks.mockRestore();
+      blocks.mockRestore();
+      names.mockRestore();
+    }
   }
 });
 
@@ -11583,6 +11848,7 @@ test("a names line both names reads stand failed by keeps its alert and the focu
       line.querySelector('[role="alert"]'),
       "the names' alert was drawn again as the one more read answered, which says a failure again that came only once"
     ).toBe(alert);
+    await waitForRows(document.body);
   } finally {
     blocks.mockRestore();
     names.mockRestore();
@@ -11789,6 +12055,7 @@ test("the line that the issue has no children stays drawn, with the focus on it,
       "the children's line was drawn anew once the added documents' blocks answered"
     ).toBe(true);
     expect(document.activeElement, "the focus left the children's line").toBe(heading);
+    await waitForRows(document.body);
   } finally {
     blocks.mockRestore();
     names.mockRestore();
@@ -11834,6 +12101,7 @@ test("a comment the address landed on that leaves the tree leaves the outline dr
       read,
       "the comment the tree held was read as an item it may not hold"
     ).not.toHaveBeenCalled();
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -11884,14 +12152,16 @@ async function dropFocusedComment(
 /** Whether the row of `id` is the reader's place in the tree: the tree's one tab stop, its body
  *  drawn as a focused row's is. */
 async function expectReadersPlace(container: HTMLElement, id: string): Promise<void> {
-  const row = rowsFor(container, id)[0];
-  expect(row?.tabIndex, `the tree's tab stop is not on ${id}'s row, which holds the focus`).toBe(0);
-  await waitFor(() =>
+  await waitFor(() => {
+    const row = rowsFor(container, id)[0];
+    expect(row?.tabIndex, `the tree's tab stop is not on ${id}'s row, which holds the focus`).toBe(
+      0
+    );
     expect(
       row?.querySelector("[data-node-body]"),
       `${id}'s row holds the focus and draws no body`
-    ).not.toBeNull()
-  );
+    ).not.toBeNull();
+  });
 }
 
 /** A read by another session that drops the focused comment's row, `when` the reader did what
@@ -11954,6 +12224,7 @@ test.each([
   "a read that drops the focused row %s leaves the focus on the page's body and scrolls nothing",
   async (when, readerAct) => {
     await expectDropLeavesBody(when, readerAct);
+    await waitForRows(document.body);
   }
 );
 
@@ -11985,6 +12256,7 @@ test("a read that drops the focused row after a pin of another issue landed leav
       }
       expect(pinned, "the pin of the other issue was not written").toHaveBeenCalled();
     });
+    await waitForRows(document.body);
   } finally {
     states.mockRestore();
     pinned.mockRestore();
@@ -12109,6 +12381,7 @@ test("a read that drops the focused row a write of the reader's landed on hands 
     focusedRow(container),
     "a read that dropped the row a write of the reader's landed on left the focus on no row of the tree, or not on the next row"
   ).toBe("comment-3");
+  await waitForRows(document.body);
 });
 
 // A write of the reader's that lands is theirs whatever read draws it: Keep on a decision that
@@ -12253,6 +12526,7 @@ test("a read that drops the focused row being edited ends the editing and leaves
     expect(rowLetGo(row), "the row Tab left kept its body or its focused look").toBe(true)
   );
   expect(view.focusedNode(), "the panel still holds the facts of the row Tab left").toBeUndefined();
+  await waitForRows(document.body);
 });
 
 // The editing ends wherever the focus is once a read no longer draws the row being edited: in
@@ -12280,6 +12554,7 @@ test("a read that drops the row being edited ends the editing with the focus in 
   // The frame the editing's end asks for comes.
   await nextFrame();
   expect(document.activeElement === card, "the focus left Details").toBe(true);
+  await waitForRows(document.body);
 });
 
 /** Draws the tree `caretInStatement` drew again as two reads do: one with a comment arrived after
@@ -12376,7 +12651,7 @@ function collaboratorEdits(
 }
 
 /** Checks that the read that dropped the row being edited, which held the focus, ended the
- *  editing and left the focus on the page's body: `when` names what came before the read. */
+ *  editing and left the focus on the page's body. `when` names what came before the read. */
 async function expectEditingEndedOnBody(
   view: { readonly edited: readonly (string | undefined)[] },
   when: string
@@ -12423,11 +12698,17 @@ test.each([
     await waitFor(() =>
       expect(view.edited.at(-1), "the editing of the row the read dropped went on").toBeUndefined()
     );
-    expect(
-      focusedRow(view.container),
-      "a read that dropped the row the reader's edit took out of their filter left the focus on no row of the tree, or not on the row now in its place"
-    ).toBe("comment-3");
+    await waitFor(() =>
+      expect(
+        focusedRow(view.container),
+        "a read that dropped the row the reader's edit took out of their filter left the focus on no row of the tree, or not on the row now in its place"
+      ).toBe("comment-3")
+    );
     await expectReadersPlace(view.container, "comment-3");
+    await waitForRows(view.container);
+    expect(focusedRow(view.container)).toBe("comment-3");
+    await expectReadersPlace(view.container, "comment-3");
+    await waitForRows(document.body);
   }
 );
 
@@ -12466,11 +12747,17 @@ test("the reader's two edits, a read of the first between them, then the read th
   await waitFor(() =>
     expect(view.edited.at(-1), "the editing of the row the read dropped went on").toBeUndefined()
   );
-  expect(
-    focusedRow(view.container),
-    "the read that dropped the row after a read of the reader's first edit left the focus on no row of the tree, or not on the row now in its place"
-  ).toBe("comment-3");
+  await waitFor(() =>
+    expect(
+      focusedRow(view.container),
+      "the read that dropped the row after a read of the reader's first edit left the focus on no row of the tree, or not on the row now in its place"
+    ).toBe("comment-3")
+  );
   await expectReadersPlace(view.container, "comment-3");
+  await waitForRows(view.container);
+  expect(focusedRow(view.container)).toBe("comment-3");
+  await expectReadersPlace(view.container, "comment-3");
+  await waitForRows(document.body);
 });
 
 // A collaborator's edit of the row being edited reaches its editor from the room, and is no edit
@@ -12488,6 +12775,9 @@ test("a collaborator's edit of the focused row being edited, then a read that dr
 
   await dropStatement(view);
   await expectEditingEndedOnBody(view, "after a collaborator's edit");
+  await waitForRows(view.container);
+  await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
+  await waitForRows(document.body);
 });
 
 // Milkdown writes a heading's `id` from its words in a transaction of its own, kept out of the
@@ -12510,6 +12800,9 @@ test("the heading id the editor writes after a collaborator's edit notes nothing
 
   await dropStatement(view);
   await expectEditingEndedOnBody(view, "after the editor wrote a heading's id");
+  await waitForRows(view.container);
+  await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
+  await waitForRows(document.body);
 });
 
 // The read that draws the reader's edit spends the edit's note: the edit's own read has come and
@@ -12546,6 +12839,9 @@ test("a collaborator's edit after the read that drew the reader's own key, then 
     view,
     "after a collaborator's edit that followed the read of the reader's key"
   );
+  await waitForRows(view.container);
+  await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
+  await waitForRows(document.body);
 });
 
 /** Escape in the statement's editor: the editing ends, and the statement's row holds the focus
@@ -12606,6 +12902,9 @@ test("the reader's edit, the read that draws it, Escape and three other reads le
     "A new statement of the spec.",
     "the reader's edit, its read"
   );
+  await waitForRows(view.container);
+  await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
+  await waitForRows(document.body);
 });
 
 // An edit's note ends at the first tree drawn after the reader leaves the row, though no tree has
@@ -12632,6 +12931,9 @@ test("the reader's edit, a collaborator's drawn with it, Escape and three other 
     "A new statement of the specs.",
     "the reader's edit, a collaborator's drawn with it"
   );
+  await waitForRows(view.container);
+  await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
+  await waitForRows(document.body);
 });
 
 // An edit's note ends at the first tree drawn after the reader leaves the row, though that tree
@@ -12667,6 +12969,9 @@ test("the one read after Escape ends the edit's note though it draws a collabora
     view,
     "after the reader's edit, a collaborator's, Escape and the one read that drew both"
   );
+  await waitForRows(view.container);
+  await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
+  await waitForRows(document.body);
 });
 
 // The one tree drawn after the reader leaves the row still reads the edit's note, as the read of
@@ -12687,11 +12992,17 @@ test("the reader's edit, Escape and the very next read, a collaborator's that dr
   collaboratorEdits(room, 6, 9, "rule");
   await act(async () => view.reread(statementRead()));
   expect(rowsFor(view.container, "spec#b-r1"), "the read did not drop the statement").toEqual([]);
-  expect(
-    rowsFor(view.container, "comment-3")[0],
-    "the read after Escape that dropped the row the reader edited left the focus on no row of the tree, or not on the row now in its place"
-  ).toHaveFocus();
+  await waitFor(() =>
+    expect(
+      rowsFor(view.container, "comment-3")[0],
+      "the read after Escape that dropped the row the reader edited left the focus on no row of the tree, or not on the row now in its place"
+    ).toHaveFocus()
+  );
   await expectReadersPlace(view.container, "comment-3");
+  await waitForRows(view.container);
+  expect(focusedRow(view.container)).toBe("comment-3");
+  await expectReadersPlace(view.container, "comment-3");
+  await waitForRows(document.body);
 });
 
 // An edit the reader takes back leaves the words as they were, so no tree ever draws the node
@@ -12722,6 +13033,9 @@ test("the reader's key taken back, Escape and later reads leave a read that then
     view,
     "after the reader's key taken back, Escape and two other reads"
   );
+  await waitForRows(view.container);
+  await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
+  await waitForRows(document.body);
 });
 
 // The words the reader's edit left and the words a read draws the statement with are read by one
@@ -12777,8 +13091,14 @@ test("the read that draws the reader's edit of a statement holding a link and a 
       view,
       "after a collaborator's edit that followed the read of the reader's edit of words beside a link and a reference"
     );
+    await waitForRows(view.container);
+    await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
   } finally {
-    names.mockRestore();
+    try {
+      cleanup();
+    } finally {
+      names.mockRestore();
+    }
   }
 });
 
@@ -12898,6 +13218,8 @@ async function editDecisionHeading(decided: (title: string) => TreeNode): Promis
     view,
     "after a collaborator's edit that followed the read of the reader's edit"
   );
+  await waitForRows(view.container);
+  await expectEditingEndedOnBody(view, "after the remaining rows were drawn");
 }
 
 // A decision is a `decision` block whose heading, words and the readings it closes with are
@@ -12920,6 +13242,7 @@ test("the read that draws the reader's edit of a decision's heading spends the e
       decisions: decisionsRead([{ ...decision, text, text_tree: readingOf(text) }]),
     });
   });
+  await waitForRows(document.body);
 });
 
 // The same edit where the decisions read has failed: the outline keeps the decision as the block
@@ -12959,6 +13282,7 @@ test("the read that draws the reader's edit of a decision's heading spends the e
       ],
     });
   });
+  await waitForRows(document.body);
 });
 
 // A read that takes the row being edited out while a press on another row is held ends the
@@ -13005,6 +13329,7 @@ test("a read that takes the row being edited out during a press ends the editing
   expect(focusedRow(view.container), "the focus left the row the press put it on").toBe(
     "comment-1"
   );
+  await waitForRows(document.body);
 });
 
 // What a following decided is its own: a following that landed on a comment's row leaves the
@@ -13041,6 +13366,7 @@ test("each following decides its own fallback: what the one before it found or d
     ).toBeNull();
     await act(async () => other.reject(noSuchComment()));
     await waitFor(() => body.view.getByRole("heading", { name: "Comment not found" }));
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -13122,6 +13448,7 @@ test("an item followed again after its read failed draws no failure while its re
     await act(async () => again.reject(noSuchComment()));
     await waitFor(() => body.view.getByRole("heading", { name: "Comment not found" }));
     expect(body.view.queryByRole("heading", { name: "Couldn't load this comment" })).toBeNull();
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -13161,6 +13488,7 @@ test("an item's failed line drawn for the same address followed again stays draw
       true
     );
     expect(read).toHaveBeenCalledTimes(2);
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -13198,6 +13526,7 @@ test("a Retry whose read answers that the item is gone leaves the focus on the l
         "the line that names no comment, drawn in place of the Retry the reader pressed, left the focus on the page's body"
       ).toBe(heading)
     );
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -13259,6 +13588,7 @@ test("a Retry whose read answers that the id names several items leaves the focu
         "the list of matches, drawn in place of the Retry the reader pressed, left the focus on the page's body"
       ).toBe(list)
     );
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -13331,6 +13661,7 @@ test("a match deleted after the list of an id's matches was drawn is drawn delet
       whileOut: { deleted: 1, list: true, words: ["The other note", "The third note"] },
       deletedWhileOut: { deleted: 2, list: true, words: ["The third note"] },
     });
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -13350,9 +13681,7 @@ test("a comment's row drawn after the reader acted since following its address m
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const comments = spyOn(api, "listComments");
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     return this.matches('[data-node-row][data-node-id="reply-b"]')
       ? new DOMRect(0, window.innerHeight + 2000, 800, 40)
       : new DOMRect();
@@ -13428,6 +13757,11 @@ test("a block an address names beside the document it opens draws no line in the
       `${buildIssuePath({ key: KEY, kind: "artifact", slug: "notes" })}#b-no-such-block`,
       TWO_THREADS
     );
+    // The comments read answers, and the outline's rows arrive in slices after it.
+    await waitFor(() =>
+      expect(rowsFor(body.view.container, "head-a"), "the outline drew no row").not.toEqual([])
+    );
+    await waitForRows(body.view.container);
     await nextFrame();
     await nextFrame();
     expect(
@@ -13435,6 +13769,7 @@ test("a block an address names beside the document it opens draws no line in the
       "the block an address names beside the document it opens drew the line that the outline holds no row of it"
     ).toBeNull();
     expect(rowsFor(body.view.container, "head-a"), "the outline drew no row").not.toEqual([]);
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
   }
@@ -13537,6 +13872,7 @@ test("under a view whose slot is not filled, the view's own address and an addre
       }
     }
     expect(opening, "no view's address read here opens a document").not.toEqual([]);
+    await waitForRows(document.body);
   } finally {
     names.mockRestore();
   }
@@ -13563,5 +13899,566 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
     body.view.unmount();
   } finally {
     names.mockRestore();
+  }
+});
+
+test("the outline reads its unread threads before drawing their rows, and each drawn mark uses that answer", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  jest.useFakeTimers();
+  const signedIn = Promise.withResolvers<Awaited<ReturnType<typeof api.whoAmI>>>();
+  const unread = Promise.withResolvers<Awaited<ReturnType<typeof api.listMyReplies>>>();
+  const who = spyOn(api, "whoAmI").mockReturnValue(signedIn.promise);
+  const replies = spyOn(api, "listMyReplies").mockReturnValue(unread.promise);
+  let view: ReturnType<typeof renderTree> | undefined;
+  try {
+    // A folded thread draws no row of its newest reply (`tree-fold.ts`), so it draws no mark. A
+    // question the reader answered is drawn, and its own answer is its newest write, so its row
+    // carries the thread's mark (`threadMarks`); a comment with no reply marks nothing.
+    view = renderTree(
+      node({
+        children: [
+          node({
+            answer: {
+              at: "2026-11-05T01:04:00Z",
+              by: { id: "alice", kind: "user" },
+              selected: [],
+              text: "Behind a flag.",
+            },
+            author: { id: "bob", kind: "user" },
+            id: "ask-1",
+            question: true,
+            reference: buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" }),
+            state: "answered",
+            text: "Do we ship it behind a flag?",
+            type: "ask",
+          }),
+          addressedComment("head", "The thread's complete opening words."),
+        ],
+        id: KEY,
+        type: "issue",
+      })
+    );
+    // The sign-in read's answer reaches the tree through the query's promise chain, which runs
+    // here without moving the held clock, so no row is drawn yet.
+    await act(async () => {
+      signedIn.resolve({ kind: "user", login: "alice" } as never);
+      await settle();
+    });
+    expect(view.getByRole("status").textContent).toBe("Drawing rows…");
+    expect(view.container.querySelectorAll("[data-node-row]")).toHaveLength(0);
+    expect(
+      replies.mock.calls,
+      "the outline left its unread-set request to a row's later drawing task"
+    ).toEqual([[{ issue: KEY, limit: 200 }]]);
+    await act(async () => {
+      unread.resolve({
+        as_of: "2026-11-05T02:00:00Z",
+        limit: 200,
+        offset: 0,
+        rows: [],
+        total: 0,
+      });
+      await settle();
+    });
+    await frames.run();
+    await waitForRows(view.container);
+    expect(
+      rowsFor(view.container, "ask-1")[0]?.querySelector("[data-thread-read]")
+    ).toHaveAttribute("data-thread-read", "ask-1");
+    expect(rowsFor(view.container, "head")[0]?.querySelector("[data-thread-read]")).toBeNull();
+    expect(replies.mock.calls.length, "drawing the mark sent another unread-set request").toBe(1);
+  } finally {
+    try {
+      view?.unmount();
+    } finally {
+      try {
+        realClock();
+      } finally {
+        frames.restore();
+        who.mockRestore();
+        replies.mockRestore();
+      }
+    }
+  }
+});
+
+test("the outline acknowledges its draw before mounting rows and replaces cancelled work with complete ordered rows", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  const obsolete = addressedComment("obsolete", "These words were replaced before the draw.");
+  const first = addressedComment("first", "The complete first entry. ".repeat(30).trim());
+  const last = addressedComment("last", "The complete final entry. ".repeat(30).trim());
+  const view = renderTree(node({ children: [obsolete], id: KEY, type: "issue" }));
+  try {
+    const acknowledgment = view.getByRole("status");
+    expect(acknowledgment.textContent).toBe("Drawing rows…");
+    expect(view.container.querySelectorAll("[data-node-row]")).toHaveLength(0);
+    view.reread(node({ children: [first, last], id: KEY, type: "issue" }));
+    await waitForRows(view.container);
+    const rows = [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")];
+    expect(rows.map((row) => row.dataset.nodeId)).toEqual(["first", "last"]);
+    expect(rows[0]?.querySelector("[data-node-words]")?.textContent).toBe(first.text);
+    expect(rows[1]?.querySelector("[data-node-words]")?.textContent).toBe(last.text);
+    expect(rowsFor(view.container, "obsolete")).toHaveLength(0);
+    await frames.run();
+    const kept = rowsFor(view.container, "first")[0];
+    expect(kept).toHaveFocus();
+    view.reread(node({ children: [last, first], id: KEY, type: "issue" }));
+    await waitForRows(view.container);
+    expect(drawnRowIds(view.container)).toEqual(["last", "first"]);
+    expect(rowsFor(view.container, "first")[0]).toBe(kept);
+    expect(kept).toHaveFocus();
+    expect(view.container.querySelectorAll('[data-node-row][tabindex="0"]')).toHaveLength(1);
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+/** Calls `each` with every row of an outline as it is put into the page, in the order the rows are
+ *  put there, until the answer is called. */
+function watchRowsAdded(each: (row: HTMLElement) => void): () => void {
+  const watch = new MutationObserver((records) => {
+    for (const record of records) {
+      for (const added of Array.from(record.addedNodes)) {
+        if (added instanceof HTMLElement && added.dataset.nodeRow !== undefined) each(added);
+      }
+    }
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  return () => watch.disconnect();
+}
+
+// An address landing draws its rows outward from the row the address names: that row first,
+// then the rows nearest it, one below before one above at the same distance. A load with no
+// named row draws them from the top, in their order.
+test("an address landing draws the row it names first and the rows nearest it next, and a load with no named row draws from the top", async () => {
+  setViewport(1440);
+  const entries = ["one", "two", "three", "four", "five"].map((id) =>
+    addressedComment(id, `The ${id} entry.`)
+  );
+  const root = node({ children: entries, id: KEY, type: "issue" });
+  const named = entries[3];
+  if (named === undefined) throw new Error("the case holds no fourth entry");
+  for (const [what, reveal, order] of [
+    ["a load with no named row", undefined, ["one", "two", "three", "four", "five"]],
+    [
+      "an address that names the fourth entry",
+      [root, named],
+      ["four", "five", "three", "two", "one"],
+    ],
+  ] as const) {
+    const drawn: string[] = [];
+    const unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
+    const view = renderTree(root, reveal === undefined ? {} : { reveal });
+    try {
+      await waitForRows(view.container);
+      expect(drawn, `${what} drew its rows in another order`).toEqual([...order]);
+    } finally {
+      unwatch();
+      view.unmount();
+    }
+  }
+});
+
+// A read that answers after an address has landed draws rows above the landed row in later
+// slices. Each commit reads the landed row's top before its frame and scrolls the page by its
+// distance from where the landing left it, so it stays there. happy-dom lays nothing out, so the
+// landed row's box is given: 1,000 px down a page of rows 100 px tall, less the page's scroll.
+test("rows drawn above the row an address landed on leave that row where it landed", async () => {
+  setViewport(1440);
+  const first = addressedComment("first", "The first entry.");
+  const landed = addressedComment("landed", "The entry the address names.");
+  const root = node({ children: [first, landed], id: KEY, type: "issue" });
+  let scrolledTo = 0;
+  const boxes = htmlBoxes(function (this: HTMLElement) {
+    if (!this.matches('[data-node-row][data-node-id="landed"]')) return new DOMRect();
+    const above = [...(this.parentElement?.querySelectorAll("[data-node-row]") ?? [])].indexOf(
+      this
+    );
+    return new DOMRect(0, 1000 + 100 * above - scrolledTo, 800, 100);
+  });
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    scrolledTo += y;
+  }) as typeof window.scrollBy);
+  const frames = framesByHand();
+  const view = renderTree(root, { reveal: [root, landed] });
+  const top = () => rowsFor(view.container, "landed")[0]?.getBoundingClientRect().top;
+  try {
+    await waitForRows(view.container);
+    await frames.run();
+    expect(focusedRow(view.container), "the address did not land on its row").toBe("landed");
+    const place = top();
+    expect(place, "the landing left its row off the screen").toBeLessThan(window.innerHeight);
+    view.reread(
+      node({
+        children: [
+          addressedComment("zero", "An entry that arrived."),
+          addressedComment("extra", "Another entry that arrived."),
+          first,
+          landed,
+        ],
+        id: KEY,
+        type: "issue",
+      })
+    );
+    await waitForRows(view.container);
+    expect(rowsFor(view.container, "zero"), "the read drew no row above").toHaveLength(1);
+    expect(top(), "the rows drawn above the landed row moved it").toBe(place);
+  } finally {
+    view.unmount();
+    frames.restore();
+    boxes.mockRestore();
+    scrolled.mockRestore();
+  }
+});
+
+test("End waits for an undrawn row, and a later reader act cancels that pending focus", async () => {
+  setViewport(1440);
+  const first = addressedComment("first", "The first entry.");
+  const last = addressedComment("last", "The last entry.");
+  const later = addressedComment("later", "The entry that arrived after that.");
+  const issue = (children: TreeNode[]) => node({ children, id: KEY, type: "issue" });
+  const view = renderTree(issue([first]));
+  await waitFor(() => expect(focusedRow(view.container)).toBe("first"));
+  const frames = framesByHand();
+  try {
+    view.reread(issue([first, last]));
+    expect(rowsFor(view.container, "last")).toHaveLength(0);
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "End" })
+      );
+    });
+    await waitForRows(view.container);
+    await frames.run();
+    expect(focusedRow(view.container)).toBe("last");
+
+    view.reread(issue([first, last, later]));
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "End" })
+      );
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Shift" })
+      );
+    });
+    await waitForRows(view.container);
+    await frames.run();
+    expect(rowsFor(view.container, "later")).toHaveLength(1);
+    expect(focusedRow(view.container)).toBe("last");
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+// A read between the first batch and the completion task queues a later batch of the same run.
+// End must take the focus when that batch draws its row, while the pending line is still drawn.
+test("End focuses a row drawn in a later batch before the draw ends", async () => {
+  setViewport(1440);
+  const first = addressedComment("first", "The first entry.");
+  const last = addressedComment("last", "The entry a read brought while the rows were drawn.");
+  const frames = framesByHand();
+  jest.useFakeTimers();
+  try {
+    const tree = renderTree(node({ children: [first], id: KEY, type: "issue" }));
+    const { container } = tree;
+    // The frame and the task after the render draw the first row and leave the draw's end to the
+    // next task; the opening's frame then puts the focus on that row.
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    expect(focusedRow(container), "the page did not open on its first row").toBe("first");
+    tree.reread(node({ children: [first, last], id: KEY, type: "issue" }));
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "End" })
+      );
+    });
+    expect(rowsFor(container, "last"), "End's row was drawn before its batch").toHaveLength(0);
+    expect(focusedRow(container)).toBe("first");
+    await jump(0);
+    expect(focusedRow(container), "End's row did not take focus in its drawing batch").toBe("last");
+    expect(
+      container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`),
+      "the draw ended in the batch that drew End's row"
+    ).not.toBeNull();
+    await jump(0);
+    expect(container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`)).toBeNull();
+    expect(focusedRow(container)).toBe("last");
+  } finally {
+    try {
+      cleanup();
+    } finally {
+      try {
+        realClock();
+      } finally {
+        frames.restore();
+      }
+    }
+  }
+});
+
+// Once the reader has taken over from the page's opening, the tree's one tab stop rests on its
+// first row. While a read's row above is still to be drawn, a row already drawn holds it, and the
+// batch that draws the first row moves it there, before the draw ends.
+test("after reader cancellation, a later batch moves the tree's only tab stop to its new first row", async () => {
+  setViewport(1440);
+  const first = addressedComment("first", "The entry a read brought above.");
+  const second = addressedComment("second", "The entry drawn first.");
+  const frames = framesByHand();
+  jest.useFakeTimers();
+  try {
+    const tree = renderTree(node({ children: [second], id: KEY, type: "issue" }));
+    const { container } = tree;
+    const stops = () =>
+      [...container.querySelectorAll<HTMLElement>('[data-node-row][tabindex="0"]')].map(
+        (row) => row.dataset.nodeId
+      );
+    // The frame and the task after the render draw the row and leave the draw's end to the next
+    // task. A turn of the wheel before the opening's frame leaves the focus where it was.
+    await frames.run();
+    await jump(0);
+    await act(async () => window.dispatchEvent(new Event("wheel")));
+    await frames.run();
+    expect(document.activeElement, "the opening took the focus after the reader's act").toBe(
+      document.body
+    );
+    tree.reread(node({ children: [first, second], id: KEY, type: "issue" }));
+    expect(rowsFor(container, "first"), "the read's row was drawn before its batch").toEqual([]);
+    expect(stops(), "the tree lost its single tab stop while waiting for its first row").toEqual([
+      "second",
+    ]);
+    await jump(0);
+    expect(rowsFor(container, "first"), "the later batch drew no first row").toHaveLength(1);
+    expect(stops(), "the batch that drew the first row left the tab stop elsewhere").toEqual([
+      "first",
+    ]);
+    expect(
+      container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`),
+      "the draw ended in the batch that drew the first row"
+    ).not.toBeNull();
+    await jump(0);
+    expect(container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`)).toBeNull();
+    expect(stops()).toEqual(["first"]);
+  } finally {
+    try {
+      cleanup();
+    } finally {
+      try {
+        realClock();
+      } finally {
+        frames.restore();
+      }
+    }
+  }
+});
+
+test("unmounting an outline cancels its undrawn rows before another outline is drawn", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  const old = renderTree(
+    node({
+      children: [addressedComment("old", "An entry of the outline that left.")],
+      id: KEY,
+      type: "issue",
+    })
+  );
+  old.unmount();
+  const next = renderTree(
+    node({
+      children: [addressedComment("new", "The whole entry of the new outline.")],
+      id: KEY,
+      type: "issue",
+    })
+  );
+  try {
+    await waitForRows(next.container);
+    await frames.run();
+    expect(document.querySelector('[data-node-id="old"]')).toBeNull();
+    expect(rowsFor(next.container, "new")).toHaveLength(1);
+    expect(focusedRow(next.container)).toBe("new");
+  } finally {
+    next.unmount();
+    frames.restore();
+  }
+});
+
+test.each([false, true])(
+  "unmounting before restoring the real clock leaves a later zero-delay timer usable, interrupted=%s",
+  async (interrupted) => {
+    const frames = framesByHand();
+    const stopped = new Error("the case ended before its drawing cleanup");
+    jest.useFakeTimers();
+    const leave = async () => {
+      let view: ReturnType<typeof renderTree> | undefined;
+      try {
+        view = renderTree(
+          node({
+            children: [addressedComment("first", "A whole entry before cancellation.")],
+            id: KEY,
+            type: "issue",
+          })
+        );
+        await frames.run();
+        // The slice draws the row and queues its completion for a later zero-delay task.
+        await jump(0);
+        expect(rowsFor(view.container, "first")).toHaveLength(1);
+        expect(view.container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`)).not.toBeNull();
+        if (interrupted) throw stopped;
+      } finally {
+        try {
+          view?.unmount();
+        } finally {
+          try {
+            realClock();
+          } finally {
+            frames.restore();
+          }
+        }
+      }
+    };
+    if (interrupted) await expect(leave()).rejects.toBe(stopped);
+    else await leave();
+
+    let ran = false;
+    window.setTimeout(() => {
+      ran = true;
+    }, 0);
+    // Its timer probe fails with a separate 10 ms timer if happy-dom's grouped timer was stranded.
+    await waitForRows(document.body);
+    expect(ran, "cancelling the outline stranded a later zero-delay timer").toBe(true);
+  }
+);
+
+// A row the page itself lands the focus on - the first row it opens on, the node an address
+// names - opens its body with that focus, a frame after the commit that draws it. Drawn without
+// its body and given it a frame later, it pushed every row drawn under it down while later
+// slices were still arriving. So it is drawn with its body from its first draw, and the focus
+// still lands in the frame after, and only then.
+test("a row the page lands on is drawn with its body from its first draw, and takes the focus in the frame after", async () => {
+  setViewport(1440);
+  const first = addressedComment("first", "The first entry.");
+  const second = addressedComment("second", "The second entry.");
+  const root = node({ children: [first, second], id: KEY, type: "issue" });
+  for (const [what, reveal, landsOn] of [
+    ["the first row the page opens on", undefined, "first"],
+    ["the node an address names", [root, second], "second"],
+  ] as const) {
+    const frames = framesByHand();
+    // Whether the row held its body as each element of it was put into the page.
+    const drawnWithBody: boolean[] = [];
+    const unwatch = watchRowsAdded((row) => {
+      if (row.dataset.nodeId === landsOn) {
+        drawnWithBody.push(row.querySelector("[data-node-body]") !== null);
+      }
+    });
+    const view = renderTree(root, reveal === undefined ? {} : { reveal });
+    try {
+      await waitForRows(view.container);
+      expect(drawnWithBody, `${what} was drawn without its body`).toEqual([true]);
+      expect(focusedRow(view.container), `${what} took the focus before its frame`).toBeUndefined();
+      await frames.run();
+      expect(focusedRow(view.container), `${what} took no focus in its frame`).toBe(landsOn);
+      expect(
+        [...view.container.querySelectorAll<HTMLElement>("[data-node-body]")].map(
+          (body) => body.closest<HTMLElement>("[data-node-row]")?.dataset.nodeId
+        ),
+        `a body other than ${what}'s is open`
+      ).toEqual([landsOn]);
+    } finally {
+      unwatch();
+      view.unmount();
+      frames.restore();
+    }
+  }
+});
+
+// A row still waiting to be drawn whose props change - a read that draws its words again - keeps
+// its place in the queue, and its turn draws it by its latest props. Given up and queued again
+// at each change, it went to the end of the queue, and the rows below it were drawn above it.
+test("a row whose props change while it waits to be drawn keeps its place in the draw order, and is drawn by its new props", async () => {
+  setViewport(1440);
+  const two = addressedComment("two", "The two entry.");
+  const three = addressedComment("three", "The three entry.");
+  const issue = (one: TreeNode) => node({ children: [one, two, three], id: KEY, type: "issue" });
+  const drawn: string[] = [];
+  const unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
+  const view = renderTree(issue(addressedComment("one", "The one entry.")));
+  try {
+    expect(drawnRowIds(view.container), "a row was drawn in the render").toEqual([]);
+    // A read draws the first row's words again before any row is drawn: its props alone change.
+    view.reread(issue(addressedComment("one", "The one entry, read again.")));
+    await waitForRows(view.container);
+    expect(drawn, "the row whose props changed lost its place in the draw order").toEqual([
+      "one",
+      "two",
+      "three",
+    ]);
+    expect(
+      rowsFor(view.container, "one")[0]?.querySelector("[data-node-words]")?.textContent,
+      "the row was drawn by the props it had before its turn"
+    ).toBe("The one entry, read again.");
+  } finally {
+    unwatch();
+    view.unmount();
+  }
+});
+
+// A read that draws every row still waiting to be drawn again gives each of them new props in
+// one commit. The draw goes on as it was: under the same pending line, in the task the frame
+// after the render gave it. Given up and queued again, every row left the queue at once, which
+// ended the draw, and the rows queued again waited for another frame.
+test("a commit that changes every row still waiting to be drawn keeps the pending line and the draw under way", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  jest.useFakeTimers();
+  const issue = (read: string) =>
+    node({
+      children: [
+        addressedComment("first", `The first entry${read}.`),
+        addressedComment("second", `The second entry${read}.`),
+      ],
+      id: KEY,
+      type: "issue",
+    });
+  try {
+    const tree = renderTree(issue(""));
+    const { container } = tree;
+    const pendingLine = () => container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`);
+    const line = pendingLine();
+    expect(line, "the outline drew no pending line before its rows").not.toBeNull();
+    // The frame after the render leaves the draw to the next task.
+    await frames.run();
+    expect(drawnRowIds(container), "a row was drawn before the draw's task").toEqual([]);
+    tree.reread(issue(", read again"));
+    expect(
+      pendingLine(),
+      "the commit that changed every waiting row took the pending line down"
+    ).toBe(line);
+    await jump(0);
+    expect(
+      drawnRowIds(container)[0],
+      "the commit that changed every waiting row put the draw off to another frame"
+    ).toBe("first");
+    expect(pendingLine(), "the draw went on under another pending line").toBe(line);
+    await waitForRows(container);
+    expect(drawnRowIds(container)).toEqual(["first", "second"]);
+    expect(
+      rowsFor(container, "second")[0]?.querySelector("[data-node-words]")?.textContent,
+      "a row was drawn by the props it had before its turn"
+    ).toBe("The second entry, read again.");
+  } finally {
+    try {
+      cleanup();
+    } finally {
+      try {
+        realClock();
+      } finally {
+        frames.restore();
+      }
+    }
   }
 });

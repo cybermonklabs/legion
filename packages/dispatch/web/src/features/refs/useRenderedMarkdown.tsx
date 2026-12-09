@@ -10,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
+import { paintAcrossTasks, paintSlice } from "../../lib/paint-tasks";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -143,9 +144,6 @@ type BuildMarkdownInSlices = (
   engine: MarkdownEngine
 ) => Generator<undefined, HTMLElement>;
 
-/** How long one slice of off-page work may hold the page's thread before it hands it back. */
-const SLICE_MS = 50;
-
 /**
  * How many nodes of the built body one task puts into the page. What an engine spends on a batch
  * is the style and layout of what has just arrived, in the rendering update after that task, so
@@ -195,46 +193,6 @@ function nodesInDocument(node: ProseMirrorNode, limit: number): number {
  */
 function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
   return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
-}
-
-/** Spend one task's work budget, stopping sooner after a batch the browser must lay out. */
-function paintSlice(
-  slices: Generator<SliceYield>,
-  afterPageBatch: () => void,
-  cancelled?: () => boolean
-): boolean {
-  const until = performance.now() + SLICE_MS;
-  do {
-    const piece = slices.next();
-    if (piece.done || cancelled?.()) return true;
-    if (piece.value === "page") {
-      afterPageBatch();
-      break;
-    }
-  } while (performance.now() < until);
-  return false;
-}
-
-/** Run a replacing paint, starting in this task. Call `onComplete` when the generator finishes.
- *  Cancellation drops the timer and closes the generator, which rolls back unfinished attachment. */
-function paintAcrossTasks(
-  slices: Generator<SliceYield>,
-  afterPageBatch: () => void,
-  onComplete: () => void
-): () => void {
-  let timer: number | undefined;
-  const nextSlice = (): void => {
-    if (paintSlice(slices, afterPageBatch)) {
-      onComplete();
-      return;
-    }
-    timer = window.setTimeout(nextSlice, 0);
-  };
-  nextSlice();
-  return () => {
-    window.clearTimeout(timer);
-    slices.return(undefined);
-  };
 }
 
 /** What a surface tells `useRenderedMarkdown` beyond its element, source and paint.
@@ -586,7 +544,7 @@ class PreservingPaintRunner {
  *
  * A body of more nodes than one task puts into the page (`paintsAcrossTasks`) is sliced if the
  * surface gave a `paintInSlices` or `buildInSlices` callback. It is built a piece at a time and
- * put into the page a batch at a time. Each task does at most `SLICE_MS` of off-page work and
+ * put into the page a batch at a time. Each task keeps to its own bound (`paintSlice`) and
  * ends on a batch that reached the page (`SliceYield`). This splits both the work of building the
  * 16,000 elements of an 8,000-item list and the browser's layout work. The body fills over
  * those tasks, replacing the literal source after a worker parse or starting from nothing for

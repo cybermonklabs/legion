@@ -28,6 +28,7 @@ import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import { FirstLine } from "../node-line";
+import { waitForRows } from "../outline-fixtures";
 import { NO_FAILED_READS } from "../outline-reads";
 import {
   BLOCK_ATTRIBUTE_LABELS,
@@ -404,8 +405,11 @@ function focusedRow(): string | null {
   return document.activeElement?.getAttribute("data-node-id") ?? null;
 }
 
+/** Switches the view to the ordered steps, the outline's own rows, and waits until the outline
+ *  has drawn them all (`row-paint.ts` draws them in tasks after the press). */
 async function showSteps(view: RenderResult): Promise<void> {
   await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+  await waitForRows(view.container);
 }
 
 // The Plan filter opens on the chart, and its one control switches to the ordered steps: one bar

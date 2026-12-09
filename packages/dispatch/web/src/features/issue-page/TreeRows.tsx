@@ -1,5 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
+import {
+  type ComponentProps,
+  type CSSProperties,
+  memo,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
@@ -14,7 +25,8 @@ import type { TreeNode } from "./issue-tree";
 import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
-import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import { type AuthorKind, authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import type { RowPaint } from "./row-paint";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -38,6 +50,7 @@ export function TreeRows({
   onOpenDeeper,
   onPin,
   onToggle,
+  paint,
   pinned,
   points,
   report,
@@ -64,6 +77,8 @@ export function TreeRows({
   onOpenDeeper: (id: string) => void;
   onPin: (row: string) => void;
   onToggle: (node: TreeNode, expanded: boolean | undefined) => void;
+  /** The tree's task-sliced drawing queue. */
+  paint: RowPaint;
   /** The keys of the rows whose bodies the reader pinned open. */
   pinned: ReadonlySet<string>;
   /** Each row that carries the conversation's current point, by its key (`current-point.ts`'s
@@ -96,67 +111,191 @@ export function TreeRows({
   // What each document's room last admitted the page to, read once for every row: a row of a
   // document its room admitted read-only takes no typing (`nodeEditable`).
   const admissions = useDocumentAdmissions();
-  return (
-    <>
-      {rows.map((row) => {
-        const key = rowKeyOf(row);
-        if (row.kind === "deeper") {
-          return (
-            <BranchMore
-              held={row.held}
-              key={key}
-              level={row.level}
-              onOpen={() => onOpenDeeper(row.of.id)}
-            />
-          );
-        }
-        const place = documentOfNode(row.node.id, artifacts);
-        const mark = threads.get(row.node.id);
-        const current = points.get(key);
-        return (
-          <NodeRow
-            {...(row.node.answer === undefined
-              ? {}
-              : { answerer: agentText.author(row.node.answer.by) })}
-            author={{
-              kind: authorKind(row.node.author),
-              name: agentText.author(row.node.author),
-              reader: isReader(row.node.author, reader),
-            }}
-            body={
-              focused === key ||
-              pinned.has(key) ||
-              editing?.row === key ||
-              drawsBody(cycle, row.level)
-            }
-            context={context.has(row.node.id)}
-            {...(current === undefined ? {} : { current })}
-            {...(place === undefined ? {} : { document: place.artifact })}
-            editable={nodeEditable(place, isClosed, admissions)}
-            {...(editing?.row === key ? { editing: editing.artifactId } : {})}
-            expanded={row.expanded}
-            focused={focused === key}
-            foldable={!(row.level === 1 && row.node.id === zoomRoot)}
-            folded={row.folded}
-            isClosed={isClosed}
-            key={key}
-            level={row.level}
-            node={row.node}
-            onFocus={() => onFocus(key, row.node)}
-            onPin={() => onPin(key)}
-            onToggle={() => onToggle(row.node, row.expanded)}
-            ownAnswer={isReader(row.node.answer?.by, reader)}
-            pinned={pinned.has(key)}
-            placesItself={unplaced !== key}
-            {...(report?.row === key ? { report: report.line } : {})}
-            rowKey={key}
-            tabStop={tabStop === key}
-            {...(mark === undefined ? {} : { threadRead: mark })}
-          />
-        );
-      })}
-    </>
+  const acts = useRef({ onFocus, onPin, onToggle, rows });
+  useLayoutEffect(() => {
+    acts.current = { onFocus, onPin, onToggle, rows };
+  });
+  const actions = useMemo(
+    () => ({
+      focus: (key: string) => {
+        const row = acts.current.rows.find((row) => rowKeyOf(row) === key);
+        if (row?.kind === "node") acts.current.onFocus(key, row.node);
+      },
+      pin: (key: string) => acts.current.onPin(key),
+      toggle: (key: string) => {
+        const row = acts.current.rows.find((row) => rowKeyOf(row) === key);
+        if (row?.kind === "node") acts.current.onToggle(row.node, row.expanded);
+      },
+    }),
+    []
   );
+  return rows.map((row) => {
+    const key = rowKeyOf(row);
+    if (row.kind === "deeper") {
+      return (
+        <QueuedBranchMore
+          held={row.held}
+          key={key}
+          level={row.level}
+          onOpen={() => onOpenDeeper(row.of.id)}
+          paint={paint}
+          rowKey={key}
+        />
+      );
+    }
+    const place = documentOfNode(row.node.id, artifacts);
+    return (
+      <QueuedNodeRow
+        actions={actions}
+        answerer={row.node.answer === undefined ? undefined : agentText.author(row.node.answer.by)}
+        authorKind={authorKind(row.node.author)}
+        authorName={agentText.author(row.node.author)}
+        body={
+          focused === key || pinned.has(key) || editing?.row === key || drawsBody(cycle, row.level)
+        }
+        context={context.has(row.node.id)}
+        current={points.get(key)}
+        document={place?.artifact}
+        editable={nodeEditable(place, isClosed, admissions)}
+        editing={editing?.row === key ? editing.artifactId : undefined}
+        expanded={row.expanded}
+        focused={focused === key}
+        foldable={!(row.level === 1 && row.node.id === zoomRoot)}
+        folded={row.folded}
+        isClosed={isClosed}
+        key={key}
+        level={row.level}
+        node={row.node}
+        ownAnswer={isReader(row.node.answer?.by, reader)}
+        paint={paint}
+        pinned={pinned.has(key)}
+        placesItself={unplaced !== key}
+        reader={isReader(row.node.author, reader)}
+        report={report?.row === key ? report.line : undefined}
+        rowKey={key}
+        tabStop={tabStop === key}
+        threadRead={threads.get(row.node.id)}
+      />
+    );
+  });
+}
+
+/** Row-local values only: a new focus or a new slice does not redraw every earlier NodeRow. */
+type RowDrawing = Omit<
+  ComponentProps<typeof NodeRow>,
+  "author" | "onFocus" | "onPin" | "onToggle"
+> & {
+  readonly actions: {
+    readonly focus: (key: string) => void;
+    readonly pin: (key: string) => void;
+    readonly toggle: (key: string) => void;
+  };
+  readonly authorKind: AuthorKind;
+  readonly authorName: string;
+  readonly paint: RowPaint;
+  readonly reader: boolean;
+};
+
+/** Whether a drawn row's change is drawn in the commit that makes it rather than queued: the
+ *  row's focus, its editor, its tab stop and what a key reported at it are the reader's place. */
+function drawsAtOnce(next: RowDrawing, drawn: RowDrawing): boolean {
+  return (
+    next.focused ||
+    drawn.focused ||
+    next.editing !== undefined ||
+    drawn.editing !== undefined ||
+    next.tabStop !== drawn.tabStop ||
+    next.report !== drawn.report
+  );
+}
+
+/** Keep the row's React identity through later slices, updates and moves. A focused row's
+ *  controls and an editor hand-off are drawn at once; bulk mounts and body changes are queued.
+ *  A row waiting to be drawn keeps its one place in the queue whatever its props become, and is
+ *  drawn by its latest committed props when its turn comes.
+ *  A row the page's own focus is about to land on (`RowPaint`'s `arrive`) is drawn focused, its
+ *  body open, from its first draw, so the landing a frame later adds nothing to its height. */
+const QueuedNodeRow = memo(function QueuedNodeRow(props: RowDrawing): ReactNode {
+  const { paint, rowKey } = props;
+  const [drawn, setDrawn] = useState<RowDrawing>();
+  const latest = useRef(props);
+  // The release of the row's queued draw while it waits (`RowPaint`'s `add`).
+  const queued = useRef<(() => void) | undefined>(undefined);
+  const draw = useCallback(() => {
+    queued.current = undefined;
+    setDrawn(latest.current);
+  }, []);
+  const watch = useCallback(
+    (changed: () => void) => paint.watchArrival(rowKey, changed),
+    [paint, rowKey]
+  );
+  const arrival = useSyncExternalStore(watch, () => paint.arrivalOf(rowKey));
+  const atOnce = drawn !== undefined && drawsAtOnce(props, drawn);
+  // Leaving the page gives the place up, and StrictMode's simulated remount then queues the row
+  // again below; a change of props keeps it.
+  useLayoutEffect(
+    () => () => {
+      queued.current?.();
+      queued.current = undefined;
+    },
+    []
+  );
+  useLayoutEffect(() => {
+    latest.current = props;
+    if (drawn === props) return;
+    if (atOnce) {
+      queued.current?.();
+      queued.current = undefined;
+      setDrawn(props);
+      return;
+    }
+    queued.current ??= paint.add(rowKey, draw);
+  }, [atOnce, draw, drawn, paint, props, rowKey]);
+  const shown = atOnce ? props : drawn;
+  if (shown === undefined) return null;
+  return arrival === undefined || shown.focused ? (
+    <DrawNodeRow {...shown} />
+  ) : (
+    <DrawNodeRow {...shown} body focused placesItself={arrival.placesItself} />
+  );
+});
+
+const DrawNodeRow = memo(function DrawNodeRow({
+  actions,
+  authorKind,
+  authorName,
+  paint: _paint,
+  reader,
+  ...drawing
+}: RowDrawing): ReactNode {
+  const { rowKey } = drawing;
+  const focus = useCallback(() => actions.focus(rowKey), [actions, rowKey]);
+  const pin = useCallback(() => actions.pin(rowKey), [actions, rowKey]);
+  const toggle = useCallback(() => actions.toggle(rowKey), [actions, rowKey]);
+  const author = useMemo(
+    () => ({ kind: authorKind, name: authorName, reader }),
+    [authorKind, authorName, reader]
+  );
+  return <NodeRow {...drawing} author={author} onFocus={focus} onPin={pin} onToggle={toggle} />;
+});
+
+/** A branch's counted line, drawn by the same queue as the rows around it, in their order. */
+function QueuedBranchMore({
+  paint,
+  rowKey,
+  ...line
+}: {
+  held: number;
+  level: number;
+  onOpen: () => void;
+  paint: RowPaint;
+  rowKey: string;
+}): ReactNode {
+  const [drawn, setDrawn] = useState(false);
+  useLayoutEffect(() => {
+    if (!drawn) return paint.add(rowKey, () => setDrawn(true));
+  }, [drawn, paint, rowKey]);
+  return drawn ? <BranchMore {...line} /> : null;
 }
 
 /**

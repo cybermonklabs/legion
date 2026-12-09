@@ -3,13 +3,13 @@ import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 /**
- * How tall the band that stays at the top of the screen is right now, on the document element,
- * so anything that must not sit under it reads one number rather than guessing: the tree's
- * focused row scrolls clear of it, and a keyboard target is "on screen" only below this line
- * (`e2e/issue-page.ts`'s `onScreen`). From 761 px up the band is the identity block, the issue's
- * key and title; at 760 px and below the header scrolls away and the band is the filter row,
- * which stays (the prototype's `#hdr-sticky` and `#viewbar`). Unset while no identity block is
- * drawn.
+ * How tall the band that stays at the top of the screen is right now, written on the document
+ * element's own style (`useIdentityBlock`) and set by no style sheet, so anything that must not
+ * sit under it reads one number rather than guessing: the tree's focused row scrolls clear of it,
+ * and a keyboard target is "on screen" only below this line (`e2e/issue-page.ts`'s `onScreen`).
+ * From 761 px up the band is the identity block, the issue's key and title; at 760 px and below
+ * the header scrolls away and the band is the filter row, which stays (the prototype's
+ * `#hdr-sticky` and `#viewbar`). Unset while no identity block is drawn.
  */
 export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
@@ -27,8 +27,9 @@ export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 const CONDENSED_AFTER = 40;
 
 /** How tall the box at the foot of the screen is while it is drawn - the one place to write,
- *  which `IssueComposer.tsx` publishes under this name on the document element - so a target
- *  brought on screen clears it as it clears the band at the top. Unset while no box is drawn. */
+ *  which `IssueComposer.tsx` publishes under this name on the document element's own style, set
+ *  by no style sheet, as the band's height is - so a target brought on screen clears it as it
+ *  clears the band at the top. Unset while no box is drawn. */
 export const FOOT_HEIGHT_PROPERTY = "--issue-composer-height";
 
 /** The attribute the box at the foot of the screen carries (`IssueComposer.tsx`), which
@@ -54,30 +55,31 @@ export const CLEARANCE = 8;
  * and of the box that stays at its foot, which is what "on screen" means on this page (R9): the
  * focused row of the tree after every move, and whatever a chord opens (`useIssueKeymap.ts`).
  * Each height is the one number its owner publishes rather than a measurement taken here, so
- * nothing guesses at it. An element already whole and clear is left where it is, so a key never
- * scrolls the page for nothing; one under the foot's box is scrolled up until its bottom clears
- * the box where it fits between the two, and to the top band otherwise.
+ * nothing guesses at it. Each owner writes it on the document element's own style and no style
+ * sheet sets it, so it is read there, where reading brings no style up to date. An element
+ * already whole and clear is left where it is, so a key never scrolls the page for nothing; one
+ * under the foot's box is scrolled up until its bottom clears the box where it fits between the
+ * two, and to the top band otherwise.
  *
  * Details' drawer (`margin/Margin.tsx`) is a layer over the page, the block included, with a
  * scroll box of its own: a target inside it is brought into that box, and the page under it,
  * which scrolling could not move the target by, stays where the reader had it.
+ *
+ * Answers the box it read where it left `element` where it stood, which nothing has moved since,
+ * so a caller that places it further reads it from there; nothing where it moved a box, since
+ * only a new reading says where the move left `element` (a page stops at its ends).
  */
-export function bringOnScreen(element: HTMLElement): void {
+export function bringOnScreen(element: HTMLElement): DOMRect | undefined {
   if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) {
     // The drawer is a fixed layer with a scroll box of its own: this brings a row of it into
     // that box, and moves no box the page's place-keeping watches.
     element.scrollIntoView({ block: "nearest" });
-    return;
+    return undefined;
   }
-  const published = getComputedStyle(document.documentElement);
-  const height = (property: string) => {
-    const value = Number.parseFloat(published.getPropertyValue(property));
-    return Number.isFinite(value) ? value : 0;
-  };
-  const clear = height(IDENTITY_HEIGHT_PROPERTY);
-  const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
+  const clear = publishedHeight(IDENTITY_HEIGHT_PROPERTY);
+  const floor = window.innerHeight - publishedHeight(FOOT_HEIGHT_PROPERTY);
   const box = element.getBoundingClientRect();
-  if (box.top >= clear && box.bottom <= floor) return;
+  if (box.top >= clear && box.bottom <= floor) return box;
   // The page itself, through the module that records where the page's own moves leave it, so a
   // landing correction watching the page reads this as the page's move, not the reader's.
   moveTheBox(
@@ -86,6 +88,15 @@ export function bringOnScreen(element: HTMLElement): void {
       ? box.bottom - floor + CLEARANCE
       : box.top - clear - CLEARANCE
   );
+  return undefined;
+}
+
+/** The height published under `property` (`IDENTITY_HEIGHT_PROPERTY`, `FOOT_HEIGHT_PROPERTY`), in
+ *  CSS pixels, or 0 while it is unset. Its owner writes it on the document element's own style and
+ *  no style sheet sets it, so it is read there, where reading brings no style up to date. */
+export function publishedHeight(property: string): number {
+  const value = Number.parseFloat(document.documentElement.style.getPropertyValue(property));
+  return Number.isFinite(value) ? value : 0;
 }
 
 /**

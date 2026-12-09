@@ -1,0 +1,33 @@
+kind: Fixed
+body: |-
+  The shared issue outline acknowledges a draw before mounting its rows, then draws them across
+  tasks with an elapsed-time budget. Later batches keep the rows already drawn, their controls
+  and their editors. Ordinary batches update only their own rows without redrawing the surrounding
+  outline. A batch that draws a row needed by focus, opening, zoom or the tab stop wakes that
+  waiting action. Each batch places the landed row and the pending line before the browser paints
+  it. Keyboard and address landings wait for a row that is still being drawn, unless the reader
+  has moved on.
+  The acknowledgment stands after the rows drawn so far, so it covers no row, and showing or
+  removing it does not move rows. Its text follows that space by a transform rather than by
+  changing its layout position while rows arrive. On the new issue page, the end-of-outline
+  observation target has no layout box while that acknowledgment is present: partial rows are
+  not yet the outline's end. Once drawing finishes, the target returns with its original
+  one-pixel box and one-second read dwell.
+  A row the page lands the focus on is drawn with its body open from its first draw, so the
+  focus landing a frame later moves no row drawn below it.
+  The outline starts its shared unread-thread read before the rows mount in later tasks.
+  Read markers still watch only the rows that have been drawn.
+
+  Off-screen rows keep their complete text in the document for browser find and assistive
+  access, while the browser can skip their layout until they are needed.
+  On an address that names a row, the outline draws that row first and then the rows nearest
+  it, below and above, so the named row is on screen from the first frame that draws any row.
+  Until the reader acts, rows near both sides of it are laid out at their own height before
+  its place is read, including the real scroll room below it. The range is measured in pixels,
+  not in a count of rows at their skipped height. After each later batch the page is scrolled
+  by the named row's distance from where the landing left it, so rows drawn above it do not
+  move it. A load with no named row draws from the top as before. The existing row components,
+  their order and their controls are unchanged.
+time: 2026-12-09T09:32:54Z
+custom:
+    Issue: outline-row-paint

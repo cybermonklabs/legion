@@ -51,6 +51,7 @@ import {
   shaped,
 } from "./decisions-filter/decisions-fixtures";
 import { FIRST_LINE_LIMIT } from "./first-line";
+import { IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import {
   buildIssueTree,
   type IssueTreeReads,
@@ -3511,15 +3512,19 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
 });
 
 /** A focused row whose box the browser lays out at `top`, 24 px tall, placed by the hook every
- *  row of the outline places itself with, by its default step or by `below`. */
-function FocusedRowAt({ below, top }: { below?: number; top: number }): ReactNode {
+ *  row of the outline places itself with, by its default step or by `below`. A `top` given as a
+ *  function is read at each reading of the box, so a scroll the case follows moves the row. */
+function FocusedRowAt({ below, top }: { below?: number; top: number | (() => number) }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
   useRowOnScreen(row, true, below);
   return (
     <div
       ref={(element) => {
         row.current = element;
-        if (element !== null) element.getBoundingClientRect = () => new DOMRect(0, top, 320, 24);
+        if (element !== null) {
+          element.getBoundingClientRect = () =>
+            new DOMRect(0, typeof top === "number" ? top : top(), 320, 24);
+        }
       }}
     />
   );
@@ -3563,6 +3568,30 @@ test("a focused row under the view row that stays is placed the step it is given
   } finally {
     scrollBy.mockRestore();
     document.documentElement.style.removeProperty("scroll-padding-top");
+  }
+});
+
+// A focused row above the band is scrolled to below it, and where the view row that stays is
+// taller than the band, that scroll leaves the row under the view row. The row is then placed 8 px
+// below the view row from where that scroll left it, not moved again by how far it first lay
+// above the band.
+test("a focused row the band's scroll leaves under the view row is placed below the view row from there", () => {
+  const published = document.documentElement.style;
+  published.setProperty(IDENTITY_HEIGHT_PROPERTY, "20px");
+  published.setProperty("scroll-padding-top", "44px");
+  let scrolled = 0;
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+    scrolled += y;
+  }) as typeof window.scrollBy);
+  try {
+    // 100 px above the screen's top before the page is scrolled.
+    const top = () => -100 - scrolled;
+    render(<FocusedRowAt top={top} />).unmount();
+    expect(top(), "the focused row does not stand 8 px below the view row").toBe(44 + 8);
+  } finally {
+    scrollBy.mockRestore();
+    published.removeProperty("scroll-padding-top");
+    published.removeProperty(IDENTITY_HEIGHT_PROPERTY);
   }
 });
 

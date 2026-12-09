@@ -18,7 +18,7 @@ export function nextFrames(page: Page): Promise<void> {
  *  a link started both land over frames, and so does a box the page pulls back. Ten frames is
  *  long enough for a smooth scroll to have ended; a caller whose scroll lands sooner passes fewer.
  *  A frame WebKit holds back is given up on after 100 ms, as an armed press gives it up
- *  (`FRAME_WAIT_MS`, components/focus-place.ts), and a box still moving after twenty times
+ *  (`FRAME_WAIT_MS`, lib/paint-tasks.ts), and a box still moving after twenty times
  *  `stillFrames` frames is read where it stands. */
 export function settledScrollTop(target: Locator | Page, stillFrames = 10): Promise<number> {
   return settledScrollProperty(target, "scrollTop", stillFrames);
