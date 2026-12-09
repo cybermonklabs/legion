@@ -147,14 +147,14 @@ export async function expectStored(
 }
 
 /**
- * Keeps the document editor's ProseMirror `EditorView` on the page's window, for the read of
- * ProseMirror's selection, which the page shows nowhere while it differs from the browser's.
+ * Keeps the named editor's ProseMirror `EditorView` on the page's window. The default is the
+ * document editor; another label reads a description editor through the same bound listener.
  * The page leaves the view one way open: the `selectionchange` listener that prosemirror-view's
  * `DOMObserver` binds to itself (`DOMObserver.connectSelection`). Chromium's DevTools protocol
  * reads that listener's bound `this`, the observer, whose `view` is the editor's. The rows that
  * read it run in Chromium alone.
  */
-export async function keepDocumentView(page: Page): Promise<void> {
+export async function keepDocumentView(page: Page, label = "Document editor"): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
   try {
     // A remote object of a named group: `DOMDebugger.getEventListeners` gives each listener's
@@ -176,14 +176,16 @@ export async function keepDocumentView(page: Page): Promise<void> {
       const bound = internalProperties?.find(({ name }) => name === "[[BoundThis]]")?.value;
       if (bound?.objectId === undefined) continue;
       const { result: kept } = await cdp.send("Runtime.callFunctionOn", {
-        functionDeclaration: `function () {
-          const editor = document.querySelector('[role="textbox"][aria-label="Document editor"]');
-          if (editor === null || this.view === undefined || this.view.dom !== editor) return false;
+        functionDeclaration: `function (label) {
+          const editor = [...document.querySelectorAll('[role="textbox"]')]
+            .find((element) => element.getAttribute("aria-label") === label);
+          if (editor === undefined || this.view === undefined || this.view.dom !== editor) return false;
           window.__unreadCaretView = this.view;
           return true;
         }`,
         objectId: bound.objectId,
         returnByValue: true,
+        arguments: [{ value: label }],
       });
       if (kept.value === true) return;
     }

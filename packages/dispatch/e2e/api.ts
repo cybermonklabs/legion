@@ -419,6 +419,11 @@ export function getIssue(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}", { params: { key } }, options);
 }
 
+/** The issue's own read at a cut, including its primary document's task count at that cut. */
+export function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {}) {
+  return get("/api/v1/issues/{key}", { params: { key }, query: { as_of: asOf } }, options);
+}
+
 /** `GET /api/v1/issues/{key}/decisions`: the issue's Decisions read, whose `entries` are its
  *  decision nodes - each `decision` block, and each ask of the issue with its answer state - as
  *  the Decisions tab reads them. */
@@ -1159,6 +1164,15 @@ export function getArtifactVersion(id: string, version: number, options: ApiOpti
   );
 }
 
+/** A past version's own blocks, with the text their source ranges index. */
+export function getArtifactVersionBlocks(id: string, version: number, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/artifacts/{id}/versions/{number}",
+    { params: { id, number: String(version) }, query: { blocks: true } },
+    options
+  );
+}
+
 export function editArtifact(
   id: string,
   input: Body<"/api/v1/artifacts/{id}/edits", "post">,
@@ -1454,6 +1468,19 @@ export function quiesceDocuments(options: ApiOptions = {}) {
  */
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
   return post("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
+}
+
+/** Store fixture bytes as a version, optionally seeding its whole tree into an empty document. */
+export function seedStoredVersion(
+  id: string,
+  input: Body<"/api/v1/artifacts/{id}/_test/stored-version", "post">,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v1/artifacts/{id}/_test/stored-version",
+    { body: input, params: { id } },
+    options
+  );
 }
 
 /**

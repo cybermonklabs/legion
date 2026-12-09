@@ -124,6 +124,45 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
+`e2e/task-form.e2e.ts` reads the task-form corpus and near set through the stored-version test
+hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
+the live editor's plain-text paste and `setMarkdown`, and read-only drawing.
+Run it against one head-built server and web app in Chromium, after the contracts and web builds:
+
+```bash
+cd packages/dispatch
+bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/task-form.e2e.ts
+```
+
+Each row attaches `c-task-form` JSON: the fixture's name and bytes, each read's full answer, the
+body answers, each published write's refusal or accepted answer and stored tree, and any failed
+assertions.
+Independent reads continue after an assertion fails; the row then fails with every collected
+error, so a parser control records the count and body answers too.
+`DISPATCH_TASK_FORM_JOB` and `DISPATCH_TASK_FORM_COMMIT` name the Job and tested commit in those
+records (`GITHUB_SHA` supplies the commit where it is set).
+`DISPATCH_TASK_FORM_CONTROL` labels a control build's records; unset, it is `head`.
+The named `task-form control:near:` rows require the form assertion to reject their actual live
+readings.
+The paste's complete tree is compared with the live-policy tree after only the changes recorded
+for that fixture in `task-form-paste.json`; only minted block ids are ignored.
+The result names each recorded change and its paste stage, and independent assertions retain
+the task states, blocks, words, marks and list starts.
+Types whose `creatable_since` exceeds the installed schema version are seeded as stored
+Markdown only: the version and its read-only drawing are checked, and live-tree reads are
+recorded as unavailable rather than reading the empty live document as the fixture.
+Their editor and published-write refusals are asserted against the type's exact refusal text.
+Comment, reply and message bodies that hold an ask block must answer `DECISION_BLOCK_IN_BODY`;
+the ask-question control keeps its accepted reading.
+The ask-block form and `task-before-ask-reconciliation-control` record the hook's exact version 2
+and the independent reconciliation's version 3, including both trees and the registry's open
+state.
+The before-edit snapshot is taken only after that observed reconciliation, so the edit's own
+version is counted separately from the background version.
+The complete result also includes the writer-comparison report, the progress-upgrade and overlap
+records, and the separate browser-parser and Go-parser control Jobs; the attachments alone do
+not claim those checks ran.
+
 For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
 
