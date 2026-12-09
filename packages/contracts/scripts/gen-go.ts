@@ -174,9 +174,9 @@ import {
   GOING_SEARCH_TOOL,
   GOING_WORDS_MAX,
 } from "../src/going";
-import { LEGION_MAX_MODEL_REQUESTS } from "../src/legion-api";
 import {
   controllerToken,
+  LEGION_MAX_MODEL_REQUESTS,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,

@@ -6,6 +6,7 @@ import {
   DESIGN_GATE_STEPS,
   DISPATCH_KEY_PATTERN,
   GATED_STEPS,
+  LEGION_MAX_MODEL_REQUESTS,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
@@ -2299,10 +2300,6 @@ export const LegionTurnOutcomeResponse = z.object({
 
 export type LegionTurnOutcome = z.output<typeof LegionTurnOutcomeResponse>;
 
-/** The most requests one report of model requests carries: `scripts/gen-go.ts` emits it into the
- * daemon as `claim.MaxModelRequests`, which its refusal of a longer report reads. */
-export const LEGION_MAX_MODEL_REQUESTS = 200;
-
 /** A text field of a model request the daemon requires, named `field`: refused where Go's
  * strings.TrimSpace empties it (`goBlankPattern`), as `claim.ModelRequestProblem` in
  * `packages/daemon/internal/claim/wire.go` refuses it, with a 400 for the whole report, so one
@@ -3100,7 +3097,7 @@ export const LegionControllerGrantRequest = z.strictObject({
   secret: nonEmptyString,
 });
 
-export { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST, LEGION_PLAN_REASON_MAX };
+export { LEGION_MAX_MODEL_REQUESTS, LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST, LEGION_PLAN_REASON_MAX };
 
 /** A plan rating's scale on `rating`, a number schema of the reader's: a whole number from
  * `LEGION_PLAN_RATING_LEAST` to `LEGION_PLAN_RATING_MOST`, each check refused with `refusal` where
