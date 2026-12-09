@@ -34,7 +34,8 @@ go_test(
     embed = [":pins"],
 )
 
-# The golden fixtures MODULE.bazel exposes through @tool_row_fixture for the Starlark reader.
+# The golden fixtures: MODULE.bazel exposes them through @tool_row_fixture for the Starlark reader,
+# and //rules/conftest/ci-tools:rows_golden_test reads them for the gate's Rego line reader.
 # keep
 exports_files(
     [
@@ -43,5 +44,6 @@ exports_files(
     ],
     visibility = [
         "//:__pkg__",
+        "//rules/conftest/ci-tools:__pkg__",
     ],
 )

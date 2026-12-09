@@ -187,7 +187,10 @@
         },
         {
           "from": "text-checks/text-checks",
-          "patterns": ["//rules/conftest/quint-pairing:pairing_test"]
+          "patterns": [
+            "//rules/conftest/ci-tools:rows_golden_test",
+            "//rules/conftest/quint-pairing:pairing_test"
+          ]
         },
         {
           "from": "tool-fallback-arm/tool-fallback-arm",

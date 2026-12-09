@@ -1,3 +1,30 @@
+load("//bazel/sh:defs.bzl", "step_test")
+
+# Rule 6's line reader of ci_tools.rego reads tools/bazelci/pins/testdata/rows.yaml as
+# rows.golden.json says, as TestRowsGolden and //bazel/bun:tool_row_test hold the other two
+# readers of those files (rows_golden_test.rego). conftest verify loads no plain text file as data,
+# so jq writes the two files into one JSON document under $TEST_TMPDIR first; --report notes prints
+# each test's result, and each row the reader reads otherwise than the golden.
+step_test(
+    name = "rows_golden_test",
+    command = [
+        "bash",
+        "-c",
+        "jq -n --rawfile rows tools/bazelci/pins/testdata/rows.yaml " +
+        "--slurpfile golden tools/bazelci/pins/testdata/rows.golden.json " +
+        "'{ci_tools_rows_golden: {rows: $$rows, golden: $$golden[0]}}' > \"$$TEST_TMPDIR/rows-golden.json\" && " +
+        "conftest verify --no-color --report notes --policy rules/conftest/ci-tools " +
+        "--data \"$$TEST_TMPDIR/rows-golden.json\"",
+    ],
+    data = [
+        ":all_files",
+        "//tools/bazelci/pins:testdata/rows.golden.json",
+        "//tools/bazelci/pins:testdata/rows.yaml",
+    ],
+    tags = ["no-sandbox"],
+    tools = ["conftest"],
+)
+
 # Every file of this package, for the tree aggregates that hold it.
 filegroup(
     name = "all_files",
