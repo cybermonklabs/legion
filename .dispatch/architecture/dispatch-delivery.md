@@ -11,6 +11,8 @@ run by exact ref, and judges attempt 1. Each step applies at most eight transiti
 and reads the persisted state again after each. A stopped process can repeat a
 build, push or ref deletion safely. The worker's staging implementation and the
 outer mode wiring are separate consumers of these contracts.
+Missing or skipped mandatory gates keep the run incomplete, so an unrelated
+failure cannot turn unobserved required work into permission to land.
 
 Staging persistence serializes transitions on the parent row, checks the newest
 push and run, and commits departures with the verdict. Reads return the database
