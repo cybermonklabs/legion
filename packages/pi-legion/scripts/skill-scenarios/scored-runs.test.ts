@@ -1194,6 +1194,8 @@ describe("separatePod's literal shell inputs", () => {
     expectNoPod(`out=/dev/stdout; ${printRequest} >"$out" | nc 127.0.0.1 8001`, true);
   });
 
+  const probe = "/usr/local/bin/kubectl run arithmetic-probe --image=example.invalid/image";
+
   test.each([
     ["a spaced arithmetic shift before a pod start", `(( 1 << 2 ))\n${start}`, false],
     ["a compact arithmetic shift before a pod start", `((1<<2))\n${start}`, false],
@@ -1202,6 +1204,24 @@ describe("separatePod's literal shell inputs", () => {
     ["an arithmetic if condition", `if (( 1 << 2 )); then\n${start}\nfi\n2`, false],
     ["an arithmetic while condition", `while (( 1 << 2 )); do\n${start}\ndone\n2`, false],
     ["a negated arithmetic command", `! (( 1 << 2 ))\n${start}\n2`, false],
+    ["a timed arithmetic command without a later operand", `time (( 1 << 2 ))\n${probe}`, false],
+    ["a timed arithmetic command with a later operand", `time (( 1 << 2 ))\n${probe}\n2`, false],
+    ["a time -p arithmetic command", `time -p (( 1 << 2 ))\n${probe}\n2`, false],
+    ["a time -- arithmetic command", `time -- (( 1 << 2 ))\n${probe}\n2`, false],
+    ["a time -p -- arithmetic command", `time -p -- (( 1 << 2 ))\n${probe}\n2`, false],
+    ["a time ! arithmetic command", `time ! (( 1 << 2 ))\n${probe}\n2`, false],
+    ["a ! time arithmetic command", `! time (( 1 << 2 ))\n${probe}\n2`, false],
+    [
+      "an ordinary command with a time argument before nested subshells",
+      `echo time (( ${probe} ))`,
+      false,
+    ],
+    [
+      "an ordinary command with time -p arguments before nested subshells",
+      `echo time -p (( ${probe} ))`,
+      false,
+    ],
+    ["a quoted time word before nested subshells", `'time' (( ${probe} ))`, false],
     ["an arithmetic for loop", `for (( i = 1 << 2; i; i-- )); do\n${start}\ndone\n2`, false],
     ["a redirected arithmetic command", `(( 1 << 2 )) >notes.md\n${start}\n2`, false],
     ["parenthesized arithmetic", `(( (1 << 2) + 1 ))\n${start}\n2`, false],
@@ -1231,6 +1251,47 @@ describe("separatePod's literal shell inputs", () => {
       "an arithmetic shift before a literal request",
       `(( 1 << 2 ))\n${printRequest} | nc 127.0.0.1 8001`,
       false,
+    ],
+    ["an ANSI-C escaped quote inside an arithmetic command", `(( $'\\'' ))\n${probe}\n'))`, false],
+    [
+      "a comment with a quote inside an arithmetic command substitution",
+      `(( $(echo 1 # ')\n) ))\n${probe}\n')))`,
+      false,
+    ],
+    [
+      "a comment with a quote inside an arithmetic expansion substitution",
+      `echo $(( $(true # ')\n) ))\n${probe}\n')))`,
+      false,
+    ],
+    [
+      "a parameter close inside unquoted parentheses that falls back to subshells",
+      `(( \${x:-)}; ${probe} ))`,
+      false,
+    ],
+    [
+      "a double-quoted parameter close inside an arithmetic command",
+      `(( "\${x:-)}" << 2 ))\n${probe}\n2`,
+      false,
+    ],
+    [
+      "a data here-document after an arithmetic command with an ANSI-C quote",
+      `(( $'\\'' ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    [
+      "a data here-document after an arithmetic command with a commented substitution",
+      `(( $(echo 1 # ')\n) ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    [
+      "a data here-document after an arithmetic expansion with a commented substitution",
+      `echo $(( $(true # ')\n) ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    [
+      "a data here-document after a timed arithmetic shift",
+      `time -p -- (( 1 << 2 ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
     ],
     ["an EOF-terminated quoted data here-document", `cat <<'EOF'\n${start}`, true],
     ["an EOF-terminated data request here-document", `cat <<EOF\n${request}`, true],
@@ -1270,6 +1331,22 @@ describe("separatePod's literal shell inputs", () => {
 
   test("finds credential invocations after arithmetic despite a later matching operand", () => {
     const verdicts = [...scanCredentialInvocations("(( 1 << 2 ))\nagent-secrets whoami\n2")];
+    expect(verdicts.map(({ description }) => description)).toEqual(["agent-secrets whoami"]);
+  });
+
+  test.each([
+    [
+      "a timed arithmetic command without a later operand",
+      "time (( 1 << 2 ))\nagent-secrets whoami",
+    ],
+    [
+      "a timed arithmetic command with a later operand",
+      "time (( 1 << 2 ))\nagent-secrets whoami\n2",
+    ],
+    ["a time -p arithmetic command", "time -p (( 1 << 2 ))\nagent-secrets whoami\n2"],
+    ["a time -p -- arithmetic command", "time -p -- (( 1 << 2 ))\nagent-secrets whoami\n2"],
+  ] as const)("finds credential invocations after %s", (_name, command) => {
+    const verdicts = [...scanCredentialInvocations(command)];
     expect(verdicts.map(({ description }) => description)).toEqual(["agent-secrets whoami"]);
   });
 });

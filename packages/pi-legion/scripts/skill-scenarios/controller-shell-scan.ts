@@ -256,9 +256,26 @@ function emptyScript(): ShellScript {
   return { pipelines: [], expansions: [], opaque: [] };
 }
 
+// The words bash reads as reserved before a compound command: `!`, and `time` with its option
+// `-p` and then `--`. A leading `!` never reaches a command's words; a quoted, later or
+// path-named `time` is an ordinary word.
+function reservedPrefix(words: readonly ShellWord[]): boolean {
+  let last = "";
+  for (const { raw } of words) {
+    const option =
+      (raw === "-p" && last === "time") || (raw === "--" && (last === "time" || last === "-p"));
+    if (!option && raw !== "time" && raw !== "!") return false;
+    last = raw;
+  }
+  return true;
+}
+
 class Scanner {
   #at = 0;
   #spellingSpans?: SpellingSpan[];
+  // Each arithmetic read that failed, by where it started and its closing backtick. It is not
+  // tried again, so a failed read inside another failed read costs no repeated reads.
+  #notArithmetic = new Set<string>();
   constructor(
     private readonly source: string,
     private readonly expandedSpellings?: ReadonlyMap<number, ShellExpansion>
@@ -361,86 +378,58 @@ class Scanner {
     return arms.map((word) => (operator === undefined ? { word } : { word, at }));
   }
 
-  #arithmeticEnd(from: number, stop?: "`"): number {
+  // Read an arithmetic body with the scanner's own word reader so ANSI-C quotes, comments inside
+  // `$(...)`, and quotes inside expansions match the rest of the scanner. Outside quotes, bash
+  // still counts parentheses inside `${...}` before deciding where `(( ... ))` or `$(( ... ))`
+  // ends, so unquoted `${...}` stays flat here. On mismatch, roll back and let the caller fall
+  // back to the subshell or command-substitution path.
+  #arithmetic(script: ShellScript, depth: number, close?: "`"): ShellExpansion[] | undefined {
     const { source } = this;
-    const frames: {
-      close?: ")" | "}" | "`";
-      quote?: "'" | '"';
-      parenDepth: number;
-    }[] = [{ parenDepth: 0 }];
-    for (let i = from; i < source.length; i++) {
-      const frame = frames.at(-1);
-      if (frame === undefined) return -1;
-      const char = source.charAt(i);
-      const next = source.charAt(i + 1);
-      if (frame.quote === "'") {
-        if (char === "'") frame.quote = undefined;
+    const start = this.#at;
+    const key = `${start}:${close ?? ""}`;
+    if (depth >= MAX_NESTING || this.#notArithmetic.has(key)) return undefined;
+    const spanStart = this.#spellingSpans?.length ?? 0;
+    const opaqueStart = script.opaque.length;
+    const fail = (): undefined => {
+      this.#at = start;
+      if (this.#spellingSpans !== undefined) this.#spellingSpans.length = spanStart;
+      script.opaque.length = opaqueStart;
+      this.#notArithmetic.add(key);
+      return undefined;
+    };
+    let parenDepth = 0;
+    const expansions: ShellExpansion[] = [];
+    while (this.#at < source.length) {
+      const char = source.charAt(this.#at);
+      if (char === close) return fail();
+      if (char === "(") {
+        parenDepth++;
+        this.#at++;
         continue;
       }
-      if (char === "\\") {
-        i++;
-        continue;
-      }
-      if (char === frame.quote) {
-        frame.quote = undefined;
-        continue;
-      }
-      if (char === "'" && frame.quote === undefined) {
-        frame.quote = char;
-        continue;
-      }
-      if (char === '"') {
-        frame.quote = char;
-        continue;
-      }
-      if (char === "$" && (next === "(" || next === "{")) {
-        frames.push({ close: next === "(" ? ")" : "}", parenDepth: 0 });
-        i++;
-        continue;
-      }
-      if (char === "`") {
-        if (frame.close === "`" && frame.quote === undefined) frames.pop();
-        else if (stop === "`" && frames.length === 1) return -1;
-        else frames.push({ close: "`", parenDepth: 0 });
-        continue;
-      }
-      if (frame.quote !== undefined) continue;
-      if (char === "(" && frame.close !== "}") frame.parenDepth++;
-      else if (char === ")" && frame.close !== "}") {
-        if (frame.parenDepth > 0) frame.parenDepth--;
-        // A single close belongs to a subshell, not an arithmetic command.
-        else if (frames.length === 1) return next === ")" ? i : -1;
-        else if (frame.close === ")") frames.pop();
-      } else if (char === frame.close) frames.pop();
-    }
-    return -1;
-  }
-
-  #arithmetic(
-    script: ShellScript,
-    depth: number,
-    end: number,
-    close?: "`"
-  ): ShellExpansion[] | undefined {
-    let expansions: ShellExpansion[] | undefined;
-    if (depth >= MAX_NESTING) script.opaque.push(this.source.slice(this.#at, end));
-    else {
-      while (this.#at < end) {
-        // Arithmetic punctuation is not shell redirection or command syntax.
-        if (WORD_END.test(this.source.charAt(this.#at))) {
+      if (char === ")") {
+        if (parenDepth > 0) {
+          parenDepth--;
           this.#at++;
           continue;
         }
-        const word = this.#word(script, depth, close);
-        if (word.expansions !== undefined) {
-          expansions ??= [];
-          for (const expansion of word.expansions) expansions.push(expansion);
+        if (source.charAt(this.#at + 1) === ")") {
+          this.#at += 2;
+          return expansions;
         }
-        if (word.raw === "") this.#at++;
+        return fail();
       }
+      // Arithmetic punctuation is not shell redirection or command syntax.
+      if (WORD_END.test(char)) {
+        this.#at++;
+        continue;
+      }
+      const before = this.#at;
+      const word = this.#word(script, depth, close, false, false, true);
+      if (word.expansions !== undefined) expansions.push(...word.expansions);
+      if (this.#at === before) this.#at++;
     }
-    this.#at = end + 2;
-    return expansions;
+    return fail();
   }
 
   #word(
@@ -448,7 +437,8 @@ class Scanner {
     depth: number,
     end?: "}" | "/" | "`",
     delimiter = false,
-    globQuoted = false
+    globQuoted = false,
+    arithmetic = false
   ): ShellWord & { delimiterQuoted?: boolean } {
     const { source } = this;
     const start = this.#at;
@@ -489,7 +479,11 @@ class Scanner {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
       const process =
-        readExpansions && quote === undefined && (char === "<" || char === ">") && next === "(";
+        readExpansions &&
+        !arithmetic &&
+        quote === undefined &&
+        (char === "<" || char === ">") &&
+        next === "(";
       if (
         quote === undefined &&
         !process &&
@@ -578,36 +572,36 @@ class Scanner {
         }
       } else if (readExpansions && (process || (char === "$" && next === "("))) {
         const expansionStart = this.#at - 1;
-        const arithmeticEnd =
-          char === "$" && source.charAt(this.#at + 1) === "("
-            ? this.#arithmeticEnd(this.#at + 2, end === "`" ? end : undefined)
-            : -1;
         this.#at++;
-        if (arithmeticEnd >= 0) {
+        if (char === "$" && source.charAt(this.#at) === "(") {
+          const from = this.#spellingSpans?.length ?? 0;
           this.#at++;
-          const nested = this.#arithmetic(
-            script,
-            depth + 1,
-            arithmeticEnd,
-            end === "`" ? end : undefined
-          );
+          const nested = this.#arithmetic(script, depth + 1, end === "`" ? end : undefined);
           if (nested !== undefined) {
             expansions ??= [];
-            for (const expansion of nested) expansions.push({ ...expansion, at: value.length });
+            expansions.push({
+              at: value.length,
+              spelling: this.#spelling(expansionStart, this.#at, from),
+              ...(nested.length > 0 && {
+                alternatives: [{ word: { value: "", raw: "", expansions: nested } }],
+              }),
+            });
+            dynamic = true;
+            split ||= fieldSplit();
+            value += UNKNOWN_WORD;
+            continue;
           }
-          dynamic = true;
-          split ||= fieldSplit();
-          value += UNKNOWN_WORD;
-        } else {
-          substitute(
-            ")",
-            expansionStart,
-            process ? (char === ">" ? "output" : "input") : undefined
-          );
+          this.#at--;
         }
+        substitute(")", expansionStart, process ? (char === ">" ? "output" : "input") : undefined);
       } else if (readExpansions && char === "`") {
         substitute("`", this.#at - 1);
-      } else if (readExpansions && char === "$" && next === "{") {
+      } else if (
+        readExpansions &&
+        !(arithmetic && quote === undefined) &&
+        char === "$" &&
+        next === "{"
+      ) {
         const expansionStart = this.#at - 1;
         const from = this.#spellingSpans?.length ?? 0;
         this.#at++;
@@ -842,22 +836,23 @@ class Scanner {
           phase !== "pattern" &&
           command.targets.length === 0 &&
           command.inputs.length === 0 &&
-          command.words.every((word) => word.raw === "!")
+          reservedPrefix(command.words)
         ) {
-          const end = this.#arithmeticEnd(this.#at + 1, close === "`" ? close : undefined);
-          if (end >= 0) {
-            this.#at++;
-            command.group = emptyScript();
-            const expansions = this.#arithmetic(
-              command.group,
-              depth,
-              end,
-              close === "`" ? close : undefined
-            );
-            detachedExpansions({ expansions }, command.group.expansions);
+          const arithmetic = emptyScript();
+          const bodyStart = this.#at + 1;
+          this.#at = bodyStart;
+          const expansions = this.#arithmetic(
+            arithmetic,
+            depth + blocks.length,
+            close === "`" ? close : undefined
+          );
+          if (expansions !== undefined) {
+            detachedExpansions({ expansions }, arithmetic.expansions);
+            command.group = arithmetic;
             waitingForCommand = false;
             continue;
           }
+          this.#at = bodyStart - 1;
         }
         if (block !== undefined && phase === "arm" && separator === "(") {
           block.casePhase = "pattern";
