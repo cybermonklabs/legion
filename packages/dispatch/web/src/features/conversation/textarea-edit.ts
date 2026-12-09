@@ -51,7 +51,11 @@ export function replaceInTextarea(
   } finally {
     if (bound !== null) field.setAttribute("maxlength", bound);
   }
-  if (made) return "made";
+  if (made) {
+    // End this command's typing group too, so subsequent typing cannot merge with the pick.
+    field.setSelectionRange(field.selectionStart, field.selectionEnd, field.selectionDirection);
+    return "made";
+  }
   field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
   return "unavailable";
 }

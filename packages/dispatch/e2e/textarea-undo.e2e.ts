@@ -184,6 +184,10 @@ for (const box of ["comment", "agent live composer"] as const) {
       .first();
     await row.click();
     await expect(field).toHaveValue(new RegExp(`dispatch://person/${OFF_ISSUE_PERSON}\\)`));
+    const picked = await field.inputValue();
+    await field.pressSequentially("next");
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(picked);
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(typed);
   });
