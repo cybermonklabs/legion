@@ -35,7 +35,6 @@ Both native callers request only the `packages/envoy` entry of `.github/go-legs.
 `.github/scripts/go_legs.py` reads that entry and validates its package placement against `go list ./...` before printing a leg's arguments.
 Every package has one place: one whole-package leg, all test groups of one job, or `elsewhere` with the job that runs it.
 The Envoy race and API entries remain part of that placement validation even though their jobs execute through Bazel.
-Their deleted native group files are not read by the plain unit legs; the native document-service job still reads its own group file.
 
 The `twice` mapping is the exception to one place: each named package has a reason and runs once in each of exactly two jobs.
 It cannot also be in `elsewhere`, and each job either runs the whole package once or splits it into distinct groups.

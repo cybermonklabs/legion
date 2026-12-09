@@ -106,10 +106,7 @@ filegroup(
 filegroup(
     name = "native_go_legs",
     srcs = [".github/go-legs.yaml"] + glob([".github/go-legs/**"]),
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//.github/scripts:__pkg__",
-    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
