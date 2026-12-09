@@ -62,8 +62,8 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -230,8 +230,8 @@ jobs:
     timeout-minutes: 185
     services:
       postgres:
-        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -379,8 +379,8 @@ jobs:
     timeout-minutes: 27
     services:
       postgres:
-        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -445,7 +445,7 @@ jobs:
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
-          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
@@ -510,8 +510,8 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -664,8 +664,8 @@ jobs:
     timeout-minutes: 60
     services:
       postgres:
-        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]

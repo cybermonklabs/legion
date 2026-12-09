@@ -116,6 +116,24 @@ const DSNSetting = "DATABASE_URL"
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
 // since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	return open(ctx, databaseURL, productionPoolSizes)
+}
+
+// OpenWithin is Open for a test process that may open budget connections to Postgres in all: each
+// pool PoolSizes names is sized to fit it (ScaledPoolSizes), so the Dispatch processes a test suite
+// starts fit a test server too small for production's sizes. cmd/dispatch calls it only under
+// DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget
+// below MinBudget is refused.
+func OpenWithin(ctx context.Context, databaseURL string, budget int) (*Store, error) {
+	sizes, err := ScaledPoolSizes(budget)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx, databaseURL, sizes)
+}
+
+// open is Open with each pool PoolSizes names at sizes.
+func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -132,7 +150,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = systemPoolSize
+	config.MaxConns = sizes.System
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -142,7 +160,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: NewPool(pool)}, nil
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
@@ -203,14 +221,14 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 
 // OpenRequestPool opens the request pool beside system, after Migrate has run on system (on a
 // fresh database RequestRole does not exist before the migrations make it): a pool of
-// requestPoolSize connections, requestPoolMinConns of them kept open while it is idle, copied from
-// system's configuration, whose every connection scans timestamptz in UTC and runs as RequestRole
-// (set role), and which hands out no side pool (ErrRequestPoolRefuses). Before it answers, it
-// reads the role's facts on one of its connections (readRequestRoleFacts) and refuses, closing the
-// pool, unless checkRequestRole passes them (plan D1). system closes it with itself and counts its
-// connections in Use.
+// system.Sizes().Request connections (requestPoolSize in production), requestPoolMinConns of them
+// kept open while it is idle, copied from system's configuration, whose every connection scans
+// timestamptz in UTC and runs as RequestRole (set role), and which hands out no side pool
+// (ErrRequestPoolRefuses). Before it answers, it reads the role's facts on one of its connections
+// (readRequestRoleFacts) and refuses, closing the pool, unless checkRequestRole passes them
+// (plan D1). system closes it with itself and counts its connections in Use.
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, requestPoolSize)
+	return openRequestPool(ctx, system, asRequestRole, requestPoolSizeFor(system))
 }
 
 // OpenRequestPoolForTest is OpenRequestPool for a test's own database (storetest.Request): the
@@ -230,13 +248,23 @@ func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, er
 	return openRequestPool(ctx, system, asOwnerForTest, testRequestPoolSize(system))
 }
 
-// testRequestPoolSize is the size of a test's request pool beside system: requestPoolSize, or
-// system's own MaxConns where that is smaller.
-func testRequestPoolSize(system *Pool) int32 {
+// requestPoolSizeFor is the size OpenRequestPool opens beside system, scaled to the process's
+// budget where OpenWithin opened it. Invalid system pools are refused by openRequestPool.
+func requestPoolSizeFor(system *Pool) int32 {
 	if system == nil || system.IsRequest() {
 		return requestPoolSize
 	}
-	return min(requestPoolSize, system.Config().MaxConns)
+	return system.Sizes().Request
+}
+
+// testRequestPoolSize also keeps a test's request pool within system's own MaxConns: a pool
+// pinned to one connection gets a request pool pinned the same way.
+func testRequestPoolSize(system *Pool) int32 {
+	size := requestPoolSizeFor(system)
+	if system == nil || system.IsRequest() {
+		return size
+	}
+	return min(size, system.Config().MaxConns)
 }
 
 // openRequestPool opens a request pool of size connections beside system whose transactions begin
@@ -253,6 +281,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	// connection string's own minimum where that is larger, and never past size: a test's pool
 	// pinned to one connection keeps one.
 	config.MinConns = min(max(config.MinConns, requestPoolMinConns), size)
+	config.MinIdleConns = min(config.MinIdleConns, size)
 	config.AfterConnect = scanTimestampsInUTC
 	if asRole {
 		config.AfterConnect = runAsRequestRole
@@ -275,7 +304,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 		opened.Close()
 		return nil, fmt.Errorf("store: open the request pool: %w", err)
 	}
-	return &Pool{pool: opened, request: &requestPart{system: system, form: form}}, nil
+	return &Pool{pool: opened, request: &requestPart{system: system, form: form}, sizes: system.Sizes()}, nil
 }
 
 // runAsRequestRole is the request pool's AfterConnect: scanTimestampsInUTC, then set role

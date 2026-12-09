@@ -87,6 +87,12 @@ The nested-acquire mark is one mark across both pools: a caller that holds a con
 `Pool.IsRequest` tells a request pool from the system pool, and the system pool closes the request pools opened beside it and counts their connections in `Use`.
 `storetest.Request` is a test's request store beside its database, and `storetest.RequestAsOwner` is the same store run as the owner, which sends the settings and meets no policy.
 
+`OpenWithin` sizes both the system pool and the request pool to the test process's connection budget (`ScaledPoolSizes`).
+`PoolSizes.Request` and `PoolSizes.System` count them separately; `OpenRequestPool` takes the request size from the system pool's `Sizes`, rather than opening production's request pool beside a scaled system pool.
+At the smallest budget the request pool keeps two connections for the two reads of a hedged search, the system pool keeps two for the decisions step's session lock and its statements, and the lease pool keeps five for four durable take-overs that each hold a lease while recording their token.
+Production stays at 48 request connections, 16 system connections and 36 lease connections.
+The test-only request wrappers also cap their request pool at the wrapped system pool's own `MaxConns`, so a one-connection plan test still uses one request connection.
+
 **Row security decides which rows the request role reads and writes.**
 `RowSecurityClasses` names each table's class with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog.
 A table of a class with a policy has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner (the migrations, the system pool, the release before this one) and the read login read every row, and `dispatch_app` reads and writes a row only where the viewer's settings pass its class's rule.

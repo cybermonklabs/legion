@@ -1,0 +1,262 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_PACKAGE = glob(
+    ["**"],
+    exclude = [
+        "**/*.test.ts",
+        "dist/**",
+    ],
+)
+
+# What the plugin's pack reads beside the package: the prepack script, which bundles legion.ts,
+# writes the notices and stages the skills; the daemon API contract the pack writes into the
+# manifest (scripts/daemon-contract.sh, over contracts' daemon-api fixtures); the sources it
+# bundles.
+_PACK_DATA = _PACKAGE + [
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/envoy-client:srcs",
+    "//packages/pi-shared:srcs",
+    "//scripts:daemon-contract.sh",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:third-party-notices.ts",
+    "//skills:tree",
+]
+
+# What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it
+# resolves, and the two Legion guides whose sentences it holds.
+_GUARD_DATA = [
+    "//docs/site:src/content/docs/legion/concepts.md",
+    "//docs/site:src/content/docs/legion/troubleshooting.md",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/pi-shared:test_support",
+]
+
+# What the typecheck and the suite compile beside the package: pi-envoy's extensions
+# (extensions/legion.test.ts imports them), the test
+# helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import,
+# scripts/e2e/lib, whose script functions rig.test.ts imports, and the session archive's reader
+# and bucket stand-in, which scripts/skill-scenarios/rebuild.ts and its tests import.
+_COMPILED = [
+    "//packages/dispatch:e2e_files",
+    "//packages/envoy-client:test_support",
+    "//packages/pi-envoy:tree",
+    "//packages/pi-shared:test_support",
+    "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:all_files",
+    "//scripts/sessions:archive_reader",
+]
+
+# The Go the suite runs with the host go, declared by the
+# go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
+# of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
+# `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
+# rig.sh's builds of the listener, the connections reader and, through
+# packages/dispatch/e2e/run-server.sh, the Dispatch server (//packages/envoy:pi_legion_go_srcs).
+_SUITE_GO = [
+    "//packages/daemon:daemon_pane_go_srcs",
+    "//packages/daemon/internal/api:test_go_srcs",
+    "//packages/daemon/internal/daemon:test_go_srcs",
+    "//packages/daemon/internal/workflow:test_go_srcs",
+    "//packages/envoy:pi_legion_go_srcs",
+]
+
+# Job pi-legion: the package's test script, two `bun run`s, each a lane
+# below: `test:main` (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the
+# script to those two, so a command the script gains fails here rather than running in no target;
+# then it commits its copy (below).
+_LANES_BEFORE = same_test_script(
+    "packages/pi-legion",
+    "bun run test:main && bun run test:score",
+) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
+
+# What both lanes read and how they run, the same for both (the test files a lane does not run
+# stay in its copy). The suite runs the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS
+# service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the host
+# go on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching
+# what they lack
+# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh
+# judge-omp records the commit of the checkout it runs from (checkout_commit: jj's, else git's
+# HEAD) before it asks Docker anything, and CI's checkout is a git repository: the copy is one too,
+# whose index holds what the checkout's does (git_index), committed once before the tests. Its git
+# ignores what the checkout's does: label-texts.sh keys a label's built test binaries by the tree's
+# commit and its untracked files, and between its build and its world the cell's Dispatch writes
+# packages/envoy/dispatch-e2e and its lock (packages/dispatch/e2e/run-server.sh), which only the
+# two .gitignore files below keep out of that key.
+_LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test.ts"]) + [
+    "//:.gitignore",
+    "//:go_work",
+    "//:reads_pi_legion",
+    "//docs/site:src/content/docs/legion/concepts.md",
+    "//packages/contracts:reads_pi_legion",
+    # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
+    "//packages/daemon:docker/worker.Dockerfile",
+    "//packages/envoy:.gitignore",
+    # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
+    # pi-envoy bundles it.
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+    "//packages/envoy/scripts:reads_pi_legion",
+]
+
+# The test script's first command (`bun run test:main`: every test file but
+# scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
+# test-timings.json; timeouts and preloads from bunfig.toml).
+bun_test(
+    name = "bun_test",
+    timeout = "eternal",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = ["scripts/skill-scenarios/score.test.ts"],
+    ),
+    before = _LANES_BEFORE,
+    data = _LANE_DATA,
+    git_index = True,
+    script = "test:main",
+    tags = [
+        "cpu:4",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts
+# alone, no --parallel, at --timeout 1000000, which the package's `"//"` note sizes). Its Bazel
+# timeout is above that guard, so a hung row ends at the guard the note sizes.
+bun_test(
+    name = "bun_test_score",
+    timeout = "eternal",
+    srcs = ["scripts/skill-scenarios/score.test.ts"],
+    before = _LANES_BEFORE,
+    data = _LANE_DATA,
+    git_index = True,
+    script = "test:score",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job pi-legion-build: the typecheck (`bun run typecheck`:
+# contracts' gen-api.ts, then tsc).
+bun_script_test(
+    name = "typecheck",
+    data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
+        "//packages/contracts:api_documents",
+    ],
+)
+
+# Job pi-legion-build: the skills' guard (`bun test
+# src/skills-guard.test.ts`, under Bun's own per-test guard: no --parallel worker).
+bun_test(
+    name = "bun_test_skills_guard",
+    srcs = ["src/skills-guard.test.ts"],
+    bun_args = ["src/skills-guard.test.ts"],
+    data = _PACK_DATA + _GUARD_DATA,
+    script = None,
+)
+
+# The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
+# fields a read in them names.
+filegroup(
+    name = "reads_pi_shared",
+    srcs = glob([
+        "extensions/**",
+        "src/**",
+    ]),
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
+# The skill-scenario files //scripts/e2e/lib reads: the modules its typecheck compiles
+# (scripts/e2e/plan-pointer-drive.ts imports daemon-pane.ts, which imports rig-world.ts), and the
+# rig whose process functions unread-proc.test.ts reads out of it.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "scripts/skill-scenarios/daemon-pane.ts",
+        "scripts/skill-scenarios/rig.sh",
+        "scripts/skill-scenarios/rig-world.json",
+        "scripts/skill-scenarios/rig-world.ts",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The agents the Claude Code plugin's build (//packages/claude-envoy) reads into its Legion plugin.
+filegroup(
+    name = "reads_claude_envoy",
+    srcs = glob(["agents/**"]),
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".changes/unreleased/pr2989-Changed-20261108-074108.yaml",
+        "AGENTS.md",
+    ],
+    visibility = [
+        "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)
+
+# The package's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The changelog configuration the release harness copies into the packages of its fixtures
+# (//.github/scripts:release_push_test).
+exports_files(
+    [".changie.yaml"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The context_files of every package under this directory, for the image targets whose builds copy
+# it whole: bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "context_tree",
+    srcs = [
+        ":context_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test: graphstore's scan
+# of every non-test Go file under packages/ reads this one too.
+# keep
+exports_files(
+    [
+        "scripts/skill-scenarios/daemon-pane.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+    ],
+)

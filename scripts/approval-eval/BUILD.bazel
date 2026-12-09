@@ -1,0 +1,68 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job test: the approval-eval statistics' test (`bun test scripts/approval-eval`
+# from the root).
+# models.ts imports contracts' http-status by path, __tests__/refusals.test.ts reads the
+# approval-review skill's never-decide reference, and __tests__/s10-judge.test.ts runs the host's
+# python3 (on PATH) on s10_judge_test.py.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = ["scripts/approval-eval"],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+        "//skills:tree",
+    ],
+    directory = "",
+    script = None,
+)
+
+# Job tooling-checks: the approval-eval statistics' lint
+# (`bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none
+# scripts/approval-eval` from the root).
+bun_script_test(
+    name = "lint",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/approval-eval",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+# Job tooling-checks: the approval-eval statistics'
+# typecheck (`bunx tsc --noEmit -p scripts/approval-eval` from the root).
+bun_script_test(
+    name = "typecheck",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/approval-eval",
+    ],
+    data = glob(["**"]) + [
+        # models.ts imports contracts' http-status by path.
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
