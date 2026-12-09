@@ -304,7 +304,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     reach:
       "/issues/<ISSUE>/activity, an `issue.pull_request_attribution_changed` event's line; the same line in the margin's Pinned tab",
     reason:
-      "Dispatch's server writes an attribution move's reason as a fixed description of the deciding input, stored in the event's payload rather than as a markdown body. It names the deciding source or quotes the selected trailer line verbatim, including the trailer's own characters. It is shown as characters, like the event line's other fields: reading it as markdown or resolving references in it would change the quoted input.",
+      "Dispatch's server writes an attribution move's reason as a fixed description of the deciding input, stored in the event's payload rather than as a markdown body. It names the deciding source (including an external-link URL or a head-branch name) or quotes the selected trailer line in Go's quoted form (`%q`). It is shown as characters, like the event line's other fields: reading it as markdown or resolving references in it would change the quoted input.",
     record: true,
     rendered: false,
     surface: "attribution-move-reason",
