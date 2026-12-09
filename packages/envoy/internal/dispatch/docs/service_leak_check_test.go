@@ -155,9 +155,13 @@ func TestLeakCheckChild(t *testing.T) {
 // holdFromTheCheck drives the report past 30 s without releasing the service.
 // The report calls back with the same clock's elapsed time after each pass that still sees a
 // live service. Only the next pass, which still sees it beyond 30 s, can release it.
+// The report collects on every ask here, since each pass waits only for the report's cadence.
+// The near-the-timeout child keeps the end-of-run cadence: its one ask at the give-up then
+// collects nothing, so it still proves the report's first collection.
 func holdFromTheCheck(service *Service) {
 	fake := clocktest.New(time.Unix(0, 0))
 	leakReportClock = fake
+	leakReportCollectEvery = 1
 	leakReportAfterGC = func(elapsed time.Duration) {
 		if elapsed <= leakCheckHeldPast {
 			fake.Advance(leakCheckHeldPast + time.Second - elapsed)

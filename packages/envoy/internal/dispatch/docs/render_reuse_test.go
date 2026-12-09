@@ -1938,7 +1938,7 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 		expectCatchUps(t, m, 0, 0, 1)
 	})
 	t.Run("a first run takes a generation-zero read's rendering when the load's is gone", func(t *testing.T) {
-		service, artifactID, sh := newRenderReuseServiceTo(t, nil, renderReuseDocument())
+		service, artifactID, sh := newRenderReuseServiceTo(t, nil, renderReuseSections())
 		m := sh.measure()
 		resume := pauseCollections(t)
 		replica := loadRoomForCatchUp(t, service, artifactID)

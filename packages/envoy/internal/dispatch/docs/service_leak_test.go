@@ -28,6 +28,11 @@ var (
 	// leakReportAfterGC is a hook a child sets to run after a collection pass that still sees
 	// a live service and will keep waiting.
 	leakReportAfterGC func(elapsed time.Duration)
+	// leakReportCollectEvery is how many of the report's asks make one collection pass: at
+	// testwait's 10 ms pace, 25 give one collection pair about every 250 ms, which is the
+	// end-of-run report of every test binary. The child that steps its report through three
+	// passes (holdFromTheCheck) sets 1, so its passes wait on no cadence.
+	leakReportCollectEvery = 25
 )
 
 // builtService records the test that built a service, the number of Shutdown calls that began
@@ -218,8 +223,7 @@ func reportLeakedServices() bool {
 				return false
 			}
 		}
-		// At testwait's 10 ms pace, 25 asks give one collection pair about every 250 ms.
-		if asks%25 != 0 {
+		if asks%leakReportCollectEvery != 0 {
 			return false
 		}
 		collect()
