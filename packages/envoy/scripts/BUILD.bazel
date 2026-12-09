@@ -123,8 +123,9 @@ bun_script_test(
         "'exec timeout --signal=KILL 360s bun test --randomize --timeout 60000 ./outside-agent-acceptance.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
     # The tailnet stand-ins quote each path they write into a script with
-    # @legion/envoy-client/shell-quote.
-    data = _DISPATCH_ACCEPTANCE_AGENT_DATA + [
+    # @legion/envoy-client/shell-quote. Its label stands in a list of its own, so the sorted list of
+    # acceptance files stays sorted when the move rewrites their labels.
+    data = _DISPATCH_ACCEPTANCE_AGENT_DATA + ["//packages/envoy-client:shell_quote"] + [
         "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-after.txt",
         "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-before.txt",
         "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts",
@@ -133,7 +134,6 @@ bun_script_test(
         "//packages/dispatch:e2e/acceptance/outside-agent-stand-in-dispatch.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-tailnet.sh",
         "//packages/dispatch:e2e/acceptance/outside-agent-tailnet-stand-ins.ts",
-        "//packages/envoy-client:shell_quote",
     ],
     directory = "packages/dispatch/e2e/acceptance",
 )
