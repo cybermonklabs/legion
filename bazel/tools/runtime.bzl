@@ -49,65 +49,7 @@ def _linux_libraries(rctx, executable):
         fail("native POSIX runtime: ldd reported no ELF loader for %s\n%s" % (executable, output))
     return libraries, loader
 
-def _native_posix_runtime_repository_impl(rctx):
-    linux = rctx.os.name == "linux"
-    if not linux and rctx.os.name not in ["mac os x", "darwin"]:
-        fail("native POSIX runtime requires Linux or macOS, not " + rctx.os.name)
-
-    # A native action reaches these only through this repository's declared bin/, first on its
-    # PATH, as the tool manifest gate's check-ci-tools.sh and ci-tools-inputs.sh do (base64 is their
-    # encoder).
-    programs = {name: _system_tool(rctx, name) for name in _EXECUTABLES + ["sh", "find", "sort", "touch", "jq", "tr", "mv", "ln", "dirname", "basename", "mktemp", "env", "base64"]}
-    if linux:
-        rctx.watch("/usr/bin/ldd")
-        rctx.watch("/etc/ld.so.cache")
-    files = []
-    libraries = {}
-    dynamic = []
-    loader = None
-    for name, path in programs.items():
-        destination = "bin/" + name
-        rctx.symlink(path, destination)
-        files.append(destination)
-        if linux:
-            dependencies, program_loader = _linux_libraries(rctx, path)
-            if dependencies:
-                dynamic.append(name)
-                loader = program_loader
-                for dependency in dependencies:
-                    libraries[dependency] = True
-
-    # SDK tools are declared separately by go_sdk_tool; include any system
-    # libraries their prebuilt executables need in this same platform closure.
-    sdk = rctx.path(rctx.attr.sdk_root).dirname
-    sdk_programs = [sdk.get_child("bin/go"), sdk.get_child("bin/gofmt")]
-    tool_directory = sdk.get_child("pkg/tool")
-    rctx.watch_tree(tool_directory)
-    for platform in tool_directory.readdir():
-        if platform.is_dir:
-            sdk_programs.extend([path for path in platform.readdir() if not path.is_dir])
-    if linux:
-        for path in sdk_programs:
-            dependencies, sdk_loader = _linux_libraries(rctx, path)
-            if path == sdk_programs[0] and dependencies:
-                dynamic.append("go")
-            if sdk_loader:
-                loader = sdk_loader
-            for dependency in dependencies:
-                libraries[dependency] = True
-    for path in sorted(libraries):
-        source = rctx.path(path)
-        rctx.watch(source)
-        rctx.watch(source.realpath)
-        destination = "lib/" + source.basename
-        rctx.symlink(source.realpath, destination)
-        files.append(destination)
-    if loader:
-        rctx.symlink(rctx.path(loader).realpath, "loader")
-        files.append("loader")
-    rctx.file("lib/.root", "", executable = False)
-    files.append("lib/.root")
-
+def _platform_identity(rctx, linux):
     identity = {"os": rctx.os.name, "architecture": rctx.os.arch}
     if linux:
         identity["os_release"] = rctx.read("/etc/os-release")
@@ -117,24 +59,117 @@ def _native_posix_runtime_repository_impl(rctx):
             fail("native POSIX runtime: sw_vers -buildVersion failed\n" + result.stderr)
         identity["os_build"] = result.stdout.strip()
         identity["system_version"] = rctx.read("/System/Library/CoreServices/SystemVersion.plist")
-    rctx.file("platform.json", json.encode(identity) + "\n", executable = False)
+    return identity
+
+def _write_runtime_closure(rctx, programs, extra_library_executables = [], posix_runtime_target = False):
+    linux = rctx.os.name == "linux"
+    if not linux and rctx.os.name not in ["mac os x", "darwin"]:
+        fail("native runtime requires Linux or macOS, not " + rctx.os.name)
+    if linux:
+        rctx.watch("/usr/bin/ldd")
+        rctx.watch("/etc/ld.so.cache")
+    files = []
+    libraries = {}
+    dynamic = []
+    loader = None
+    for name in sorted(programs):
+        path = programs[name]
+        rctx.watch(path)
+        if not path.exists:
+            fail("native runtime: declared executable %s is absent: %s" % (name, path))
+        real = path.realpath
+        rctx.watch(real)
+        destination = "bin/" + name
+        rctx.symlink(real, destination)
+        files.append(destination)
+        if linux:
+            dependencies, program_loader = _linux_libraries(rctx, real)
+            if dependencies:
+                dynamic.append(name)
+                loader = program_loader
+                for dependency in dependencies:
+                    libraries[dependency] = True
+    rctx.file("bin/.root", "", executable = False)
+    files.append("bin/.root")
+
+    for path in extra_library_executables:
+        rctx.watch(path)
+        if not path.exists:
+            fail("native runtime: declared executable is absent: %s" % path)
+        real = path.realpath
+        rctx.watch(real)
+        if linux:
+            dependencies, extra_loader = _linux_libraries(rctx, real)
+            if extra_loader:
+                loader = extra_loader
+            for dependency in dependencies:
+                libraries[dependency] = True
+
+    linked_libs = {}
+    for path in sorted(libraries):
+        source = rctx.path(path)
+        rctx.watch(source)
+        rctx.watch(source.realpath)
+        destination = "lib/" + source.basename
+        if destination not in linked_libs:
+            linked_libs[destination] = True
+            rctx.symlink(source.realpath, destination)
+            files.append(destination)
+    if loader:
+        rctx.symlink(rctx.path(loader).realpath, "loader")
+        files.append("loader")
+    rctx.file("lib/.root", "", executable = False)
+    files.append("lib/.root")
+
+    rctx.file("platform.json", json.encode(_platform_identity(rctx, linux)) + "\n", executable = False)
     files.append("platform.json")
 
     # Repository preparation consumes this same configured closure, not another host scan.
     rctx.file("runtime_files.json", json.encode({
         "files": sorted(depset(files).to_list()),
-        "programs": {name: "bin/" + name for name in programs},
+        "programs": {name: "bin/" + name for name in sorted(programs)},
+        "bin_root": "bin/.root",
         "library_root": "lib/.root",
     }) + "\n", executable = False)
-    rctx.file("defs.bzl", "DYNAMIC_EXECUTABLES = %s\nSYSTEM_SHELL = %s\nHAS_LOADER = %s\n" % (repr(dynamic), repr(str(programs["bash"])), repr(loader != None)), executable = False)
     build = [
         'package(default_visibility = ["//visibility:public"])',
-        "filegroup(name = \"files\", srcs = %s)" % repr(sorted(depset(files).to_list())),
-        'exports_files(["lib/.root", "platform.json", "runtime_files.json"]%s)' % (" + [\"loader\"]" if loader else ""),
+        'filegroup(name = "files", srcs = %s)' % repr(sorted(depset(files).to_list())),
+        'exports_files(["bin/.root", "lib/.root", "platform.json", "runtime_files.json"]%s)' % (' + ["loader"]' if loader else ""),
     ]
-    for name in programs:
+    for name in sorted(programs):
         build.append('filegroup(name = %s, srcs = [%s], data = [":files"])' % (repr(name), repr("bin/" + name)))
+    if posix_runtime_target:
+        # The implementation the toolchain() of //bazel/tools names. It lives in this repository,
+        # not in //bazel/tools, so Bazel fetches this repository, and refuses a program the
+        # platform lacks, only for a rule that selects that toolchain or names one of these targets.
+        build.insert(0, 'load(%s, "native_posix_runtime")' % repr(str(Label("//bazel/tools:runtime.bzl"))))
+        build.append('native_posix_runtime(name = "posix_runtime", dynamic = %s, files = ":files", library_root = ":lib/.root", %sprograms = %s, system_shell = %s)' % (
+            repr(dynamic),
+            'loader = ":loader", ' if loader else "",
+            repr({":" + name: name for name in _EXECUTABLES}),
+            repr(str(programs["bash"])),
+        ))
     rctx.file("BUILD.bazel", "\n".join(build) + "\n", executable = False)
+
+def _native_posix_runtime_repository_impl(rctx):
+    # A native action reaches these only through this repository's declared bin/, first on its
+    # PATH, as the tool manifest gate's check-ci-tools.sh and ci-tools-inputs.sh do (base64 is their
+    # encoder).
+    programs = {name: _system_tool(rctx, name) for name in _EXECUTABLES + ["sh", "find", "sort", "touch", "jq", "tr", "mv", "ln", "dirname", "basename", "mktemp", "env", "base64", "git", "tee", "grep"]}
+    sdk = rctx.path(rctx.attr.sdk_root).dirname
+
+    # PATH resolves only these declared SDK/runtime files, never host namesakes.
+    programs["go"] = sdk.get_child("bin/go")
+
+    # SDK tools are declared separately by go_sdk_tool; include any system
+    # libraries their prebuilt executables need in this same platform closure.
+    sdk_programs = [sdk.get_child("bin/gofmt")]
+    tool_directory = sdk.get_child("pkg/tool")
+    rctx.watch_tree(tool_directory)
+    for platform in tool_directory.readdir():
+        if platform.is_dir:
+            sdk_programs.extend([path for path in platform.readdir() if not path.is_dir])
+    _write_runtime_closure(rctx, programs, extra_library_executables = sdk_programs, posix_runtime_target = True)
 
 native_posix_runtime_repository = repository_rule(
     implementation = _native_posix_runtime_repository_impl,
@@ -143,7 +178,33 @@ native_posix_runtime_repository = repository_rule(
     },
     local = True,
     configure = True,
-    doc = "Configure actual native POSIX programs and their execution-platform runtime inputs; install nothing.",
+    doc = "Configure actual native POSIX programs, their execution-platform runtime inputs and the native_posix_runtime target of the registered toolchain; install nothing.",
+)
+
+def _native_executable_runtime_repository_impl(rctx):
+    programs = {}
+    for label, name in rctx.attr.programs.items():
+        if name in programs:
+            fail("native runtime: duplicate program name " + name)
+        programs[name] = rctx.path(label)
+    extra = [rctx.path(label) for label in rctx.attr.library_executables]
+    _write_runtime_closure(rctx, programs, extra_library_executables = extra)
+
+native_executable_runtime_repository = repository_rule(
+    implementation = _native_executable_runtime_repository_impl,
+    attrs = {
+        "programs": attr.label_keyed_string_dict(
+            allow_files = True,
+            doc = "Declared executable file labels (never filegroups) mapped to their bin/<name> entries.",
+        ),
+        "library_executables": attr.label_list(
+            allow_files = True,
+            doc = "Additional declared executable file labels whose shared-library closure is included in lib/.",
+        ),
+    },
+    local = True,
+    configure = True,
+    doc = "Configure declared executables and their execution-platform shared-library closure for actions that run them; install nothing.",
 )
 
 def _native_posix_runtime_impl(ctx):

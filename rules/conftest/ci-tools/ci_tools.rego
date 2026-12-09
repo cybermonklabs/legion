@@ -1260,8 +1260,18 @@ written contains j if {
 
 decline_problem(j, k, msg) := {"at": [10, j, k], "msg": msg}
 
+# A required file under .github that did not decode may be the one that writes an entry's url,
+# and rule 3 cannot read it. Its own refusal names it, so no entry is judged unused while such a
+# file is unread.
+required_unread contains f.path if {
+	some f in doc.files
+	f.path in required_paths
+	f.state != "text"
+}
+
 problems contains decline_problem(j, 0, msg) if {
 	own_repository
+	count(required_unread) == 0
 	some j in declines
 	not j in written
 	msg := sprintf(

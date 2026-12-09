@@ -28,7 +28,8 @@ A tool a native action runs (bazel/quality/defs.bzl) has a `resolution` or a `na
 and tool_attributes' native_tools names its executable, its resolution record and the kind of
 its owner: `resolution` is the resolution.v1.json of a native_checker ci_tool repository, a
 release a row pins on every platform (kind `release`), and `native_kind` names another owner,
-the Go SDK (`go_sdk`) or the Bun of .bun-version (`bun`). Neither field changes data or env.
+the Go SDK (`go_sdk`), the Bun of .bun-version (`bun`) or a package of the frozen Bun install
+(`bun_package`). Neither field changes data or env.
 
 go_tools gives a go_test that names no `tools` the tools of its module's tests.
 """
@@ -40,6 +41,7 @@ TOOLS = {
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
     "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
+    "biome": struct(path = ["@bun_deps//:biome"], native_kind = "bun_package"),
     "bun": struct(path = ["@bun//:bun"], native_kind = "bun"),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
     "changie": struct(path = ["@changie//:changie"]),

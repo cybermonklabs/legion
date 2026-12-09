@@ -19,7 +19,7 @@
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
-# .bun-version for the three bun rows,
+# .bun-version for every bun row,
 # and .bazelversion for the two bazel rows, which .github/actions/setup-bazel hands to bazelisk.
 # A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
@@ -34,11 +34,11 @@
 # A row that disagrees with its pin installs one version and verifies another, and that is the
 # hole .github/scripts/check-ci-tools.sh exists to close, so the tree never holds that state.
 #
-# Raising Bun is the one raise that takes two commits, and the three bun rows below move in the
+# Raising Bun is the one raise that takes two commits, and every bun row below moves in the
 # second one, with .bun-version. That raise takes two because it moves a container image as
 # well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
 # consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
-# every `FROM`, .bun-version and these three rows follow in the second commit. What a tool row
+# every `FROM`, .bun-version and these rows follow in the second commit. What a tool row
 # cannot do is go ahead of its pin the way an image row can, because a
 # call site names a row rather than a version: a second row of the same tool for the same machine
 # has no name a call site could use, and this file's gate refuses two rows of one name for that
@@ -1242,3 +1242,19 @@ pins:
     url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-darwin-arm64.tar.gz
     digest: d1e409481a8ca846c4bc97e781eb5cb1bd5c23353a0b3977a1cbda1b1b6447d5
     digest_of: the release tarball golangci-lint-2.15.0-darwin-arm64.tar.gz, whole
+
+  # The native Bun pin contract (rules/conftest/tool-pins/native_tool_pins.rego) reads these
+  # Darwin platform records against .bun-version. Linux installers read none of these rows.
+  - name: bun-darwin-x64
+    version: 1.4.4
+    digest: c35307c7d45d65c5a385a58c4a6cb0bb9499e4e626abdee207c177a77ba666ab
+    digest_of: the installed bun binary, 98168288 bytes
+    npm_package: "@oven/bun-darwin-x64"
+    npm_member: package/bin/bun
+
+  - name: bun-darwin-aarch64
+    version: 1.4.4
+    digest: 0a2237cdcfa0d16ef501d9acca9f0026309ef348bea7393a64e8d1e3609565cc
+    digest_of: the installed bun binary, 88660864 bytes
+    npm_package: "@oven/bun-darwin-aarch64"
+    npm_member: package/bin/bun

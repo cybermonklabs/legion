@@ -310,6 +310,10 @@ The independent model-tool Conftest preparation and the copier's lazy ORAS boots
 A checker release is a `ci_tool` with `native_checker`: actionlint, Conftest, golangci-lint, jv and ShellCheck, each with its four Linux and Darwin rows.
 Its record names the archive digest, the source that served it, the executable's SHA-256 and what identifies the release: the version command's output, or for jv, which prints no release version, a schema execution that allows one instance and refuses another.
 A payload whose target returns no `QualityCheckInfo` is an incomplete graph, and the check fails; it never passes a subset.
+The configured aspect records each native payload's registered Bazel actions and test runfiles.
+Exactly one action must run the binding's command with the same fixed environment and input closure, and at least one output must be in the test's runfiles.
+Each role's executable and runtime files must be that action's inputs; the action's argv or a generated script or spec it consumes must name the executable.
+The pin rule's own binding comes from its rule context, not the aspect, because its final action reads that binding.
 The policy names its target `//:check_tool_pins`, and the root package does not declare that target yet, so no configuration names it.
 Once the root package declares it, a configuration places it together with the native lint payloads it judges.
 With the target declared, `bazel build --output_groups=pin_inputs //:check_tool_pins` writes the documents the policy reads without judging them, and `bazel test --config=ci //:check_tool_pins` judges them.

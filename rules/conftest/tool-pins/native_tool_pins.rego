@@ -65,7 +65,7 @@ valid_contract if {
 	some platform in platforms
 	contract.platform == sprintf("%s-%s", [platform.os, platform.cpu])
 	every path in expected_paths { nonempty(path) }
-	every role in {"actionlint", "conftest", "golangci_lint", "jv", "shellcheck", "go", "gofmt", "bun"} {
+	every role in {"actionlint", "conftest", "golangci_lint", "jv", "shellcheck", "go", "gofmt", "bun", "biome"} {
 		tool := object.get(expected_tools, role, {})
 		nonempty(object.get(tool, "label", null))
 		valid_file(object.get(tool, "file", null))
@@ -234,6 +234,31 @@ valid_native_binding(record, required) if {
 valid_configuration(config) if { is_object(config); nonempty(object.get(config, "bin_dir", null)); startswith(config.bin_dir, "bazel-out/"); nonempty(object.get(config, "cpu", null)); nonempty(object.get(config, "compilation_mode", null)); nonempty(object.get(config, "platform", null)) }
 valid_file(file) if { is_object(file); nonempty(object.get(file, "path", null)); not startswith(file.path, "/"); nonempty(object.get(file, "short_path", null)); nonempty(object.get(file, "owner", null)) }
 
+# Registered-action evidence. The aspect exports each payload's own Bazel actions
+# (target.actions) as Bazel reports them. Exactly one must run the provider's
+# command, with the binding's fixed environment and input closure, and the test
+# must run it. Each role's file and runtime closure are inputs of that action, and
+# its argv or a generated script/spec that action reads names the file. The tie
+# ends at the Bazel action: whether an adapter honours its spec is shown by its
+# real spawn and the wrong-tool plants, not here. The pin rule's own record comes
+# from its rule context: its final action reads that record, so it cannot name
+# that action, and it alone keeps the rule-context claims of role_used.
+self_record(record) if local_label(text(object.get(record, "target", ""))) == "//:check_tool_pins"
+payload_targets := {target | some target in object.keys(required_checks); target != "//:check_tool_pins"}
+actions(record) := [action | some action in as_array(object.get(record, "actions", null)); is_object(action)]
+check_actions(record) := [action | some action in actions(record); is_array(object.get(action, "argv", null)); count(action.argv) > 0; action.argv == object.get(record, "command", null)]
+check_action(record) := check_actions(record)[0] if count(check_actions(record)) == 1 else := {}
+action_inputs(record) := as_array(object.get(record, "inputs", null)) if self_record(record) else := as_array(object.get(check_action(record), "inputs", null))
+consumed_contents(record) := [action.content | some action in actions(record); is_string(object.get(action, "content", null)); some output in as_array(object.get(action, "outputs", null)); output in as_array(object.get(check_action(record), "inputs", null))]
+
+deny contains sprintf("%s: no registered Bazel action runs the binding's command; a QualityCheckInfo without the native action it describes is not a check", [target]) if { some target in payload_targets; count(check_actions(binding(target))) != 1 }
+deny contains sprintf("%s: the registered native action's fixed environment differs from the binding's", [target]) if { some target in payload_targets; [action] := check_actions(binding(target)); not valid_action_environment(binding(target), action) }
+deny contains sprintf("%s: the binding's input closure differs from the registered native action's inputs", [target]) if { some target in payload_targets; [action] := check_actions(binding(target)); not same_paths(object.get(binding(target), "inputs", null), object.get(action, "inputs", null)) }
+deny contains sprintf("%s: no output of the registered native action is in the test's runfiles, so running the test never runs the action", [target]) if { some target in payload_targets; [action] := check_actions(binding(target)); not action_reached(binding(target), action) }
+valid_action_environment(record, action) if { is_object(action.env); action.env == record.action_environment; action.env == record.environment.fixed }
+same_paths(left, right) if { is_array(left); is_array(right); {path | some path in left} == {path | some path in right} }
+action_reached(record, action) if { some path in as_array(object.get(action, "outputs", null)); path in as_array(object.get(record, "runfiles", null)) }
+
 deny contains sprintf("%s role %s: incomplete graph: missing executable, configured edge, runtime/helper closure or actual command reference", [target, role]) if { some target, required in required_checks; some role in required.roles; not valid_role(binding(target), role) }
 valid_role(record, role) if {
 	tool := object.get(table(object.get(record, "tools", null)), role, {})
@@ -242,8 +267,9 @@ valid_role(record, role) if {
 	is_array(tool.runtime)
 	count(tool.runtime) > 0
 	tool.file.path in tool.runtime
-	tool.file.path in record.inputs
-	every path in tool.runtime { path in record.inputs }
+	inputs := {path | some path in action_inputs(record)}
+	tool.file.path in inputs
+	every path in tool.runtime { path in inputs }
 	configured_edge(record, tool.label, tool.file.path)
 	is_array(tool.runtime_edges)
 	count(tool.runtime_edges) > 0
@@ -253,18 +279,22 @@ valid_role(record, role) if {
 		count(edge.files) > 0
 		every path in edge.files { configured_runtime_edge(record, edge.label, path); path in tool.runtime }
 	}
-	command_uses(record, tool.file.path)
+	role_used(record, tool.file.path)
 	valid_role_identity(role, tool)
 	valid_resolution_edge(record, tool)
 	valid_aspect_node(record, tool)
 }
 configured_edge(record, label, path) if { some edge in as_array(object.get(record, "edges", null)); edge.label == label; path in as_array(object.get(edge, "files", null)) }
 configured_runtime_edge(record, label, path) if { some edge in as_array(object.get(record, "edges", null)); edge.label == label; path in array.concat(as_array(object.get(edge, "files", null)), as_array(object.get(edge, "runtime", null))) }
-command_uses(record, path) if { some arg in as_array(object.get(record, "command", null)); arg == path }
-command_uses(record, path) if { some argv in as_array(object.get(table(object.get(record, "tool_commands", null)), "argv", null)); some arg in as_array(argv); arg == path }
-command_uses(record, path) if { some argv in as_array(object.get(table(object.get(record, "tool_commands", null)), "argv", null)); some arg in as_array(argv); arg == sprintf("-shellcheck=%s", [path]) }
+role_used(record, path) if { not self_record(record); path in as_array(object.get(check_action(record), "argv", null)) }
+role_used(record, path) if { not self_record(record); some content in consumed_contents(record); names_path(content, path) }
+role_used(record, path) if { self_record(record); path in as_array(object.get(record, "command", null)) }
+role_used(record, path) if { self_record(record); some argv in as_array(object.get(table(object.get(record, "tool_commands", null)), "argv", null)); path in as_array(argv) }
+# Generated shell scripts quote each word (shell.quote) and specs are JSON strings.
+names_path(content, path) if contains(content, sprintf("'%s'", [path]))
+names_path(content, path) if contains(content, sprintf("\"%s\"", [path]))
 valid_resolution_edge(record, tool) if { tool.kind != "release"; tool.resolution == null; tool.resolution_label == null }
-valid_resolution_edge(record, tool) if { tool.kind == "release"; valid_file(tool.resolution); tool.resolution.path in record.inputs; nonempty(tool.resolution_label); configured_edge(record, tool.resolution_label, tool.resolution.path) }
+valid_resolution_edge(record, tool) if { tool.kind == "release"; valid_file(tool.resolution); tool.resolution.path in action_inputs(record); nonempty(tool.resolution_label); configured_edge(record, tool.resolution_label, tool.resolution.path) }
 valid_aspect_node(record, _) if { local_label(record.target) == "//:check_tool_pins" }
 valid_aspect_node(record, tool) if { local_label(record.target) != "//:check_tool_pins"; some node in as_array(object.get(consumers, "graph", null)); node.label == tool.label; tool.file.path in as_array(object.get(node, "files", null)) }
 valid_role_identity(role, tool) if { role in object.keys(checkers); tool.kind == "release"; tool.label == expected_tools[role].label; tool.file == expected_tools[role].file; tool.resolution.path == resolution_paths[role] }
@@ -277,13 +307,20 @@ valid_role_identity("shell", tool) if { tool.kind == "runtime"; tool.label == ex
 
 deny contains sprintf("%s: the census/ShellCheck adapter must be the actual declared lint-inputs executable", [target]) if { some target in {"//.github/scripts:quality_class_check", "//.github/scripts:shellcheck_check"}; local_label(object.get(table(object.get(binding(target), "tools", {})), ["adapter", "label"], "")) != "//tools/bazelci/cmd/lint-inputs:lint-inputs" }
 deny contains "actionlint: required explicit ShellCheck helper path or warning-severity environment is absent/disabled" if { not valid_actionlint_helper }
+# The payload's generated spec, which its registered action reads, maps both roles
+# to their configured files; the adapter builds -shellcheck=<path> from it. That
+# action's own environment sets warning severity.
 valid_actionlint_helper if {
 	record := binding("//.github/scripts:actionlint")
+	action := check_action(record)
+	action.env.SHELLCHECK_OPTS == "--severity=warning"
 	helper := record.tools.shellcheck.file.path
-	some argv in record.tool_commands.argv
-	sprintf("-shellcheck=%s", [helper]) in argv
-	record.tools.actionlint.file.path in argv
-	record.environment.fixed.SHELLCHECK_OPTS == "--severity=warning"
+	helper in action.inputs
+	some content in consumed_contents(record)
+	json.is_valid(content)
+	spec := json.unmarshal(content)
+	spec.tools.shellcheck == helper
+	spec.tools.actionlint == record.tools.actionlint.file.path
 }
 
 # Bazel enforces freshness with --lockfile_mode=error. These checks also require
@@ -358,5 +395,5 @@ valid_bun_sdk if {
 }
 
 deny contains sprintf("%s: canonical language manifest/lock/patch is missing from the native action inputs", [target]) if { some target in {"//.github/scripts:biome_tree_check", "//scripts:bun_test_semantic_line_breaks_guides"}; not has_language_inputs(binding(target)) }
-has_language_inputs(record) if { "bun.lock" in record.inputs; "package.json" in record.inputs; ".bun-version" in record.inputs }
-deny contains "Biome: the canonical patch is absent from the native action's input closure" if { not biome_patch in as_array(object.get(binding("//.github/scripts:biome_tree_check"), "inputs", null)) }
+has_language_inputs(record) if { inputs := action_inputs(record); "bun.lock" in inputs; "package.json" in inputs; ".bun-version" in inputs }
+deny contains "Biome: the canonical patch is absent from the native action's input closure" if { not biome_patch in action_inputs(binding("//.github/scripts:biome_tree_check")) }

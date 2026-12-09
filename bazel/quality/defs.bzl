@@ -25,12 +25,12 @@ QualityCheckInfo = provider(fields = {
     "comparison": "B for census, S for ShellCheck.",
     "missing_comparison": "fallback_class_set, incomplete or not_applicable.",
     "tools": "Actual configured executable labels, files, resolution and runtime closure.",
-    "command": "Configured native adapter executable and exact arguments.",
-    "tool_commands": "Standard-tool argv arrays and the per-file projection field, when applicable.",
+    "command": "The argv of the check's one registered native action; the pin policy compares it with the action Bazel reports.",
+    "tool_commands": "The standard-tool commands the adapter runs, as the rule describes them, and the per-file projection field. Not a Bazel argv.",
     "environment": "Checker fixed variables, declared PATH source and private directories. No inheritance.",
     "action_environment": "Native action environment, without default shell environment.",
     "platform": "Required OS/CPU of the checker and its adapter.",
-    "inputs": "Complete declared file depset.",
+    "inputs": "Complete file depset of the check's registered native action.",
 })
 
 def quality_file(file):
@@ -69,9 +69,10 @@ def quality_tool(target, file, kind, resolution = None, runtime = []):
 def quality_binding(label, info, configuration, attrs):
     """Serialize QualityCheckInfo identically for an aspect or a rule's own context.
 
-    Each role must also have a matching configured attribute edge. The policy
-    checks that relation and the action input closure; provider text alone is
-    not evidence of a dependency.
+    Each role must also have a matching configured attribute edge. The aspect
+    adds the payload's registered actions; the policy reads each role's input
+    and use from the action whose argv is this command. Provider text alone is
+    not evidence of a dependency or of use.
     """
     tools = {}
     labels = {}
@@ -137,10 +138,10 @@ def quality_binding(label, info, configuration, attrs):
 # The tool manifest gate (.github/scripts/check-ci-tools.sh) as one native action: the declared
 # Bash of the execution platform runs the gate's own entry with the configured jv and Conftest
 # executables as its --jv and --conftest arguments, and every other program it starts (jq, base64,
-# find, cp, env, mktemp) comes from the runtime's declared bin/, the one directory of PATH, whose
-# links name the host's programs in /usr/bin or /bin. The gate needs GNU find (-xtype) and GNU
-# base64 (-w0), so it refuses on a host whose find and base64 are not GNU's, as macOS's BSD
-# ones are not.
+# find, cp, env, mktemp) comes from the runtime's declared bin/, the one directory of PATH.
+# These programs link to the host's programs in /usr/bin or /bin. The gate needs GNU find
+# (-xtype) and GNU base64 (-w0), so it refuses on a host whose find and base64 are not GNU's,
+# as macOS's BSD ones are not.
 # The action inherits no environment and keeps HOME and TMPDIR private; its inputs are the tree
 # the gate scans and reads, the tools, their resolution records and the runtime. Its exit status
 # is the verdict, and the test prints the gate's log.
@@ -437,6 +438,9 @@ exit "$status"
 
     # This document describes THIS rule context. consumer_bindings never visits
     # this target, so neither it nor an aspect result depends on the pin verdict.
+    # It carries no registered actions: the final action reads this document, so
+    # it cannot describe that action. Only this record keeps the policy's
+    # rule-context exception; every payload is held to its registered action.
     ctx.actions.write(self_binding, json.encode_indent({
         "schema": "legion.consumer-bindings.v1",
         "schema_version": 1,
@@ -494,7 +498,7 @@ _tool_pins_test = rule(
 
 def tool_pins_check(name, bindings = "//bazel/quality:consumer_bindings", additional_tools = [], **kwargs):
     """Run all required bindings; integrations add their real tool_attributes roles, never a subset."""
-    roles = ["actionlint", "conftest", "golangci_lint", "jv", "shellcheck", "go", "gofmt", "bun"] + additional_tools
+    roles = ["actionlint", "conftest", "golangci_lint", "jv", "shellcheck", "go", "gofmt", "bun", "biome"] + additional_tools
     held = tool_attributes(roles)
     unbound = [role for role in roles if role not in held.native_tools]
     if unbound:
