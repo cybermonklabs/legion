@@ -1,0 +1,4146 @@
+[
+  {
+    "name": "container-callout",
+    "markdown": ":::callout{#c2 kind=\"note\" title=\"T\"}\n- [x]\n  <!-- -->\n  # h\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": "T",
+            "blockId": "c2"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000002"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000003"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "[x]"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "html",
+                          "attrs": {
+                            "value": "<!-- -->",
+                            "blockId": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "heading",
+                      "attrs": {
+                        "id": "",
+                        "level": 1,
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "h"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": ":::callout{#c2 kind=\"note\" title=\"T\"}\n* \\[x]\n\n  <!-- -->\n  # h\n:::\n"
+  },
+  {
+    "name": "container-footnote-definition",
+    "markdown": "[^n]: - [x]\n      <!-- -->\n      # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "footnote_definition",
+          "attrs": {
+            "label": "n",
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "[x]"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "html",
+                          "attrs": {
+                            "value": "<!-- -->",
+                            "blockId": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "heading",
+                      "attrs": {
+                        "id": "",
+                        "level": 1,
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "h"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "[^n]: * \\[x]\n\n      <!-- -->\n      # h\n"
+  },
+  {
+    "name": "container-nested",
+    "markdown": "- a\n  - [x]\n    <!-- -->\n    # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000006"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "[x]"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "html",
+                              "attrs": {
+                                "value": "<!-- -->",
+                                "blockId": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "type": "heading",
+                          "attrs": {
+                            "id": "",
+                            "level": 1,
+                            "blockId": "b-000008"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "h"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* a\n  * \\[x]\n\n    <!-- -->\n    # h\n"
+  },
+  {
+    "name": "container-ordered-paren",
+    "markdown": "1) [x]\n   <!-- -->\n   # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "1. \\[x]\n\n   <!-- -->\n   # h\n"
+  },
+  {
+    "name": "container-ordered-wide",
+    "markdown": "10. [x]\n    <!-- -->\n    # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 10,
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "10. \\[x]\n\n    <!-- -->\n    # h\n"
+  },
+  {
+    "name": "container-plus",
+    "markdown": "+ [x]\n  <!-- -->\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  # h\n"
+  },
+  {
+    "name": "container-quote",
+    "markdown": "> - [x]\n>   <!-- -->\n>   # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "[x]"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "html",
+                          "attrs": {
+                            "value": "<!-- -->",
+                            "blockId": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "heading",
+                      "attrs": {
+                        "id": "",
+                        "level": 1,
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "h"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "> * \\[x]\n>\n>   <!-- -->\n>   # h\n"
+  },
+  {
+    "name": "container-second-item",
+    "markdown": "- a\n- [x]\n  <!-- -->\n  # h\n- b\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000008"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000009"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* a\n* \\[x]\n\n  <!-- -->\n  # h\n* b\n"
+  },
+  {
+    "name": "container-tab",
+    "markdown": "-\t[x]\n\t<!-- -->\n\t# h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  # h\n"
+  },
+  {
+    "name": "inline-escaped-box",
+    "markdown": "- \\[x] <!-- -->\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x] "
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x] <!-- -->\n  # h\n"
+  },
+  {
+    "name": "inline-two-spaces",
+    "markdown": "- [x]  <!-- -->\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": " "
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* [x] &#x20;<!-- -->\n  # h\n"
+  },
+  {
+    "name": "near-blank-before-comment",
+    "markdown": "- [x]\n\n  <!-- -->\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n\n  # h\n"
+  },
+  {
+    "name": "near-box-with-words",
+    "markdown": "- [x] words\n  <!-- -->\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "words"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* [x] words\n\n  <!-- -->\n  # h\n"
+  },
+  {
+    "name": "near-comment-with-text",
+    "markdown": "- [x]\n  <!-- c -->\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- c -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- c -->\n  # h\n"
+  },
+  {
+    "name": "near-escaped-box",
+    "markdown": "- \\[x]\n  <!-- -->\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  # h\n"
+  },
+  {
+    "name": "near-legion-marker",
+    "markdown": "- [x]\n  <!-- legion: {\"session\":\"s\"} -->\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- legion: {\"session\":\"s\"} -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- legion: {\"session\":\"s\"} -->\n  # h\n"
+  },
+  {
+    "name": "near-list-separator",
+    "markdown": "- [x]\n<!-- -->\n- next\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<!-- -->",
+                "blockId": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000006"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "next"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n<!-- -->\n\n* next\n"
+  },
+  {
+    "name": "near-no-block",
+    "markdown": "- [x]\n  <!-- -->\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n"
+  },
+  {
+    "name": "near-paragraph-after",
+    "markdown": "- [x]\n  <!-- -->\n  para\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "para"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n\n  para\n"
+  },
+  {
+    "name": "next-line-checked-bullet-list",
+    "markdown": "- [x]\n  <!-- -->\n  - nested CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "nested CHARLIE"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  * nested CHARLIE\n"
+  },
+  {
+    "name": "next-line-checked-callout",
+    "markdown": "- [x]\n  <!-- -->\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  CHARLIE\n  :::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "callout",
+                  "attrs": {
+                    "kind": "note",
+                    "title": "T",
+                    "blockId": "c1"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  CHARLIE\n  :::\n"
+  },
+  {
+    "name": "next-line-checked-code",
+    "markdown": "- [x]\n  <!-- -->\n  ```\n  code CHARLIE\n  ```\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "code CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  ```\n  code CHARLIE\n  ```\n"
+  },
+  {
+    "name": "next-line-checked-footnote-definition",
+    "markdown": "- [x]\n  <!-- -->\n  [^1]: note CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "footnote_definition",
+                  "attrs": {
+                    "label": "1",
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "note CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  [^1]: note CHARLIE\n"
+  },
+  {
+    "name": "next-line-checked-heading",
+    "markdown": "- [x]\n  <!-- -->\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  # Heading CHARLIE\n"
+  },
+  {
+    "name": "next-line-checked-ordered-list",
+    "markdown": "- [x]\n  <!-- -->\n  1. nested CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "nested CHARLIE"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  1. nested CHARLIE\n"
+  },
+  {
+    "name": "next-line-checked-quote",
+    "markdown": "- [x]\n  <!-- -->\n  > quoted CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "blockquote",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "quoted CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  > quoted CHARLIE\n"
+  },
+  {
+    "name": "next-line-checked-rule",
+    "markdown": "- [x]\n  <!-- -->\n  ***\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "hr",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  ***\n"
+  },
+  {
+    "name": "next-line-checked-table",
+    "markdown": "- [x]\n  <!-- -->\n  | a | b |\n  | --- | --- |\n  | CHARLIE | d |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "table",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "table_header_row",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "table_header",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000008"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "a"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "table_header",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000009"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000010"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "b"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "table_row",
+                      "attrs": {
+                        "blockId": "b-000011"
+                      },
+                      "content": [
+                        {
+                          "type": "table_cell",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000012"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000013"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "CHARLIE"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "table_cell",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000014"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000015"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "d"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n  | a       | b |\n  | ------- | - |\n  | CHARLIE | d |\n"
+  },
+  {
+    "name": "next-line-unchecked-bullet-list",
+    "markdown": "- [ ]\n  <!-- -->\n  - nested CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "nested CHARLIE"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  * nested CHARLIE\n"
+  },
+  {
+    "name": "next-line-unchecked-callout",
+    "markdown": "- [ ]\n  <!-- -->\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  CHARLIE\n  :::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "callout",
+                  "attrs": {
+                    "kind": "note",
+                    "title": "T",
+                    "blockId": "c1"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  CHARLIE\n  :::\n"
+  },
+  {
+    "name": "next-line-unchecked-code",
+    "markdown": "- [ ]\n  <!-- -->\n  ```\n  code CHARLIE\n  ```\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "code CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  ```\n  code CHARLIE\n  ```\n"
+  },
+  {
+    "name": "next-line-unchecked-footnote-definition",
+    "markdown": "- [ ]\n  <!-- -->\n  [^1]: note CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "footnote_definition",
+                  "attrs": {
+                    "label": "1",
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "note CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  [^1]: note CHARLIE\n"
+  },
+  {
+    "name": "next-line-unchecked-heading",
+    "markdown": "- [ ]\n  <!-- -->\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  # Heading CHARLIE\n"
+  },
+  {
+    "name": "next-line-unchecked-ordered-list",
+    "markdown": "- [ ]\n  <!-- -->\n  1. nested CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "nested CHARLIE"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  1. nested CHARLIE\n"
+  },
+  {
+    "name": "next-line-unchecked-quote",
+    "markdown": "- [ ]\n  <!-- -->\n  > quoted CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "blockquote",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "quoted CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  > quoted CHARLIE\n"
+  },
+  {
+    "name": "next-line-unchecked-rule",
+    "markdown": "- [ ]\n  <!-- -->\n  ***\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "hr",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  ***\n"
+  },
+  {
+    "name": "next-line-unchecked-table",
+    "markdown": "- [ ]\n  <!-- -->\n  | a | b |\n  | --- | --- |\n  | CHARLIE | d |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[ ]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "table",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "table_header_row",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "table_header",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000008"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "a"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "table_header",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000009"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000010"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "b"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "table_row",
+                      "attrs": {
+                        "blockId": "b-000011"
+                      },
+                      "content": [
+                        {
+                          "type": "table_cell",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000012"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000013"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "CHARLIE"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "table_cell",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000014"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000015"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "d"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[ ]\n\n  <!-- -->\n  | a       | b |\n  | ------- | - |\n  | CHARLIE | d |\n"
+  },
+  {
+    "name": "next-line-upper-bullet-list",
+    "markdown": "- [X]\n  <!-- -->\n  - nested CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "nested CHARLIE"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  * nested CHARLIE\n"
+  },
+  {
+    "name": "next-line-upper-callout",
+    "markdown": "- [X]\n  <!-- -->\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  CHARLIE\n  :::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "callout",
+                  "attrs": {
+                    "kind": "note",
+                    "title": "T",
+                    "blockId": "c1"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  CHARLIE\n  :::\n"
+  },
+  {
+    "name": "next-line-upper-code",
+    "markdown": "- [X]\n  <!-- -->\n  ```\n  code CHARLIE\n  ```\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "code_block",
+                  "attrs": {
+                    "language": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "code CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  ```\n  code CHARLIE\n  ```\n"
+  },
+  {
+    "name": "next-line-upper-footnote-definition",
+    "markdown": "- [X]\n  <!-- -->\n  [^1]: note CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "footnote_definition",
+                  "attrs": {
+                    "label": "1",
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "note CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  [^1]: note CHARLIE\n"
+  },
+  {
+    "name": "next-line-upper-heading",
+    "markdown": "- [X]\n  <!-- -->\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  # Heading CHARLIE\n"
+  },
+  {
+    "name": "next-line-upper-ordered-list",
+    "markdown": "- [X]\n  <!-- -->\n  1. nested CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "ordered_list",
+                  "attrs": {
+                    "order": 1,
+                    "spread": false,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false,
+                        "checked": null,
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "nested CHARLIE"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  1. nested CHARLIE\n"
+  },
+  {
+    "name": "next-line-upper-quote",
+    "markdown": "- [X]\n  <!-- -->\n  > quoted CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "blockquote",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "quoted CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  > quoted CHARLIE\n"
+  },
+  {
+    "name": "next-line-upper-rule",
+    "markdown": "- [X]\n  <!-- -->\n  ***\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "hr",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  ***\n"
+  },
+  {
+    "name": "next-line-upper-table",
+    "markdown": "- [X]\n  <!-- -->\n  | a | b |\n  | --- | --- |\n  | CHARLIE | d |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[X]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "table",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "table_header_row",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "table_header",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000007"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000008"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "a"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "table_header",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000009"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000010"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "b"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "table_row",
+                      "attrs": {
+                        "blockId": "b-000011"
+                      },
+                      "content": [
+                        {
+                          "type": "table_cell",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000012"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000013"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "CHARLIE"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "table_cell",
+                          "attrs": {
+                            "colspan": 1,
+                            "rowspan": 1,
+                            "colwidth": null,
+                            "alignment": null,
+                            "blockId": "b-000014"
+                          },
+                          "content": [
+                            {
+                              "type": "paragraph",
+                              "attrs": {
+                                "blockId": "b-000015"
+                              },
+                              "content": [
+                                {
+                                  "type": "text",
+                                  "text": "d"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[X]\n\n  <!-- -->\n  | a       | b |\n  | ------- | - |\n  | CHARLIE | d |\n"
+  },
+  {
+    "name": "plan-role-outside-task",
+    "markdown": ":::plan_role{#plan_role-1}\nCHARLIE\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_role",
+          "attrs": {
+            "type": "",
+            "model": "",
+            "blockId": "plan_role-1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "CHARLIE"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": ":::plan_role{#plan_role-1 type model}\nCHARLIE\n:::\n"
+  },
+  {
+    "name": "spread-after-comment",
+    "markdown": "- [x]\n  <!-- -->\n\n  # h\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n\n  # h\n"
+  },
+  {
+    "name": "spread-two-blocks",
+    "markdown": "- [x]\n  <!-- -->\n  # h\n\n  > q\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": null,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "[x]"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "h"
+                    }
+                  ]
+                },
+                {
+                  "type": "blockquote",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000007"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "q"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* \\[x]\n\n  <!-- -->\n\n  # h\n\n  > q\n"
+  },
+  {
+    "name": "task-form-typed-plan_role",
+    "markdown": "- [x] <!-- -->\n  :::plan_role{#plan_role-1}\n  CHARLIE\n  :::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "plan_role",
+                  "attrs": {
+                    "type": "",
+                    "model": "",
+                    "blockId": "plan_role-1"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rendered_by_milkdown": "* [x] <!-- -->\n  :::plan_role{#plan_role-1 type model}\n  CHARLIE\n  :::\n"
+  }
+]

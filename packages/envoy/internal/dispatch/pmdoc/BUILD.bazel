@@ -303,18 +303,22 @@ go_test_part(
     gc_goopts = ["-l"],
 )
 
-# The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures,
-# engine answers and schema copies it writes, and the block schema gen/engine.ts reads
-# (//packages/envoy/internal/dispatch/pmdoc/gen:check).
+# The files gen/gen.ts reads and, with --check, compares: the corpus and the task-form near set it
+# renders, the fixtures, engine answers and schema copies it writes, and the block schema
+# gen/engine.ts reads (//packages/envoy/internal/dispatch/pmdoc/gen:check).
 # keep
 filegroup(
     name = "gen_check_inputs",
-    srcs = glob(["testdata/corpus/**"]) + [
+    srcs = glob([
+        "testdata/corpus/**",
+        "testdata/task-form-near/**",
+    ]) + [
         "schema/blocks.json",
         "schema/editor-node-names.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/splices.json",
+        "testdata/task-form-near.json",
         "testdata/typed-fence-lines.json",
     ],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],

@@ -1,5 +1,5 @@
-// Regenerate fixtures.json, splices.json, typed-fence-lines.json, testdata/engine-answers.json
-// and schema/editor-node-names.json from the browser editor's engine.
+// Regenerate fixtures.json, splices.json, task-form-near.json, typed-fence-lines.json,
+// testdata/engine-answers.json and schema/editor-node-names.json from the browser editor's engine.
 // With --check, compare the fixtures without writing them. With --questions, take the engine
 // inputs from the given JSONL file instead of testdata/engine-answers.json.
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
@@ -67,6 +67,33 @@ for (const file of readdirSync(corpus)
     reading: readDocument(doc, domDocument),
   });
 }
+
+// Near misses may be refused by the engine, and a document Go refuses cannot join the corpus.
+// Keep each reading or refusal beside the headless writer's output without requiring a round trip.
+const taskFormNear = join(here, "..", "testdata", "task-form-near");
+const taskFormNearOut = join(here, "..", "testdata", "task-form-near.json");
+const nearFixtures = [];
+for (const file of readdirSync(taskFormNear)
+  .filter((f) => f.endsWith(".md"))
+  .sort()) {
+  let blockNumber = 0;
+  const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
+  const markdown = readFileSync(join(taskFormNear, file), "utf8");
+  let doc: ProseMirrorNode;
+  try {
+    doc = engine.parseMarkdown(markdown);
+  } catch (error) {
+    nearFixtures.push({ name: file.replace(/\.md$/, ""), markdown, err: String(error) });
+    continue;
+  }
+  nearFixtures.push({
+    name: file.replace(/\.md$/, ""),
+    markdown,
+    pm_json: doc.toJSON(),
+    rendered_by_milkdown: engine.serializeMarkdown(doc),
+  });
+}
+const nextTaskFormNear = `${JSON.stringify(nearFixtures, null, 2)}\n`;
 
 let spliceBlockNumber = 0;
 const engine = await createEngine(false, () => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
@@ -620,6 +647,7 @@ if (check) {
   if (
     current !== next ||
     currentSplices !== nextSplices ||
+    readFileSync(taskFormNearOut, "utf8") !== nextTaskFormNear ||
     readFileSync(fenceOut, "utf8") !== nextFences ||
     readFileSync(editorNamesOut, "utf8") !== nextEditorNames
   ) {
@@ -634,14 +662,17 @@ if (check) {
     `fixtures up to date (${fixtures.length} documents, ${replaceRangeCases.length} splice cases)`
   );
   console.log(`engine-answers.json up to date (${answers.length} answers)`);
+  console.log(`task-form-near.json up to date (${nearFixtures.length} documents)`);
 } else {
   writeFileSync(out, next);
   writeFileSync(spliceOut, nextSplices);
+  writeFileSync(taskFormNearOut, nextTaskFormNear);
   writeFileSync(fenceOut, nextFences);
   writeFileSync(editorNamesOut, nextEditorNames);
   writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);
+  console.log(`wrote task-form-near.json (${nearFixtures.length} documents)`);
 }
 await proof.destroy();
 await domWindow.happyDOM.close();

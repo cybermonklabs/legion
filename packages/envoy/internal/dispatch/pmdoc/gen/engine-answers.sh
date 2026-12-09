@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Record the questions pmdoc's Go tests ask the browser editor, then regenerate their answers.
-# Some tests ask a question only after another answer exists. Repeat until all five of gen.ts's
+# Some tests ask a question only after another answer exists. Repeat until all six of gen.ts's
 # output files stop changing. Without --run, the answer fixture holds exactly what the whole
 # package asked. With --run, keep the existing inputs alongside the questions from the
 # selected tests so no answer is lost.
@@ -29,6 +29,7 @@ fixture=$pmdoc/$answers
 outputs=(
   testdata/fixtures.json
   testdata/splices.json
+  testdata/task-form-near.json
   testdata/typed-fence-lines.json
   schema/editor-node-names.json
   "$answers"

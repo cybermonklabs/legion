@@ -62,7 +62,7 @@
 // the browser row of each markdown parity family whose shapes the corpus holds
 // (seven of the eight) read the same file through
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
-// keeps a copy of a shape but for three, each of which the table cannot hold:
+// keeps a copy of a shape but for four, each of which the table cannot hold:
 //
 //   - writer_spelling_test.go spells its rows itself - corpus blocks among
 //     them, and the bodies two deleted browser rows wrote - because what
@@ -84,6 +84,13 @@
 //     TestRenderParseRoundTrip hold every corpus file to the engine's parse. A
 //     priority's description, which the editor loads with setMarkdown, holds
 //     them as written.
+//   - testdata/task-form-near/ keeps near misses outside the corpus: a near miss
+//     that Go refuses cannot be a corpus document, and inline-escaped-box and
+//     inline-two-spaces wait for a later fix of the live writer.
+//     task-form-typed-plan_role holds a plan_role block, a type the live editor
+//     cannot create yet, so its setMarkdown refuses the document;
+//     plan-role-outside-task holds the same block outside a task, the control
+//     that the refusal is the type's and not the task form's.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in
