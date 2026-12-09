@@ -1177,6 +1177,57 @@ test("a person's Send the session took as their prompt reads as their tagged row
   ])
 })
 
+// The 2.1.311 binary's `hs` (byte 257666393) writes the picture note with `isMeta` and
+// `turnCompanion`; `uvr` (byte 260368404) forwards only `isMeta` live. Restore uses the same
+// flag and verified Dispatch tag, not a stronger check that only the saved row could satisfy.
+test("a picture companion stays hidden but tagged and typed picture-note text survive restore and history", async () => {
+  const asUser = { asUser: true, kind: "plugin", name: "claude-envoy" } as const
+  const person = { kind: "user" } as const
+  const picture = [text("Look at this"), { source: { data: "…", type: "base64" }, type: "image" }]
+  const words = [text("[Image: source: /work/picture.png]")]
+  const messageId = "88888888-8888-4888-8888-888888888888"
+  const lines = [
+    promptLine("picture", null, 1, picture, { origin: person }),
+    promptLine("companion", "picture", 2, words, { isMeta: true, turnCompanion: true }),
+    promptLine("person-send", "companion", 3, words, {
+      isMeta: true,
+      origin: asUser,
+      promptSource: "plugin",
+    }),
+    promptLine("person-typed", "person-send", 4, words, { origin: person }),
+  ]
+  const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+    draw(prompt("picture", 1, picture, person))
+    draw({
+      at: AT + 2,
+      door: "note",
+      kind: "append",
+      message: { content: words, isMeta: true, role: "user", type: "user" },
+      origin: { kind: "engine" },
+      uuid: "companion",
+    })
+    draw({
+      ...prompt("person-send", 3, words, asUser),
+      dispatchMessageId: messageId,
+      message: { content: words, isMeta: true, role: "user", type: "user" },
+      wrote: "message",
+    })
+    draw(prompt("person-typed", 4, words, person))
+  })
+  expect(
+    drawn.map(({ dispatchMessageId, id, parts, role }) => ({ dispatchMessageId, id, parts, role })),
+  ).toEqual([
+    {
+      dispatchMessageId: undefined,
+      id: "u:picture",
+      parts: [text("Look at this"), text("[image]")],
+      role: "user",
+    },
+    { dispatchMessageId: messageId, id: "u:person-send", parts: words, role: "user" },
+    { dispatchMessageId: undefined, id: "u:person-typed", parts: words, role: "user" },
+  ])
+})
+
 // Measured on 2.1.311: Claude Code's own row of a `!` command's output and an SDK client's prompt
 // of the very same words both reach the mod by the `command` door, `unclassified`, and only the
 // prompt runs `prompt.submit` first, which the mod stamps on its row (`submitted`). The transcript

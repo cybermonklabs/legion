@@ -1820,18 +1820,11 @@ test("a person's message with a picture keeps the person's text as a part of its
   ])
 })
 
-// Claude Code writes a picture's bytes under the session's own images directory and records a row
-// of its own naming where they went (`../src/claude-rows`, `isPictureAttachmentRow`). Measured on
-// 2.1.310 in a Legion pane, where a picture sent from the Agents page wrote
-// `type: "user"`, `isMeta: true`, `turnCompanion: true` and that one text block beside the
-// person's row
-// (`/legion/scratch/tmp/i3-k5-pane/config/projects/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf.jsonl:123`).
-// Recorded as it stands, it draws a second user row for the one message the person sent
-// (INFRA-1026).
+// The pinned 2.1.311 binary's `hs` (byte 257666393) writes an `isMeta` picture companion;
+// `uvr` (byte 260368404) forwards that flag but not `turnCompanion` to the live hook.
 test("Claude Code's note of where it put a picture's bytes records nothing", () => {
-  const live = harness({ tagFor: () => "m1" })
-  const source =
-    "[Image: source: /legion/scratch/tmp/i3-k5-pane/tmp/claude-1000/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf/images/1.png]"
+  const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
+  const source = "[Image: source: /work/picture.png]"
   live.feed(
     appendRow(
       "prompt",
@@ -1859,6 +1852,28 @@ test("Claude Code's note of where it put a picture's bytes records nothing", () 
       { text: "[image]", type: "text" },
     ],
   ])
+})
+
+test("a tagged Send and typed picture-note text keep the person's rows and tag", () => {
+  const live = harness({ tagFor: (row) => (row === "row-send" ? "m1" : undefined) })
+  const content = [{ text: "[Image: source: /work/picture.png]", type: "text" as const }]
+  live.feed(
+    appendRow("prompt", content, {
+      message: { content, isMeta: true, role: "user", type: "user" },
+      origin: { asUser: true, kind: "plugin" },
+      uuid: "row-send",
+    }),
+    appendRow("prompt", content, { origin: { kind: "user" }, uuid: "row-typed" }),
+  )
+
+  const shown = live.published.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(
+    shown.map(({ dispatchMessageId, id, parts, role }) => ({ dispatchMessageId, id, parts, role })),
+  ).toEqual([
+    { dispatchMessageId: "m1", id: "u:row-send", parts: content, role: "user" },
+    { dispatchMessageId: undefined, id: "u:row-typed", parts: content, role: "user" },
+  ])
+  expect(messages(live.replay())).toEqual(shown)
 })
 
 // A line a person types at the terminal while a turn is running reaches the view by the

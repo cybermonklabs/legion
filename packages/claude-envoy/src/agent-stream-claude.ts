@@ -673,10 +673,16 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     ) {
       return
     }
-    if (isPictureAttachmentRow(message.content)) return
+    const dispatchId = dispatchMessageId ?? deps.tagFor?.(uuid)
+    if (
+      message.isMeta === true &&
+      dispatchId === undefined &&
+      isPictureAttachmentRow(message.content)
+    ) {
+      return
+    }
     const claimed = deps.appendedRow?.(uuid) === true
     const foreignMeta = message.isMeta === true && !claimed
-    const dispatchId = dispatchMessageId ?? deps.tagFor?.(uuid)
     const personOrigin = isPersonOrigin(origin)
     // The command a pane is seeded with arrives by this door, written to the session's input by
     // the daemon's bridge before anything else happens in the pane: it names the pane, and no

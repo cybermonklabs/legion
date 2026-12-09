@@ -316,20 +316,17 @@ export function claudeBashOutput(content: readonly ModContentBlock[]): string | 
  * The row Claude Code writes of where it put a picture's bytes: one text block holding
  * `[Image: source: <absolute path>]` and nothing else.
  *
- * Measured on 2.1.310: a person's message carrying a picture reaches the session as its text and
- * an image block, and Claude Code writes the bytes under the session's own images directory and
- * records a companion row for them - `type: "user"`, `isMeta: true`, `turnCompanion: true`, its
- * one text block
- * `[Image: source: /legion/scratch/tmp/i3-k5-pane/tmp/claude-1000/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf/images/1.png]`
- * (`/legion/scratch/tmp/i3-k5-pane/config/projects/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf.jsonl:123`,
- * a Legion pane answering a picture sent from the Agents page). The path is Claude Code saying
- * where the bytes went, not a message anybody wrote, so the row is no part of the conversation.
+ * In the pinned 2.1.311 binary, `T5` at byte 248159044 formats this note, and `hs` at byte
+ * 257666393 records the notes beside the person's picture as a user row with `isMeta: true`
+ * and `turnCompanion: true`. The live `session.append` projection, `uvr` at byte 260368404,
+ * forwards `isMeta` but not `turnCompanion`. The live view and transcript reader therefore
+ * hide this shape only on an `isMeta` row with no verified Dispatch tag (`appendMessages`).
+ * A person's literal text of the same shape is still their message.
  */
 const PICTURE_ATTACHMENT_ROW = /^\[Image: source: \/[^\]]+\]$/
 
-/** Whether a row is that note of Claude Code's rather than anything a person wrote
- *  (`PICTURE_ATTACHMENT_ROW`), so the live view drops it as it drops a command's bookkeeping:
- *  drawn, it is a second user row for the one message the person sent (INFRA-1026). */
+/** Whether the row's whole text has the picture-note shape. This alone says nothing about who
+ *  wrote the row: the caller must also check its native `isMeta` flag and verified Dispatch tag. */
 export function isPictureAttachmentRow(content: readonly ModContentBlock[]): boolean {
   return PICTURE_ATTACHMENT_ROW.test(claudeRowText(content).trim())
 }
