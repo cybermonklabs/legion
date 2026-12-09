@@ -3585,17 +3585,21 @@ function GrowingRow({ answers, id }: { answers: readonly Promise<void>[]; id: st
 }
 
 /** The existing list geometry and resize seam, with child-only answers rather than a parent
- *  rerender. The document element supplies the scroll extent, never the viewport rectangle. */
+ *  rerender. The document element supplies the scroll extent and the scrollport's height, the
+ *  window less a horizontal scrollbar `scrollbar` px tall across its foot, never the viewport
+ *  rectangle. */
 function drawGrowingDocument({
   enabled,
   growing = "r1",
   ownsScrollAnchoring = "document",
   point = "button",
+  scrollbar = 0,
 }: {
   enabled?: () => boolean;
   growing?: string;
   ownsScrollAnchoring?: boolean | "document";
   point?: "button" | "textbox";
+  scrollbar?: number;
 } = {}) {
   const sizes = installResizeObserver();
   const answers = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
@@ -3607,9 +3611,14 @@ function drawGrowingDocument({
   };
   const page = document.documentElement;
   const extent = Object.getOwnPropertyDescriptor(page, "scrollHeight");
+  const port = Object.getOwnPropertyDescriptor(page, "clientHeight");
   Object.defineProperty(page, "scrollHeight", {
     configurable: true,
     get: () => listTop + listHeight(),
+  });
+  Object.defineProperty(page, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight - scrollbar,
   });
   const rules = [page, document.body].map((box) => ({
     box,
@@ -3670,6 +3679,8 @@ function drawGrowingDocument({
         sizes.restore();
         if (extent === undefined) Reflect.deleteProperty(page, "scrollHeight");
         else Object.defineProperty(page, "scrollHeight", extent);
+        if (port === undefined) Reflect.deleteProperty(page, "clientHeight");
+        else Object.defineProperty(page, "clientHeight", port);
       }
     },
   };
@@ -3722,6 +3733,35 @@ for (const point of ["button", "textbox"] as const) {
     });
   }
 }
+
+// A page wider than the window draws a horizontal scrollbar across the window's foot, and the
+// page's end is where its scrollport, the window less that bar, shows the content's last pixel.
+// A small scroll up from that end is the reader's own: an observation that comes before the
+// scroll's event must not take it for the browser pulling the page back to its end, and undo it.
+test("a small scroll up from the true end of a page with a horizontal scrollbar stays the reader's, and the place they scrolled to is kept through a card's growth", async () => {
+  const list = drawGrowingDocument({ scrollbar: 15 });
+  try {
+    // 1,600 px of content in a 585 px scrollport: the page's end is at 1,015 px.
+    setScrollY(1015);
+    const control = list.control("r20");
+    control.focus({ preventScroll: true });
+    expect(control.getBoundingClientRect().top).toBe(65);
+
+    fireEvent.wheel(document, { deltaY: -10 });
+    setScrollY(1005);
+    list.sizes.resize();
+    expect(window.scrollY).toBe(1005);
+    expect(control.getBoundingClientRect().top).toBe(75);
+    fireEvent.scroll(document);
+
+    await list.grow();
+    expect(control.getBoundingClientRect().top).toBe(75);
+    expect(control).toHaveFocus();
+    expect(window.scrollY).toBe(1305);
+  } finally {
+    list.unmount();
+  }
+});
 
 // Without the document mode, a host keeps no place outside its commits where the window carries
 // the rows, whether it takes nothing over or only a box it names: Details' history passes `true`
@@ -3888,7 +3928,8 @@ test("document ownership keeps press-driven removals and insertions through resi
 /** Ten rows, r1 a `GrowingRow` that `answers` grow, in a column VIEWPORT_HEIGHT tall whose
  *  `scrollTop` stays between its top and its end, and which carries the rows only while they
  *  overflow it, as the Conversation names its box (`carrier`, `whatScrolls`); the window carries
- *  them otherwise. The column's own box is where the fixed geometry draws the scroller. */
+ *  them otherwise. The column's own box is where the fixed geometry draws the scroller.
+ *  `redraw` draws other rows in the list's own commit, r1 still a `GrowingRow`. */
 function drawInColumn(
   ownsScrollAnchoring: boolean | "document",
   answers: readonly Promise<void>[] = []
@@ -3899,7 +3940,7 @@ function drawInColumn(
       return listRoot.current === null ? null : whatScrolls(listRoot.current);
     },
   };
-  const view = render(
+  const draw = (rows: readonly string[]) => (
     <div data-scroller="" ref={scrollerRef} style={{ overflowY: "auto" }}>
       <ViewportAnchor
         group="data-group"
@@ -3909,7 +3950,7 @@ function drawInColumn(
         rootRef={listRoot}
         scroller={carrier}
       >
-        {ids(10).map((id) =>
+        {rows.map((id) =>
           id === "r1" ? (
             <GrowingRow answers={answers} id={id} key={id} />
           ) : (
@@ -3921,6 +3962,7 @@ function drawInColumn(
       </ViewportAnchor>
     </div>
   );
+  const view = render(draw(ids(10)));
   const column = scrollerRef.current;
   if (column === null) throw new Error("column missing");
   let offset = 0;
@@ -3936,7 +3978,13 @@ function drawInColumn(
       offset = Math.max(0, Math.min(next, column.scrollHeight - column.clientHeight));
     },
   });
-  return { carrier, column, listRoot, unmount: () => view.unmount() };
+  return {
+    carrier,
+    column,
+    listRoot,
+    redraw: (rows: readonly string[]) => view.rerender(draw(rows)),
+    unmount: () => view.unmount(),
+  };
 }
 
 // A reading column carries its rows only once they overflow it (`whatScrolls`, as the
@@ -3974,6 +4022,58 @@ test("a place kept while the window carried the rows is carried to the column th
     expect(window.scrollY).toBe(0);
     expect(column.style.getPropertyValue("overflow-anchor")).toBe("none");
     expect(document.documentElement.style.getPropertyValue("overflow-anchor")).toBe("");
+  } finally {
+    unmount();
+    sizes.restore();
+  }
+});
+
+// The list's own commit can hand the rows to the column too: two rows drawn above the focused
+// one make the rows overflow the column, and the commit puts the focused control back by
+// scrolling the column. The place and its anchoring go with the rows: the column's own scroll
+// anchoring is off from then on and the page's is back on, so a card's own growth after that
+// commit moves the column alone, with no browser anchoring left on the column to move it again.
+test("a focused control kept through a list commit that makes the rows overflow their column stays in place through a card's own growth after it, and only the column scrolls", async () => {
+  const sizes = installResizeObserver();
+  const answer = Promise.withResolvers<void>();
+  heights = {
+    get r1() {
+      return ROW_HEIGHT + Number(rowOf("r1").getAttribute("data-growth")) * 300;
+    },
+  };
+  const { carrier, column, listRoot, redraw, unmount } = drawInColumn("document", [answer.promise]);
+  const anchoring = () => ({
+    body: document.body.style.getPropertyValue("overflow-anchor"),
+    column: column.style.getPropertyValue("overflow-anchor"),
+    page: document.documentElement.style.getPropertyValue("overflow-anchor"),
+  });
+  try {
+    // The rows fill the column exactly: 100 px above them, and ten rows of 50 px.
+    expect(carrier.current).toBeNull();
+    const control = controlOf("r10");
+    control.focus({ preventScroll: true });
+    expect(control.getBoundingClientRect().top).toBe(580);
+    expect(anchoring()).toEqual({ body: "none", column: "", page: "none" });
+
+    // 700 px of content in the 600 px column once the commit is in.
+    redraw(["new-a", "new-b", ...ids(10)]);
+    expect(carrier.current).toBe(column);
+    expect(control.getBoundingClientRect().top).toBe(580);
+    expect(column.scrollTop).toBe(100);
+    expect(window.scrollY).toBe(0);
+    expect(anchoring()).toEqual({ body: "", column: "none", page: "" });
+
+    // r1 grows by 300 px in a commit of its own.
+    await act(async () => {
+      answer.resolve();
+      await answer.promise;
+    });
+    sizes.resize(listRoot.current ?? undefined);
+    expect(control.getBoundingClientRect().top).toBe(580);
+    expect(control).toHaveFocus();
+    expect(column.scrollTop).toBe(400);
+    expect(window.scrollY).toBe(0);
+    expect(anchoring()).toEqual({ body: "", column: "none", page: "" });
   } finally {
     unmount();
     sizes.restore();

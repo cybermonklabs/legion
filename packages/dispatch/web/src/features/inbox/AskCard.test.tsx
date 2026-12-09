@@ -588,11 +588,14 @@ async function renderUnreadAsk(props: {
 }
 
 for (const shape of ["inline", "collapsed"] as const) {
-  test(`with markRead, the ${shape} thread is marked read once its newest reply is on screen`, async () => {
+  test(`with markRead, the ${shape} thread is marked read once its newest reply is on screen, and not while only an older reply is`, async () => {
     const card = await renderUnreadAsk({ markRead: true, thread: shape });
     try {
+      const older = (await card.view.findByText("Reply reply-1")).closest("li");
       const newest = (await card.view.findByText("Reply reply-2")).closest("li");
-      if (newest === null) throw new Error("expected the newest reply's item");
+      if (older === null || newest === null) throw new Error("expected the replies' items");
+      await dwellOn(card.screen, older);
+      expect(card.mark).not.toHaveBeenCalled();
       await dwellOn(card.screen, newest);
       expect(card.mark.mock.calls).toEqual([
         ["ask-1", { read_through: "2026-10-08T04:00:00.5Z" }, keyedAttempt],
@@ -616,8 +619,9 @@ for (const shape of ["inline", "collapsed"] as const) {
 }
 
 // An answer is a write like a reply: when someone answers after every reply, the answered record is
-// the newest write the card shows, so the mark watches the record and reads through the answer.
-test("an answer given after every reply is what the mark watches and reads through", async () => {
+// the newest write the card shows, so the thread is marked read through the answer once the record
+// is on screen, and not while only the replies before it are.
+test("an answer given after every reply marks the thread read through the answer once its record is on screen, and not while only the newest reply is", async () => {
   const answer: AskAnswer = {
     at: "2026-10-08T05:00:00.123456789Z",
     selected: ["Hold"],
@@ -627,7 +631,10 @@ test("an answer given after every reply is what the mark watches and reads throu
   const card = await renderUnreadAsk({ answer, markRead: true, thread: "collapsed" });
   try {
     const record = await card.view.findByTestId("ask-ask-1");
-    await card.view.findByText("Reply reply-2");
+    const reply = (await card.view.findByText("Reply reply-2")).closest("li");
+    if (reply === null) throw new Error("expected the newest reply's item");
+    await dwellOn(card.screen, reply);
+    expect(card.mark).not.toHaveBeenCalled();
     await dwellOn(card.screen, record);
     expect(card.mark.mock.calls).toEqual([["ask-1", { read_through: answer.at }, keyedAttempt]]);
   } finally {

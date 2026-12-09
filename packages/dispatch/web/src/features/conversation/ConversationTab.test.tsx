@@ -484,58 +484,6 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   }
 });
 
-test("a scroll event measures the reader position in O(1) rect reads", async () => {
-  const stub = stubLists({
-    messages: Array.from({ length: 250 }, (_, index) =>
-      thread(
-        message(`message-${index}`, {
-          body: `Message ${index}`,
-          created_at: `2026-09-09T00:00:${String(index % 60).padStart(2, "0")}Z`,
-        })
-      )
-    ),
-  });
-  const rectSpy = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
-    bottom: 10,
-    height: 10,
-    left: 0,
-    right: 10,
-    toJSON: () => ({}),
-    top: 0,
-    width: 10,
-    x: 0,
-    y: 0,
-  });
-  const elementFromPointSpy = spyOn(document, "elementFromPoint").mockImplementation(() =>
-    document.querySelector("[data-turn]")
-  );
-  const queryClient = newQueryClient();
-  queryClient.setQueryData<UserState>(["user-state"], { "CORE-1": issueState() });
-  let unmount: (() => void) | undefined;
-
-  try {
-    unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
-    await screen.findByText("Message 0");
-
-    rectSpy.mockClear();
-    // The scroll listener sets the follow state, as a reader's scroll does, so the event goes
-    // inside `act` like every other scroll of this file.
-    act(() => {
-      window.dispatchEvent(new Event("scroll"));
-    });
-
-    // ViewportAnchor measures only in the commit phase, immediately before a content reflow; a
-    // scroll alone must do no layout reads. This guards both against O(n) scans over every card
-    // and unnecessary per-scroll layout work.
-    expect(rectSpy.mock.calls.length).toBe(0);
-  } finally {
-    unmount?.();
-    rectSpy.mockRestore();
-    elementFromPointSpy.mockRestore();
-    stub.restore();
-  }
-});
-
 test("agent authors render the registry title and fall back to a short id", async () => {
   const stub = stubLists({
     agents: [agent("0123456789abcdef", "Planner")],

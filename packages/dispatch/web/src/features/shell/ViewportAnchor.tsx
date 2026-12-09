@@ -2,7 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
-import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
+import { moveTheBox, scrollportHeight, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";
 
@@ -850,11 +850,11 @@ export class ViewportAnchor extends Component<
    *  page's, nor a commit. The keeper can end its claim itself, its hold left running, by what
    *  `claimBox` returns. */
   private takeBox(): void {
-    if (this.owns === null || this.props.enabled?.() === false) return;
+    if (this.owns === null) return;
     const box = this.keptBox();
     if (box === null) return;
     const claim = claimedBoxes.get(box);
-    if (claim === undefined) return;
+    if (claim === undefined || this.props.enabled?.() === false) return;
     claimedBoxes.delete(box);
     claim.end();
   }
@@ -925,7 +925,7 @@ export class ViewportAnchor extends Component<
    *  no scroll may be kept (`keptBox`), gives the box back. */
   private anchorIn(place: HeldPlace | null): void {
     const box = place === null || this.owns === null ? null : this.keptBox();
-    if (box === null) {
+    if (place === null || box === null) {
       this.releaseBox();
       return;
     }
@@ -948,7 +948,7 @@ export class ViewportAnchor extends Component<
 
   /** Carries `held` to the scroll that carries the rows now where the host's ref names another
    *  box than the one the place was kept in (`scroller`): a reading column carries the rows only
-   *  once they overflow it (`whatScrolls`), so a row growing in a commit of its own can hand them
+   *  once they overflow it (`whatScrolls`), so a commit, the list's own or a row's, can hand them
    *  between the window and the column. The viewport tops kept are still where the reader saw the
    *  place, so only the offset is the new box's, and the new box is the one anchored
    *  (`anchorIn`). Where the window now carries the rows and the host does not take the document
@@ -1104,43 +1104,42 @@ export class ViewportAnchor extends Component<
    *  and the caller measures the row. */
   private heldTop(id: string, group: string | null): number | null {
     const held = this.held;
-    const scroller = this.scrollerElement();
     if (held === null || !this.carryToBox(held)) return null;
     const unmoved =
-      held.offset === whereTheReaderIs(scroller) || this.pulledBack(held.offset, scroller);
+      held.offset === whereTheReaderIs(held.box) || this.pulledBack(held.offset, held.box);
     const holds = held.id === id && held.group === group && unmoved;
     return holds ? held.top : null;
   }
 
   /** True when `scroller` sits at its end at a lower offset than `savedAt`, the one it was at
    *  when the place was kept: its content shrank by more than the room that was left below the
-   *  view, and the browser pulled the scroll back to the new end. The reader did not move the
-   *  view there, so their place is still the kept one. A scroll of their own never looks like
-   *  this: one up leaves the end, and one down raises the offset. */
+   *  view, and the browser pulled the scroll back to the new end. The end is the content's height
+   *  less the scrollport's (`scrollportHeight`), which leaves out a horizontal scrollbar the
+   *  window's own height counts. The reader did not move the view there, so their place is still
+   *  the kept one. A scroll of their own never looks like this: one up leaves the end, and one
+   *  down raises the offset. */
   private pulledBack(savedAt: number, scroller: HTMLElement | null): boolean {
     const scrollTop = whereTheReaderIs(scroller);
     const scrollHeight = (scroller ?? document.documentElement).scrollHeight;
-    const clientHeight = scroller === null ? window.innerHeight : scroller.clientHeight;
-    // A pixel of slack: `scrollHeight` and `clientHeight` are rounded to whole pixels, and
-    // `scrollTop` is not.
-    return scrollTop < savedAt && scrollTop >= scrollHeight - clientHeight - 1;
+    // A pixel of slack: `scrollHeight` and the scrollport's height are rounded to whole pixels,
+    // and `scrollTop` is not.
+    return scrollTop < savedAt && scrollTop >= scrollHeight - scrollportHeight(scroller) - 1;
   }
 
   /** Called once a compensation has put `id` at `to` from the place it was kept at, `from`. `to`
    *  is `from` save where rows a press of the reader's took away let the row move up
    *  (`leaving`), or rows such a press brought in moved it down (`arriving`). The row is at its
-   *  kept place again, so that place belongs to the offset the compensation left behind. Without
-   *  this the first compensation would invalidate the kept place for every later one, and the
-   *  next commit would put a row the press moved back where it stood before. An element kept in
-   *  the row keeps its own top: `from` and `to` are the row's tops that put it there, so it moves
-   *  by as far as the row does. */
+   *  kept place again, so that place belongs to the offset the compensation left behind, in the
+   *  box that scrolls the rows now: a commit that handed them to another box first carries the
+   *  place and its anchoring there, or lets the place go where none may be kept there
+   *  (`carryToBox`). Without this the first compensation would invalidate the kept place for
+   *  every later one, and the next commit would put a row the press moved back where it stood
+   *  before. An element kept in the row keeps its own top: `from` and `to` are the row's tops that
+   *  put it there, so it moves by as far as the row does. */
   private restampHeld(id: string, from: number, to: number): void {
     const held = this.held;
-    const scroller = this.scrollerElement();
-    if (held === null || held.id !== id || held.top !== from) return;
-    if (scroller === null && this.owns !== "document") return;
-    held.box = scroller;
-    held.offset = whereTheReaderIs(scroller);
+    if (held === null || held.id !== id || held.top !== from || !this.carryToBox(held)) return;
+    held.offset = whereTheReaderIs(held.box);
     held.top = to;
     if (held.inner !== null) held.inner.top += to - from;
   }
@@ -1355,7 +1354,7 @@ export class ViewportAnchor extends Component<
     const inner = this.keptInner(held, element);
     this.watchOwnedBox(inner?.element ?? element);
     // A row in another group than the one it was kept in was relocated rather than shifted.
-    const scroller = this.scrollerElement();
+    const scroller = held.box;
     if (this.groupOf(element) !== held.group) return;
     const offset = whereTheReaderIs(scroller);
     const holds = held.offset === offset || this.pulledBack(held.offset, scroller);
