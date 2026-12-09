@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "first_block": {
+      "type": "string"
+    },
+    "last_block": {
+      "type": "string"
+    },
+    "prefix": {
+      "type": "string"
+    },
+    "suffix": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "first_block",
+    "last_block"
+  ],
+  "type": "object"
+}

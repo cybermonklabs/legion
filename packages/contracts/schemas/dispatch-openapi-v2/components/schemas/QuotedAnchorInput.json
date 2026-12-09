@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "artifact": {
+      "type": "string"
+    },
+    "occurrence": {
+      "type": "integer"
+    },
+    "place": {
+      "$ref": "#/components/schemas/QuotedPlaceInput"
+    },
+    "quote": {
+      "type": "string"
+    },
+    "token": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact",
+    "quote"
+  ],
+  "type": "object"
+}

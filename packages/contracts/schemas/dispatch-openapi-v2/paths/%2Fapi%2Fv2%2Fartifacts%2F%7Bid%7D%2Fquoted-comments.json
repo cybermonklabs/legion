@@ -1,0 +1,134 @@
+{
+  "post": {
+    "description": "Comment on a quote of a project document, placed by the text it was read from: the comment POST /api/v2/artifacts/{id}/comments writes, its anchor replaced by quoted, which starts a thread, so reply_to, reply_to_block and ask_id are 400 INVALID_COMMENT; quoted.artifact names this document by its id or its slug, and any other is 400 INVALID_ANCHOR. quoted names the document (artifact, its id or slug), the quote, and the text it was read from: exactly one of token, the token (sha256: and 64 hex digits) of the text read the reader quoted, which needs place, and version, the number of a stored version, which needs exactly one of place and occurrence. place is first_block and last_block, the ids of the top-level blocks holding the quote's first and last characters, as the text read's markdown_tree names them (attrs.blockId), with prefix, text the first block holds just before the quote, and suffix, text the last block holds just after it, either of them empty; occurrence is which match of the quote in that version it is, counted from 0. Each is read against the document's text as one run, one space between two blocks and each run of white space one space. A prefix or a suffix longer than 256 characters (Unicode code points, counted as sent) is 400 INVALID_ANCHOR; up to 32 is recommended. The token's form is checked and nothing else: the server resolves by the place whatever the token says. It marks the one place of the current text where the quote stands at the place, a block named by its id: none is 409 QUOTE_PLACE_NOT_FOUND, several 409 QUOTE_PLACE_AMBIGUOUS. With version, that version must hold the quote first: 404 VERSION_NOT_FOUND for a number the document has no version of, and 409 QUOTE_NOT_IN_VERSION for no occurrence-th match, no match at the place, or a place naming an id that version does not prove for the block holding the quote (only a typed block keeps its id from version to version); a place it holds twice is 409 QUOTE_PLACE_AMBIGUOUS. An occurrence takes the place from that version: each endpoint block's whole text around the quote, and a typed block's id, so an untyped block is found by its whole text, and two current blocks holding it are 409 QUOTE_PLACE_AMBIGUOUS. A refusal writes no comment, no mark and no version. A malformed quoted is 400 INVALID_ANCHOR naming its member. A quoted comment on a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing. Answers 201 the comment with ask_waiting_on beside it, as the comments route does; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+    "operationId": "postApiV2ArtifactsByIdQuotedComments",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/QuotedCommentInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CommentWriteResponseWithWriteAdvice"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_AGENT_OWNED": 400,
+      "ARTIFACT_LINKED": 400,
+      "ARTIFACT_NOT_FOUND": 404,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DECISION_BLOCK_IN_BODY": 400,
+      "DOCUMENT_RETIRED": 409,
+      "DOCUMENT_UNLOADABLE": 409,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_ANCHOR": 400,
+      "INVALID_COMMENT": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "MENTION_INPUT": 400,
+      "NOT_DOCUMENT": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "QUOTE_NOT_IN_VERSION": 409,
+      "QUOTE_PLACE_AMBIGUOUS": 409,
+      "QUOTE_PLACE_NOT_FOUND": 409,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "ROUTE_CHANGED": 409,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TOKEN_REVOKED": 401,
+      "TURN_REQUIRES_ASK": 400,
+      "UNAUTHORIZED": 401,
+      "VERSION_NOT_FOUND": 404
+    },
+    "x-write-scope": "project"
+  }
+}

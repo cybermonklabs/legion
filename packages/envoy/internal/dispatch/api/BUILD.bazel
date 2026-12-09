@@ -1740,7 +1740,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
-        "//packages/contracts:files_schemas_dispatch_openapiany_json",  # keep
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
         "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
@@ -1748,8 +1748,6 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
-        "//packages/contracts:schemas/dispatch-openapi.json",  # keep
-        "//packages/contracts:schemas/dispatch-openapi-v2.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
@@ -1782,7 +1780,7 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
     ],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -1871,6 +1869,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -1920,6 +1919,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -1956,9 +1956,9 @@ go_test_part(
     ],
 )
 
-# The repository walks (REPOSITORY_WALKS), with the whole tree in their data, as a part apart from
-# api_test. No workflow runs this target: envoy-go-race-api's step "Race-test the Dispatch API" runs
-# the two tests with go test, with the rest of the package, in the legs go_legs.py places them in.
+# The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
+# which starts no database, runs them on every change, keeping unrelated changes out of
+# envoy-go-race-api.
 # keep
 go_test_part(
     name = "api_repository_walk_test",
@@ -1970,7 +1970,7 @@ go_test_part(
     data = ["//:tree"],
 )
 
-# The rows the race build cannot judge, alone on a runner (the envoy-go-alone job): the issue-list
+# The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
 # bound and every xid window row, by its prefix, so a row added later lands here.
 # keep
 go_test_part(
@@ -1988,11 +1988,12 @@ go_test_part(
     ],
 )
 
-# The priorities read's bounds, on a Postgres that preloads pg_stat_statements. storetest opens the
-# tests' databases on the server DISPATCH_TEST_DATABASE_URL names, so a caller of this target
-# supplies that server through that variable (--test_env=DISPATCH_TEST_DATABASE_URL), as
-# envoy-go-race-impossible's step "Test what the race build cannot run at all or at full size"
-# points it at the Postgres its step "Start a Postgres that preloads pg_stat_statements" starts.
+# The priorities read's bounds, on the second Postgres that preloads pg_stat_statements. The
+# target's env names DISPATCH_PG_STAT_DATABASE_URL as its server's variable (storetest's
+# DatabaseURLFromEnv), which envoy-go's race-impossible step passes beside the service's
+# DISPATCH_TEST_DATABASE_URL to the unit's one bazel test; where it is unset, as in a run of this
+# target that names only DISPATCH_TEST_DATABASE_URL, that one is the server. A target's env wins
+# over --test_env, so the target names the variable, never the URL.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -2006,9 +2007,10 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
-# The six tests the envoy-go-race-impossible job runs in the plain build, at full size and on the
+# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
 # service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
 # the list of terms: the plain build counts each walk's statements in a counted test binary it
 # builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in

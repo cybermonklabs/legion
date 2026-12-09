@@ -1,0 +1,41 @@
+{
+  "properties": {
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/TextAsk"
+      },
+      "type": "array"
+    },
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactBlock"
+      },
+      "type": "array"
+    },
+    "markdown": {
+      "type": "string"
+    },
+    "markdown_tree": {
+      "$ref": "#/components/schemas/CurrentTextTree"
+    },
+    "token": {
+      "type": "string"
+    },
+    "unsettled": {
+      "type": "boolean"
+    },
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "markdown",
+    "token",
+    "unsettled",
+    "version"
+  ],
+  "type": "object"
+}
