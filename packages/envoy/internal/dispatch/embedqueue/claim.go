@@ -110,8 +110,11 @@ func (c *claimRenewal) due(need time.Duration) time.Duration {
 // its own implicit transaction: next_attempt_at is a key of embeddings_pending, so the update is
 // never HOT, and a pending row that still holds the vector of an earlier text (embeddings_enqueue
 // leaves it in place) is inserted into its HNSW indexes again. A statement that fails ends the
-// renewal, and the rows after it keep the claim they had.
+// renewal, and the rows after it keep the claim they had. The owed issues among rows
+// (pendingRow.owed) are renewed on their owed rows, in one statement after the rest
+// (extendOwedClaimStatement), which writes no row of embeddings.
 func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
+	rows, owed := splitOwed(rows)
 	kinds := make([]string, len(rows))
 	ids := make([]string, len(rows))
 	hashes := make([]string, len(rows))
@@ -135,21 +138,44 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 			return err
 		}
 	}
-	return nil
+	if len(owed) == 0 {
+		return nil
+	}
+	owedIDs, owedAt := owedKeys(owed)
+	work, cancel := context.WithTimeout(ctx, statementBound)
+	defer cancel()
+	_, err := deps.Store.Pool.Exec(work, extendOwedClaimStatement, owedIDs, owedAt, claimWindow)
+	return err
 }
 
+// extendOwedClaimStatement pushes next_attempt_at of the owed rows of the issues $1 claimWindow
+// ($3) past now, matched by the owed_at their claim read ($2), as the pending rows' renewal is
+// matched by content_hash: a version written since moved owed_at and made the row due at once,
+// and the renewal leaves it so. It skips a row an open version insert holds, which will move it
+// too.
+const extendOwedClaimStatement = `
+	update embeddings_issue_owed o set next_attempt_at = now() + $3
+	where o.issue_key in (
+		select l.issue_key
+		from embeddings_issue_owed l
+		join unnest($1::text[], $2::timestamptz[]) as v(id, owed_at) on v.id = l.issue_key and v.owed_at = l.owed_at
+		for update of l skip locked)`
+
 // resolve removes committed rows from the set a claimRenewal still protects, matched by (kind,
-// id): once a row commits (embedded_hash = content_hash), scanPending's own predicate no longer
-// selects it, so renewing its claim further touches nothing a concurrent scanner could ever
-// reclaim, and would insert the row's new vector into its HNSW indexes again. commitEmbeddings
-// resolves each statement's rows, at most statementInserts of them, as the statement commits, so
-// the search over committed stays short.
+// id) and whether the row is owed (pendingRow.owed), since an issue's pending row and its owed row
+// can both be in one batch: once a row commits (embedded_hash = content_hash), scanPending's own
+// predicate no longer selects it, so renewing its claim further touches nothing a concurrent
+// scanner could ever reclaim, and would insert the row's new vector into its HNSW indexes again.
+// commitEmbeddings resolves each statement's rows, at most statementInserts of them, as the
+// statement commits, so the search over committed stays short.
 func (c *claimRenewal) resolve(committed []pendingRow) {
 	if c == nil || len(committed) == 0 {
 		return
 	}
 	c.rows = slices.DeleteFunc(c.rows, func(row pendingRow) bool {
-		return slices.ContainsFunc(committed, func(done pendingRow) bool { return done.kind == row.kind && done.id == row.id })
+		return slices.ContainsFunc(committed, func(done pendingRow) bool {
+			return done.kind == row.kind && done.id == row.id && done.owed == row.owed
+		})
 	})
 }
 

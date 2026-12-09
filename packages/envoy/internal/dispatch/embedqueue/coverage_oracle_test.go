@@ -353,6 +353,7 @@ func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates 
 	states.titleRestored = current("A title the trigger saw", "## Summary\n\nA spec.\n")
 	states.specRestored, states.specRestoredDocument = issue("A spec changed in place", "## Summary\n\nThe first version.\n")
 	addVersion(t, q, states.specRestoredDocument, 2, "## Summary\n\nThe latest version, as it was embedded.\n")
+	enqueueOwedText(t, q, states.specRestored)
 	embedRowAs(t, q, "issue", states.specRestored, configuredIdentity)
 	states.titleEdited = current("A title its trigger sees edited", "")
 	states.specVersioned, states.specVersionedDocument = issue("A spec that takes a new version", "## Summary\n\nThe first version.\n")
@@ -366,9 +367,13 @@ func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates 
 // changeInputsAfterRecording changes, after the record step has recorded every issue's source,
 // each input an issue's text is built from: a title and the latest version's markdown, in place,
 // each with its table's triggers off (withTableTriggersOff), which leave the issue's row embedded
-// at its old text; a title edit and a new spec version with the triggers on, which make the row
-// wait for its new text; and an issue's row deleted. It also adds an issue embedded at its text
-// that no record run has seen, and rewrites a window at a new text, as its writer would.
+// at its old text; a title edit with its trigger on, which makes the row wait for its new text; a
+// new spec version, which leaves the row embedded at its old text and the issue owed its new one
+// (embeddings_issue_owed, migration 20261209213003); and an issue's row deleted. It also adds an
+// issue embedded at its text that no record run has seen, and rewrites a window at a new text, as
+// its writer would. The owed issue waits a moment, where the issue its row deleted has waited
+// hours, so main's statements, which read an issue's wait from its row's pending_since alone, name
+// the same oldest lacking issue as the report does.
 func changeInputsAfterRecording(t *testing.T, database *store.Store, states coverageStates) {
 	t.Helper()
 	withTableTriggersOff(t, database, "issues", func(q querier) {
@@ -389,9 +394,10 @@ func changeInputsAfterRecording(t *testing.T, database *store.Store, states cove
 // trustedIssues counts the issue items (issues whose text has something to embed) whose row
 // holds a vector of identity at that row's content_hash: the issues a statement that took
 // content_hash for the hash of the issue's current text would count current. stale is how many
-// of them have a content_hash that is not that hash, the issues whose inputs changed with their
-// triggers off. It is spelled from the pass's own text and hash expressions (issueText,
-// contentHash, nothingToEmbed), not from the report's.
+// of them have a content_hash that is not that hash: the issues whose inputs changed with their
+// triggers off, and those owed a spec's text the queue has not written yet. It is spelled from the
+// pass's own text and hash expressions (issueText, contentHash, nothingToEmbed), not from the
+// report's.
 func trustedIssues(t *testing.T, database *store.Store, identity string) (trusted, stale int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -419,10 +425,10 @@ func trustedIssues(t *testing.T, database *store.Store, identity string) (truste
 // counts loop's next recount, not at once. So the last stage
 // reads the report after one recount, for the configured identity, as a server with an embedder
 // reads it, and for none, as a server with no embedder does. It is not vacuous: the two issues
-// whose inputs changed with their triggers off still hold a vector of the configured identity at
-// their rows' content_hash, so a report that trusted a recorded source beyond the inputs it names
-// would count them current. Both statements count them lacking, and so do the counts once
-// recounted.
+// whose inputs changed with their triggers off, and the one whose spec took a version the queue
+// has not embedded, still hold a vector of the configured identity at their rows' content_hash, so
+// a report that trusted a recorded source beyond the inputs it names would count them current.
+// Both statements count them lacking, and so do the counts once recounted.
 func TestCoverageAnswersWhatMainsStatementAnswers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -460,8 +466,8 @@ func TestCoverageAnswersWhatMainsStatementAnswers(t *testing.T) {
 	}
 	mains, heads = requireMainsAnswer(t, database, "after the inputs changed and one recount")
 	trusted, stale = trustedIssues(t, database, configuredIdentity)
-	if stale != 2 {
-		t.Fatalf("after the inputs changed %d issues hold a vector at a content_hash that is not their text's, want the 2 changed with their triggers off", stale)
+	if stale != 3 {
+		t.Fatalf("after the inputs changed %d issues hold a vector at a content_hash that is not their text's, want the 2 changed with their triggers off and the 1 owed its new spec's text", stale)
 	}
 	requireIssuesCurrent("after the inputs changed and one recount", mains, heads, trusted-stale)
 }

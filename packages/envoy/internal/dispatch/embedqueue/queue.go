@@ -1,10 +1,14 @@
 // Package embedqueue durably retries the model service's embedding calls for Dispatch's meaning
 // search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. A write's
-// AFTER INSERT/UPDATE trigger (0073-0077, and 0140's on a new version of an issue's spec) upserts a
-// pending row into embeddings with the latest text and a hash of it in the same transaction as the
-// write, and announces it on dispatch_embeddings (0151); this package's scan loop, woken by that
-// announcement, embeds whatever that enqueue left pending, with the same claim-then-retry shape as
-// the event outbox
+// AFTER INSERT/UPDATE trigger (0073-0077) upserts a pending row into embeddings with the latest
+// text and a hash of it in the same transaction as the write, and announces it on
+// dispatch_embeddings (0151). A new version of an issue's spec writes no row of embeddings: 0140's
+// trigger on artifact_versions records the issue in embeddings_issue_owed (migration
+// 20261209213003) and announces it on the same channel, since an update of the issue's row would
+// insert its unchanged vector into the HNSW indexes again inside the version's transaction. This
+// package's scan loop, woken by that announcement, embeds whatever an enqueue left pending, and
+// builds and embeds the text of each issue owed one (claimOwed), with the same claim-then-retry
+// shape as the event outbox
 // (internal/dispatch/outbox): a write never fails because the embedder did, since the model
 // service is never called inside the enqueueing transaction. A text with nothing to embed
 // (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
@@ -17,6 +21,7 @@ package embedqueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -24,6 +29,9 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -33,8 +41,8 @@ import (
 )
 
 // WakeChannel is the Postgres notification channel embeddings_enqueue announces on each time it
-// writes a row (migration 0151): the channel whose pglisten.Hub wake the server passes as
-// Deps.Wake.
+// writes a row (migration 0151), and the issue-spec trigger each time it records an issue owed
+// (20261209213003): the channel whose pglisten.Hub wake the server passes as Deps.Wake.
 const WakeChannel = "dispatch_embeddings"
 
 const (
@@ -67,9 +75,10 @@ const (
 type Deps struct {
 	Store    *store.Store
 	Embedder embed.Embedder
-	// Wake is signalled when a write may have left a row pending: in the server, the shared
-	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each time it
-	// writes a row (0151) and which the hub also signals after every successful LISTEN, so a row
+	// Wake is signalled when a write may have left a row pending or an issue owed: in the server,
+	// the shared pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each
+	// time it writes a row (0151), and the issue-spec trigger each time it records an issue owed
+	// (20261209213003), and which the hub also signals after every successful LISTEN, so a row
 	// written while the listener had no connection is scanned once it has one again. Run's scan
 	// loop does not wait for it to start: it scans at start whatever the listener's state. Nil
 	// leaves the loop with its start, its own due times and the coverage pass's rows.
@@ -291,15 +300,19 @@ func relayWakes(ctx context.Context, deps Deps) {
 }
 
 // nextPendingDue reads when the earliest pending row falls due, through embeddings_pending's
-// leading next_attempt_at (0072): a failed row's retry, or another process's claim that lapses
-// unrenewed. Null when nothing is pending.
+// leading next_attempt_at (0072), or the earliest owed issue, through embeddings_issue_owed_due's
+// (20261209213003): a failed row's retry, another process's claim that lapses unrenewed, or an
+// issue owed its text. least ignores a null, so it is null when nothing is pending or owed.
 const nextPendingDue = `
-	select min(next_attempt_at) from embeddings
-	where embedded_hash is distinct from content_hash and not dead`
+	select least(
+		(select min(next_attempt_at) from embeddings
+		 where embedded_hash is distinct from content_hash and not dead),
+		(select min(next_attempt_at) from embeddings_issue_owed))`
 
 // scanPass is the scan loop's pass: it drains what is eligible now (scan), then returns when the
-// earliest row still pending falls due, and the zero time when none is, so an idle queue holds no
-// timer. The due time is never sooner than retryInterval from now on the queue's clock
+// earliest row still pending or issue still owed falls due (nextPendingDue), and the zero time
+// when none is, so an idle queue holds no timer. The due time is never sooner than retryInterval
+// from now on the queue's clock
 // (Deps.Clock): a row that stays eligible (a blocked batch's, or one another process's scan held
 // under skip locked) would otherwise be scanned again at once, and a retry due sooner than that
 // waited for the old ticker's next tick too. A failed read retries after retryInterval, as the
@@ -363,9 +376,56 @@ func batchBackoff(consecutiveThrottles int) time.Duration {
 	return base + time.Duration(rand.Int64N(int64(base)/2+1))
 }
 
+// pendingRow is one row a scan claimed: a pending row of embeddings, or an issue that
+// embeddings_issue_owed owes its text (owed), whose text and contentHash the claim built
+// (claimOwed). seen is an owed issue's embeddings row's content_hash at the claim, "" where it had
+// no row, which guards the write of that row (owedWrite); owedAt is its owed row's owed_at at the
+// claim, which guards the delete of the owed row (clearOwedStatement) and the claim's renewal.
 type pendingRow struct {
 	kind, id, text, contentHash string
 	attempts, confirmedFailures int
+	owed                        bool
+	seen                        string
+	owedAt                      time.Time
+}
+
+// splitOwed splits rows into the pending rows of embeddings and the owed issues
+// (pendingRow.owed), each in rows' order. Where rows are all of one source it answers rows itself
+// for that source and copies nothing, so a caller only reads what it answers.
+func splitOwed(rows []pendingRow) (pending, owed []pendingRow) {
+	owedRows := 0
+	for _, row := range rows {
+		if row.owed {
+			owedRows++
+		}
+	}
+	switch owedRows {
+	case 0:
+		return rows, nil
+	case len(rows):
+		return nil, rows
+	}
+	pending = make([]pendingRow, 0, len(rows)-owedRows)
+	owed = make([]pendingRow, 0, owedRows)
+	for _, row := range rows {
+		if row.owed {
+			owed = append(owed, row)
+		} else {
+			pending = append(pending, row)
+		}
+	}
+	return pending, owed
+}
+
+// owedKeys is each of rows' issue key and the owed_at its claim read: what a renewal of the claim
+// on its owed row (extendOwedClaimStatement) and the delete of that row (clearOwedStatement) are
+// matched by.
+func owedKeys(rows []pendingRow) (ids []string, owedAt []time.Time) {
+	ids, owedAt = make([]string, len(rows)), make([]time.Time, len(rows))
+	for i, row := range rows {
+		ids[i], owedAt[i] = row.id, row.owedAt
+	}
+	return ids, owedAt
 }
 
 // ProcessBatch embeds up to one embedder batch of pending rows and reports how many of them it
@@ -708,13 +768,38 @@ func settledNothingToEmbed(identity string) string {
 // eligible row again, preserving that ordering and the embedder's batch limit. A
 // statement that fails ends the scan with its error: the rows the statements before it claimed
 // keep their claim until it lapses, and a later scan takes them then.
+//
+// The batch holds pending rows and owed issues (claimOwed) in one order, oldest available first,
+// as one queue of both would claim them under FOR UPDATE SKIP LOCKED (claimBoundStatement): it
+// first reads which rows of both that are due and that no other transaction holds make up a batch
+// in that order (claimBound): where it ends, and how many of its rows each source holds. It then
+// claims at most that many pending rows up to that end, and at most that many owed issues up to it
+// (claimUpTo), so neither source's newer rows take a batch's place ahead of the other's older
+// ones; rows another claim or a write holds, of either source, leave their places to the next
+// available rows rather than to none; and rows of one source that come free or due between the two
+// reads take no place the batch gave the other. A row that another transaction takes between the
+// two reads is skipped by the claim too, and the batch is then that much smaller; a later scan
+// takes any row once it is free. An owed issue whose text has nothing to embed it settles at once
+// through the owed write with no vector (writeOwed), and counts as settled, as does an owed row
+// the claim deletes: one whose issue is gone, or whose text the issue's row already holds.
 func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
-	limit := deps.Embedder.Limits().MaxBatchTexts
-	for picked := 0; picked < limit; {
+	end, err := claimBound(ctx, deps, deps.Embedder.Limits().MaxBatchTexts)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read where the batch of due embeddings ends: %w", err)
+	}
+	return claimUpTo(ctx, deps, end)
+}
+
+// claimUpTo claims the batch claimBound read (end): at most end.pendingRows pending rows up to its
+// end in claimSome's statements, and then at most end.owedRows owed issues up to it (claimOwed),
+// settling the owed issues whose text has nothing to embed (writeOwed).
+func claimUpTo(ctx context.Context, deps Deps, end claimEnd) (pending []pendingRow, settled int, err error) {
+	picked := 0
+	for picked < end.pendingRows {
 		before := len(pending)
 		var settledNow int
 		var cut bool
-		pending, settledNow, cut, err = claimSome(ctx, deps, limit-picked, pending)
+		pending, settledNow, cut, err = claimSome(ctx, deps, end.pendingRows-picked, end, pending)
 		if err != nil {
 			return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
 		}
@@ -725,11 +810,222 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 			break
 		}
 	}
-	return pending, settled, nil
+	if end.owedRows == 0 {
+		return pending, settled, nil
+	}
+	owed, blank, cleared, err := claimOwed(ctx, deps, end.owedRows, end)
+	if err != nil {
+		return nil, 0, fmt.Errorf("scan owed issue embeddings: %w", err)
+	}
+	settled += cleared
+	if len(blank) > 0 {
+		written, err := writeOwed(ctx, deps, blank, make([]pgtype.Text, len(blank)), nil)
+		if err != nil {
+			return nil, 0, fmt.Errorf("settle owed issue embeddings: %w", err)
+		}
+		settled += written
+	}
+	return append(pending, owed...), settled, nil
 }
 
-// claimStatement is one statement of scanPending's claim, over at most $1 rows. head locks every
-// row it picks, and FOR UPDATE re-reads a row a write changed since the statement began, so
+// claimBoundStatement reads the batch of at most $1 rows of the due rows of both sources, the
+// pending rows of embeddings and the owed issues, that no other transaction holds, in the order
+// scanPending claims them: by next_attempt_at, an owed issue before a pending row at the same
+// moment, then each source in its own key order, the order claimStatement and claimOwedStatement
+// read their rows in, through the leading columns of embeddings_pending and
+// embeddings_issue_owed_due. Each source's read is the claims' own FOR UPDATE SKIP LOCKED before
+// its limit, so a row another claim or a write holds counts for nothing and the next available row
+// of its source takes its place; the statement is its own implicit transaction, so it holds those
+// locks only while it runs and writes no column. It answers the batch's last row, with how many
+// rows the batch holds and how many of them are owed issues, and no row when nothing is due.
+var claimBoundStatement = `
+	with pending as materialized (
+		select next_attempt_at, kind, id from embeddings
+		where embedded_hash is distinct from content_hash and next_attempt_at <= now() and not dead
+		order by next_attempt_at, kind, id
+		limit $1
+		for update skip locked
+	),
+	owed as materialized (
+		select next_attempt_at, issue_key from embeddings_issue_owed
+		where next_attempt_at <= now()
+		order by next_attempt_at, issue_key
+		limit $1
+		for update skip locked
+	),
+	batch as materialized (
+		select owed, next_attempt_at, kind, id from (
+			select false as owed, next_attempt_at, kind, id from pending
+			union all
+			select true, next_attempt_at, '` + issueKind + `', issue_key from owed
+		) head
+		order by next_attempt_at, owed desc, kind, id
+		limit $1
+	)
+	select owed, next_attempt_at, kind, id, count(*) over (), count(*) filter (where owed) over ()
+	from batch
+	order by next_attempt_at desc, owed, kind desc, id desc
+	limit 1`
+
+// claimEnd is the batch claimBound read: where the claim of each source ends, each the greatest key
+// the claim of that source may take, compared as a row with the key it orders by - the pending
+// rows' (next_attempt_at, kind, id) for claimStatement, and the owed issues' (next_attempt_at,
+// issue_key) for claimOwedStatement - and how many of the batch's rows each source holds, the most
+// rows the claim of that source takes.
+type claimEnd struct {
+	pendingAt              time.Time
+	pendingKind, pendingID string
+	owedAt                 time.Time
+	owedKey                string
+	pendingRows, owedRows  int
+}
+
+// claimFarEnd is a moment past any due row, the end of a claim of a batch that the due rows do not
+// fill: every due row comes before it.
+var claimFarEnd = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// claimBound reads the batch of limit due rows (claimBoundStatement) and answers how many of its
+// rows each source holds and the end of each source's claim. An owed issue that ends a full batch
+// ends the pending rows' claim before its moment, since ("", "") is below every key of the pending
+// rows due then, and the owed issues' at it. A pending row that ends it ends the pending rows'
+// claim at it, and the owed issues' at its moment, a microsecond past it with "" being below every
+// owed key due then, since the database stamps to the microsecond. A batch the due rows do not
+// fill ends at claimFarEnd for both; with nothing due, both claims take no row.
+func claimBound(ctx context.Context, deps Deps, limit int) (claimEnd, error) {
+	ctx, cancel := context.WithTimeout(ctx, statementBound)
+	defer cancel()
+	var owed bool
+	var at time.Time
+	var kind, id string
+	var rows, owedRows int
+	err := deps.Store.Pool.QueryRow(ctx, claimBoundStatement, limit).Scan(&owed, &at, &kind, &id, &rows, &owedRows)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return claimEnd{}, nil
+	case err != nil:
+		return claimEnd{}, err
+	}
+	end := claimEnd{pendingRows: rows - owedRows, owedRows: owedRows}
+	switch {
+	case rows < limit:
+		end.pendingAt, end.owedAt = claimFarEnd, claimFarEnd
+	case owed:
+		end.pendingAt, end.owedAt, end.owedKey = at, at, id
+	default:
+		end.pendingAt, end.pendingKind, end.pendingID, end.owedAt = at, kind, id, at.Add(time.Microsecond)
+	}
+	return end, nil
+}
+
+// claimOwedStatement claims at most $1 owed issues (embeddings_issue_owed, migration
+// 20261209213003), oldest due first and none past the batch's end ($3, $4: claimEnd's owedAt and
+// owedKey), pushing each one's next_attempt_at claimWindow ($2) past now as claimStatement pushes a
+// pending row's. FOR UPDATE SKIP LOCKED leaves a row another process's claim, an owed write
+// (owedWrite) or an open version insert holds to a later scan: that insert makes the row due again
+// as it commits. For each row it builds the issue's text and its hash as the trigger's
+// embeddings_enqueue built them (issueText, contentHash), and reads the content_hash of the
+// issue's embeddings row (seen). An owed row whose issue is gone, or whose text is the one the
+// issue's row already holds, it deletes, as embeddings_enqueue writes nothing for a text a row
+// already holds; its first column says it did. Every other row it claims, answering its text,
+// hash, seen, owed_at and whether the text has nothing to embed (nothingToEmbed). It writes no row
+// of embeddings, so it makes no HNSW insert and waits on no write of an embeddings row.
+//
+// The text, seen and owed_at are all read at the statement's snapshot, so each answer is of one
+// moment; a row that changed after it is left for a later scan rather than judged by a mix of two
+// moments. due's FOR UPDATE reads the newest version of a row, so due answers only the key, and
+// owed_at is read at the snapshot; the delete and the claim each match it again on the newest owed
+// row, so a version committed after the snapshot, whose text the snapshot does not hold, leaves
+// its owed row neither deleted nor claimed. held reads the issue's embeddings row FOR SHARE SKIP
+// LOCKED, and unchanged says the version it answers is the one the snapshot holds: an owed write
+// that committed after the snapshot wrote a text the snapshot does not see, and deleting the owed
+// row against the older text would leave the issue owed nothing with its row holding a superseded
+// text. FOR SHARE conflicts with that write's update, which changes no key column, so the lock
+// finds the row updated and answers its newest version; FOR KEY SHARE does not conflict with such
+// an update, locks the version the snapshot holds and answers it, and would judge the row
+// unchanged. held skips a row an open write, a pending claim or a delete holds rather than waiting
+// on it, and counts it as changed; a write of the row that comes after the lock waits for this
+// statement, which makes no HNSW insert.
+var claimOwedStatement = `
+	with due as (
+		select o.issue_key
+		from embeddings_issue_owed o
+		where o.next_attempt_at <= now()
+		  and (o.next_attempt_at, o.issue_key) <= ($3::timestamptz, $4::text)
+		order by o.next_attempt_at, o.issue_key
+		limit $1
+		for update skip locked
+	),
+	held as materialized (
+		select e.id, e.content_hash
+		from embeddings e
+		join due d on e.kind = '` + issueKind + `' and e.id = d.issue_key
+		for share of e skip locked
+	),
+	item as (
+		select d.issue_key, s.owed_at, i.key is not null as live, t.text, ` + contentHash("t.text") + ` as hash,
+		       e.content_hash as seen,
+		       (e.id is null or h.id is not null) and e.content_hash is not distinct from h.content_hash as unchanged
+		from due d
+		join embeddings_issue_owed s on s.issue_key = d.issue_key
+		left join issues i on i.key = d.issue_key
+		cross join lateral (select ` + issueText + ` as text) t
+		left join embeddings e on e.kind = '` + issueKind + `' and e.id = d.issue_key
+		left join held h on h.id = d.issue_key
+	),
+	cleared as (
+		delete from embeddings_issue_owed o
+		using item n
+		where o.issue_key = n.issue_key and o.owed_at = n.owed_at and (not n.live or (n.unchanged and n.hash = n.seen))
+		returning o.issue_key
+	),
+	claimed as (
+		update embeddings_issue_owed o set next_attempt_at = now() + $2
+		from item n
+		where o.issue_key = n.issue_key and o.owed_at = n.owed_at and n.live and n.unchanged and n.hash is distinct from n.seen
+		returning n.issue_key, n.text, n.hash, coalesce(n.seen, '') as seen, n.owed_at, ` + nothingToEmbed("n.text") + ` as blank
+	)
+	select false, issue_key, text, hash, seen, owed_at, blank from claimed
+	union all
+	select true, issue_key, '', '', '', null::timestamptz, false from cleared
+`
+
+// claimOwed runs claimOwedStatement over at most limit owed issues up to the batch's end
+// (claimEnd). It answers the issues it claimed whose text has something to embed (owed) and those
+// whose text has nothing (blank), each an owed pendingRow, and how many owed rows it deleted
+// (cleared).
+func claimOwed(ctx context.Context, deps Deps, limit int, end claimEnd) (owed, blank []pendingRow, cleared int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, statementBound)
+	defer cancel()
+	rows, err := deps.Store.Pool.Query(ctx, claimOwedStatement, limit, claimWindow, end.owedAt, end.owedKey)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var wasCleared, isBlank bool
+		var owedAt *time.Time
+		row := pendingRow{kind: issueKind, owed: true}
+		if err := rows.Scan(&wasCleared, &row.id, &row.text, &row.contentHash, &row.seen, &owedAt, &isBlank); err != nil {
+			return nil, nil, 0, err
+		}
+		if wasCleared {
+			cleared++
+			continue
+		}
+		row.owedAt = *owedAt
+		if isBlank {
+			blank = append(blank, row)
+		} else {
+			owed = append(owed, row)
+		}
+	}
+	return owed, blank, cleared, rows.Err()
+}
+
+// claimStatement is one statement of scanPending's claim, over at most $1 rows, none past the
+// batch's end ($6, $7, $8: claimEnd's pendingAt, pendingKind and pendingID, compared as a row with
+// embeddings_pending's leading columns, so the end is a condition of that index's scan). head locks
+// every row it picks, and FOR UPDATE re-reads a row a write changed since the statement began, so
 // whether a row has nothing to embed, whether it holds a vector and the content_hash settling
 // records are read from the same version: a write landing after head picked the row waits for
 // this statement, and its own trigger makes the row pending again with the new text. Each picked
@@ -754,6 +1050,7 @@ var claimStatement = `
 				where embedded_hash is distinct from content_hash
 				  and next_attempt_at <= now()
 				  and not dead
+				  and (next_attempt_at, kind, id) <= ($6::timestamptz, $7::text, $8::text)
 				order by next_attempt_at, kind, id
 				limit $1
 				for update skip locked
@@ -781,13 +1078,14 @@ var claimStatement = `
 	select true, kind, id, '', '', 0, 0, cut from settled, bound
 `
 
-// claimSome runs one statement of scanPending's claim (claimStatement) over at most limit rows. It
-// appends the rows it claimed to pending, and reports how many it settled and whether it left rows
-// it picked for the next statement (cut).
-func claimSome(ctx context.Context, deps Deps, limit int, pending []pendingRow) (_ []pendingRow, settled int, cut bool, err error) {
+// claimSome runs one statement of scanPending's claim (claimStatement) over at most limit rows up
+// to the batch's end (claimEnd). It appends the rows it claimed to pending, and reports how many it
+// settled and whether it left rows it picked for the next statement (cut).
+func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending []pendingRow) (_ []pendingRow, settled int, cut bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, statementBound)
 	defer cancel()
-	rows, err := deps.Store.Pool.Query(ctx, claimStatement, limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds)
+	rows, err := deps.Store.Pool.Query(ctx, claimStatement, limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds,
+		end.pendingAt, end.pendingKind, end.pendingID)
 	if err != nil {
 		return pending, 0, false, err
 	}
@@ -872,22 +1170,33 @@ func statementEnd(rows []pendingRow, start int) int {
 // left. A statement that fails ends the commit with its error: the statements before it stay
 // committed and resolved, and the rows from it on keep their claim, so a scan takes them again
 // once it lapses.
+//
+// An owed issue (pendingRow.owed) has no row at its text to update: its text, hash and vector are
+// written together by writeOwed, after the pending rows, in statements of the same bound.
 func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32, renewal *claimRenewal) (succeeded int, permanent []pendingRow, err error) {
 	finite := make([]pendingRow, 0, len(rows))
 	kinds := make([]string, 0, len(rows))
 	ids := make([]string, 0, len(rows))
 	hashes := make([]string, 0, len(rows))
 	literals := make([]string, 0, len(rows))
+	var owed []pendingRow
+	var owedLiterals []pgtype.Text
 	for i, row := range rows {
 		if slices.ContainsFunc(vectors[i], func(f float32) bool { return math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) }) {
 			permanent = append(permanent, row)
+			continue
+		}
+		literal := embed.Literal(vectors[i])
+		if row.owed {
+			owed = append(owed, row)
+			owedLiterals = append(owedLiterals, pgtype.Text{String: literal, Valid: true})
 			continue
 		}
 		finite = append(finite, row)
 		kinds = append(kinds, row.kind)
 		ids = append(ids, row.id)
 		hashes = append(hashes, row.contentHash)
-		literals = append(literals, embed.Literal(vectors[i]))
+		literals = append(literals, literal)
 	}
 	for start, end := 0, 0; start < len(finite); start = end {
 		end = statementEnd(finite, start)
@@ -907,10 +1216,176 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 		succeeded += int(tag.RowsAffected())
 		renewal.resolve(finite[start:end])
 	}
-	if raced := len(finite) - succeeded; raced > 0 {
+	written, err := writeOwed(ctx, deps, owed, owedLiterals, renewal)
+	succeeded += written
+	if err != nil {
+		return succeeded, permanent, err
+	}
+	if raced := len(finite) + len(owed) - succeeded; raced > 0 {
 		slog.Info("dispatch embedqueue: skipped committing a stale embedding (a write changed the row's text first)", "count", raced)
 	}
 	return succeeded, permanent, nil
+}
+
+// owedWrite renders the statement that writes the embeddings rows of owed issues from
+// unnest($1 ids, $2 texts, $3 hashes, $4 seen, $5 owed_at, columns) as v(id, text, hash, seen,
+// owed_at, names): each row's text, its hash and its issue's project_key as embeddings_enqueue
+// writes them on a text change, its wait since its owed_at, as embeddings_enqueue would have
+// started it when the spec changed, and set. It answers the ids of the rows it wrote.
+//
+// It writes an issue's row only while the issue's owed row still exists, which live locks FOR KEY
+// SHARE for the statement. An owed row another scanner's claim deleted because the issue's row
+// already held the issue's current text - a spec version that went back to the text the row holds
+// while this claim's text was out to the model service - is gone, and the write is left undone, so
+// the text that claim judged superseded never lands over the current one with nothing left owed.
+// The lock closes the rest of that window: a claim's FOR UPDATE SKIP LOCKED skips an owed row this
+// statement holds, so no claim deletes it between this statement's read and its commit, and a
+// claim that locked it first makes this statement wait for its delete and then find the row gone.
+// FOR KEY SHARE does not conflict with a version's upsert of the owed row, which changes no key
+// column (FOR NO KEY UPDATE), so a version insert never waits on this statement's HNSW inserts;
+// the lock follows the row to the version's new tuple, so a claim skips that one too. An owed row
+// a version moved since the claim still exists: the write lands the text the claim built, and the
+// owed row, whose owed_at the clear (clearOwedStatement) no longer matches, stays due for the newer
+// text.
+//
+// A row that still holds seen, the content_hash its claim read, is updated, and an issue that had
+// no row (seen "") gets one; a row another write changed since the claim, or that appeared since
+// it, is left as it is, since that write's text is the newer one, and its owed row stays, so a
+// later claim builds the issue's text again. The update is one non-HOT update of the row, as any
+// write of the queue is. A row is updated or inserted, never both, so the two parts never meet one
+// row.
+func owedWrite(columns, names, set, insertColumns, insertValues string) string {
+	return `
+	with v as (
+		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::timestamptz[], ` + columns + `)
+		  as v(id, text, hash, seen, owed_at, ` + names + `)
+	),
+	live as materialized (
+		select o.issue_key
+		from embeddings_issue_owed o
+		join v on v.id = o.issue_key
+		for key share of o
+	),
+	updated as (
+		update embeddings e
+		set text_snapshot = v.text, content_hash = v.hash, project_key = embeddings_owner_project_key(e.kind, e.id),
+		    pending_since = v.owed_at, ` + set + `
+		from v
+		where e.kind = '` + issueKind + `' and e.id = v.id and e.content_hash = v.seen
+		  and v.id in (select issue_key from live)
+		returning e.id
+	),
+	inserted as (
+		insert into embeddings (kind, id, text_snapshot, content_hash, project_key, pending_since, ` + insertColumns + `)
+		select '` + issueKind + `', v.id, v.text, v.hash, embeddings_owner_project_key('` + issueKind + `', v.id), v.owed_at, ` + insertValues + `
+		from v
+		where v.seen = '' and v.id in (select issue_key from live)
+		on conflict (kind, id) do nothing
+		returning id
+	)
+	select array(select id from updated union all select id from inserted)`
+}
+
+// writeOwedStatement writes each owed issue's row (owedWrite) as commitEmbeddings commits a
+// pending row: its vector ($6), embedded at its text by the configured identity ($7), with a
+// committed row's retry state and alive, since its text changed. A null vector settles a text
+// with nothing to embed as settledNothingToEmbed settles one.
+var writeOwedStatement = owedWrite(`$6::text[]`, `embedding`, `
+	embedding = v.embedding::vector, embedded_hash = v.hash, model = $7::text, embedded_at = now(),
+	attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(), dead = false, dead_model = null`,
+	`embedding, embedded_hash, model, embedded_at`, `v.embedding::vector, v.hash, $7::text, now()`)
+
+// retryOwedStatement writes each owed issue's row (owedWrite) as retryRows schedules a pending
+// row's retry: its attempts ($6), confirmed failures ($7), due time ($8) and death ($9), dead under
+// the configured identity ($10). It keeps whatever vector and embedded_hash the row held, so the
+// row waits at the issue's text, and a later scan claims it as a pending row like any other.
+var retryOwedStatement = owedWrite(`$6::int[], $7::int[], $8::timestamptz[], $9::bool[]`,
+	`attempts, confirmed_failures, next_attempt_at, dead`, `
+	attempt_count = v.attempts, confirmed_failures = v.confirmed_failures, next_attempt_at = v.next_attempt_at,
+	dead = v.dead, dead_model = case when v.dead then $10::text end`,
+	`attempt_count, confirmed_failures, next_attempt_at, dead, dead_model`,
+	`v.attempts, v.confirmed_failures, v.next_attempt_at, v.dead, case when v.dead then $10::text end`)
+
+// clearOwedStatement deletes the owed rows of the issues $1 whose owed_at is still the one their
+// claim read ($2), once their embeddings rows are written. It skips a row an open version insert
+// holds, which moves owed_at as it commits; a row a version moved since the claim it leaves too,
+// so the issue stays owed and a later claim builds its text again.
+const clearOwedStatement = `
+	delete from embeddings_issue_owed o
+	where o.issue_key in (
+		select l.issue_key
+		from embeddings_issue_owed l
+		join unnest($1::text[], $2::timestamptz[]) as v(id, owed_at) on v.id = l.issue_key and v.owed_at = l.owed_at
+		for update of l skip locked)`
+
+// owedColumns is each of rows' id, text, hash, seen and owed_at, the first five columns of
+// owedWrite's unnest.
+func owedColumns(rows []pendingRow) (ids, texts, hashes, seen []string, owedAt []time.Time) {
+	ids, texts, hashes, seen = make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows))
+	owedAt = make([]time.Time, len(rows))
+	for i, row := range rows {
+		ids[i], texts[i], hashes[i], seen[i], owedAt[i] = row.id, row.text, row.contentHash, row.seen, row.owedAt
+	}
+	return ids, texts, hashes, seen, owedAt
+}
+
+// rowsWritten is the rows of batch whose id written names: the rows an owed write wrote.
+func rowsWritten(batch []pendingRow, written []string) []pendingRow {
+	done := make([]pendingRow, 0, len(written))
+	for _, row := range batch {
+		if slices.Contains(written, row.id) {
+			done = append(done, row)
+		}
+	}
+	return done
+}
+
+// writeOwed writes owed issues' rows of embeddings with their texts, hashes and vectors
+// (writeOwedStatement), literals[i] being rows[i]'s vector, or a null pgtype.Text for a text with
+// nothing to embed, and reports how many it wrote. Each statement carries at most statementInserts
+// HNSW inserts (statementEnd) and is its own implicit transaction; before each it renews renewal's
+// claim once that is due, and after it resolves the rows it wrote, as commitEmbeddings does. A
+// statement after it deletes those rows' owed rows (clearOwed), so an edit that lands while the
+// text was embedded leaves the issue owed. A statement that fails ends the write with its error;
+// a write whose clear failed leaves its owed rows, which a later claim deletes, the issue's row
+// holding their text.
+func writeOwed(ctx context.Context, deps Deps, rows []pendingRow, literals []pgtype.Text, renewal *claimRenewal) (written int, err error) {
+	for start, end := 0, 0; start < len(rows); start = end {
+		end = statementEnd(rows, start)
+		batch := rows[start:end]
+		ids, texts, hashes, seen, owedAt := owedColumns(batch)
+		renewal.renew(ctx, statementBound)
+		var wrote []string
+		work, cancel := context.WithTimeout(ctx, statementBound)
+		err := deps.Store.Pool.QueryRow(work, writeOwedStatement, ids, texts, hashes, seen, owedAt, literals[start:end],
+			deps.Embedder.Identity()).Scan(&wrote)
+		cancel()
+		if err != nil {
+			return written, fmt.Errorf("write owed issue embeddings: %w", err)
+		}
+		done := rowsWritten(batch, wrote)
+		written += len(done)
+		renewal.resolve(done)
+		if err := clearOwed(ctx, deps, done); err != nil {
+			return written, err
+		}
+	}
+	return written, nil
+}
+
+// clearOwed deletes the owed rows of rows whose owed_at is the one their claim read
+// (clearOwedStatement), in one statement of its own.
+func clearOwed(ctx context.Context, deps Deps, rows []pendingRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	ids, owedAt := owedKeys(rows)
+	work, cancel := context.WithTimeout(ctx, statementBound)
+	defer cancel()
+	if _, err := deps.Store.Pool.Exec(work, clearOwedStatement, ids, owedAt); err != nil {
+		return fmt.Errorf("clear owed issue embeddings: %w", err)
+	}
+	return nil
 }
 
 // retryRows schedules every row in rows for another attempt, by unnest, in statements of at most
@@ -938,15 +1413,37 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 // confirmed_failures = 0` re-admits it to the next scan. Each row's retry falls due its delay
 // (nextAttempt) after the moment the queue's clock (Deps.Clock) reads as the row is stamped. It
 // reports whether the batch is blocked, as the outbox's scanBatch reports its own.
+//
+// An owed issue (pendingRow.owed) has no row at its text to schedule: its retry writes the
+// issue's text and hash to its row with the retry's state (retryOwedStatement), and then deletes
+// its owed row (clearOwed), so the row waits as a pending row and the retries after this one are
+// a pending row's.
 func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) bool {
+	pending, owed := splitOwed(rows)
+	blocked := retryPending(ctx, deps, pending, permanent)
+	if retryOwed(ctx, deps, owed, permanent) {
+		blocked = true
+	}
+	return blocked
+}
+
+// retryStates is what a retry of each of a set of rows records (retryRows): its attempt count, its
+// confirmed failures, when it falls due and whether it dies.
+type retryStates struct {
+	attempts, confirmedFailures []int32
+	nextAttempts                []time.Time
+	deads                       []bool
+}
+
+// newRetryStates is the retry of each of rows, its due time read on the queue's clock (Deps.Clock).
+func newRetryStates(deps Deps, rows []pendingRow, permanent bool) retryStates {
 	c := deps.clock()
-	kinds := make([]string, len(rows))
-	ids := make([]string, len(rows))
-	hashes := make([]string, len(rows))
-	attempts := make([]int32, len(rows))
-	confirmedFailures := make([]int32, len(rows))
-	nextAttempts := make([]time.Time, len(rows))
-	deads := make([]bool, len(rows))
+	states := retryStates{
+		attempts:          make([]int32, len(rows)),
+		confirmedFailures: make([]int32, len(rows)),
+		nextAttempts:      make([]time.Time, len(rows)),
+		deads:             make([]bool, len(rows)),
+	}
 	for i, row := range rows {
 		n, delay := nextAttempt(row)
 		confirmed := row.confirmedFailures
@@ -957,11 +1454,22 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		if dead {
 			slog.Error("dispatch embedqueue: row reached the dead-letter threshold, no further automatic retry", "kind", row.kind, "id", row.id, "confirmedFailures", confirmed)
 		}
+		states.attempts[i] = int32(n)
+		states.confirmedFailures[i] = int32(confirmed)
+		states.nextAttempts[i] = c.Now().Add(delay)
+		states.deads[i] = dead
+	}
+	return states
+}
+
+// retryPending is retryRows for pending rows of embeddings.
+func retryPending(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) bool {
+	states := newRetryStates(deps, rows, permanent)
+	kinds := make([]string, len(rows))
+	ids := make([]string, len(rows))
+	hashes := make([]string, len(rows))
+	for i, row := range rows {
 		kinds[i], ids[i], hashes[i] = row.kind, row.id, row.contentHash
-		attempts[i] = int32(n)
-		confirmedFailures[i] = int32(confirmed)
-		nextAttempts[i] = c.Now().Add(delay)
-		deads[i] = dead
 	}
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
@@ -974,11 +1482,38 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 			from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
 			  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
 			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		`, kinds[start:end], ids[start:end], hashes[start:end], attempts[start:end], confirmedFailures[start:end],
-			nextAttempts[start:end], deads[start:end], deps.Embedder.Identity())
+		`, kinds[start:end], ids[start:end], hashes[start:end], states.attempts[start:end], states.confirmedFailures[start:end],
+			states.nextAttempts[start:end], states.deads[start:end], deps.Embedder.Identity())
 		cancel()
 		if err != nil {
 			slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows)-start, "error", err)
+			return true
+		}
+	}
+	return false
+}
+
+// retryOwed is retryRows for owed issues: each statement writes at most statementInserts HNSW
+// inserts' worth of rows (retryOwedStatement), a row that still holds an earlier vector being
+// inserted into its HNSW indexes again as any retry's is, and a statement after it deletes the
+// owed rows of the rows it wrote (clearOwed).
+func retryOwed(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) bool {
+	states := newRetryStates(deps, rows, permanent)
+	for start, end := 0, 0; start < len(rows); start = end {
+		end = statementEnd(rows, start)
+		batch := rows[start:end]
+		ids, texts, hashes, seen, owedAt := owedColumns(batch)
+		var wrote []string
+		work, cancel := context.WithTimeout(ctx, statementBound)
+		err := deps.Store.Pool.QueryRow(work, retryOwedStatement, ids, texts, hashes, seen, owedAt,
+			states.attempts[start:end], states.confirmedFailures[start:end], states.nextAttempts[start:end], states.deads[start:end],
+			deps.Embedder.Identity()).Scan(&wrote)
+		cancel()
+		if err == nil {
+			err = clearOwed(ctx, deps, rowsWritten(batch, wrote))
+		}
+		if err != nil {
+			slog.Error("dispatch embedqueue: schedule retry of owed issues", "rows", len(rows)-start, "error", err)
 			return true
 		}
 	}

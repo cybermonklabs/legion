@@ -61,6 +61,12 @@ type seedRun struct {
 	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
 	searchItems, excerptFreshness, excerptOwed bool
 
+	// issueOwed is whether the schema carries embeddings_issue_owed (20261209213003), read with the
+	// three above: on such a schema a version of an issue's spec owes the issue its embedding text
+	// rather than writing it to the issue's embeddings row, and the settle step writes it there
+	// (settleOwedIssueTexts). On a schema without it the version's trigger wrote the text itself.
+	issueOwed bool
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }
@@ -105,6 +111,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
+		return err
+	}
+	if r.issueOwed, err = schemaCarriesTable(ctx, r.database, "embeddings_issue_owed"); err != nil {
 		return err
 	}
 

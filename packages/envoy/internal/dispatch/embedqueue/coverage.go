@@ -43,10 +43,10 @@ const identityRecheckInterval = 10 * time.Minute
 // (windowCoverageKinds) has no statement of that sort at all.
 const issueKind = "issue"
 
-// issueText is an issue's text over issues i: the expression the issue's write-time triggers
-// enqueue, byte for byte - 0073's on issues, as 0140 replaced it, and 0140's on a new version of
-// an issue's primary document, which enqueue issue_embedding_text(new.title,
-// issue_embedding_spec(new.key)).
+// issueText is an issue's text over issues i: the expression the issue's write-time trigger
+// enqueues, byte for byte - 0073's on issues, as 0140 replaced it - and the one the queue builds
+// for an issue a new version of its spec owes its text (claimOwedStatement, migration
+// 20261209213003).
 const issueText = `issue_embedding_text(i.title, issue_embedding_spec(i.key))`
 
 // contentHash renders embeddings_enqueue's own content_hash expression (0072, 0118) over the text

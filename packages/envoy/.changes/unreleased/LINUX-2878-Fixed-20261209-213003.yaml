@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  A new version of an issue's spec no longer rewrites the issue's embeddings row inside the
+  document save's transaction. That update moved the row's queue columns, so it was never HOT,
+  and PostgreSQL inserted the row's unchanged vector into the HNSW indexes again: on a cold cache
+  one such insert read 2,107 to 3,309 pages and waited 4.6 to 6.5 s on I/O, and kept edit
+  transactions open up to 11.9 s. Migration `20261209213003_embeddings_issue_owed` adds
+  `embeddings_issue_owed`, and the spec trigger now records the issue there, keeping its lock of
+  the issue row. The embedding queue claims owed issues beside its pending rows, builds each
+  issue's title and spec in SQL as `embeddings_enqueue` does, embeds the text and writes text,
+  hash, vector and model to the issue's row in one statement of its own, then clears the owed row
+  unless a newer version arrived while the text was embedded. Meaning search keeps the old vector
+  until the new one is written, so its answers are unchanged, and the search coverage report
+  counts an owed issue as lacking, alive, since its spec changed. While a release before this one
+  serves alone, a spec edit leaves the issue's embedding at its last text until that release's
+  next boot pass repairs the row or a release with the owed queue runs again, which embeds every
+  owed issue. `dispatch-seed` writes each seeded issue's title and spec to its row and clears its
+  owed row before it writes the vectors, so a seeded database owes the queue no issue and its
+  issue vectors stand for their title and spec, as before.
+time: 2026-12-09T21:30:03Z
+custom:
+    Issue: LINUX-2878

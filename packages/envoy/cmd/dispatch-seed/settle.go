@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -35,13 +37,17 @@ import (
 // issue and leave it, before it served (checkNoIssueAsksOwed). And a server whose keyword fill
 // found its cursor before the newest event would write the keyword table over the seeded log from
 // its boot (checkKeywordFillCaughtUp); settleKeywordFill, the step before this one, leaves the
-// cursor at the newest event.
+// cursor at the newest event. And a server whose embedding queue found a seeded issue owed its
+// text would embed it again at its boot (settleOwedIssueTexts, checkNoOwedIssueTexts).
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// The block-grammar queue holds one row for every body the seed wrote that names a block
 	// (`#b-`), which the seed has already indexed: the grammar sweep would find nothing to
 	// change in them.
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
+	}
+	if err := r.settleOwedIssueTexts(ctx); err != nil {
+		return err
 	}
 	// The related-terms refresh queue (20261101182508, filled by 20261101182522's triggers on
 	// the seed's own inserts and on settleDocumentSearchFill's rewrites) needs no truncation
@@ -60,6 +66,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 		}
 	}
 	if err := r.checkNoOwedWork(ctx); err != nil {
+		return err
+	}
+	if err := r.checkNoOwedIssueTexts(ctx); err != nil {
 		return err
 	}
 	if err := r.checkNoOwedWindows(ctx); err != nil {
@@ -97,6 +106,80 @@ func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 		return err
 	}
 	fmt.Fprintf(r.out, "  keyword fill cursor at event %d of %d in %s\n", cursor, newest, time.Since(started).Round(time.Millisecond))
+	return nil
+}
+
+// seededIssueKeys is the key of every issue of the plan, in plan order: the issues the seed wrote,
+// and the only ones its settle step touches.
+func (r *seedRun) seededIssueKeys() []string {
+	keys := make([]string, len(r.plan.issues))
+	for index, issue := range r.plan.issues {
+		keys[index] = issue.Key
+	}
+	return keys
+}
+
+// settleOwedIssueTexts writes each seeded issue's embedding text to its embeddings row where its
+// spec owes it one, and clears its owed row, so writeEmbeddings, the step after this one, gives the
+// issues it embeds a vector of their title and spec, and a server's queue owes no seeded issue. On
+// a schema that carries embeddings_issue_owed (seedRun.issueOwed), the documents' COPY of their
+// versions (writeDocument) fired the spec trigger for every primary document, which records the
+// issue owed and leaves its row at the text the issue's insert wrote, its title alone. The text
+// is the one the trigger wrote before that table existed, and the queue's claim builds:
+// embeddings_enqueue of issue_embedding_text(title, issue_embedding_spec(key)), which also starts
+// the row's wait at it, as on a schema without the table.
+//
+// It touches only the plan's issues, in batches of batchRows each its own transaction, and in
+// each it first locks the batch's owed rows, waiting for a version insert that holds one: no other
+// write can then move those rows, and every version whose trigger wrote them has committed, so the
+// texts it writes next, in a statement of their own, hold every one of those versions, and the
+// owed rows it then deletes are the ones it locked. A version written after the lock owes its issue
+// again once this transaction ends. The order is the trigger's own, an owed row before its issue's
+// embeddings row, and the rows go in key order.
+func (r *seedRun) settleOwedIssueTexts(ctx context.Context) error {
+	if !r.issueOwed {
+		return nil
+	}
+	keys := r.seededIssueKeys()
+	return r.inBatches(ctx, "owed issue texts", len(keys), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+		rows, err := tx.Query(ctx, `
+			select issue_key from embeddings_issue_owed where issue_key = any($1::text[]) order by issue_key for update`, keys[from:to])
+		if err != nil {
+			return fmt.Errorf("lock the seeded issues' owed rows: %w", err)
+		}
+		owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("lock the seeded issues' owed rows: %w", err)
+		}
+		if len(owed) == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `
+			select embeddings_enqueue('issue', i.key, issue_embedding_text(i.title, issue_embedding_spec(i.key)))
+			from issues i where i.key = any($1::text[]) order by i.key`, owed); err != nil {
+			return fmt.Errorf("write the seeded issues' owed texts: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `delete from embeddings_issue_owed where issue_key = any($1::text[])`, owed); err != nil {
+			return fmt.Errorf("clear the seeded issues' owed rows: %w", err)
+		}
+		return nil
+	})
+}
+
+// checkNoOwedIssueTexts proves that no seeded issue is owed its embedding text
+// (settleOwedIssueTexts), where the schema carries embeddings_issue_owed (seedRun.issueOwed).
+func (r *seedRun) checkNoOwedIssueTexts(ctx context.Context) error {
+	if !r.issueOwed {
+		return nil
+	}
+	var owed int
+	if err := r.database.Pool.QueryRow(ctx, `select count(*) from embeddings_issue_owed where issue_key = any($1::text[])`,
+		r.seededIssueKeys()).Scan(&owed); err != nil {
+		return fmt.Errorf("count the seeded issues owed their embedding text: %w", err)
+	}
+	if owed != 0 {
+		return fmt.Errorf("the seed left %d issues owed their embedding text (embeddings_issue_owed)", owed)
+	}
 	return nil
 }
 

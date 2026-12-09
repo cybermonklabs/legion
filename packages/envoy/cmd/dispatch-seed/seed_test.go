@@ -142,6 +142,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
 		assertWindowVectors(t, first, firstRun)
 	})
+	t.Run("every issue's row holds its title and spec, its vector is of that text, and no issue is owed its text", func(t *testing.T) {
+		assertIssueRowsHoldTheirText(t, first, firstRun)
+	})
 	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
 		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
 	})
@@ -189,6 +192,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
 		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
+	})
+	t.Run("the settle step writes the text of an issue its spec owes one", func(t *testing.T) {
+		assertSettleWritesAnOwedIssuesText(t, runs[1])
 	})
 }
 

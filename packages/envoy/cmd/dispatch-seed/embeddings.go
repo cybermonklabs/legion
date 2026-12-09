@@ -121,7 +121,10 @@ var hnswBuildSettings = []string{
 // again after: about 285,000 per-row insertions into an HNSW index at scale 1 would dominate the
 // run, where one build at the cluster's maintenance memory is a fraction of it (the plan's
 // Decision "The seed drops and rebuilds the HNSW index around its vector writes"). Each build is
-// serial and bounded, for the reason hnswBuildSettings gives.
+// serial and bounded, for the reason hnswBuildSettings gives. Each vector is written at its row's
+// content_hash, and by this step every issue's row holds its title and spec, which the settle step
+// wrote where a spec's version owed it (settleOwedIssueTexts), so an issue's vector stands for the
+// text the server's queue would embed.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	for _, index := range hnswIndexes {
 		if _, err := r.database.Pool.Exec(ctx, `drop index if exists `+index.name); err != nil {

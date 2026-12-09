@@ -130,6 +130,11 @@ func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 // before the record), each read after one recount (CountsDeps.recount). Before each edit the row is
 // embedded at its current text, so a report that trusted the source past the edit would count a
 // vector of the old text current.
+//
+// The spec version leaves the issue's row at its old text and the issue owed its new one
+// (embeddings_issue_owed, migration 20261209213003). The report counts it lacking at once, waiting
+// since the version; main's statements read an issue's wait from its row's pending_since alone, so
+// the three sides are compared once the queue has written the issue's new text.
 func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -155,8 +160,9 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	for _, edit := range []struct {
 		name string
 		edit func()
-		// current is how many issues are current after the edit: none, but after a rewrite that
-		// leaves the text as it was.
+		// current is how many issues are current after the edit, and after the queue's write of
+		// the issue's text where the edit owes it one: none, but after a rewrite that leaves the
+		// text as it was, and after that write.
 		current int64
 		// stale is whether the edit leaves the row at the text before it, for the repair to point
 		// at the new one before the record step records it.
@@ -164,11 +170,13 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 		// triggersOff is whether the edit fires no trigger, so the counts follow it at the next
 		// recount rather than at once.
 		triggersOff bool
+		// owed is whether the edit leaves the issue owed its text, which the queue then writes.
+		owed bool
 	}{
-		{"a new spec version", func() { addVersion(t, database.Pool, spec, 2, "## Summary\n\nThe second version.\n") }, 0, false, false},
-		{"a title edit", func() { mustExec(t, database.Pool, `update issues set title = 'A title, edited' where key = 'REDT-1'`) }, 0, false, false},
-		{"the latest version's markdown rewritten in place as it was", rewriteLatest(""), 1, false, true},
-		{"the latest version's markdown changed in place", rewriteLatest("## Summary\n\nChanged in place.\n"), 0, true, true},
+		{"a new spec version", func() { addVersion(t, database.Pool, spec, 2, "## Summary\n\nThe second version.\n") }, 1, false, false, true},
+		{"a title edit", func() { mustExec(t, database.Pool, `update issues set title = 'A title, edited' where key = 'REDT-1'`) }, 0, false, false, false},
+		{"the latest version's markdown rewritten in place as it was", rewriteLatest(""), 1, false, true, false},
+		{"the latest version's markdown changed in place", rewriteLatest("## Summary\n\nChanged in place.\n"), 0, true, true, false},
 	} {
 		edit.edit()
 		if sourceMatches(t, database, "REDT-1") {
@@ -180,6 +188,16 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 				t.Fatalf("recount %s: %v", stage, err)
 			}
 			stage += " and one recount"
+		}
+		if edit.owed {
+			if !issueOwed(t, database, "REDT-1") {
+				t.Fatalf("%s REDT-1 is not owed its text", stage)
+			}
+			if items, current, lacking, failed, oldest := coverage(t, database, configuredIdentity); items != 1 || current != 0 || lacking != 1 || failed != 0 || oldest == nil {
+				t.Errorf("%s the report counts %d items, %d current, %d lacking, %d failed, oldest %v, want the issue lacking", stage, items, current, lacking, failed, oldest)
+			}
+			drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
+			stage += " and the queue's write of its text"
 		}
 		mains, heads := requireMainsAnswer(t, database, stage)
 		for name, rows := range map[string]map[string]coverageRow{"main's statement": mains, "the coverage statement": heads} {

@@ -16,6 +16,8 @@ import (
 // version and queues behind A.
 // A's title update must finish without waiting for embedding or coverage state B already holds.
 // The vector is of the final title and spec, so the coverage row is current only after both writes.
+// B's version leaves the issue's row at the text A's title update wrote and the issue owed the
+// final text (embeddings_issue_owed, migration 20261209213003), which the queue then writes.
 func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -105,9 +107,9 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	if storedTitle != title || !searchCurrent {
 		t.Fatalf("issue holds title %q with current search %t, want %q and the final spec's vector", storedTitle, searchCurrent, title)
 	}
-	wantText := title + "\n\n" + spec
-	if text, pending := issueRow(t, database, key); text != wantText || pending {
-		t.Fatalf("issue's embedding row holds %q (pending %t), want %q current", text, pending, wantText)
+	if text, pending := issueRow(t, database, key); text != title || !pending || !issueOwed(t, database, key) {
+		t.Fatalf("issue's embedding row holds %q (pending %t) and the issue is owed %t, want A's text %q pending and the issue owed the final text",
+			text, pending, issueOwed(t, database, key), title)
 	}
 	var stale []string
 	if err := database.Pool.QueryRow(ctx, `select array(`+staleIssueKeys+`)`, "", coverageStatementRows).Scan(&stale); err != nil {
@@ -122,5 +124,15 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	}
 	if versions := counts["document_version"].items; versions != 2 {
 		t.Errorf("coverage counts %d document versions, want the original and B's insert", versions)
+	}
+
+	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
+	wantText := title + "\n\n" + spec
+	if text, pending := issueRow(t, database, key); text != wantText || pending || issueOwed(t, database, key) {
+		t.Fatalf("once the queue ran the issue's row holds %q (pending %t) and the issue is owed %t, want %q current and nothing owed",
+			text, pending, issueOwed(t, database, key), wantText)
+	}
+	if _, counts := requireMainsAnswer(t, database, "once the queue wrote the final text"); counts["issue"].current != 1 {
+		t.Errorf("once the queue wrote the final text the issue coverage is %s, want one current issue", counts["issue"])
 	}
 }
