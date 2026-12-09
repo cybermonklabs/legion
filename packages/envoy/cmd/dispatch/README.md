@@ -1530,17 +1530,19 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Migration `20261130021129` adds the column null on every row, so the first passes of this release take up every open head once, and each costs a read of 2 or 3 requests, 500ms apart, since no record written before this release carries the webhook mark: some 200 of them fill a pass, and those passes end on their bound.
 
 - **A stopped head that is current again.**
-  A stopped record reports its stop's generation, the three `verify_*` fields and the bucket's stream identity before the whole read.
+  `CarriesHead` reports a stopped record's generation, the three `verify_*` fields, its exact KV revision and the bucket's stream identity before the whole read.
   It reads the stream identity first and then the record again from the stream's leader, so a bucket made again between the two reads leaves the stop with an older stream, which the clear refuses.
   After the whole read, the pass makes one fresh, unconditional `GET /repos/{owner}/{repo}/pulls/{number}` through the same installation client.
   Only HTTP 200 with the same number, `state` `open` and the same `head.sha` permits a guarded clear of that stop (`cistore.Writer.ClearVerifyStop`).
   The stored row only selects the head to read; it establishes no currentness.
-  The clear compares the stream, generation and all three stop fields, with no claim and no settlement, and clears only `verify_stopped`, `verify_stops` and `verify_retry_at`.
+  The clear compares the stream, generation, all three stop fields and that exact KV revision, with no claim and no settlement, and clears only `verify_stopped`, `verify_stops` and `verify_retry_at`.
+  It writes one revision-checked `Update`, with no retry onto a newer revision.
+  A record deleted and created again, or any other write to the record since `CarriesHead` read it, refuses the clear; the next pass reads again.
   It keeps the snapshot, generation and every other field unchanged, so a later stop always defeats an older clear, even when its three stop fields repeat.
   The listener must then claim, ask and pass `ClaimStillHeld` before publication; a clear grants no publication.
   One take-up can therefore restore an unchanged head with no webhook or snapshot change.
   A TTL-old stop, whose `verify_retry_at` is zero, stays stopped until expiry if Dispatch never takes its head up.
-  Named residual: the clear, like the retirement's stop and `MarkVerified`, compares the stream before a compare-and-swap on the revision alone, since JetStream's write checks only the key's last revision and not the stream's incarnation (`ClearVerifyStop` and `RetireVerify` write through `casRecord`, and `MarkVerified` through `Store.update`).
+  Named residual: `ClearVerifyStop` writes one revision-checked `Update`, `RetireVerify` writes through `casRecord`, and `MarkVerified` through `Store.update`, all checking the stream before a compare-and-swap on the revision alone, since JetStream's write checks only the key's last revision and not the stream's incarnation.
   A bucket deleted and made again inside one such write, with the key in the new bucket at the old record's revision, takes that write; a KV revision is the stream's sequence, so the new bucket must already hold that many messages within that write.
   No test holds that this window is closed, and a probe that makes the bucket again inside the clear's write shows the write landing; only a stream field that every listener writes would close it.
   The pass logs each successful clear at INFO, `ci reconcile reactivated a stopped head`, with `repository`, `pr`, `sha`, `generation`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state` and `pull_head_sha`.

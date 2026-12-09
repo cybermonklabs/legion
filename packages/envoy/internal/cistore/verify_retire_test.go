@@ -601,7 +601,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 }
 
 // CarriesHead reports a stopped record as not carried, whatever it holds, and stopped, with the
-// four values a clear of the stop is guarded on, as the record holds them, and the bucket's
+// four stop fields and KV revision a clear is guarded on, as the record holds them, and the bucket's
 // stream they were read in: a record Dispatch stopped (retired), one stopped for good (stopped for
 // good, still stopped an hour past its stop), and one whose claim carried another release's
 // snapshot (another release's snapshot), which a stop holds without a hash of the record. A
@@ -650,14 +650,14 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 			if tc.after != nil {
 				tc.after(t, h, stopped)
 			}
-			st, _ := recordRunsStored(t, h.s)
+			st, rev := recordRunsStored(t, h.s)
 			carriage, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 			if err != nil {
 				t.Fatalf("CarriesHead: %v", err)
 			}
 			want := Carriage{Carried: true, Overflowed: st.Overflowed}
 			if tc.stopped {
-				want = Carriage{Overflowed: st.Overflowed, Stopped: true, Stop: VerifyStop{Generation: st.Generation, VerifyStopped: st.VerifyStopped, VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt},
+				want = Carriage{Overflowed: st.Overflowed, Stopped: true, Stop: VerifyStop{Revision: rev, Generation: st.Generation, VerifyStopped: st.VerifyStopped, VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt},
 					Stream: streamOf(t, h.writer)}
 			}
 			if carriage != want {
@@ -739,9 +739,9 @@ func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
 }
 
 // A clear refuses, and writes nothing, unless the record holds the very stop the caller read: with
-// one of the four values it is guarded on other than the record's (each guard value), with a
-// claim taken since, the stop's backoff having run out (a claim taken since), the record settled
-// since (settled since), and a stop written since, which moved Generation (a newer stop), also one
+// one of the four stop fields or the KV revision other than the record's (each guard value), with
+// any intervening write, a claim taken since the stop's backoff ran out (a claim taken since),
+// the record settled since (settled since), and a stop written since, which moved Generation (a newer stop), also one
 // that repeats the three Verify fields of the stop read after another clear, a claim and a stop
 // for good (a stop that repeats the three values). A stop read in another stream of the bucket
 // than the one it is held in is refused with an error (another stream), and a record the bucket no
@@ -779,6 +779,8 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	t.Run("each guard value", func(t *testing.T) {
 		h, read := stoppedHead(t, 0)
 		for name, change := range map[string]func(*VerifyStop){
+			"Revision":      func(stop *VerifyStop) { stop.Revision++ },
+			"zero Revision": func(stop *VerifyStop) { stop.Revision = 0 },
 			"Generation":    func(stop *VerifyStop) { stop.Generation++ },
 			"VerifyStopped": func(stop *VerifyStop) { stop.VerifyStopped = foreignSnapshot },
 			"VerifyStops":   func(stop *VerifyStop) { stop.VerifyStops++ },
@@ -790,12 +792,24 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 		}
 	})
 
+	t.Run("any write between read and clear", func(t *testing.T) {
+		h, read := stoppedHead(t, 0)
+		changeRecord(t, h.s, "move an unrelated field", func(st *State) { st.LastEventAt++ })
+		newer, revision := recordRunsStored(t, h.s)
+		if revision == read.Stop.Revision || stopOf(newer, read.Stop.Revision) != read.Stop ||
+			newer.Claim != nil || newer.SettledEmitted {
+			t.Fatalf("the unrelated write left %+v at revision %d; want the stop %+v unchanged at a newer revision",
+				newer, revision, read.Stop)
+		}
+		refused(t, h, read.Stop, read.Stream, nil)
+	})
+
 	t.Run("a claim taken since", func(t *testing.T) {
 		h, read := stoppedHead(t, 0)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
 		h.fake.Set(time.UnixMilli(read.Stop.VerifyRetryAt))
 		h.claim(t)
-		if stop := stopOf(h.claimed); stop != read.Stop {
+		if stop := stopOf(h.claimed, read.Stop.Revision); stop != read.Stop {
 			t.Fatalf("the claim left the stop %+v; the row needs the stop read, %+v", stop, read.Stop)
 		}
 		refused(t, h, read.Stop, read.Stream, nil)
@@ -919,5 +933,60 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 	if !held || revision != madeRevision || !reflect.DeepEqual(after, newer) {
 		t.Fatalf("the mixed read changed the new stream's stop: %+v at %d (held %v), want %+v at %d",
 			after, revision, held, newer, madeRevision)
+	}
+}
+
+// A clear clears the stop it read and no later one, also across a record the bucket deleted and
+// created again: the new record starts again at generation zero, so its first stop can repeat the
+// generation and the three values of the stop Dispatch read before the delete, in the same
+// stream. That later stop must win over the earlier read's clear.
+func TestAClearRefusesAStopOfARecordCreatedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// idle is how long the head stays quiet before each stop: an hour, the bucket's TTL,
+		// makes each a first stop for good (VerifyRetryAt 0); zero repeats VerifyRetryAt only
+		// at the same clock millisecond.
+		idle time.Duration
+	}{
+		{"first stops for good an hour apart", time.Hour},
+		{"first stops at one clock millisecond", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := retiringHead(t, time.Hour, tc.idle)
+			h.retire(t)
+			h.deleteRequest(t)
+			read, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+			if err != nil || !read.Stopped {
+				t.Fatalf("CarriesHead of the stopped record = %+v (%v), want it stopped", read, err)
+			}
+			waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
+			h.z.pass(h.pub, h.logger, h.fake.Now().UnixMilli())
+
+			// Between Dispatch's read and its clear, the record expires and is created again,
+			// claimed, asked about and retired.
+			firstClaim := h.claimed.Claim.ID
+			deleteRecord(t, h.s)
+			readyHead(t, h.s)
+			waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.VerifyStopped == "" }, h.s)
+			h.fake.Advance(tc.idle)
+			h.claim(t)
+			newer, _ := h.retire(t)
+			h.deleteRequest(t)
+			_, newerRevision := recordRunsStored(t, h.s)
+			if h.claimed.Claim.ID == firstClaim || newer.Generation != read.Stop.Generation ||
+				newer.VerifyStopped != read.Stop.VerifyStopped || newer.VerifyStops != read.Stop.VerifyStops ||
+				newer.VerifyRetryAt != read.Stop.VerifyRetryAt || read.Stop.Revision == 0 ||
+				newerRevision == read.Stop.Revision || streamOf(t, h.writer) != read.Stream {
+				t.Fatalf("the row needs a new claim (%q, was %q) whose stop %+v repeats the stop read, %+v, in stream %d",
+					h.claimed.Claim.ID, firstClaim, stopOf(newer, newerRevision), read.Stop, read.Stream)
+			}
+
+			cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, read.Stop, read.Stream)
+			after, afterRevision := recordRunsStored(t, h.s)
+			if err != nil || cleared || afterRevision != newerRevision || !reflect.DeepEqual(after, newer) {
+				t.Fatalf("the clear of the stop read before the record was created again = %v (%v) and left revision %d %+v; want refused, the newer stop at revision %d %+v",
+					cleared, err, afterRevision, stopOf(after, afterRevision), newerRevision, stopOf(newer, newerRevision))
+			}
+		})
 	}
 }

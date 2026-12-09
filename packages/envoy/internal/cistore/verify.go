@@ -552,19 +552,20 @@ func retirementOf(state State, request contracts.CIVerifyRequest) Retirement {
 	return RetirementStopped
 }
 
-// VerifyStop is a record's stop as a reader read it (Writer.CarriesHead): the record's Generation
-// and its VerifyStopped, VerifyStops and VerifyRetryAt. A clear of the stop (ClearVerifyStop) is
-// guarded on all four, so it clears the stop it read and no later one: every stop moves
-// Generation (stopEpisode) and a clear does not.
+// VerifyStop is a record's stop from CarriesHead's leader read: its KV Revision, Generation,
+// VerifyStopped, VerifyStops and VerifyRetryAt. ClearVerifyStop requires that exact revision and
+// all four stop fields, so any intervening write, including a delete and recreation that repeats
+// the stop fields, refuses the clear. Every stop moves Generation (stopEpisode); a clear does not.
 type VerifyStop struct {
+	Revision      uint64
 	Generation    uint64
 	VerifyStopped string
 	VerifyStops   int
 	VerifyRetryAt int64
 }
 
-func stopOf(st State) VerifyStop {
-	return VerifyStop{Generation: st.Generation, VerifyStopped: st.VerifyStopped, VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt}
+func stopOf(st State, revision uint64) VerifyStop {
+	return VerifyStop{Revision: revision, Generation: st.Generation, VerifyStopped: st.VerifyStopped, VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt}
 }
 
 // stoppedAt reports whether st has an active stop, without hashing the record: another listener
@@ -576,33 +577,57 @@ func stoppedAt(st State, now int64) bool {
 }
 
 // ClearVerifyStop clears the stop read by CarriesHead after the caller has established that head
-// is its pull request's head again. It refuses a stream mismatch (errStreamChanged), then checks
-// the record's Generation and all three Verify fields against stop on every compare-and-swap
-// attempt. The record must also have no claim and be unsettled.
+// is its pull request's head again. It first refuses a stream mismatch (errStreamChanged), then a
+// zero stop.Revision or empty VerifyStopped. It reads the record from the leader with RecordWait
+// and requires stop.Revision, no claim, no settlement, and Generation and all three Verify fields
+// equal to stop.
 //
-// Generation distinguishes a later stop even when an intervening clear, claim and stop repeat
-// the same three Verify values. A clear changes only those three fields, not Generation,
-// LastEventAt, Schema or the snapshot. The listener must claim again, ask and pass ClaimStillHeld
-// before publishing; the clear authorizes nothing.
+// A clear empties only the three Verify fields, not Generation, LastEventAt, Schema or the
+// snapshot. It writes one kv.Update at stop.Revision, with no retry onto a newer revision: any
+// intervening write, including a record deleted and created again with the same stop fields,
+// refuses the clear. The listener must claim again, ask and pass ClaimStillHeld before publishing;
+// the clear authorizes nothing.
 //
-// It answers whether it cleared the stop. A missing record or a guard refusal writes nothing
-// and is not an error.
+// It answers whether it cleared the stop. A missing record, guard refusal or CAS conflict writes
+// nothing and returns false with no error.
 func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop VerifyStop, stream int64) (bool, error) {
 	kv := w.store.kv()
 	if _, err := checkStream(ctx, kv, stream); err != nil {
 		return false, err
 	}
-	_, _, cleared, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
-		if stop.VerifyStopped == "" || state.Claim != nil || state.SettledEmitted || stopOf(*state) != stop {
-			return false, nil
-		}
-		state.VerifyStopped, state.VerifyStops, state.VerifyRetryAt = "", 0, 0
-		return true, nil
-	})
+	if stop.Revision == 0 || stop.VerifyStopped == "" {
+		return false, nil
+	}
+	key := Key(head.Owner, head.Repo, head.Number, head.SHA)
+	read, cancel := context.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	entry, err := kv.GetFromLeader(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
-	return cleared, err
+	if err != nil {
+		return false, err
+	}
+	if entry.Revision() != stop.Revision {
+		return false, nil
+	}
+	var state State
+	if err := json.Unmarshal(entry.Value(), &state); err != nil {
+		return false, err
+	}
+	if state.Claim != nil || state.SettledEmitted || stopOf(state, entry.Revision()) != stop {
+		return false, nil
+	}
+	state.VerifyStopped, state.VerifyStops, state.VerifyRetryAt = "", 0, 0
+	buf, err := json.Marshal(&state)
+	if err != nil {
+		return false, err
+	}
+	_, err = kv.Update(key, buf, stop.Revision)
+	if errors.Is(err, nats.ErrKeyNotFound) || bus.IsCASConflict(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // verifyWait is a settlement the summary loop has claimed and asked Dispatch to verify: the claim's

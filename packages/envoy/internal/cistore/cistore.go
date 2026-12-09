@@ -895,7 +895,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	if !stoppedAt(current, w.store.clock.Now().UnixMilli()) {
 		return Carriage{Carried: carries(current), Overflowed: current.Overflowed}, nil
 	}
-	return Carriage{Overflowed: current.Overflowed, Stopped: true, Stop: stopOf(current), Stream: stream}, nil
+	return Carriage{Overflowed: current.Overflowed, Stopped: true, Stop: stopOf(current, entry.Revision()), Stream: stream}, nil
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
