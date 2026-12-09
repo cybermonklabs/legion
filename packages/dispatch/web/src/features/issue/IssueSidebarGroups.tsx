@@ -399,10 +399,12 @@ function boundLeft(afterTheBody: boolean): number {
  *   issue of real length (INFRA-6758's architect on the preview of `8642fe22`: the group drawn
  *   at 2,257 to 2,651 ms, against 956 to 1,246 ms at `b959aba2`).
  * - At 760 px and below the sidebar stands after the body, so the whole body is above the
- *   group: there the body's box is watched, and the page's reads with it. Today's Dashboard
- *   also waits for its lazy panel to mount, the shared Markdown engine to finish loading, and
- *   its Markdown bodies to finish painting (`MarkdownBody`'s `data-markdown-pending`). A stored
- *   tree can still be waiting for that engine without a pending mark (`renderWithEngine`).
+ *   group: there the body's box is watched, and the page's reads with it. The group also waits
+ *   for either page's Dashboard host (today's visible `#issue-dashboard-panel`, the new page's
+ *   `[data-dashboard]`) to mount its lazy content, for the shared Markdown engine to finish
+ *   loading, and for the host's Markdown bodies to finish painting (`MarkdownBody`'s
+ *   `data-markdown-pending`). A stored tree can still be waiting for that engine without a
+ *   pending mark (`renderWithEngine`).
  */
 function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | null>): boolean {
   const reads = useQueryClient();
@@ -431,12 +433,12 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
       window.clearTimeout(bound);
       watching.disconnect();
     };
-    // A quiet box with no fetch can still be waiting for today's Dashboard chunk, or for the
-    // Markdown engine to paint its cards after their reads have answered. Those bodies carry
+    // A quiet box with no fetch can still be waiting for either page's Dashboard chunk, or for
+    // the Markdown engine to paint its cards after their reads have answered. Those bodies carry
     // their own pending mark until the paint lands; a quiet interval is no completion signal.
     const landed = () => {
       const dashboard = afterTheBody
-        ? document.querySelector("#issue-dashboard-panel:not([hidden])")
+        ? document.querySelector("#issue-dashboard-panel:not([hidden]), [data-dashboard]")
         : null;
       if (
         afterTheBody &&
