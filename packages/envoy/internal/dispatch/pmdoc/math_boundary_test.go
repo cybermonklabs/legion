@@ -124,6 +124,41 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		})
 		rows = append(rows, mathBoundaryRow{name: row.name, tree: tree, canonical: canonical, written: row.written})
 	}
+	// A CR that no line feed follows ends a display formula's line for micromark, and so for Go's
+	// reader there (lastLineColumns): both writers write the container's prefix after it, and each
+	// engine reads the other's spelling, where the browser writes a blank line's prefix shorter,
+	// a CR LF's blank line in a list item with none, and `*` for a bullet. The text after the
+	// formula in its container shows that no CR ends the container.
+	const quote, item = "> $$\n> X\n> $$\n> After.\n", "- Item\n  $$\n  X\n  $$\n- Next\n"
+	for _, row := range []struct{ name, template, source, written, browserWritten string }{
+		{"display lone CR in a quote", quote, "a\rb", "> $$\n> a\r> b\n> $$\n>\n> After.\n", ""},
+		{"display verb delimited by CRs in a quote", quote, "\\verb\r$\\text{$x$}\r", "> $$\n> \\verb\r> $\\text{$x$}\r\n> $$\n>\n> After.\n", ""},
+		{"display blank CR line in a quote", quote, "a\r\rb", "> $$\n> a\r> \r> b\n> $$\n>\n> After.\n", "> $$\n> a\r>\r> b\n> $$\n>\n> After.\n"},
+		{"display last blank CR line in a quote", quote, "a\r\r", "> $$\n> a\r> \r\n> $$\n>\n> After.\n", "> $$\n> a\r>\r\n> $$\n>\n> After.\n"},
+		{"display blank CR LF line in a quote", quote, "a\r\n\r\nb", "> $$\n> a\r\n> \r\n> b\n> $$\n>\n> After.\n", "> $$\n> a\r\n>\r\n> b\n> $$\n>\n> After.\n"},
+		{"display lone CR in a list item", item, "a\rb", "- Item\n  $$\n  a\r  b\n  $$\n- Next\n", "* Item\n  $$\n  a\r  b\n  $$\n* Next\n"},
+		{"display verb delimited by CRs in a list item", item, "\\verb\r$\\text{$x$}\r", "- Item\n  $$\n  \\verb\r  $\\text{$x$}\r\n  $$\n- Next\n", "* Item\n  $$\n  \\verb\r  $\\text{$x$}\r\n  $$\n* Next\n"},
+		{"display blank CR line in a list item", item, "a\r\rb", "- Item\n  $$\n  a\r  \r  b\n  $$\n- Next\n", "* Item\n  $$\n  a\r\r  b\n  $$\n* Next\n"},
+		{"display last blank CR line in a list item", item, "a\r\r", "- Item\n  $$\n  a\r  \r\n  $$\n- Next\n", "* Item\n  $$\n  a\r\r\n  $$\n* Next\n"},
+		{"display blank CR LF line in a list item", item, "a\r\n\r\nb", "- Item\n  $$\n  a\r\n  \r\n  b\n  $$\n- Next\n", "* Item\n  $$\n  a\r\n\r\n  b\n  $$\n* Next\n"},
+		{"display source of one CR in a list item", item, "\r", "- Item\n  $$\n  \r\n  $$\n- Next\n", "* Item\n  $$\n\r\n  $$\n* Next\n"},
+		{"display tabs between lone CRs in a list item", item, "abc\r\t\t- x\r\ty", "- Item\n  $$\n  abc\r  \t\t- x\r  \ty\n  $$\n- Next\n", "* Item\n  $$\n  abc\r  \t\t- x\r  \ty\n  $$\n* Next\n"},
+		{"display blank LF line in a footnote", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    X\n    $$\n\nBelow.\n", "a\n\nb", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\n\n    b\n    $$\n\nBelow.\n", ""},
+		{"display blank CR line in a footnote", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    X\n    $$\n\nBelow.\n", "a\r\rb", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\r\r    b\n    $$\n\nBelow.\n", ""},
+		{"display whitespace-only line in a footnote", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    X\n    $$\n\nBelow.\n", "a\n \nb", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\n \n    b\n    $$\n\nBelow.\n", ""},
+		{"display whitespace-only CR LF line in a footnote", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    X\n    $$\n\nBelow.\n", "a\r\n \r\nb", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\r\n \r\n    b\n    $$\n\nBelow.\n", ""},
+	} {
+		template, err := parseMathRendering(row.template, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		Walk(template, func(node *Node) bool {
+			node.Attrs = node.Attrs.withoutID()
+			return true
+		})
+		tree := withFormulaSource(t, template, "math_block", row.source)
+		rows = append(rows, mathBoundaryRow{name: row.name, tree: tree, canonical: tree, written: row.written, browserWritten: row.browserWritten})
+	}
 	return rows
 }
 

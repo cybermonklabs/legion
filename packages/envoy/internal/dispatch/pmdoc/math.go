@@ -279,12 +279,15 @@ func (mathBlockParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.Context)
 		return nil, parser.NoChildren
 	}
 	reader.AdvanceToEOL()
+	// Each line the formula holds ends at a CR no line feed follows, as micromark ends it, so the
+	// containers around the formula take their prefix after it too (lastLineColumns).
+	reader.(*lastLineColumns).splitNext = true
 	return &mathBlock{fence: len(fence), indent: indent}, parser.NoChildren
 }
 func (mathBlockParser) Continue(node ast.Node, reader gmtext.Reader, _ parser.Context) parser.State {
 	line, segment := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
-	fence := bytes.Trim(line[offset:], " \t\n")
+	fence := bytes.Trim(line[offset:], " \t\r\n")
 	block := node.(*mathBlock)
 	if indent < 4 && len(fence) >= block.fence && bytes.Count(fence, []byte("$")) == len(fence) {
 		block.closed = true
@@ -310,6 +313,7 @@ func (mathBlockParser) Continue(node ast.Node, reader gmtext.Reader, _ parser.Co
 	}
 	node.Lines().Append(segment)
 	reader.AdvanceToEOL()
+	reader.(*lastLineColumns).splitNext = true
 	return parser.Continue | parser.NoChildren
 }
 func (mathBlockParser) Close(ast.Node, gmtext.Reader, parser.Context) {}

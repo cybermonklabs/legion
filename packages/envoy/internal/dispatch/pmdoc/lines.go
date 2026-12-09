@@ -704,8 +704,18 @@ func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node
 // columns left as the line's (`> ```\n> x\n>\t` holds the code `x\n  `, as it does with a line
 // feed after the tab). The line is the columns, as goldmark's reader writes a padded line's value
 // (Segment.Value); a last line its containers leave nothing of stays no line to either parser.
+//
+// Native display math requests CommonMark line endings for each body line (splitNext). Splitting
+// before the container parsers run lets them remove the prefixes after lone CRs. These lines also
+// keep their entire line ending when a container consumes a blank line (AdvanceToEOL). Other
+// blocks keep goldmark's LF-only reader.
 type lastLineColumns struct {
 	gmtext.Reader
+	splitNext bool
+	// mathEnd is the requested line's exclusive end, or 0 outside math. lfEnd is goldmark's
+	// original LF-line end; mathEnd < lfEnd means a lone CR split that line. partStart is the
+	// start of a subsequent part set without goldmark's AdvanceLine, or -1 when its head is valid.
+	mathEnd, lfEnd, partStart int
 }
 
 func (r *lastLineColumns) PeekLine() ([]byte, gmtext.Segment) {
@@ -716,24 +726,105 @@ func (r *lastLineColumns) PeekLine() ([]byte, gmtext.Segment) {
 	return line, segment
 }
 
-// AdvanceLine drops the columns left at the source's end, which goldmark's reader keeps there, so
-// the last line is read once.
+// AdvanceLine drops the final tab padding after reading it once. For native math it also splits
+// at lone CRs. Subsequent parts reuse the known LF end instead of rescanning the suffix at each
+// CR. LF searches cover each byte at most twice; CR searches cover disjoint parts.
 func (r *lastLineColumns) AdvanceLine() {
+	splitNext := r.splitNext
+	r.splitNext = false
+	if row, current := r.Reader.Position(); r.mathEnd != 0 && current.Stop == r.mathEnd && r.mathEnd < r.lfEnd {
+		if splitNext {
+			if end := loneCREnd(r.Source(), current.Stop, r.lfEnd); end > 0 {
+				r.Reader.SetPosition(row+1, gmtext.NewSegment(current.Stop, end))
+				r.Reader.Advance(0) // forgets the peeked line
+				r.mathEnd, r.partStart = end, current.Stop
+				return
+			}
+			r.mathEnd = r.lfEnd
+		} else {
+			r.mathEnd = 0
+		}
+		// No more splits: let goldmark establish the remainder's head and column count.
+		r.Reader.AdvanceLine()
+		return
+	}
+	r.mathEnd = 0
 	r.Reader.AdvanceLine()
-	if _, segment := r.Reader.Position(); segment.Start >= len(r.Source()) {
+	row, segment := r.Reader.Position()
+	if segment.Start >= len(r.Source()) {
 		r.Reader.SetPadding(0)
+	} else if splitNext {
+		r.mathEnd, r.lfEnd, r.partStart = segment.Stop, segment.Stop, -1
+		if end := loneCREnd(r.Source(), segment.Start, segment.Stop); end > 0 {
+			r.Reader.SetPosition(row, gmtext.NewSegment(segment.Start, end))
+			r.mathEnd = end
+		}
 	}
 }
 
-// AdvanceToEOL takes every column left at the source's end, as it takes the rest of any line, so
-// an item whose content stands past them takes them all (`> -  ```\n>    x\n>\t` holds the code
-// `x`).
+// loneCREnd is the offset just past the first CR in source[from:to] that a byte other than a line
+// feed follows there, or 0 where there is none.
+func loneCREnd(source []byte, from, to int) int {
+	for from < to {
+		cr := bytes.IndexByte(source[from:to], '\r')
+		if cr < 0 {
+			return 0
+		}
+		from += cr + 1
+		if from < to && source[from] != '\n' {
+			return from
+		}
+	}
+	return 0
+}
+
+// LineOffset counts a part AdvanceLine set from its start, as goldmark's reader counts a line from
+// its own: a tab spans the columns to the next multiple of four.
+func (r *lastLineColumns) LineOffset() int {
+	_, segment := r.Reader.Position()
+	if r.mathEnd == 0 || segment.Stop != r.mathEnd || r.mathEnd >= r.lfEnd || r.partStart < 0 || segment.Start < r.partStart {
+		return r.Reader.LineOffset()
+	}
+	columns := 0
+	for _, char := range r.Source()[r.partStart:segment.Start] {
+		if char == '\t' {
+			columns += util.TabWidth(columns)
+		} else {
+			columns++
+		}
+	}
+	return columns - segment.Padding
+}
+
+// AdvanceToEOL preserves the existing final-tab handling. On native math lines it stops at the
+// start of the line ending: a list item must leave the CR of a blank CRLF line to the formula,
+// and goldmark's LF search must not advance past the end of a line split at a lone CR.
 func (r *lastLineColumns) AdvanceToEOL() {
+	if row, segment := r.Reader.Position(); r.mathEnd != 0 && segment.Stop == r.mathEnd {
+		if ending := lineEndingStart(r.Source(), segment.Stop); ending >= 0 {
+			r.Reader.SetPosition(row, gmtext.NewSegment(max(segment.Start, ending), segment.Stop))
+			r.Reader.Advance(0) // forgets the peeked line
+			return
+		}
+	}
 	r.Reader.AdvanceToEOL()
 	if _, segment := r.Reader.Position(); segment.Start >= len(r.Source()) && segment.Padding > 0 {
 		r.Reader.Advance(0) // forgets the line offset and the peeked line
 		r.Reader.SetPadding(0)
 	}
+}
+
+// lineEndingStart is where the line ending of the line that ends at stop starts: at its CR LF's
+// CR, or at its line feed or the CR that ends it alone; -1 for the source's last line where it
+// has no line ending.
+func lineEndingStart(source []byte, stop int) int {
+	switch {
+	case source[stop-1] == '\n' && stop >= 2 && source[stop-2] == '\r':
+		return stop - 2
+	case source[stop-1] == '\n' || source[stop-1] == '\r':
+		return stop - 1
+	}
+	return -1
 }
 
 // Advance takes n of the columns left at the source's end, where goldmark's reader takes none, so

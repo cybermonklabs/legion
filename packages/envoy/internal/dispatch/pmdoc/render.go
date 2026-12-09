@@ -446,11 +446,30 @@ func (r *renderer) block(n *Node, prefix string) {
 		// Native display fences stay distinct from legacy code_block(language=math).
 		source := MathSource(n)
 		fence := strings.Repeat("$", max(2, longestRun(source, '$')+1))
-		r.writeSyntax(fence + "\n" + prefix)
+		r.writeSyntax(fence)
+		r.writeSyntax("\n")
 		if source != "" {
-			r.writeText(strings.ReplaceAll(source, "\n", "\n"+prefix))
-			r.writeSyntax("\n" + prefix)
+			// Each line of the source takes the containers' prefix as a code block's line does,
+			// a blank one in a footnote definition without its indentation (writeCodeLinePrefix):
+			// after a line feed, and after a CR that no line feed follows, at which micromark and
+			// Go's reader (lastLineColumns) end the formula's line, as the browser's writer does.
+			// A CR that ends the source takes none: the line feed written after it ends that line
+			// with it.
+			written := 0
+			if prefix != "" {
+				r.writeCodeLinePrefix(displayLineAhead(source), prefix)
+				for index := range len(source) {
+					if char := source[index]; char == '\n' || char == '\r' && index+1 < len(source) && source[index+1] != '\n' {
+						r.writeText(source[written : index+1])
+						r.writeCodeLinePrefix(displayLineAhead(source[index+1:]), prefix)
+						written = index + 1
+					}
+				}
+			}
+			r.writeText(source[written:])
+			r.writeSyntax("\n")
 		}
+		r.writeSyntax(prefix)
 		r.writeSyntax(fence)
 	case "code_block":
 		language := attrsOf[CodeBlockAttrs](n.Attrs.Core).Language.Value()
@@ -817,6 +836,16 @@ func blankLineAhead(text string) bool {
 		end = len(text)
 	}
 	return strings.Trim(text[:end], " \t") == ""
+}
+
+// displayLineAhead is the first line of rest, a display formula's source from a line's start,
+// without its line ending: up to its first CR or line feed, either of which ends a formula's line
+// (lastLineColumns), the CR before the line feed written after the source included.
+func displayLineAhead(rest string) string {
+	if end := strings.IndexAny(rest, "\r\n"); end >= 0 {
+		return rest[:end]
+	}
+	return rest
 }
 
 func emptyCode(node *Node) bool {

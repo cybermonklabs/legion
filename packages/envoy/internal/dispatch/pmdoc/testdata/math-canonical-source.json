@@ -3973,6 +3973,1700 @@
         ]
       },
       "written": "| h |\n| --- |\n| $\\text {a$ $}$ |\n"
+    },
+    {
+      "name": "display lone CR in a quote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\rb"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\rb"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "> $$\n> a\r> b\n> $$\n>\n> After.\n"
+    },
+    {
+      "name": "display verb delimited by CRs in a quote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb\r$\\text{$x$}\r"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb\r$\\text{$x$}\r"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "> $$\n> \\verb\r> $\\text{$x$}\r\n> $$\n>\n> After.\n"
+    },
+    {
+      "name": "display blank CR line in a quote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\rb"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\rb"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "> $$\n> a\r> \r> b\n> $$\n>\n> After.\n",
+      "browser_written": "> $$\n> a\r>\r> b\n> $$\n>\n> After.\n"
+    },
+    {
+      "name": "display last blank CR line in a quote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\r"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\r"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "> $$\n> a\r> \r\n> $$\n>\n> After.\n",
+      "browser_written": "> $$\n> a\r>\r\n> $$\n>\n> After.\n"
+    },
+    {
+      "name": "display blank CR LF line in a quote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\n\r\nb"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\n\r\nb"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "After."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "> $$\n> a\r\n> \r\n> b\n> $$\n>\n> After.\n",
+      "browser_written": "> $$\n> a\r\n>\r\n> b\n> $$\n>\n> After.\n"
+    },
+    {
+      "name": "display lone CR in a list item",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a\rb"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a\rb"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "- Item\n  $$\n  a\r  b\n  $$\n- Next\n",
+      "browser_written": "* Item\n  $$\n  a\r  b\n  $$\n* Next\n"
+    },
+    {
+      "name": "display verb delimited by CRs in a list item",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "\\verb\r$\\text{$x$}\r"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "\\verb\r$\\text{$x$}\r"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "- Item\n  $$\n  \\verb\r  $\\text{$x$}\r\n  $$\n- Next\n",
+      "browser_written": "* Item\n  $$\n  \\verb\r  $\\text{$x$}\r\n  $$\n* Next\n"
+    },
+    {
+      "name": "display blank CR line in a list item",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a\r\rb"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a\r\rb"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "- Item\n  $$\n  a\r  \r  b\n  $$\n- Next\n",
+      "browser_written": "* Item\n  $$\n  a\r\r  b\n  $$\n* Next\n"
+    },
+    {
+      "name": "display last blank CR line in a list item",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a\r\r"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a\r\r"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "- Item\n  $$\n  a\r  \r\n  $$\n- Next\n",
+      "browser_written": "* Item\n  $$\n  a\r\r\n  $$\n* Next\n"
+    },
+    {
+      "name": "display blank CR LF line in a list item",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a\r\n\r\nb"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a\r\n\r\nb"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "- Item\n  $$\n  a\r\n  \r\n  b\n  $$\n- Next\n",
+      "browser_written": "* Item\n  $$\n  a\r\n\r\n  b\n  $$\n* Next\n"
+    },
+    {
+      "name": "display source of one CR in a list item",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "\r"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "\r"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "- Item\n  $$\n  \r\n  $$\n- Next\n",
+      "browser_written": "* Item\n  $$\n\r\n  $$\n* Next\n"
+    },
+    {
+      "name": "display tabs between lone CRs in a list item",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "abc\r\t\t- x\r\ty"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Item"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "math_block",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "abc\r\t\t- x\r\ty"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "checked": null,
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Next"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "- Item\n  $$\n  abc\r  \t\t- x\r  \ty\n  $$\n- Next\n",
+      "browser_written": "* Item\n  $$\n  abc\r  \t\t- x\r  \ty\n  $$\n* Next\n"
+    },
+    {
+      "name": "display blank LF line in a footnote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              },
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\n\nb"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Below."
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              },
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\n\nb"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Below."
+              }
+            ]
+          }
+        ]
+      },
+      "written": "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\n\n    b\n    $$\n\nBelow.\n"
+    },
+    {
+      "name": "display blank CR line in a footnote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              },
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\rb"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Below."
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              },
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\rb"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Below."
+              }
+            ]
+          }
+        ]
+      },
+      "written": "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\r\r    b\n    $$\n\nBelow.\n"
+    },
+    {
+      "name": "display whitespace-only line in a footnote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              },
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\n \nb"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Below."
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              },
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\n \nb"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Below."
+              }
+            ]
+          }
+        ]
+      },
+      "written": "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\n \n    b\n    $$\n\nBelow.\n"
+    },
+    {
+      "name": "display whitespace-only CR LF line in a footnote",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              },
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\n \r\nb"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Below."
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              },
+              {
+                "type": "math_block",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\r\n \r\nb"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Below."
+              }
+            ]
+          }
+        ]
+      },
+      "written": "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\r\n \r\n    b\n    $$\n\nBelow.\n"
     }
   ],
   "large_canonical": [

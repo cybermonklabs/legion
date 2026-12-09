@@ -1205,6 +1205,41 @@ function hasTextGroupCandidate(node: MathWriteNode): boolean {
  */
 export function withMathBoundaries(root: Handle): Handle {
   return (node, parent, state, info) => {
+    // GFM's footnote writer indents every nonempty line, including a formula's whitespace-only
+    // source line. Its reader takes no footnote indentation from a blank line, so those four
+    // spaces would become source. Use its existing blank-line map for just those formula lines.
+    const writeFootnote = state.handlers.footnoteDefinition;
+    state.handlers.footnoteDefinition = (footnote, footnoteParent, footnoteState, footnoteInfo) => {
+      const writeDisplay = footnoteState.handlers.math_block;
+      const indentLines = footnoteState.indentLines;
+      const whitespaceLines = new Set<number>();
+      footnoteState.handlers.math_block = (formula, formulaParent, formulaState, formulaInfo) => {
+        const written = writeDisplay(formula, formulaParent, formulaState, formulaInfo);
+        let line = formulaInfo.now.line;
+        for (const text of written.split(/\r\n|\r|\n/)) {
+          if (/^[ \t]+$/.test(text)) whitespaceLines.add(line);
+          line++;
+        }
+        return written;
+      };
+      footnoteState.indentLines = (value, map) =>
+        indentLines(value, (line, index, blank) =>
+          map(
+            line,
+            index,
+            blank ||
+              (footnoteState.stack.at(-1) === "footnoteDefinition" &&
+                whitespaceLines.has(footnoteInfo.now.line + index) &&
+                /^[ \t]+$/.test(line))
+          )
+        );
+      try {
+        return writeFootnote(footnote, footnoteParent, footnoteState, footnoteInfo);
+      } finally {
+        footnoteState.handlers.math_block = writeDisplay;
+        footnoteState.indentLines = indentLines;
+      }
+    };
     const writeImage = state.handlers.image;
     state.handlers.image = Object.assign(
       (...args: Parameters<typeof writeImage>) => {
