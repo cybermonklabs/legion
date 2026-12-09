@@ -898,10 +898,11 @@ func (socket *relaySocket) endNATS(step string, err error) {
 // end ends the socket once: it forwards nothing more, drops every subscription and the frames it
 // held and had not begun to write (drop; the pump settles the one it is writing once its write
 // returns).
-// With code 0 - a read or a write that failed - it drops the connection at once. Otherwise it
-// writes the close frame of code and drops the connection once the client has answered it or
-// relaySocketCloseGrace has passed since end began, so a close and a stop are bounded by the grace
-// whatever the client reads.
+// With code 0 - a read or a write that failed - it then drops the connection.
+// Otherwise, after the unsubscribes, drop and logging, it sets the close-write deadline to
+// relaySockets.closeGrace from then. A failed write drops the connection at once. A successful
+// write schedules the connection to close at the same deadline, leaving only the remaining grace
+// for the client's answer (read).
 func (socket *relaySocket) end(code int, reason string) {
 	socket.endOnce.Do(func() {
 		socket.ended.Store(true)
