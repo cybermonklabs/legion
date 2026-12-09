@@ -11,8 +11,10 @@
  * each a `bun test` of the command it is given that registers only its own batch's orders
  * (`orderBatch`), and a run's peak is one batch's, however many orders its shard holds.
  *
- * The launcher picks the seed once, drawing one where ATTEMPT_ORDERS_SEED is unset, prints each
- * kind's plan, and hands every batch that seed. It hands each batch Bun's JUnit reporter with a
+ * The launcher picks the seed once, drawing one where ATTEMPT_ORDERS_SEED is unset, builds the
+ * shard's plan once and prints each kind's plan. It writes each batch's own orders, with their row
+ * names, to a file of its scratch directory that ATTEMPT_ORDERS_BATCH_FILE names, so a batch
+ * builds no graph, cover or plan of its own. It hands each batch Bun's JUnit reporter with a
  * report of its own and reads it: the run fails when a batch exits non-zero, writes no report, or
  * reports other rows than its orders in their order, or a row skipped. Given Bun's
  * `--reporter=junit --reporter-outfile=<path>`, as Bazel's runner appends them, it writes one report
@@ -39,13 +41,13 @@ import {
   orderCover,
   orderSeed,
   orderShard,
-  SEED_VARIABLE,
   type ShardOrder,
   type ShardPlan,
   shardPlan,
 } from "@legion/pi-shared/test/attempt-order-shards";
 import {
   type AttemptKind,
+  type AttemptOrder,
   formatSelectedOrder,
   ordersFor,
 } from "@legion/pi-shared/test/attempt-orders";
@@ -60,14 +62,14 @@ import {
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, command: 500 };
 
 /**
- * The orders one batch holds at most. Each batch starts Bun, loads the harness and builds the
- * shard's plan again, so a smaller batch gives a shard more of those starts, and a larger one a
- * higher peak.
+ * The orders one batch holds at most. Each batch starts Bun, loads the harness and reads its
+ * orders from its batch file, so a smaller batch gives a shard more of those starts, and a larger
+ * one a higher peak.
  */
 const BATCH_ORDERS = 300;
-/** `<index>/<count>`: the batch of the shard's orders one `bun test` process holds. */
-const BATCH_VARIABLE = "ATTEMPT_ORDERS_BATCH";
-const USAGE = `the launcher, \`bun run test:orders:pi\`, sets ${BATCH_VARIABLE}=<index>/<count> and ${SEED_VARIABLE} for each batch of the shard's orders it runs`;
+/** The path of the file that holds the orders of the batch one `bun test` process runs. */
+const BATCH_FILE_VARIABLE = "ATTEMPT_ORDERS_BATCH_FILE";
+const USAGE = `the launcher, \`bun run test:orders:pi\`, writes each batch of the shard's orders to a file of its own and names it in ${BATCH_FILE_VARIABLE}`;
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -84,6 +86,20 @@ interface PiShard {
   /** Each kind's orders, in the order of ATTEMPT_KINDS: the order the batches take them in. */
   readonly orders: readonly PiShardOrder[];
   readonly batches: number;
+}
+
+/** One order of a batch as its batch file holds it: the kind whose driver runs it, the name of
+ *  its row, which its failure starts with, and the order. */
+export interface BatchOrder {
+  readonly kind: AttemptKind;
+  readonly name: string;
+  readonly order: AttemptOrder;
+}
+
+/** A batch file: the line the batch prints first, and its orders in the order it runs them. */
+interface BatchFile {
+  readonly summary: string;
+  readonly orders: readonly BatchOrder[];
 }
 
 function piShard(environment: Environment, seed: number): PiShard {
@@ -106,40 +122,32 @@ function batchOrders(shard: PiShard, index: number): readonly PiShardOrder[] {
   return shard.orders.slice(index * BATCH_ORDERS, (index + 1) * BATCH_ORDERS);
 }
 
-/** The name of an order's row, which its failure starts with. */
-export function rowName({ held }: PiShardOrder): string {
-  return formatSelectedOrder(held.selection, held.index);
+/** The batch file of batch `index` of `shard`, whose orders are `orders`. */
+function batchFile(shard: PiShard, index: number, orders: readonly PiShardOrder[]): BatchFile {
+  const first = index * BATCH_ORDERS;
+  return {
+    summary: `pi shard ${shard.shard.index}/${shard.shard.count} batch ${index}/${shard.batches} holds orders ${first} to ${first + orders.length - 1} of ${shard.orders.length}, of seed ${shard.seed}`,
+    orders: orders.map(({ kind, held }) => ({
+      kind,
+      name: formatSelectedOrder(held.selection, held.index),
+      order: held.order,
+    })),
+  };
 }
 
 /**
- * The orders of the batch this `bun test` process runs: batch `<index>/<count>` of
- * ATTEMPT_ORDERS_BATCH, of the orders the shard holds under the seed of ATTEMPT_ORDERS_SEED. The
- * launcher sets both. A process without either is refused, since its orders could be no batch of
- * a run whose every batch holds the orders of one seed.
+ * The orders of the batch this `bun test` process runs, from the batch file that
+ * ATTEMPT_ORDERS_BATCH_FILE names, which the launcher writes. A process without it is refused,
+ * since its orders could be no batch of a run.
  */
-export function orderBatch(environment: Environment = process.env): {
-  readonly orders: readonly PiShardOrder[];
-  readonly summary: string;
-} {
-  if (environment[SEED_VARIABLE] === undefined)
-    throw new Error(
-      `${SEED_VARIABLE} is unset, so this batch could hold the orders of another seed than the rest of its run: ${USAGE}`
-    );
-  const shard = piShard(environment, orderSeed(environment));
-  const value = environment[BATCH_VARIABLE];
-  const match = /^(0|[1-9][0-9]*)\/([1-9][0-9]*)$/.exec(value ?? "");
-  const index = Number(match?.[1]);
-  const count = Number(match?.[2]);
-  if (match === null || index >= count || count !== shard.batches)
-    throw new Error(
-      `${BATCH_VARIABLE} is ${value === undefined ? "unset" : JSON.stringify(value)}, and the shard's ${shard.orders.length} orders are ${shard.batches} batches of at most ${BATCH_ORDERS}: ${USAGE}`
-    );
-  const orders = batchOrders(shard, index);
-  const first = index * BATCH_ORDERS;
-  return {
-    orders,
-    summary: `pi shard ${shard.shard.index}/${shard.shard.count} batch ${index}/${count} holds orders ${first} to ${first + orders.length - 1} of ${shard.orders.length}, of seed ${shard.seed}`,
-  };
+export function orderBatch(environment: Environment = process.env): BatchFile {
+  const path = environment[BATCH_FILE_VARIABLE];
+  if (path === undefined || path === "")
+    throw new Error(`${BATCH_FILE_VARIABLE} is unset, so this process holds no batch: ${USAGE}`);
+  const batch: BatchFile = JSON.parse(readFileSync(path, "utf8"));
+  if (typeof batch.summary !== "string" || !Array.isArray(batch.orders))
+    throw new Error(`${BATCH_FILE_VARIABLE} names ${path}, which holds no batch: ${USAGE}`);
+  return batch;
 }
 
 const LAUNCHER = "bun ./test/attempt-orders-pi-batches.ts bun test <flags> <file>";
@@ -235,7 +243,7 @@ function escaped(value: string): string {
 }
 
 /** The report Bun wrote at `path`, or why there is none to read. */
-function readBatchReport(path: string, orders: readonly PiShardOrder[]): BatchReport | string {
+function readBatchReport(path: string, orders: readonly BatchOrder[]): BatchReport | string {
   if (!existsSync(path)) return "it wrote no report";
   const xml = readFileSync(path, "utf8");
   const root = ROOT.exec(xml);
@@ -265,11 +273,11 @@ function readBatchReport(path: string, orders: readonly PiShardOrder[]): BatchRe
   if (rows.length !== orders.length)
     faults.push(`it reports ${rows.length} rows for its ${orders.length} orders`);
   const misnamed = orders.findIndex(
-    (order, at) => at < rows.length && rows[at].name !== rowName(order)
+    (order, at) => at < rows.length && rows[at].name !== order.name
   );
   if (misnamed >= 0)
     faults.push(
-      `its row ${misnamed} is ${JSON.stringify(rows[misnamed].name)}, not ${JSON.stringify(rowName(orders[misnamed]))}`
+      `its row ${misnamed} is ${JSON.stringify(rows[misnamed].name)}, not ${JSON.stringify(orders[misnamed].name)}`
     );
   const skipped = rows.filter((row) => row.outcome === "skipped").length;
   if (skipped > 0) faults.push(`it skipped ${skipped} rows`);
@@ -335,15 +343,14 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
       const first = index * BATCH_ORDERS;
       const batch = `batch ${index}/${shard.batches} (orders ${first} to ${first + orders.length - 1})`;
       const reportPath = join(scratch, `batch-${index}.xml`);
+      const filePath = join(scratch, `batch-${index}.json`);
+      const file = batchFile(shard, index, orders);
+      writeFileSync(filePath, JSON.stringify(file));
       const batchStarted = performance.now();
       const child = Bun.spawn(
         [process.execPath, ...command, "--reporter=junit", `--reporter-outfile=${reportPath}`],
         {
-          env: {
-            ...process.env,
-            [SEED_VARIABLE]: String(shard.seed),
-            [BATCH_VARIABLE]: `${index}/${shard.batches}`,
-          },
+          env: { ...process.env, [BATCH_FILE_VARIABLE]: filePath },
           stdin: "ignore",
           stdout: "inherit",
           stderr: "inherit",
@@ -352,8 +359,9 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
       const status = await child.exited;
       const ended =
         child.signalCode === null ? `exit status ${status}` : `signal ${child.signalCode}`;
-      const report = readBatchReport(reportPath, orders);
+      const report = readBatchReport(reportPath, file.orders);
       rmSync(reportPath, { force: true });
+      rmSync(filePath, { force: true });
       const faults = typeof report === "string" ? [report] : [...report.faults];
       let passed = 0;
       let seconds = 0;
