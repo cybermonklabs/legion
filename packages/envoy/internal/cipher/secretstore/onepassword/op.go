@@ -100,6 +100,11 @@ func runOp(ctx context.Context, run secretstore.RunChild, stdin []byte, args ...
 			return nil, fmt.Errorf("%w: %w", ErrRateLimited, failed)
 		case containsAny(said, opDeniedWords):
 			return nil, fmt.Errorf("%w: %w", ErrDenied, failed)
+		case ctx.Err() != nil:
+			// A context that ended kills op, and Wait answers that signal ("signal: killed") with
+			// no error of its own, so the cause is carried here, as the gcloud client does it
+			// (gcp/gcloud.go): failureWords names the time the call had, not the signal.
+			return nil, fmt.Errorf("%w: %w", ctx.Err(), failed)
 		}
 		return nil, failed
 	}

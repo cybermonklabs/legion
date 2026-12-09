@@ -194,6 +194,42 @@ func TestOpReadsItsRefusalsByWhatOpWrites(t *testing.T) {
 	}
 }
 
+// slowOp is an op that never answers within a test's deadline. It execs sleep, so the one process
+// holding the pipes is the one the context kills: a sh that left a child behind would hold the
+// call until that child ended.
+const slowOp = `#!/bin/sh
+exec sleep 5
+`
+
+// TestAnOpThatOutlivesItsDeadlineTellsThePersonTheTimeItHad: a call whose context ran out is told
+// to the person as the time it had, not as the signal that killed op. exec.Cmd.Wait answers the
+// kill as an *exec.ExitError ("signal: killed"), with no context error of its own, so a client
+// that answered Wait's error alone would leave failureWords with no deadline to name.
+func TestAnOpThatOutlivesItsDeadlineTellsThePersonTheTimeItHad(t *testing.T) {
+	bin := t.TempDir()
+	if err := testexec.WriteFile(filepath.Join(bin, "op"), []byte(slowOp), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const deadline = secretstore.CallDeadline(300 * time.Millisecond)
+	ctx, cancel := deadline.Bound(context.Background())
+	defer cancel()
+	_, err := runOp(ctx, runProcess, nil, "item", "list", "--vault", opVault)
+	if err == nil {
+		t.Fatal("an op that never answers returned no error")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the error of an op that outlived its deadline is %v; want it to carry context.DeadlineExceeded, which failureWords reads", err)
+	}
+	words := failureWithin("read cipher-deel-api-key from 1Password vault "+opVault, err, deadline).Error()
+	if !strings.Contains(words, "1Password did not answer within "+deadline.String()) {
+		t.Errorf("the person reads %q; want it to say 1Password did not answer within %s", words, deadline)
+	}
+	if strings.Contains(words, "signal: killed") {
+		t.Errorf("the person reads %q, which names the signal that killed op rather than the time the call had", words)
+	}
+}
+
 // opCall is one command a recording RunChild was handed: its arguments after op's path, and what
 // it read on its standard input.
 type opCall struct {
