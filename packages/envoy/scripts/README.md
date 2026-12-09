@@ -908,6 +908,13 @@ DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_K
   packages/envoy/scripts/store-forms-check.sh --store gcp
 ```
 
+Readiness requires both `dev-broker: ready.` and the complete banner exports the check needs:
+nonempty `AGENT_SECRETS_URL`, `DEV_BROKER_DIR`, `DEV_BROKER_SERVICE`, `DEV_BROKER_POD_UID` and `PATH`.
+The ready line may precede those exports, and they may arrive in stages.
+Only exports from the newly started stack count, not inherited session settings.
+The check polls every half second for up to 30 minutes and stops waiting when the stack exits.
+It applies the banner's exports once, expanding the literal `$PATH` suffix against the caller's path.
+
 It starts `dev-broker.sh` in that store's mode, takes its banner's exports, enrolls a pod session
 under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)
 whose key directory `AGENT_SECRETS_KEY_DIR` names, and with the `agent-secrets` the stack built
@@ -922,7 +929,7 @@ restore only after a deletion is read), and the store itself, read without the C
 secrets file, or Secret Manager through `gcloud`), holds the value create and set wrote. `show`
 and `list --json` must name the secret. It prints `PASS <row>` (a write's with what it observed)
 or `FAIL <row>: <why>` per form and `store-forms-check: <n> rows ran, <m> passed`, and exits 0
-only when all seven passed; a stack that printed no banner, or that the session could not be
+only when all seven passed; a stack that printed no complete banner, or that the session could not be
 enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
 back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`), and
 the run must then fail on `show`. The GCP run leaves its secret deleted in Secret Manager's own
@@ -930,12 +937,18 @@ sense (an expire time 30 days out); `gcloud secrets delete` removes it outright.
 jq and setsid (the stack runs in a session of its own), what `dev-broker.sh` needs, and for
 `--store gcp` gcloud; a missing one of jq, setsid or gcloud is refused by name, exit 2, before
 anything starts.
-`store-forms-check.test.sh` holds it to eight controls behind stand-ins for `dev-broker.sh`,
+`store-forms-check.test.sh` holds it to nine controls behind stand-ins for `dev-broker.sh`,
 `dev-airlock-stands` and `agent-secrets` on `PATH`, which `envoy-go-checks` runs as "Isolation
 test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a banner
 without its exports, the vanished control, writes that change nothing, writes that take effect
 while the broker only accepts each reread, a stack the session cannot be enrolled in, and a
 machine without setsid.
+The ninth control coordinates staged publication with the consumer's polling through FIFOs:
+ready alone, connection exports, enrollment exports, then `PATH`.
+Each incomplete stage stays held until the consumer polls again, so the check must wait for publication rather than win a scheduling race.
+The run starts with inherited session settings and must still pass all seven forms using the new stack's exports.
+The no-export stand-in exits after its incomplete banner to prove refusal promptly without waiting out the startup bound.
+Failure diagnostics include the consumer's stderr as well as its stdout and exit status.
 
 ## aws-moto-check.sh
 

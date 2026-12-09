@@ -22,7 +22,9 @@
 #   7. a stack the session cannot be enrolled in (STUB_NO_ENROLL=1) runs no form: `0 rows ran`,
 #      exit 1;
 #   8. a machine without setsid (a PATH that holds none) is refused naming it, exit 2, before any
-#      stack starts.
+#      stack starts;
+#   9. a banner published in stages after ready waits for its connection, enrollment and PATH
+#      exports despite inherited settings, then passes all seven forms.
 #
 # It prints a PASS: or FAIL: line per property and then `store-forms-check.test.sh: passed` or
 # `store-forms-check.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -53,22 +55,39 @@ mkdir -p "$WORK/bin"
 # The stand-in stack: its banner names a broker URL, DEV_BROKER_DIR, where the stand-in
 # agent-secrets keeps the memory secrets file and the registrar's and pod's token files lie, and
 # the service and pod uid a pod session enrolls under; then it waits to be stopped.
-# STUB_NO_EXPORTS prints the ready line alone.
+# STUB_NO_EXPORTS exits after the ready line alone: there will be no later exports to wait for.
+# STUB_SPLIT_BANNER holds each incomplete stage until the consumer has polled it.
 cat >"$WORK/bin/dev-broker.sh" <<'EOF'
 #!/usr/bin/env bash
 dir="$(mktemp -d)"
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 0' TERM
+if [ -n "${STUB_SPLIT_BANNER:-}" ]; then
+  exec 3<>"$STUB_SPLIT_BANNER/published" 4<>"$STUB_SPLIT_BANNER/advance"
+fi
+pause_banner() {
+  [ -n "${STUB_SPLIT_BANNER:-}" ] || return 0
+  printf '%s\n' "$1" >&3
+  if ! IFS= read -r -t 30 _ <&4; then
+    echo "dev-broker stand-in: no release after $1" >&2
+    exit 1
+  fi
+}
 echo '{"secrets": []}' >"$dir/memory-secrets.json"
 echo registrar >"$dir/registrar-token"
 echo pod >"$dir/pod-token"
 echo "dev-broker: ready."
-if [ -z "${STUB_NO_EXPORTS:-}" ]; then
-  echo "  export AGENT_SECRETS_URL=http://127.0.0.1:9"
-  echo "  export AGENT_SECRETS_APPROVER=ada@example.com"
-  echo "  export DEV_BROKER_DIR=$dir"
-  echo "  export DEV_BROKER_SERVICE=legion-daemon"
-  echo "  export DEV_BROKER_POD_UID=00000000-0000-0000-0000-000000000001"
-fi
-trap 'exit 0' TERM
+[ -z "${STUB_NO_EXPORTS:-}" ] || exit 0
+pause_banner ready
+echo "  export AGENT_SECRETS_URL=http://127.0.0.1:9"
+echo "  export AGENT_SECRETS_APPROVER=ada@example.com"
+echo "  export DEV_BROKER_DIR=$dir"
+pause_banner connection
+echo "  export DEV_BROKER_SERVICE=legion-daemon"
+echo "  export DEV_BROKER_POD_UID=00000000-0000-0000-0000-000000000001"
+pause_banner enrollment
+echo "  export PATH=$dir/bin:\$PATH"
+if [ -n "${STUB_SPLIT_BANNER:-}" ]; then printf 'complete\n' >&3; fi
 while :; do sleep 0.1; done
 EOF
 cat >"$WORK/bin/dev-airlock-stands" <<'EOF'
@@ -152,7 +171,7 @@ run() {
   echo "$?" >"$WORK/$name.exit"
   set -e
 }
-seen() { printf 'exit %s, printed %s' "$(cat "$WORK/$1.exit")" "$(tr '\n' '|' <"$WORK/$1.out")"; }
+seen() { printf 'exit %s, stdout %s, stderr %s' "$(cat "$WORK/$1.exit")" "$(tr '\n' '|' <"$WORK/$1.out")" "$(tr '\n' '|' <"$WORK/$1.err")"; }
 has() { grep -qxF -- "$2" "$WORK/$1.out"; }
 
 run full -- --store memory
@@ -201,6 +220,38 @@ echo "$?" >"$WORK/no-setsid.exit"
 set -e
 judge "$([ "$(cat "$WORK/no-setsid.exit")" = 2 ] && grep -qxF 'store-forms-check: setsid is required on PATH' "$WORK/no-setsid.err" && echo 0 || echo 1)" \
   "control 8: a machine without setsid is refused naming it, before any stack starts" "exit $(cat "$WORK/no-setsid.exit"), stderr $(tr '\n' '|' <"$WORK/no-setsid.err")"
+
+# Each polling sleep first waits for a published stage, then returns with the next stage held.
+# Only a subsequent poll releases it. The old consumer must see ready before any exports can
+# appear, regardless of whether its first poll preceded the producer. Further polls must also
+# wait through connection and enrollment alone. The 30-second reads are hang guards, not delays.
+mkdir -p "$WORK/split-bin" "$WORK/split-banner"
+mkfifo "$WORK/split-banner/published" "$WORK/split-banner/advance"
+: >"$WORK/split-banner/observed"
+cat >"$WORK/split-bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" != 0.5 ]; then exec "$STUB_REAL_SLEEP" "$@"; fi
+exec 3<>"$STUB_SPLIT_BANNER/published" 4<>"$STUB_SPLIT_BANNER/advance"
+if [ -f "$STUB_SPLIT_BANNER/polled" ]; then
+  printf 'continue\n' >&4
+fi
+: >"$STUB_SPLIT_BANNER/polled"
+if ! IFS= read -r -t 30 stage <&3; then
+  echo "polling stand-in: no next banner stage" >&2
+  exit 1
+fi
+printf '%s\n' "$stage" >>"$STUB_SPLIT_BANNER/observed"
+EOF
+chmod +x "$WORK/split-bin/sleep"
+run split-banner PATH="$WORK/split-bin:$WORK/bin:$PATH" STUB_REAL_SLEEP="$(command -v sleep)" \
+  STUB_SPLIT_BANNER="$WORK/split-banner" AGENT_SECRETS_URL=http://inherited.invalid \
+  DEV_BROKER_DIR="$WORK/inherited" DEV_BROKER_SERVICE=inherited DEV_BROKER_POD_UID=inherited -- --store memory
+judge "$([ "$(cat "$WORK/split-banner.exit")" = 0 ] &&
+  [ "$(cat "$WORK/split-banner/observed")" = $'ready\nconnection\nenrollment\ncomplete' ] &&
+  has split-banner 'store-forms-check: 7 rows ran, 7 passed' &&
+  has split-banner 'PASS set: the broker answered its reread; the store holds the write' && echo 0 || echo 1)" \
+  "control 9: split banner publication waits for this stack's required exports, then all seven forms pass" \
+  "$(seen split-banner), publication stages $(tr '\n' '|' <"$WORK/split-banner/observed")"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "store-forms-check.test.sh: failed ($FAILED of $((PASSED + FAILED)))"
