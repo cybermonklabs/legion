@@ -921,7 +921,6 @@ go_srcs(
     ],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
 # Files the step targets of //.github/ci/jobs read (the two-build job's build script, the

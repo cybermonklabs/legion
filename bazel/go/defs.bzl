@@ -52,7 +52,6 @@ load("//bazel/sh:defs.bzl", "step_test")
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
 def all_files():
-    """Declares each file group below, unless an earlier rule of the package declared it."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
