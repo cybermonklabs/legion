@@ -1131,8 +1131,8 @@ terminal-state races, audit persistence and owner-scoped revoke), plus the exist
 `k10c`, `k10d`, `k10e`, `k10f`, `k10g`, `k43` (using the native keyed model barrier) and `k8j`
 checks. Passing `--keep-stack` to `b3` retains an actionable two-owner partial-handover request and
 prints its approval URL for browser inspection. `judge-check.test.sh` tests the stack and control
-helpers, selector registration, the classified source audit and the Go test classification, with
-no stack, no broker build and no Postgres.
+helpers, the help's list of checks and the refusal of an unknown one, the classified source audit
+and the Go test classification, with no stack, no broker build and no Postgres.
 
 ## listener-deploy-probe.sh
 

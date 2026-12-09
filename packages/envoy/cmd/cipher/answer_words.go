@@ -35,12 +35,14 @@ func reportPending(stderr io.Writer, base cipheraddr.Address, shownID string, ap
 // line of this command names the broker's own host, and it names it because a person must open
 // that page: the host is the one AGENT_SECRETS_URL already names, and no other line says where an
 // answer came from (source_test.go's TestNoSessionLineNamesAHostOrAStoreID). The approver alone
-// chooses the wording, so one switch writes all three sentences and the page is the suffix that
+// chooses the wording, so one switch writes every sentence and the page is the suffix that
 // switch appends: a broker from before that page carries none, the suffix is empty, and the same
 // sentence names the approver alone, with no page - the request waits on the same person, who
 // opens the broker themselves. The broker names an approver for every pending request; one from
-// before it did names none, and the sentence says so rather than guessing. The page and the
-// approver are the broker's, so each prints as the broker's address base lets its answer print
+// before it did names none, and the sentence says so rather than guessing. A per-key request's
+// approver is record.AggregateApprover, which names no person: each key that is still unresolved
+// waits on its own authorized person, so the sentence says that and names nobody. The page and
+// the approver are the broker's, so each prints as the broker's address base lets its answer print
 // (cipheraddr.Address.Words): on one line beside a clean address, Go-quoted where a control
 // character in it would start a line of its own, and not at all beside one that carries a
 // credential.
@@ -150,6 +152,11 @@ func statusHint(base cipheraddr.Address, requestID string) string {
 	return "Check it with agent-secrets status and the request's id, which is not printed: the broker's address is not clean, and the id is no UUID the broker makes apart from the address's own text"
 }
 
+// printKeyDecisions writes one "key: ..." line for each key the broker's answer lists, which a
+// per-key request's answer carries (wire.KeyDecisionResp): its name, result, controller (judge
+// or person), actor and approver, "-" for a field the answer leaves empty, each as the broker's
+// address base lets its answer print (cipheraddr.Address.Words). An answer that lists no key, an
+// ordinary request's and one from a broker from before the field, writes no line.
 func printKeyDecisions(out io.Writer, base cipheraddr.Address, keys []wire.KeyDecisionResp) {
 	for _, k := range keys {
 		fmt.Fprintf(out, "key: %s; result: %s; controller: %s; actor: %s; approver: %s\n",

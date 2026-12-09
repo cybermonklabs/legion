@@ -844,7 +844,8 @@ dev-airlock: ready.
                        AIRLOCK_GITHUB_APP (github-app, kind ghapp, installation 7 on
                        acme-org; AIRLOCK_PLAIN_GITHUB is a profile of AIRLOCK_PLAIN_GITHUB_APP, the
                        same App with no proxy tag, released as its value), AIRLOCK_GOOGLE_LOGIN
-                       (google-login, kind glogin), AIRLOCK_AZURE_LOGIN (kind azure, human tier),
+                       (google-login, kind glogin), AIRLOCK_AZURE_LOGIN (human-tier profile of
+                       AIRLOCK_AZURE_LOGIN_SOURCE, kind azure),
                        AIRLOCK_AWS_KEY (kind aws), and AIRLOCK_ANTHROPIC_NARROWED and AIRLOCK_ANTHROPIC_KIND
                        (anthropic-federation, kind anthropic, human tier, an administrator's;
                        AIRLOCK_ANTHROPIC_NARROWED proxy-narrowed with a profile of the kind's three

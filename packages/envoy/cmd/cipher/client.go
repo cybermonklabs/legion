@@ -411,9 +411,14 @@ type RequestResult struct {
 	// JudgeDeciding is true while the model judge holds the request: no person is asked unless
 	// the judge cannot decide it, and the answer then carries ApproveURL. Such a request carries
 	// no page while it is held.
-	JudgeDeciding bool                   `json:"judge_deciding"`
-	DecisionMode  string                 `json:"decision_mode,omitempty"`
-	Keys          []wire.KeyDecisionResp `json:"keys,omitempty"`
+	JudgeDeciding bool `json:"judge_deciding"`
+	// DecisionMode is "per-key" for a request the broker decides key by key, one the judge was
+	// chosen for, whose Approver is record.AggregateApprover; it is absent for every other
+	// request. Keys is then each key's own decision (wire.KeyDecisionResp: its approver,
+	// controller, result, actor and the judge's verdict and reason), which printKeyDecisions
+	// prints. A broker from before the two fields sends neither.
+	DecisionMode string                 `json:"decision_mode,omitempty"`
+	Keys         []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
@@ -493,7 +498,9 @@ type requestDecision struct {
 }
 
 // RequestStatus is GET /v1/requests/{id}'s exact response shape. ApproveURL is as RequestResult's,
-// and so is Detail: the broker's own sentence about the refusal, nil when it recorded none.
+// and so is Detail: the broker's own sentence about the refusal, nil when it recorded none. So are
+// DecisionMode and Keys, and LifetimeSeconds: the lifetime the broker gives the request's grant,
+// nil for one that lasts until its session ends.
 type RequestStatus struct {
 	State           string                 `json:"state"`
 	GrantID         *string                `json:"grant_id"`
@@ -812,14 +819,23 @@ type OperatorGrant struct {
 	// login, or "judge:<model id>" where the model judge approved it in that person's stead.
 	// Null for an automatic grant, which nobody decided. It differs from Approver for a judged
 	// grant alone, which records the record's own approver — the secret's owner, or anyone —
-	// and that is what makes the two worth printing side by side.
-	DecidedBy    *string                `json:"decided_by"`
-	ExpiresAt    *time.Time             `json:"expires_at"`
-	CreatedAt    time.Time              `json:"created_at"`
+	// and that is what makes the two worth printing side by side. A per-key grant's Approver is
+	// record.AggregateApprover and names no person, and its DecidedBy is the one actor of every
+	// key this answer shows, or record.AggregateActor where they differ: who approved each key
+	// is in Keys.
+	DecidedBy *string    `json:"decided_by"`
+	ExpiresAt *time.Time `json:"expires_at"`
+	CreatedAt time.Time  `json:"created_at"`
+	// DecisionMode is "per-key" for a grant of a per-key request, and absent for every other.
+	// Keys is then each key of it this caller may see, with its own approver, actor, result and
+	// controller; the broker leaves out every key of another owner's that the caller may not see.
 	DecisionMode string                 `json:"decision_mode,omitempty"`
 	Keys         []wire.KeyDecisionResp `json:"keys,omitempty"`
-	RevokeNames  []string               `json:"revoke_names,omitempty"`
-	RevokeWhole  bool                   `json:"revoke_whole,omitempty"`
+	// RevokeNames is the granted keys of a per-key grant that this caller, as each key's approver,
+	// may revoke, and RevokeWhole is true where the caller is the operator of the grant's session,
+	// who may revoke the whole grant. A per-key grant with neither is one this caller may not revoke.
+	RevokeNames []string `json:"revoke_names,omitempty"`
+	RevokeWhole bool     `json:"revoke_whole,omitempty"`
 }
 
 // OperatorGrants is GET /v1/operator/grants's exact response shape.

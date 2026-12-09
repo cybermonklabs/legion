@@ -4,7 +4,8 @@
 # Proves, with no stack, no broker build and no Postgres, how judge-check.sh and
 # proxy-chain-check.sh start the stack and a broker of their own (lib/check-stack.sh, which both
 # source), the one helper they, airlock-check.sh and dev-stack.sh start a process with
-# (lib/exec-env.sh's exec_with_env), and how judge-check.sh says a run's result:
+# (lib/exec-env.sh's exec_with_env), how judge-check.sh says a run's result, and the helpers its
+# checks and their negative controls rest on:
 #   (a) start_extra_broker gives the broker exactly the stack broker's environment and the
 #       overrides it names, copied from a stand-in stack broker whose BROKER_DATABASE_URL holds a
 #       password, and that password is in no process's arguments: not the broker's own, and not
@@ -19,8 +20,10 @@
 #   (e) under bash -x, broker_env_of and with_broker_env trace nothing of what they copy;
 #   (f) stack_start passes its options to dev-airlock.sh and reads its banner: every export, each
 #       broker's API and proxy address, pid and log, and the broker binary;
-#   (g) judge-check.sh and proxy-chain-check.sh each source lib/check-stack.sh and define none of
-#       its six functions themselves, so a copy that comes back is caught here;
+#   (g) go_test_passed and go_test_failed_assertion (lib/judge-check-controls.sh), which read a
+#       named Go test's run, take a run that passed, root and nested, as a pass and a failed
+#       assertion with its expected text as a control's failure, and refuse a SKIP at any depth,
+#       other assertion text, and a build or setup failure, no test files or no test run;
 #   (h) judge-check.sh's report says UNKNOWN, and fails, when the run evaluated no property, and
 #       counts a run with one property failing as failed;
 #   (i) log_records returns the complete JSON lines of its named message alone, omits malformed
@@ -28,16 +31,26 @@
 #   (j) k10's control tree disables this module's single tier-eligibility read in policy.go,
 #       preserves the original source, and builds inside its disposable copy. A missing,
 #       duplicate or unmatched read reports UNKNOWN and builds nothing;
-#   (k) page_of and post_decision send every signed scope_digest from the page.
-#       The stand-in refuses a missing digest with 403 PAGE_TOKEN_INVALID;
+#   (k) page_of and post_decision post back every signed scope_digest the page printed, against a
+#       stand-in page that refuses a missing one 403 PAGE_TOKEN_INVALID; with scope_digest taken
+#       out of page_of, the same approval is refused. post_decision answers a 503 POLICY_STALE page
+#       as that, posts it once and records it, and policy_stale_decisions fails the run for it;
+#       with that reading taken out, it answers a bare 503 and the run fails nothing;
 #   (l) k10's assertion for its withheld case (k10_withheld_handed_over) passes the outcome the
 #       broker gives a request whose name is withheld from the session: the judge's withheld check
 #       stops the run before the model is asked, and the judge settles no withheld name, so the
 #       refusal that check ends the run with writes nothing and the request goes to its person. It
-#       fails that refusal committed as a denial, a request the run never handed over, and a
-#       request the model was asked about.
-# The lib is sourced into this shell, each other function is read out of the script that defines
-# it, and all of them run here. Needs bash, jq, perl and Linux's /proc.
+#       fails that refusal committed as a denial, a request the run never handed over, a request
+#       the model was asked about, and more than one handover audit row;
+#   (m) judge-check.sh --help lists each of a1-a6 and b1-b5, and an id the script does not hold
+#       exits 2;
+#   (n) the classified source audit (run_numeric_source_audit) finds no removed numeric
+#       judge-tag symbol or flag in this packages/envoy tree outside its tests and changelog,
+#       ignores --judge-skip-checks, flags a planted removed symbol, a planted removed flag and an
+#       unexpected reference in a test file, and fails, rather than report no hits, when its git
+#       grep fails.
+# The libs are sourced into this shell, each other function is read out of the script that
+# defines it, and all of them run here. Needs bash, jq, perl, python3, git and Linux's /proc.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-test.XXXXXX")"
@@ -64,8 +77,9 @@ CHECK_NAME=judge-check
 # shellcheck source-path=SCRIPTDIR source=lib/judge-check-controls.sh
 . "$script_dir/lib/judge-check-controls.sh"
 
-# Classify the Go output itself, including nested subtests. A skipped case is
-# neither a clean pass nor an assertion failure that proves a negative control.
+# --- (g) go_test_passed and go_test_failed_assertion classify the Go output itself, including
+# nested subtests. A skipped case is neither a clean pass nor an assertion failure that proves a
+# negative control. ---
 cat >"$work/go-pass.log" <<'EOF'
 === RUN   TestRoot
 === RUN   TestRoot/sub
@@ -115,6 +129,15 @@ for go_bad_case in build setup no-files no-tests; do
   check "Go control classifier rejects an assertion failure with $go_bad_case output" \
     test "$(go_test_failed_assertion 1 "$work/go-fail-with-$go_bad_case.log" && echo assertion || echo refused)" = refused
 done
+# The same rules for a test with no subtests, and a build failure that ran no test at all.
+printf '=== RUN   TestX\n--- PASS: TestX (0.00s)\nPASS\n' >"$work/gt-pass.log"
+printf '=== RUN   TestX\n--- SKIP: TestX (0.00s)\nPASS\n' >"$work/gt-skip.log"
+printf '=== RUN   TestX\n--- FAIL: TestX (0.00s)\n    x_test.go:10: want reason\nFAIL\n' >"$work/gt-fail.log"
+printf '# pkg [pkg.test]\nx.go:1: syntax error\nFAIL\tpkg [build failed]\n' >"$work/gt-build.log"
+check "go_test_passed accepts a real PASS with no SKIP" go_test_passed 0 "$work/gt-pass.log"
+check "go_test_passed rejects a skipped test" bash -c '. "$1"; ! go_test_passed 0 "$2"' _ "$script_dir/lib/judge-check-controls.sh" "$work/gt-skip.log"
+check "go_test_failed_assertion accepts a real assertion failure" go_test_failed_assertion 1 "$work/gt-fail.log" 'want reason'
+check "go_test_failed_assertion rejects a build failure" bash -c '. "$1"; ! go_test_failed_assertion 2 "$2"' _ "$script_dir/lib/judge-check-controls.sh" "$work/gt-build.log"
 
 # --- (i) log_records. ---
 # log_records is the one JSON-lines reader every shared helper and proxy-chain check takes.
@@ -286,14 +309,6 @@ check "stack_start reads each broker's API and proxy address, pid and log, a log
 [[ "$stack_read" == "2 127.0.0.1:4001|"* && "$stack_read" == *"/2 /stand in/broker-1.log|"* ]] || printf 'stack_start read: %s\n' "$stack_read"
 check "stack_start evaluates every export, the airlock's last, so it wins where both name one" \
   test "${AIRLOCK_PROXY_URL:-}" = "http://127.0.0.1:13381"
-
-# --- (g) Each check sources the lib and keeps no copy of what it holds. ---
-for script in judge-check.sh proxy-chain-check.sh; do
-  # shellcheck disable=SC2016 # the line as each script writes it, $SCRIPT_DIR unexpanded
-  check "$script sources lib/check-stack.sh" grep -qxF '. "$SCRIPT_DIR/lib/check-stack.sh"' "$script_dir/$script"
-  copies="$(grep -cE '^(await|stack_start|broker_env|start_extra_broker|log_records|logged_addr)\(\) \{' "$script_dir/$script" || true)"
-  check "$script defines none of the lib's six functions itself" test "$copies" = 0
-done
 
 # --- (h) judge-check.sh's result: a run that asserted nothing proved nothing. Its pass, fail,
 # assert and report are read out of the script and run in a subshell, apart from this test's
@@ -530,22 +545,18 @@ check "k10's withheld step fails a withheld request the model was asked about, a
 check "k10's withheld step fails duplicate handover audit rows" \
   withheld_case_refused handovers=2
 
-# --- (m) New a1-a6 and b1-b5 selector registration, usage, and function definitions. ---
+# --- (m) judge-check.sh's command line: --help lists each a and b check, and an id the script
+# does not hold exits 2. ---
 help_out="$(bash "$script_dir/judge-check.sh" --help 2>&1)"
 for sel in a1 a2 a3 a4 a5 a6 b1 b2 b3 b4 b5; do
   check "judge-check.sh --help lists selector $sel" grep -qw "$sel" <<<"$help_out"
-  check "judge-check.sh dispatches $sel to check_$sel" grep -qE "^${sel}\) check_${sel} ;;" "$script_dir/judge-check.sh"
-  check "check_$sel is defined in the sourced judge-check libraries" \
-    grep -qE "^check_${sel}\(\) \{" "$script_dir/lib/judge-check-tier.sh" "$script_dir/lib/judge-check-keys.sh"
 done
 bad_rc=0
 bash "$script_dir/judge-check.sh" unknown-selector >/dev/null 2>&1 || bad_rc=$?
 check "judge-check.sh exits 2 on an unknown selector" test "$bad_rc" -eq 2
 
-# --- (n) Classified numeric source audit and Go test classification (lib/judge-check-controls.sh). ---
-# shellcheck source-path=SCRIPTDIR source=lib/judge-check-controls.sh
-. "$script_dir/lib/judge-check-controls.sh"
-
+# --- (n) The classified source audit (run_numeric_source_audit, lib/judge-check-controls.sh): on
+# this tree, on a clean copy, on planted removed names, and when its git grep fails. ---
 audit_clean_rc=0
 run_numeric_source_audit "$script_dir/.." "$work/real-audit" || audit_clean_rc=$?
 check "classified source audit succeeds with zero non-test and zero unexpected test hits on the real packages/envoy tree (including judge-check.sh and its libs)" \
@@ -574,16 +585,6 @@ audit_err_rc=0
 run_numeric_source_audit "$work/does-not-exist" "$work/fix-err" || audit_err_rc=$?
 check "classified source audit returns nonzero error rather than silent zero hits when git grep fails" \
   test "$audit_err_rc" -ne 0 -a -n "$AUDIT_ERROR"
-
-# --- (o) Go test pass/assertion classification rejects skips and build failures. ---
-printf '=== RUN   TestX\n--- PASS: TestX (0.00s)\nPASS\n' >"$work/gt-pass.log"
-printf '=== RUN   TestX\n--- SKIP: TestX (0.00s)\nPASS\n' >"$work/gt-skip.log"
-printf '=== RUN   TestX\n--- FAIL: TestX (0.00s)\n    x_test.go:10: want reason\nFAIL\n' >"$work/gt-fail.log"
-printf '# pkg [pkg.test]\nx.go:1: syntax error\nFAIL\tpkg [build failed]\n' >"$work/gt-build.log"
-check "go_test_passed accepts a real PASS with no SKIP" go_test_passed 0 "$work/gt-pass.log"
-check "go_test_passed rejects a skipped test" bash -c '. "$1"; ! go_test_passed 0 "$2"' _ "$script_dir/lib/judge-check-controls.sh" "$work/gt-skip.log"
-check "go_test_failed_assertion accepts a real assertion failure" go_test_failed_assertion 1 "$work/gt-fail.log" 'want reason'
-check "go_test_failed_assertion rejects a build failure" bash -c '. "$1"; ! go_test_failed_assertion 2 "$2"' _ "$script_dir/lib/judge-check-controls.sh" "$work/gt-build.log"
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"

@@ -6,8 +6,9 @@
 # proxy whose wire handling no model covers. Each file of internal/cipher/proxyrules/testdata/mutants,
 # of internal/cipher/proxy/testdata/mutants, of internal/cipher/policy/testdata/mutants and of
 # internal/cipher/requests/testdata/mutants is one defect as a unified diff. For each,
-# this script copies packages/envoy to a fresh directory under $TMPDIR, applies that one patch
-# there with patch -p1, and requires the copy to fail:
+# this script copies packages/envoy to a fresh directory under $TMPDIR, checks that one patch there
+# with both `patch --dry-run --fuzz=0` and `git apply --check`, applies it with GNU patch -p1 at
+# --fuzz=0, and requires the copy to fail:
 #
 #   - a Go mutant (go-*.patch) must fail the comparison fuzz test over the committed seed
 #     corpus, run as `go test -run FuzzAirlock ./internal/cipher/proxyrules/` with AIRLOCK_MODEL
@@ -67,13 +68,15 @@
 #        with no name, every mutant of the four testdata/mutants directories; a name is a patch's
 #        file name, with or without the .patch suffix (for example go-carries-value).
 #
-# Needs go, GNU patch or git (the patches are plain unified diffs, and `git apply -p1` applies
-# them where patch is not installed), coreutils timeout for the proxy, policy and requests
-# mutants, and, for the model mutants, lake from the Lean toolchain this environment names
-# (ELAN_HOME and PATH are taken as they are); a missing tool exits 2. The Go mutants need the
-# built model, and the proxy, policy and requests mutants need none. One PASS:, FAIL:, UNKNOWN: or
-# SKIPPED: line per mutant; the exit is 1 when any mutant was not caught, else 3 when any was not
-# run (UNKNOWN), else 0.
+# Needs go, GNU patch and git: each patch must pass both `patch --dry-run --fuzz=0` and
+# `git apply --check` in the copy before GNU patch applies it at --fuzz=0, since each tool alone
+# passes a patch the other refuses, so there is no single-tool fallback. A missing patch or git
+# prints UNKNOWN: and exits 3, since no mutant can then be run. It needs coreutils timeout for the
+# proxy, policy and requests mutants, and, for the model mutants, lake from the Lean toolchain
+# this environment names (ELAN_HOME and PATH are taken as they are); a missing go, timeout or lake
+# exits 2. The Go mutants need the built model, and the proxy, policy and requests mutants need
+# none. One PASS:, FAIL:, UNKNOWN: or SKIPPED: line per mutant; the exit is 1 when any mutant was
+# not caught or its patch did not apply, else 3 when any was not run (UNKNOWN), else 0.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -120,11 +123,14 @@ line in a policy-*.patch or requests-*.patch. The PASS line says which runs caug
                             go-carries-value or proxy-connect-carried); with no name, every
                             mutant of the four directories
 
-No patch is ever applied to this repository. It prints one PASS:, FAIL:, UNKNOWN: or SKIPPED:
-line per mutant and a summary naming each mutant that was not run. It exits 1 when a mutant
-was not caught, else 3 when a mutant was not run or when no mutant ran at all, else 0. It exits
-2 for an AIRLOCK_MUTANT_RUN_TIMEOUT it does not take or a missing tool (go, both patch and git,
-timeout for the proxy, policy and requests mutants, lake for the model mutants).
+No patch is ever applied to this repository. Each patch must pass both `patch --dry-run
+--fuzz=0` and `git apply --check` in the copy before GNU patch applies it at --fuzz=0, so it needs
+both GNU patch and git. It prints one PASS:, FAIL:, UNKNOWN: or SKIPPED: line per mutant and a
+summary naming each mutant that was not run. It exits 1 when a mutant was not caught or its patch
+did not apply, else 3 when a mutant was not run, when no mutant ran at all, or when GNU patch or
+git is missing, else 0. It exits 2 for an AIRLOCK_MUTANT_RUN_TIMEOUT it does not take or a
+missing tool other than those two (go, timeout for the proxy, policy and requests mutants, lake
+for the model mutants).
 EOF
 }
 

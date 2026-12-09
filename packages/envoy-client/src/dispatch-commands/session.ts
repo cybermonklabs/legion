@@ -321,7 +321,12 @@ function inboxThreadLine(row: MyReplyRow, now: number): string {
  *  that reason, and the named person's agents read this line, so it is marked as the requester's
  *  own words, unchecked, and quoted as JSON, which keeps a reason holding a line break or a
  *  control character on its one line. A row with no `dispatch_scopes`, a machine login's, a
- *  secret request's or one from a broker older than sign-ins, prints as it did before them. */
+ *  secret request's or one from a broker older than sign-ins, prints as it did before them.
+ *
+ *  A per-key secret request's row carries `keys`, each key of it the broker shows this person,
+ *  and the line names each after what the row names, with its result and controller: `pending`
+ *  and `person` where the broker leaves either out. A row with no `keys` prints as it did before
+ *  them. */
 function credentialRequestLine(request: CredentialPendingRow): string {
   const session = request.session ?? null;
   const pending = awaitsDecision(request);

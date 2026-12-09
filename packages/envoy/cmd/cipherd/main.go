@@ -1227,15 +1227,15 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
 // the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one, the proxy chain's three and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant, time unit or failure cache below what production gives it, moves its clock, or turns
-// off a check the proxy or the judge is made of. One reaching a real deployment must fail loudly
-// at boot rather than quietly serve a broker that is not the one the operator configured. The
-// refusal names the variable it found, since an operator reads which of its settings it has to
-// take out. Extracted from main so a test can drive it directly instead of through fatal, which
-// calls os.Exit.
+// access's one, the proxy chain's three, the Directory group reader's clock's one and the judge's
+// one, unless the store is a development store and so this is a local run, as the port-0 refusal
+// above does and for the same reason: each points the broker at a stand-in, lets it dial an
+// address no production proxy may dial, shortens a grant, time unit or failure cache below what
+// production gives it, moves its clock, or turns off a check the proxy or the judge is made of.
+// One reaching a real deployment must fail loudly at boot rather than quietly serve a broker that
+// is not the one the operator configured. The refusal names the variable it found, since an
+// operator reads which of its settings it has to take out. Extracted from main so a test can drive
+// it directly instead of through fatal, which calls os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1703,10 +1703,19 @@ var _ record.Directory = (*groups.Reader)(nil)
 
 // newGroupReader is the broker's one reader of Google group members: it reads the Directory API
 // at BROKER_DIRECTORY_URL (Google's when unset) with the token of the reader account
-// BROKER_DIRECTORY_ACCOUNT names, which it mints at IAM's generateAccessToken (iamURL, Google's
-// when empty, where a test names its stand-in) with own, this pod's own Google credential. With no
-// reader account it reads no group, and every group admits nobody. The first policy load starts it
-// on the serving context (loadFirstPolicy).
+// BROKER_DIRECTORY_ACCOUNT names, which it mints at IAM's generateAccessToken with own, this pod's
+// own Google credential. iamURL is that IAM's address, Google's when empty: main passes
+// BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL, which only the local stack sets, to its stand-in. With
+// no reader account it reads no group, and every group admits nobody. The first policy load starts
+// it on the serving context (loadFirstPolicy).
+//
+// BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE, set on the local stack alone, moves the clock that dates
+// each group read and judges it stale (groups.Reader.Now) by the Go duration that file holds,
+// read again at each reading of that clock (proxy.OffsetFileClock), so a check ages group
+// membership without moving any other clock. config.Load refuses the setting in a cluster, and
+// refuseAirlockTestSettingsInProduction on a production store. The one error is that file's: one
+// that cannot be read or holds no duration when the broker starts, named with the setting, which
+// main ends the start with.
 func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) (*groups.Reader, error) {
 	reader := &groups.Reader{
 		BaseURL: cfg.DirectoryURL,

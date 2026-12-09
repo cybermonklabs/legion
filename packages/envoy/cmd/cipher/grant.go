@@ -90,23 +90,28 @@ var grantColumns = []string{"GRANT_ID", "SECRETS", "GRANTED", "APPROVER", "DECID
 // model judge approved, which records the record's own approver — the secret's owner, or anyone
 // for a shared secret — and the judge as its decider, "judge:<model id>". APPROVER alone read as
 // the owner's own approval of a request that owner never saw. An automatic grant nobody decided
-// prints "-" under both.
+// prints "-" under both. A per-key grant's own approver and decider name no person
+// (record.AggregateApprover, and an actor of its keys or record.AggregateActor), so its two cells
+// hold each key the broker's answer lists, joined with ";": APPROVER each key's approver as
+// NAME=approver, and DECIDED_BY each key's actor, result and controller as
+// NAME=actor(result,controller).
 func grantRow(base cipheraddr.Address, g OperatorGrant) []string {
 	session := g.Enrollment.Kind + "/" + g.Enrollment.RuntimeID
 	if g.Enrollment.Slot != nil {
 		session += "/" + *g.Enrollment.Slot
 	}
-	cells := []string{
-		g.GrantID, strings.Join(g.Names, ","), g.Granted, orDashPtr(g.Approver), orDashPtr(g.DecidedBy),
-		session, orDash(g.Enrollment.Operator), grantExpiry(g.ExpiresAt),
-	}
+	approver, decidedBy := orDashPtr(g.Approver), orDashPtr(g.DecidedBy)
 	if g.DecisionMode == "per-key" {
 		var approvers, actors []string
 		for _, k := range g.Keys {
 			approvers = append(approvers, k.Name+"="+orDash(k.Approver))
 			actors = append(actors, k.Name+"="+orDash(k.Actor)+"("+orDash(k.Result)+","+orDash(k.Controller)+")")
 		}
-		cells[3], cells[4] = strings.Join(approvers, ";"), strings.Join(actors, ";")
+		approver, decidedBy = strings.Join(approvers, ";"), strings.Join(actors, ";")
+	}
+	cells := []string{
+		g.GrantID, strings.Join(g.Names, ","), g.Granted, approver, decidedBy,
+		session, orDash(g.Enrollment.Operator), grantExpiry(g.ExpiresAt),
 	}
 	for i, cell := range cells {
 		cells[i] = base.Words(cell)
