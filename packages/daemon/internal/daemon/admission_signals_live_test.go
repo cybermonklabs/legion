@@ -448,35 +448,71 @@ func (r *admissionSignalsLive) start(issue scratchIssue) *stepClaimant {
 	return c
 }
 
-// delivered correlates the protocol observation with the durable phase entry and the claim's
-// served entry. The shared claimant waits for taskConfirmedApplied, not just an outbox enqueue.
+// delivered correlates the protocol observation with the durable phase entry and the run and
+// entry the claim's stored row serves, read as production reads them (Store.ReadClaim,
+// supervise.Claim.ServingAt at the issue's run and phase). That answer counts only where the store
+// holds the confirmation it rests on: the pending delivery a turn confirmed, which must be the
+// prompt's own delivery, or the run and entry the end of a confirmed turn retired onto the claim.
+// ServingAt's fallback to a held task no turn confirmed never counts. The shared claimant waits
+// for taskConfirmedApplied, not just an outbox enqueue.
 func (r *admissionSignalsLive) delivered(c *stepClaimant) {
 	r.t.Helper()
+	var issue record.Issue
+	var held supervise.Claim
+	var run uint64
 	var entry int64
-	var task string
+	var task, source string
+	var applied int
 	var delivered shimwire.Prompt
-	admissionWait(r.t, "served entry of "+string(c.token), func() bool {
-		err := r.st.Pool().QueryRow(r.t.Context(), `select p.entry, p.entry_task from phases p join claims c on c.token = $2
-			where p.issue = $1 and p.role = $3 and p.entry > 0 and c.served_entry = p.entry
-			and c.serving_generation = $4`, c.issue, c.token, c.role, r.permit(c.issue).Generation).Scan(&entry, &task)
-		if err != nil || task == "" {
+	admissionWait(r.t, "confirmed phase entry delivery to "+string(c.token), func() bool {
+		issue = recordOf(r.t, r.st.Pool(), r.records, c.issue)
+		if !record.Continues(issue) {
+			r.t.Fatalf("%s holds no live permit: %+v", c.issue, issue.RunPermit)
+		}
+		var found bool
+		var err error
+		if held, found, err = r.st.ReadClaim(r.t.Context(), c.token); err != nil || !found {
+			return false
+		}
+		run, entry = held.ServingAt(issue.Generation, issue.Phase)
+		if run != issue.RunPermit.Generation || entry <= 0 {
+			return false
+		}
+		p := held.Pending
+		current := p != nil && !p.ConfirmedAt.IsZero() && p.Generation == run && p.Entry == entry
+		retired := held.ServingGeneration == run && held.ServedEntry == entry
+		if !current && !retired {
+			return false
+		}
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select entry_task from phases where issue = $1 and role = $2 and entry = $3`,
+			c.issue, c.role, entry).Scan(&task); err != nil || task == "" {
 			return false
 		}
 		r.promptMu.Lock()
 		defer r.promptMu.Unlock()
 		for _, prompt := range slices.Backward(r.prompts[c.token]) {
-			if prompt.DeliveryID != "" && strings.Contains(prompt.Message, task) {
-				applied, failed := r.confirmations.read(c.token, prompt.DeliveryID)
-				if applied > 0 && failed == nil {
-					delivered = prompt
-					return true
+			ownDelivery := current && prompt.DeliveryID == p.ID
+			if prompt.DeliveryID == "" || !strings.Contains(prompt.Message, task) || !(ownDelivery || retired) {
+				continue
+			}
+			if n, failed := r.confirmations.read(c.token, prompt.DeliveryID); n > 0 && failed == nil {
+				delivered, applied, source = prompt, n, "retired"
+				if ownDelivery {
+					source = "pending"
 				}
+				return true
 			}
 		}
 		return false
 	})
-	r.trace.put("delivered-task-entry", map[string]any{"issue": c.issue, "claim": c.token, "role": c.role,
-		"entry": entry, "task": task, "permit": r.permit(c.issue), "delivery": delivered.DeliveryID, "prompt": delivered.Message})
+	var pending map[string]any
+	if p := held.Pending; p != nil {
+		pending = map[string]any{"delivery": p.ID, "generation": p.Generation, "entry": p.Entry, "confirmed": p.ConfirmedAt}
+	}
+	r.trace.put("delivered-task-entry", map[string]any{"issue": c.issue, "claim": c.token, "role": c.role, "phase": issue.Phase,
+		"entry": entry, "task": task, "permit": r.permit(c.issue), "run": run, "source": source, "applied": applied,
+		"pending": pending, "retired": map[string]any{"generation": held.ServingGeneration, "entry": held.ServedEntry},
+		"delivery": delivered.DeliveryID, "prompt": delivered.Message})
 }
 
 func (r *admissionSignalsLive) takeTask(role claim.Role) *stepClaimant {
