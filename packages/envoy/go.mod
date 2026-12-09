@@ -168,26 +168,32 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
 
-// The fork of ygo keeps the upstream module path; consume its published tag through a remote
-// versioned replacement. Its releases are cut on cybermonklabs/ygo with knives.
-// v1.55.1-legion.17 is release/v1.55.1/2026-12-08.5, holding every member of legion.9 and legion.16.
-// The tagged RELEASE_NOTES.md lists each frozen member and integration resolution.
-// Doc.View and SetCommitNote keep a resident read on one fragment generation
-// (internal/dispatch/docs/resident_read.go). An XML type's index calls start from its child
-// search markers, so pmdoc's Update replaces blocks that stand apart in work in proportion to
-// the blocks.
-// Server.OnPeerJoin runs after insertion, on its own goroutine, with a request-derived context
-// cancelled at disconnect. It may close its own room. OnPeerLeave runs after removal and after
-// the join hook returns, with the request context. Dispatch uses these hooks to count editors.
-// The fork also retains ApplyBudget, ApplyReport.StateBytes, Doc.SetApplyCheck,
-// Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
-// PersistenceAdapterLoadContext and Server.SweepIdleRooms.
-// Its persistence observer queues work rather than waiting on a running persistence worker.
-// It requires gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own fix:
-// a later gorilla makes ygo's closing handshake end on a reset (the fork's RELEASE_NOTES.md).
-// A SyncStep1 answer uses Update frames of about 64 KiB and then a SyncStep2 (stateFrameBytes),
-// which the document socket bounds weigh (internal/dispatch/docs/write_queue.go).
-// A cancel-cause close waits for the closing handshake, up to 5 s (closeHandshakeTimeout).
+// The fork of ygo keeps the upstream module path. Consume its published tag through a remote
+// versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
+// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
+// personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
+// their features.
+//
+// This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
+// for GO-2026-6278), so the replacement below holds it even though require selects a later version.
+// A later gorilla version causes ygo's closing handshake to end on a reset (see the fork's
+// RELEASE_NOTES.md).
+//
+// Runtime constraints relied on by Dispatch:
+// - A commit never waits on a room's persistence worker while that worker runs; an update that
+//   cannot pass at once queues for a feeder, and a wait on that queue covers only earlier work.
+// - A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
+//   (stateFrameBytes), which the document sockets' bounds weigh
+//   (internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
+//   Peer.Answers, from which AnswerDoc builds the state).
+// - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
+//   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
+//   write fails while input is still accepted, ygo stops writing and keeps reading for at most
+//   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
+// - Server.OnPeerJoin runs after insertion, on its own goroutine, with a request-derived context
+//   cancelled at disconnect, and may close its own room; OnPeerLeave runs after removal and after
+//   the join hook returns, with the request context. Dispatch counts a room's editors with them.
+//
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
