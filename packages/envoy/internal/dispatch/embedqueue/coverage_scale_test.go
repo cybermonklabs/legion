@@ -432,10 +432,11 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		t.Fatalf("random database name: %v", err)
 	}
 	name := "coverage_scale_" + strings.ReplaceAll(scale.text, ".", "_") + "_" + hex.EncodeToString(suffix[:])
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "embedqueue.measureCoverageAtScale", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+name+" strategy "+strategy)
 		return err
 	}); err != nil {
 		create.End(err)
@@ -968,10 +969,11 @@ func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
 	ctx := context.Background()
 	copied := name + "_serve"
 	awaitNoSessionOn(t, admin, name, "so Postgres copies it to "+copied)
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "embedqueue.copyForServerStart", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(copied))
+		testdbcost.String("from", "template"), testdbcost.DB(copied), testdbcost.Strategy(strategy))
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy "+strategy)
 		return err
 	}); err != nil {
 		create.End(err)

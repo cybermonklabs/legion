@@ -43,9 +43,10 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	// A file copy with JIT off, as every database this module creates is (docs/testing.md, "A
 	// database a Go test creates"). The create, the turn of JIT off and the close are one create
 	// span of t's (testdbcost).
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "cipher.storetest.plantInvalid", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
-	statement := "create database " + quoted + " strategy file_copy"
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(strategy))
+	statement := "create database " + quoted + " strategy " + strategy
 	if err := create.Statement(func() error {
 		_, err := admin.Exec(ctx, statement)
 		return err

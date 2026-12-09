@@ -149,10 +149,11 @@ func migratedTemplate(t *testing.T, empty emptyDatabase, all []migrations.Migrat
 	if base != "" {
 		from, source = " template "+base, "template"
 	}
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "store.migratedTemplate", testdbcost.String("database", "template"),
-		testdbcost.String("from", source), testdbcost.DB(name))
+		testdbcost.String("from", source), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	if err := create.Statement(func() error {
-		_, err := empty.admin.Exec(ctx, "create database "+name+from+" strategy file_copy")
+		_, err := empty.admin.Exec(ctx, "create database "+name+from+" strategy "+strategy)
 		return err
 	}); err != nil {
 		create.End(err)
@@ -227,10 +228,11 @@ func cloneInto(t *testing.T, store *Store, empty emptyDatabase, template string)
 		return fmt.Errorf("drop the empty database: %w", err)
 	}
 	ctx := context.Background()
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "daemon.store.migrateThrough", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(empty.name))
+		testdbcost.String("from", "template"), testdbcost.DB(empty.name), testdbcost.Strategy(strategy))
 	if err := create.Statement(func() error {
-		_, err := empty.admin.Exec(ctx, "create database "+empty.name+" template "+template+" strategy file_copy")
+		_, err := empty.admin.Exec(ctx, "create database "+empty.name+" template "+template+" strategy "+strategy)
 		return err
 	}); err != nil {
 		create.End(err)

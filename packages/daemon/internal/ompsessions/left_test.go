@@ -259,16 +259,17 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 		if err := exec(nil, conn, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut)); err != nil {
 			t.Fatal(err)
 		}
+		const strategy = testdbcost.StrategyFileCopy
 		database := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
-			testdbcost.String("from", "empty"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID))
-		err := exec(database, conn, "create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database))
+			testdbcost.String("from", "empty"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID), testdbcost.Strategy(strategy))
+		err := exec(database, conn, "create database "+n.database+" strategy "+strategy, testdb.WithoutJIT(n.database))
 		database.End(err)
 		if err != nil {
 			t.Fatal(err)
 		}
 		readOnly := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
-			testdbcost.String("from", "empty"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID))
-		err = exec(readOnly, conn, "create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
+			testdbcost.String("from", "empty"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID), testdbcost.Strategy(strategy))
+		err = exec(readOnly, conn, "create database "+n.readOnly+" strategy "+strategy, testdb.WithoutJIT(n.readOnly))
 		readOnly.End(err)
 		if err != nil {
 			t.Fatal(err)

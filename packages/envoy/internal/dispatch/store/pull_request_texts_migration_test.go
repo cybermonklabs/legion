@@ -120,8 +120,9 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 	}
 	server.Path = "/postgres"
 	name := "dispatch_locale_" + randomDatabaseSuffix(t)
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "store.localeDatabase", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	admin, err := pgx.Connect(ctx, server.String())
 	if err != nil {
 		create.End(err)
@@ -129,7 +130,7 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 	}
 	defer admin.Close(ctx)
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+name+" template template0 strategy file_copy "+options)
+		_, err := admin.Exec(ctx, "create database "+name+" template template0 strategy "+strategy+" "+options)
 		return err
 	}); err != nil {
 		create.End(err)

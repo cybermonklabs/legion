@@ -1409,15 +1409,16 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		}
 		from, copied, source = base.version, " template "+base.name, "template"
 	}
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "store.templateLadder", testdbcost.String("database", "template"),
-		testdbcost.String("from", source), testdbcost.DB(rung.name))
+		testdbcost.String("from", source), testdbcost.DB(rung.name), testdbcost.Strategy(strategy))
 	// A migration or its callback can end the test before it returns to this helper.
 	defer func() {
 		if !published {
 			create.End(errors.New("the test ended before the template build completed"))
 		}
 	}()
-	adminExec(t, admin, "create database "+rung.name+copied+" strategy file_copy", create)
+	adminExec(t, admin, "create database "+rung.name+copied+" strategy "+strategy, create)
 	l.mu.Lock()
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
@@ -1500,9 +1501,10 @@ func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store
 // The create and the drop are timed as spans of t's.
 func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	t.Helper()
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "store.copyOfTemplate", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
-	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy", create)
+		testdbcost.String("from", "template"), testdbcost.DB(name), testdbcost.Strategy(strategy))
+	adminExec(t, admin, "create database "+name+" template "+template+" strategy "+strategy, create)
 	t.Cleanup(func() {
 		drop := testdbcost.Start(t, "drop", "store.copyOfTemplate", testdbcost.String("database", "test"), testdbcost.DB(name))
 		adminExec(t, admin, "drop database if exists "+name+" with (force)", drop)

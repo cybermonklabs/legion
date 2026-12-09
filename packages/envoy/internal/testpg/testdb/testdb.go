@@ -78,15 +78,16 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	if template != "" {
 		from, source = " template "+pgx.Identifier{template}.Sanitize(), "template"
 	}
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "testdb.DatabaseOn", testdbcost.String("database", "test"),
-		testdbcost.String("from", source), testdbcost.DB(name))
+		testdbcost.String("from", source), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	conn, err := acquireAdmin(t, pool, adminURL, server.Host, name)
 	if err == nil {
 		defer conn.release()
 		// A copy of the source's files: created the default way, through the write-ahead log, an
 		// empty database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
 		err = create.Statement(func() error {
-			return adminExec(conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+			return adminExec(conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy "+strategy)
 		})
 	}
 	if err == nil {

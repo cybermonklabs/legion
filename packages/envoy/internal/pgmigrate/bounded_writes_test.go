@@ -420,8 +420,9 @@ func buildProductionTemplate(server string) (applied []Migration, askWaitsOnPers
 	if err != nil {
 		return nil, Migration{}, err
 	}
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(nil, "create", "pgmigrate.productionTemplate", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"))
+		testdbcost.String("from", "empty"), testdbcost.Strategy(strategy))
 	defer func() { create.End(err) }()
 	admin, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
@@ -434,7 +435,7 @@ func buildProductionTemplate(server string) (applied []Migration, askWaitsOnPers
 	}
 	create.Set(testdbcost.DB(name))
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy "+strategy)
 		return err
 	}); err != nil {
 		return nil, Migration{}, fmt.Errorf("create the template database %s: %w", name, err)

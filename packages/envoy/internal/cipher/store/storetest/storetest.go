@@ -309,11 +309,12 @@ func makeTemplate(raw string) (string, error) {
 // to connections: makeTemplate's build of the template, whose rename then gives it the template's
 // name. It is timed as a create span, from the create until the build is closed.
 func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build string) (err error) {
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(nil, "create", "cipher.storetest.template", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"), testdbcost.DB(build))
+		testdbcost.String("from", "empty"), testdbcost.DB(build), testdbcost.Strategy(strategy))
 	defer func() { create.End(err) }()
 	if err := create.Statement(func() error {
-		_, err := conn.Exec(ctx, "create database "+build+" strategy file_copy")
+		_, err := conn.Exec(ctx, "create database "+build+" strategy "+strategy)
 		return err
 	}); err != nil {
 		return fmt.Errorf("create the template build: %w", err)

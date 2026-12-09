@@ -371,10 +371,11 @@ const madeSQL = `select coalesce(string_agg(datname, ' ' order by datname), '') 
 // create and its turn of JIT off timed as one create span on the rig's server (testdbcost).
 func (r *pgDiskRig) makeDatabases(t *testing.T, names ...string) {
 	t.Helper()
+	const strategy = testdbcost.StrategyFileCopy
 	for _, name := range names {
 		span := testdbcost.Start(t, "create", "launcher.pgDiskRig", testdbcost.String("database", "test"),
-			testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()))
-		_, err := r.psqlStatement("create database "+name+" strategy file_copy", span, r.dsn)
+			testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()), testdbcost.Strategy(strategy))
+		_, err := r.psqlStatement("create database "+name+" strategy "+strategy, span, r.dsn)
 		if err == nil {
 			_, err = r.psql(testdb.WithoutJIT(name), r.dsn)
 		}
@@ -401,9 +402,10 @@ func (r *pgDiskRig) made(t *testing.T) []string {
 func (r *pgDiskRig) answers(t *testing.T) {
 	t.Helper()
 	const name = "tpg_after"
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "launcher.pgDiskRig", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()))
-	_, err := r.psqlStatement("create database "+name+" strategy file_copy", create, r.dsn)
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()), testdbcost.Strategy(strategy))
+	_, err := r.psqlStatement("create database "+name+" strategy "+strategy, create, r.dsn)
 	if err == nil {
 		_, err = r.psql(testdb.WithoutJIT(name), r.dsn)
 	}

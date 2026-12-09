@@ -93,9 +93,10 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 		}
 		defer owner.Close(ctx)
 		// The create and the turn of JIT off are one create span of t's (testdbcost).
+		const strategy = testdbcost.StrategyFileCopy
 		create := testdbcost.Start(t, "create", "cipher.storetest.loginCleanup", testdbcost.String("database", "test"),
-			testdbcost.String("from", "empty"), testdbcost.DB(made))
-		statement := "create database " + made + " strategy file_copy"
+			testdbcost.String("from", "empty"), testdbcost.DB(made), testdbcost.Strategy(strategy))
+		statement := "create database " + made + " strategy " + strategy
 		if err := create.Statement(func() error {
 			_, err := owner.Exec(ctx, statement)
 			return err

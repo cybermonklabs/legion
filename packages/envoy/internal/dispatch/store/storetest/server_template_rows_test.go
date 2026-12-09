@@ -164,7 +164,7 @@ func createRowDatabase(t testing.TB, conn *pgx.Conn, name string) {
 	t.Helper()
 	ctx := context.Background()
 	create := testdbcost.Start(t, "create", "storetest_test.createRowDatabase", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(cloneStrategy))
 	if err := create.Statement(func() error {
 		_, err := conn.Exec(ctx, cloneStatement(name, emptyTemplate))
 		return err
@@ -189,7 +189,7 @@ func cloneRowTemplate(t testing.TB, conn *pgx.Conn, s scheme, template string) s
 	ctx := context.Background()
 	clone := randomName(t, s.prefix+"clone_")
 	create := testdbcost.Start(t, "create", "storetest_test.cloneRowTemplate", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(clone))
+		testdbcost.String("from", "template"), testdbcost.DB(clone), testdbcost.Strategy(cloneStrategy))
 	if err := create.Statement(func() error {
 		_, err := conn.Exec(ctx, cloneStatement(clone, template))
 		return err

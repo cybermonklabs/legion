@@ -744,7 +744,7 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 	}
 	start := func() *testdbcost.Span {
 		return testdbcost.Start(t, "create", key, testdbcost.String("database", "test"),
-			testdbcost.String("from", source), testdbcost.DB(name))
+			testdbcost.String("from", source), testdbcost.DB(name), testdbcost.Strategy(cloneStrategy))
 	}
 	span := start()
 	// created is the error of the last create, which ends its span where again resolves template.
@@ -1132,7 +1132,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		start := func() *testdbcost.Span {
 			return testdbcost.Start(nil, "create", "storetest.makeTemplate", testdbcost.String("database", "template"),
-				testdbcost.String("from", source), testdbcost.DB(name))
+				testdbcost.String("from", source), testdbcost.DB(name), testdbcost.Strategy(cloneStrategy))
 		}
 		span := start()
 		// Deferred, so the span ends with what the making ended with, a fill that ended its test
@@ -1185,10 +1185,12 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 	return entry.name, entry.err
 }
 
+const cloneStrategy = testdbcost.StrategyFileCopy
+
 // cloneStatement returns the create database that makes name a copy of template's files rather
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
-	return "create database " + name + " template " + template + " strategy file_copy"
+	return "create database " + name + " template " + template + " strategy " + cloneStrategy
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of

@@ -947,8 +947,9 @@ func loopTestDB(t *testing.T) *pgxpool.Pool {
 func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	ctx := context.Background()
+	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "loadtest.loopTestDBAt", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"))
+		testdbcost.String("from", "empty"), testdbcost.Strategy(strategy))
 	admin, err := testpool.NewPool(ctx, loopTestPG(t))
 	if err != nil {
 		create.End(err)
@@ -962,7 +963,7 @@ func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 	name := "loopseed_test_" + hex.EncodeToString(suffix[:])
 	create.Set(testdbcost.DB(name))
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+name+" strategy "+strategy)
 		return err
 	}); err != nil {
 		create.End(err)

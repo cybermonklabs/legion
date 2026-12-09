@@ -62,10 +62,11 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	if clone, err = PoolBounded(s.server, clone); err != nil {
 		t.Fatal(err)
 	}
+	const strategy = testdbcost.StrategyFileCopy
 	span := testdbcost.Start(t, "create", "testdb.Template", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
+		testdbcost.String("from", "template"), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	if err := span.Statement(func() error {
-		_, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy")
+		_, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy "+strategy)
 		return err
 	}); err != nil {
 		span.End(err)
@@ -150,8 +151,9 @@ func templateTeardownContext() (context.Context, context.CancelFunc) {
 // connection until the template is closed; the migrate callback is a migrate span of its own
 // inside it, and each migration the store applies there a store run of its own.
 func (s *Template) prepare(dsn string) (err error) {
+	const strategy = testdbcost.StrategyFileCopy
 	span := testdbcost.Start(nil, "create", "testdb.Template", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"))
+		testdbcost.String("from", "empty"), testdbcost.Strategy(strategy))
 	defer func() { span.End(err) }()
 	s.server = dsn
 	config, err := templateAdminConfig(dsn)
@@ -178,7 +180,7 @@ func (s *Template) prepare(dsn string) (err error) {
 		return err
 	}
 	if err := span.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+name+" strategy "+strategy)
 		return err
 	}); err != nil {
 		return fmt.Errorf("create the template database: %w", err)

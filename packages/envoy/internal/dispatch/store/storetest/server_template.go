@@ -368,7 +368,7 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 // test's, from the create until the build is closed, with migrate's spans inside it.
 func (c *templateConn) makeBuild(build string, migrate func(databaseURL string) error, end time.Time, bounded bool) (err error) {
 	create := testdbcost.Start(nil, "create", "storetest.serverTemplate", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"), testdbcost.DB(build))
+		testdbcost.String("from", "empty"), testdbcost.DB(build), testdbcost.Strategy(cloneStrategy))
 	defer func() { create.End(err) }()
 	ctx := context.Background()
 	// A file copy of template1, for the reason each clone is one (the package comment).

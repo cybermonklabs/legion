@@ -10,7 +10,7 @@
 // helper's.
 //
 //	span := testdbcost.Start(t, "create", "storetest.Open", testdbcost.String("database", "test"),
-//		testdbcost.String("from", "template"), testdbcost.DB(name))
+//		testdbcost.String("from", "template"), testdbcost.DB(name), testdbcost.Strategy(testdbcost.StrategyFileCopy))
 //	err := span.Statement(func() error { return create(ctx, name) })
 //	span.End(err)
 //
@@ -67,6 +67,9 @@ import (
 	"github.com/sjawhar/envoy/migrationtime"
 )
 
+// StrategyFileCopy is PostgreSQL's file-copy CREATE DATABASE strategy.
+const StrategyFileCopy = "file_copy"
+
 // refused is what a line holds in place of a key, an attribute's name or a text value that could
 // be an address or hold a password.
 const refused = "refused"
@@ -91,6 +94,9 @@ func Int64(key string, value int64) Attr { return Attr{Key: key, Value: value} }
 
 // DB names the database a span works on, the random name its helper made.
 func DB(name string) Attr { return String("db", name) }
+
+// Strategy names the CREATE DATABASE strategy the span's statement uses.
+func Strategy(name string) Attr { return String("strategy", name) }
 
 // Server names a server a test started itself; id is the whole label, "own:" and its InstanceID.
 func Server(id string) Attr { return String("server", id) }

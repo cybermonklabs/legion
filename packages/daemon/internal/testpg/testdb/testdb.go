@@ -126,8 +126,9 @@ func create(t testing.TB, dsn, prefix string) (string, func(context.Context) err
 		return "", nil, err
 	}
 	ctx := context.Background()
+	const strategy = testdbcost.StrategyFileCopy
 	span := testdbcost.Start(t, "create", "testdb.Database", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		span.End(err)
@@ -136,7 +137,7 @@ func create(t testing.TB, dsn, prefix string) (string, func(context.Context) err
 	// A copy of template1's files. Created the default way, from PostgreSQL 15, every page of
 	// template1 goes into the write-ahead log: 4.4 MB of log for each empty database.
 	if err := span.Statement(func() error {
-		_, err := conn.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := conn.Exec(ctx, "create database "+name+" strategy "+strategy)
 		return err
 	}); err != nil {
 		span.End(err)
