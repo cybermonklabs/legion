@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // embeddingModel is the one `model` value every seeded vector carries, which the command prints
@@ -53,16 +54,27 @@ var hnswBuildSettings = []string{
 
 // writeEmbeddings gives a vector to every row embeddedRows names: half the issues, and one window
 // of each of half the documents, asks, comments and messages. It drops every HNSW index of
-// embeddings first (hnswIndexes) and builds each again after: about 285,000 per-row insertions
-// into an HNSW index at scale 1 would dominate the run, where one build at the cluster's
-// maintenance memory is a fraction of it (the plan's Decision "The seed drops and rebuilds the
-// HNSW index around its vector writes"). Each build is serial and bounded, for the reason
-// hnswBuildSettings gives.
+// embeddings that stands first (hnswIndexes) and builds each again after: about 285,000 per-row
+// insertions into an HNSW index at scale 1 would dominate the run, where one build at the
+// cluster's maintenance memory is a fraction of it (the plan's Decision "The seed drops and
+// rebuilds the HNSW index around its vector writes"). One that does not stand it leaves so, since
+// a database another commit migrated and booted, which --no-migrate seeds, holds the HNSW indexes
+// of that commit and no others. Each build is serial and bounded, for the reason hnswBuildSettings
+// gives.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
+	var standing []struct{ name, create string }
 	for _, index := range hnswIndexes {
-		if _, err := r.database.Pool.Exec(ctx, `drop index if exists `+index.name); err != nil {
+		var stands bool
+		if err := r.database.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, index.name).Scan(&stands); err != nil {
+			return fmt.Errorf("read whether the HNSW index %s stands: %w", index.name, err)
+		}
+		if !stands {
+			continue
+		}
+		if _, err := r.database.Pool.Exec(ctx, `drop index `+index.name); err != nil {
 			return fmt.Errorf("drop the HNSW index %s: %w", index.name, err)
 		}
+		standing = append(standing, index)
 	}
 	centres := newEmbeddingCentres()
 	kinds, ids, err := r.embeddedRows(ctx)
@@ -102,7 +114,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				return err
 			}
 		}
-		for _, index := range hnswIndexes {
+		for _, index := range standing {
 			if _, err := tx.Exec(ctx, index.create); err != nil {
 				return fmt.Errorf("%s: %w", index.name, err)
 			}
@@ -116,16 +128,28 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	return nil
 }
 
-// hnswIndexes is every HNSW index of embeddings, each as its migration builds it, without
-// CONCURRENTLY, which the seed's own transaction cannot run: embeddings_cosine (0072), which
-// holds every kind's vectors, and the index of each kind's vectors alone that search's issue, ask
-// and message arms walk (migrations 20261206023335 to 20261206023337). A vector written while an
-// index stands is one per-row insertion into it, so each is dropped before the writes.
-var hnswIndexes = []struct{ name, create string }{
+// hnswIndexes is every HNSW index of embeddings a migrated and booted database holds, each as it
+// is built without CONCURRENTLY, which the seed's own transaction cannot run: embeddings_cosine
+// (0072), which holds every kind's vectors, and the float index of each kind's vectors alone that
+// search's issue, ask and message arms walk (migrations 20261206023335 to 20261206023337), as their
+// migrations build them; and the binary graphs of the comment and document windows, which the seed
+// built with the search indexes before its writes (store.BuildSearchIndexes) and builds again here
+// from store's own definitions (store.MeaningIndexes, SearchIndex.InTransaction). A vector written
+// while an index stands is one per-row insertion into it, so each is dropped before the writes.
+var hnswIndexes = append([]struct{ name, create string }{
 	{"embeddings_cosine", `create index embeddings_cosine on embeddings using hnsw (embedding vector_cosine_ops) where (embedding is not null)`},
 	{"embeddings_cosine_issue", `create index embeddings_cosine_issue on embeddings using hnsw (embedding vector_cosine_ops) where kind = 'issue' and embedding is not null`},
 	{"embeddings_cosine_ask_part", `create index embeddings_cosine_ask_part on embeddings using hnsw (embedding vector_cosine_ops) where kind = 'ask_part' and embedding is not null`},
 	{"embeddings_cosine_message_block", `create index embeddings_cosine_message_block on embeddings using hnsw (embedding vector_cosine_ops) where kind = 'message_block' and embedding is not null`},
+}, meaningGraphIndexes()...)
+
+// meaningGraphIndexes is hnswIndexes' row of each binary graph.
+func meaningGraphIndexes() []struct{ name, create string } {
+	var indexes []struct{ name, create string }
+	for _, index := range store.MeaningIndexes() {
+		indexes = append(indexes, struct{ name, create string }{index.Name, index.InTransaction()})
+	}
+	return indexes
 }
 
 // windowedKinds is each kind of row meaning search embeds in windows of its blocks rather than

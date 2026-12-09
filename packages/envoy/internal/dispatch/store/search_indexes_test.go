@@ -144,7 +144,9 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 	if len(leftover) != 1 || !found {
 		t.Fatalf("the build cut short left %v on search_items; want %s alone", leftover, first)
 	}
-	state, err := withConn(t, store, func(conn *pgx.Conn) (searchIndexCondition, error) { return searchIndexState(ctx, conn, first) })
+	state, err := withConn(t, store, func(conn *pgx.Conn) (searchIndexCondition, error) {
+		return searchIndexState(ctx, conn, "search_items", first)
+	})
 	if err != nil || state != searchIndexLeftover {
 		t.Fatalf("the catalog reads %s as %d, %v; want an INVALID leftover (%d)", first, state, err, searchIndexLeftover)
 	}

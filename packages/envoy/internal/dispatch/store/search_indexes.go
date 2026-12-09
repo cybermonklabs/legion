@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,14 +29,49 @@ import (
 // leaves the index INVALID. So the boot builds them before it serves only where search_items is
 // small, and otherwise a background task of the serving process builds them
 // (cmd/dispatch/startup_search_indexes.go), and a search of the present refuses until all eleven
-// are valid (SearchIndexesReady, api's searchIndexesReady).
+// are valid (SearchIndexesReady, api's searchIndexesReady). The same build builds the two binary
+// meaning graphs of embeddings after them (meaningIndexes), which no search waits for.
 
-// SearchIndex is one index a search of the present reads on search_items: its name, and the
-// statement that builds it concurrently, whose IF NOT EXISTS skips an index already built.
+// SearchIndex is one index BuildSearchIndexes builds: its name, and the statement that builds it
+// concurrently, whose IF NOT EXISTS skips an index already built. Each of searchIndexes is on
+// search_items and each of meaningIndexes on embeddings (searchIndexGroup).
 type SearchIndex struct {
 	Name      string
 	Statement string
 }
+
+// concurrentCreate is how the statement of every SearchIndex begins.
+const concurrentCreate = "create index concurrently if not exists "
+
+// InTransaction is the index's statement as a transaction can run it: CREATE INDEX with neither
+// CONCURRENTLY, which Postgres refuses inside a transaction block, nor IF NOT EXISTS, for a caller
+// that has dropped the index and builds it again in one (dispatch-seed's writeEmbeddings).
+func (index SearchIndex) InTransaction() string {
+	body, ok := strings.CutPrefix(index.Statement, concurrentCreate)
+	if !ok {
+		panic("store: the statement of the index " + index.Name + " does not begin with " + concurrentCreate)
+	}
+	return "create index " + strings.TrimSuffix(body, ";")
+}
+
+// searchIndexGroup is the indexes BuildSearchIndexes builds on one table, which the catalog reads
+// of them name (searchIndexState, indexesReady), and the maintenance_work_mem the session sets
+// before each of their builds, or "" for the runner's own (pgmigrate.IndexBuildMaintenanceWorkMem).
+type searchIndexGroup struct {
+	table              string
+	indexes            []SearchIndex
+	maintenanceWorkMem string
+}
+
+// The two groups, in the order BuildSearchIndexes builds them: the indexes a search of the present
+// reads on search_items, and then the binary meaning graphs of embeddings, under the memory
+// meaningIndexMaintenanceWorkMem gives them. The keyword group is first, so no setting of the
+// second reaches a build of the first.
+var (
+	keywordIndexGroup = searchIndexGroup{"search_items", searchIndexes, ""}
+	meaningIndexGroup = searchIndexGroup{"embeddings", meaningIndexes, meaningIndexMaintenanceWorkMem}
+	searchIndexGroups = []searchIndexGroup{keywordIndexGroup, meaningIndexGroup}
+)
 
 // searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them: the partial
 // indexes the scans read, one a kind, first, so the indexes a search reads most directly are
@@ -144,9 +180,10 @@ var searchIndexes = []SearchIndex{
     on search_items (kind, written_at desc, id);`},
 }
 
-// SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test
-// harness that names them (storetest's template, which a change to one of them must move) and a
-// test that drops them.
+// SearchIndexes is every index BuildSearchIndexes builds on search_items, the indexes a search of
+// the present reads, in the order it builds them, for a test harness that names them (storetest's
+// template, which a change to one of them must move) and a test that drops them. MeaningIndexes
+// is the rest of what it builds.
 func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
 }
@@ -169,15 +206,16 @@ var ErrSearchIndexBuildHeld = errors.New("another session holds the search index
 // searchIndexKeyName is how an error names SearchIndexLockKey.
 const searchIndexKeyName = "the search index build's advisory lock"
 
-// BuildSearchIndexes builds each of searchIndexes that is not yet valid, in order, and answers the
-// names of those it built. It runs on one connection of the shared pool, which it ends as the
-// migration runner ends the connection it holds its key on: it frees the key, then closes the
-// connection and drops it from the pool rather than give it back (freeKeyThenClose), so no session
-// state of the build reaches the pool's next caller. Its builds' lock watch, and a holder's
-// diagnosis after a timed-out wait, read on a second connection of that pool, which they close and
-// drop the same way (searchIndexWatchConn). So a build holds at most two of the shared pool's
-// connections and none outside it, and adds no connection to ConnectionsPerProcess however long it
-// waits (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool). On its connection, it first tries
+// BuildSearchIndexes builds each of searchIndexes, and then each of meaningIndexes, that is not
+// yet valid, in order, and answers the names of those it built. It runs on one connection of the
+// shared pool, which it ends as the migration runner ends the connection it holds its key on: it
+// frees the key, then closes the connection and drops it from the pool rather than give it back
+// (freeKeyThenClose), so no session state of the build reaches the pool's next caller. Its
+// builds' lock watch, and a holder's diagnosis after a timed-out wait, read on a second connection
+// of that pool, which they close and drop the same way (searchIndexWatchConn). So a build holds at
+// most two of the shared pool's connections and none outside it, and adds no connection to
+// ConnectionsPerProcess however long it waits
+// (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool). On its connection, it first tries
 // SearchIndexLockKey, session-level, and returns ErrSearchIndexBuildHeld, building nothing, where
 // another session holds it; it polls nothing and waits for nothing, so the caller decides when to
 // try again (cmd/dispatch's boot, api.RunSearchIndexBuild). The session takes the runner's pinned
@@ -188,11 +226,12 @@ const searchIndexKeyName = "the search index build's advisory lock"
 // (pgmigrate.Locking.ExecNonTransactional), which gives the session the runner's build settings
 // (maintenance_work_mem at pgmigrate.IndexBuildMaintenanceWorkMem or the session's own, whichever is
 // larger, no parallel maintenance worker, each lock wait bounded by pgmigrate.IndexBuildLockTimeout)
-// and first drops an INVALID index of the same name on search_items with DROP INDEX CONCURRENTLY:
-// the leftover of a build that failed or was killed, which IF NOT EXISTS would skip over. It logs
-// each build's start, and its end with how long it took. A build that fails returns its error at
-// once, with the names built before it; the next call drops the INVALID index it left and builds it
-// again.
+// and first drops an INVALID index of the same name on the index's table with DROP INDEX
+// CONCURRENTLY: the leftover of a build that failed or was killed, which IF NOT EXISTS would skip
+// over. It logs each build's start, and its end with how long it took. A build that fails returns
+// its error at once, with the names built before it; the next call drops the INVALID index it left
+// and builds it again. So a graph whose build fails leaves every one of searchIndexes built before
+// it, and a search of the present reads them while the next call builds the graph again.
 //
 // It frees the key before it closes the connection, so the key is free when it returns; a try
 // another session's key refused takes nothing, so its connection goes back to the pool. Where ctx
@@ -226,22 +265,31 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err err
 	}
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
-	for _, index := range searchIndexes {
-		state, err := searchIndexState(ctx, conn, index.Name)
-		if err != nil {
-			return built, err
+	for _, group := range searchIndexGroups {
+		for _, index := range group.indexes {
+			state, err := searchIndexState(ctx, conn, group.table, index.Name)
+			if err != nil {
+				return built, err
+			}
+			if state == searchIndexValid {
+				continue
+			}
+			started := time.Now()
+			slog.Info("dispatch: building a search index", "index", index.Name, "table", group.table, "leftover", state == searchIndexLeftover)
+			if group.maintenanceWorkMem != "" {
+				// Session-level, so the runner's restore after the build leaves it for the group's
+				// next build; the builds' connection is closed once they end (freeKeyThenClose).
+				if _, err := conn.Exec(ctx, "select set_config('maintenance_work_mem', $1, false)", group.maintenanceWorkMem); err != nil {
+					return built, fmt.Errorf("set the maintenance_work_mem of the search index %s: %w", index.Name, err)
+				}
+			}
+			build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
+			if err := locking.ExecNonTransactional(ctx, conn, build, nil); err != nil {
+				return built, fmt.Errorf("build the search index %s: %w", index.Name, err)
+			}
+			slog.Info("dispatch: built a search index", "index", index.Name, "table", group.table, "took", time.Since(started).String())
+			built = append(built, index.Name)
 		}
-		if state == searchIndexValid {
-			continue
-		}
-		started := time.Now()
-		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
-		build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
-		if err := locking.ExecNonTransactional(ctx, conn, build, nil); err != nil {
-			return built, fmt.Errorf("build the search index %s: %w", index.Name, err)
-		}
-		slog.Info("dispatch: built a search index", "index", index.Name, "took", time.Since(started).String())
-		built = append(built, index.Name)
 	}
 	return built, nil
 }
@@ -272,16 +320,16 @@ func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), er
 	return pooled.Conn(), pooled.Release, nil
 }
 
-// searchIndexCondition is what the catalog holds of one of searchIndexes.
+// searchIndexCondition is what the catalog holds of one index BuildSearchIndexes builds.
 type searchIndexCondition int
 
 const (
-	// searchIndexMissing: no index of the name on search_items.
+	// searchIndexMissing: no index of the name on its table.
 	searchIndexMissing searchIndexCondition = iota
-	// searchIndexLeftover: an index of the name on search_items that is not valid, ready and live:
+	// searchIndexLeftover: an index of the name on its table that is not valid, ready and live:
 	// the leftover of a build that failed, was killed or still runs.
 	searchIndexLeftover
-	// searchIndexValid: an index of the name on search_items that a search can read.
+	// searchIndexValid: an index of the name on its table that a search can read.
 	searchIndexValid
 )
 
@@ -290,12 +338,12 @@ const (
 // finished, and DROP INDEX CONCURRENTLY sets false first.
 const searchIndexReadable = `i.indisvalid and i.indisready and i.indislive`
 
-// searchIndexState reads the catalog's condition of the index name on search_items.
-func searchIndexState(ctx context.Context, conn *pgx.Conn, name string) (searchIndexCondition, error) {
+// searchIndexState reads the catalog's condition of the index name on table.
+func searchIndexState(ctx context.Context, conn *pgx.Conn, table, name string) (searchIndexCondition, error) {
 	var readable bool
 	err := conn.QueryRow(ctx, `select `+searchIndexReadable+`
 		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = 'search_items'::regclass and c.relname = $1`, name).Scan(&readable)
+		where i.indrelid = to_regclass($1) and c.relname = $2`, table, name).Scan(&readable)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return searchIndexMissing, nil
@@ -309,18 +357,25 @@ func searchIndexState(ctx context.Context, conn *pgx.Conn, name string) (searchI
 
 // SearchIndexesReady reads, in one statement of the catalog, whether every one of searchIndexes
 // exists on search_items, valid, ready and live, which is when a search of the present can read
-// them (api's searchIndexesReady).
+// them (api's searchIndexesReady). It reads none of meaningIndexes, so the binary graphs, built
+// after them, hold no search back.
 func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
-	names := make([]string, len(searchIndexes))
-	for i, index := range searchIndexes {
+	return s.indexesReady(ctx, keywordIndexGroup, "the search indexes")
+}
+
+// indexesReady reads, in one statement of the catalog, whether every index of group exists on
+// its table, valid, ready and live. what names the group in its error.
+func (s *Store) indexesReady(ctx context.Context, group searchIndexGroup, what string) (bool, error) {
+	names := make([]string, len(group.indexes))
+	for i, index := range group.indexes {
 		names[i] = index.Name
 	}
 	var ready bool
-	if err := s.Pool.QueryRow(ctx, `select count(*) = $2
+	if err := s.Pool.QueryRow(ctx, `select count(*) = $3
 		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and `+searchIndexReadable,
-		names, len(names)).Scan(&ready); err != nil {
-		return false, fmt.Errorf("read whether the search indexes are built: %w", err)
+		where i.indrelid = to_regclass($1) and c.relname = any($2::text[]) and `+searchIndexReadable,
+		group.table, names, len(names)).Scan(&ready); err != nil {
+		return false, fmt.Errorf("read whether %s are built: %w", what, err)
 	}
 	return ready, nil
 }

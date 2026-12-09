@@ -429,29 +429,36 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 }
 
 // TestSeedWithoutMigratingBuildsNoSearchIndex holds Seed with Migrate false, as --no-migrate runs
-// it, to building none of the search indexes a server's boot builds (store.BuildSearchIndexes):
-// the measurement protocol seeds that way a database another commit migrated, whose schema may
-// carry no search_items, or carry it with none of this release's indexes. Each row is such a
-// database, made from one migrated to the head as TestSeedOnTheSchemaBeforeTheSearchTable makes
-// its own: with no search table, Seed seeds it to its end; with the search table and its indexes
-// dropped, Seed seeds it and leaves no search index on it, so the baseline holds only what its own
-// commit built.
+// it, to building none of the indexes a server's boot builds (store.BuildSearchIndexes): the
+// search indexes and the binary meaning graphs. The measurement protocol seeds that way a database
+// another commit migrated, whose schema may carry no search_items, or carry it with none of this
+// release's indexes. Each row is such a database, made from one migrated to the head as
+// TestSeedOnTheSchemaBeforeTheSearchTable makes its own: with no search table, Seed seeds it to
+// its end; with the search table, its indexes and the binary graphs dropped, Seed seeds it and
+// leaves none of them on it, so the baseline holds only what its own commit built.
 //
 // Negative control: with the build run whatever Migrate says, the first row fails reading
 // search_items' indexes on a database that has no such table (SQLSTATE 42P01), and the second
-// finds every search index the seed built.
+// finds every search index the seed built. With writeEmbeddings building every graph hnswIndexes
+// names whether or not it stood, the second row finds the binary graphs.
 func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	t.Parallel()
-	names := make([]string, 0, len(store.SearchIndexes()))
-	for _, index := range store.SearchIndexes() {
+	names := make([]string, 0, len(store.SearchIndexes())+len(store.MeaningIndexes()))
+	for _, index := range append(store.SearchIndexes(), store.MeaningIndexes()...) {
 		names = append(names, index.Name)
+	}
+	// The schema before the search table holds no binary graph either: the release that builds
+	// them builds the search table's indexes too.
+	graphs := make([]string, 0, len(store.MeaningIndexes()))
+	for _, index := range store.MeaningIndexes() {
+		graphs = append(graphs, index.Name)
 	}
 	for _, row := range []struct {
 		name string
 		// drop makes the row's schema from the head's.
 		drop string
 	}{
-		{"the schema before the search table", dropBeforeSearchTable},
+		{"the schema before the search table", dropBeforeSearchTable + ";\ndrop index " + strings.Join(graphs, ", ")},
 		{"the search table with none of its indexes", "drop index " + strings.Join(names, ", ")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
