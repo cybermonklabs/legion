@@ -1,8 +1,12 @@
 /** @stack real
  * A priority description's editor stores the Markdown of an item with words whose sublist's first
  * item opens with a code block or a quote, which Tab makes, and reopens it with that sublist kept.
- * No document row stays: its save uses the Go renderer, whose writing of every R4 shape
- * c-sublist-writers proves, so it already passes without the Proof writers' fix. */
+ * A priority description stores the browser editor's own writing, so these rows exercise that
+ * save. A document stores the Go renderer's writing (`Render`), which already keeps these shapes:
+ * TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock in
+ * packages/envoy/internal/dispatch/pmdoc/sublist_opening_with_a_block_test.go holds it to its
+ * exact Markdown and to the exact tree that both Go's Parse and the browser editor's engine read
+ * back from it, block ids left out. */
 import type { Page } from "@playwright/test";
 import { fromMarkdown } from "mdast-util-from-markdown";
 

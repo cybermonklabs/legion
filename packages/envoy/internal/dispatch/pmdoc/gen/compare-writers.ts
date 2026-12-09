@@ -45,9 +45,9 @@
 // compared too, by the same rules, through a neutralized copy of the whole document when it holds
 // the shape: a whole writing that fails them is listed as block "whole", class other.
 //
-// It prints one line per differing block, then a count per writer and class, and exits 1 when
-// any block is other, naming each. Its last lines list each entry and block whose writing changed
-// in the shape's class.
+// It prints one line per differing block, then a count per writer and class. When any block is
+// other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
+// block whose writing changed in the shape's class, and it exits 0.
 import {
   copyFileSync,
   existsSync,

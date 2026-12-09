@@ -213,14 +213,16 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   });
 }
 
-// An emptied task followed by a code block, a quote or a footnote definition is outside the
-// sublist fix: each writer must keep main's exact bytes, even though no Markdown reads the
-// emptied task back as a task. The first six rows are compare-writers.ts's unparsedFixtures:
-// three second items and three first sub-items under words, all tight. Their bytes are main's
-// headless and live writings from the tool's emptied-task-code control. The last three rows
-// leave the nested task spread, so they also guard against removing its empty paragraph. Main's
-// preset writer puts a blank line after that paragraph, then inserts the task box after the
-// marker's newline: the box's line ends in a space, and the block starts on the following line.
+// An emptied task followed by a code block, a quote or a footnote definition is written as the
+// preset writes it, though no Markdown reads the emptied task back as a task:
+// `nonInterruptingSublistJoin` and `withSpreadSubItemsOnMarkerLine` (src/empty-list-paragraph.ts)
+// both leave a task as the preset writes it, so each writer gives the preset's exact bytes. The
+// first six rows are the six tight documents of compare-writers.ts's
+// `emptied-task-items-before-a-block` entry: three tasks as a task list's second item and three as
+// the first sub-item under words. The last three rows leave the nested task spread, so they also
+// fail if a writer drops the task's empty paragraph. In them the preset puts a blank line after
+// that paragraph, then inserts the task box after the marker's newline: the box's line ends in a
+// space, and the block starts on the following line.
 const emptiedTaskBlockRows: readonly (readonly [
   markdown: string,
   written: string,
