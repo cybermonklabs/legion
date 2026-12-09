@@ -288,8 +288,11 @@ The candidate may remain unmerged.
 
 The caller's three manual workflow inputs remain `driver_commit`, `candidate_commit` and `probe_context`.
 This repository adds no sandbox workflow.
-The sandbox's committed configuration supplies `A`, `B`, the fixture check id and, for negative contexts, the real negative branch and its pinned head.
-Create that branch separately from `B` with a distinct real commit.
+The sandbox's committed configuration supplies `A` and the fixture check id.
+The merge that makes `B` also commits the sandbox's workflows, so the configuration cannot name `B`: the sandbox takes `B` from its first-parent history.
+For a negative context, the sandbox reads the real negative branch's head at run time from the fetched ref.
+The driver takes `B` as `--sandbox-commit` and that head as `--negative-commit`.
+Create the negative branch separately from `B` with a distinct real commit.
 Do not overwrite an existing ref.
 Delete only that task-owned ref after its last proof run.
 
