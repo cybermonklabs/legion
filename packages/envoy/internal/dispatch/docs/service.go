@@ -539,9 +539,6 @@ type Service struct {
 	// reservation on the room's record and is about to wait for it (awaitRetirement). Nil outside
 	// tests; tests use it to see the wait.
 	awaitingRetirement func(room string)
-	// awaitingRecovery observes the specific call about to wait for a failed room's eviction.
-	// Nil outside tests; the callback must not block or change recovery.
-	awaitingRecovery func(context.Context, string)
 	// bootstrapping runs as a room's load hook decodes state, the stored state its load read, into
 	// the room's document (bootstrapLoadedState). Nil outside tests; tests use it to count the
 	// decodes a room's load makes and to see which state each decodes.
@@ -3725,9 +3722,6 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 	if ctx.Value(withoutRecoveryWait{}) != nil {
 		// The caller logs what it went without, which says more than the room alone.
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
-	}
-	if s.awaitingRecovery != nil {
-		s.awaitingRecovery(ctx, room)
 	}
 	select {
 	case <-done:

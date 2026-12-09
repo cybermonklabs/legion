@@ -798,10 +798,12 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 		// Shutdown exhausts its drain budget on the paused append, then retries the room while
 		// the publish is still inside it. The test advances the armed budget on its clock.
 		{"Shutdown with a connected editor", true, true, true, func(service *Service, _ string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), ShutdownDrainBudget+11*time.Second)
-			defer cancel()
-			_ = service.Shutdown(ctx)
-			return nil
+			ctx := testwait.Context(t)
+			err := service.Shutdown(ctx)
+			if ctx.Err() != nil {
+				t.Errorf("Shutdown returned after its shared context ended: %v", ctx.Err())
+			}
+			return err
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -941,7 +943,11 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			if err := testwait.Receive(t, "the committed write's publish to return once it was let go", written); err != nil {
 				t.Fatalf("write: %v", err)
 			}
-			if err := testwait.Receive(t, "the close to return once the publish had left the room", closed); err != nil {
+			if err := testwait.Receive(t, "the close to return once the publish had left the room", closed); test.drains {
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Shutdown = %v, want the held append's drain deadline exceeded", err)
+				}
+			} else if err != nil {
 				t.Fatalf("close the room: %v", err)
 			}
 			if test.closes && service.srv.GetDoc(artifactID) == live {

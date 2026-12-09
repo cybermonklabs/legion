@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recoveryBound bounds the remaining waitFor and awaitOwnerLockTaken probes and recovery-path
-// hang guards. Refusal and recovery receipts use the shared test deadline.
 const recoveryBound = 10 * time.Second
 
 // seedFoldableText seeds the document as markdown in rows older than the tail, so a failed room's
@@ -502,30 +500,30 @@ func TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom(t *testing.T) {
 		_, err := service.BlockPath(WithoutRecoveryWait(ctx), artifactID, blocks[0].ID)
 		return err
 	})
-	waiting := make(chan struct{}, 1)
-	readCtx := context.WithValue(ctx, &waiting, true)
-	service.awaitingRecovery = func(call context.Context, room string) {
-		if call == readCtx && room == artifactID {
-			signal(waiting)
-		}
-	}
+	ids := make(chan uint64, 1)
 	waited := make(chan error, 1)
 	go func() {
-		_, err := service.BlockPath(readCtx, artifactID, blocks[0].ID)
+		ids <- goroutinetest.ID()
+		_, err := service.BlockPath(ctx, artifactID, blocks[0].ID)
 		waited <- err
 	}()
+	readID := testwait.Receive(t, "the unmarked block path read's goroutine to start", ids)
+	readHeader := fmt.Sprintf("goroutine %d ", readID)
 	testwait.Until(t, "the unmarked block path read to wait for the failed room's recovery", func() (string, bool) {
 		select {
 		case err := <-waited:
-			t.Fatalf("a block path read without the mark returned %v before the room recovered", err)
+			t.Fatalf("a block path read without the mark never waited for recovery: returned %v before the room recovered", err)
 		default:
 		}
-		select {
-		case <-waiting:
-			return "the read reached its recovery wait", true
-		default:
-			return "the read has not reached its recovery wait", false
+		for _, trace := range goroutinetest.Traces() {
+			if !strings.HasPrefix(trace, readHeader) {
+				continue
+			}
+			header, frames, _ := strings.Cut(trace, "\n")
+			return trace, strings.Contains(header, " [select") &&
+				strings.Contains(frames, "(*Service).awaitRoomRecovery(")
 		}
+		return "the unmarked block path read's goroutine has no trace", false
 	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release document lock: %v", err)

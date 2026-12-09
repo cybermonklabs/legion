@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storeStepWait bounds the remaining queue-behind-a-hold probes and the horizon Await.
-// A released writer's completion uses the shared test deadline.
 const storeStepWait = 30 * time.Second
 
 // TestEveryDocsStoreWriterTakesTheStoreLockOrder is this package's half of the check

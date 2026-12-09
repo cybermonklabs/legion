@@ -541,9 +541,8 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	return recorded, unsubscribe
 }
 
-// roomWait bounds the remaining room waits: waitFor probes, Authenticate and WaitForText calls,
-// and socket read deadlines. It is the smaller of roomWaitCap and what the binary's deadline
-// leaves after roomWaitMargin (testwait.Remaining), so a room that never finishes fails by name and
+// roomWait is the smaller of roomWaitCap and what the binary's deadline leaves after
+// roomWaitMargin (testwait.Remaining), so a room that never finishes fails by name and
 // leaves the binary's timeout to the package's later tests. A deadline that leaves no more than
 // roomWaitMargin to begin with fails once, by name, saying whether the -timeout was too short or
 // the tests before used it up.
