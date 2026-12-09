@@ -78,6 +78,9 @@ const (
 	searchOutcomeCanceled = "canceled"
 )
 
+// SearchRecordStatuses are the statuses the search writer records.
+var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}
+
 // The reasons a full search's meaning half fell back to keywords, which its record holds whatever
 // the search's status: no embedder configured; the query's embedding ended by its own bound
 // (searchEmbedTimeout); the search's own context ending while it embedded (a person typing on, a
@@ -94,6 +97,11 @@ const (
 	searchFallbackEmbedFailed    = "embed_failed"
 	searchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
 )
+
+// SearchRecordFallbackReasons are the reasons the search writer records for a keyword fallback.
+var SearchRecordFallbackReasons = []string{
+	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
+}
 
 // searchRecordProjectKeys is how many of the projects a search names its record keeps, beside the
 // number it names (searchRecordFilters): GET /api/v2/search-results takes any number of project
