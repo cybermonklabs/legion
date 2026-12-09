@@ -144,7 +144,10 @@
         "hooks/codex-hook.ts",
         "hooks/codex-tool-hook.ts",
         // tests/envoy-client.test.ts runs it as a process.
-        "bin/envoy-send.ts"
+        "bin/envoy-send.ts",
+        // packages/daemon/internal/daemon/delivery_rank_clients_live_test.go, the delivery-rank
+        // proof's c-clients step, runs it.
+        "tests/delivery-rank-clients.ts"
       ]
     },
     "packages/pi-envoy": {

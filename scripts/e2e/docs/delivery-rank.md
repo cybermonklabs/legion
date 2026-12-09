@@ -14,7 +14,8 @@ The compatibility steps start a local Envoy listener so Dispatch receives the ac
 No agent, Docker, live GitHub App or deployed Dispatch is required.
 
 Run it on Linux with Go, git, jj, tmux, jq, awk, tar, Python 3 and libpq.
-The `c-rank-readers` steps also need bun and this checkout's root dependencies (`bun install --frozen-lockfile`).
+The `c-rank-readers` steps and `c-clients` also need bun and this checkout's root dependencies (`bun install --frozen-lockfile`).
+`c-clients` builds the Codex plugin's bundles, which refuses a Bun other than the one `.bun-version` pins.
 Bun is also required when a `c-no-setting` step or `c-scope-expiry` builds the earlier Dispatch (below).
 The PostgreSQL role must be able to create and drop databases.
 The harness starts its own `nats-server` with JetStream.
@@ -78,6 +79,13 @@ It then holds the existing merge-window lease until any earlier pass ends, clear
 It waits for a new completed judgement before comparing the check-run conclusions, titles and summaries.
 Thus an old unchanged verdict cannot satisfy the edit check.
 
+`c-clients` runs `packages/claude-envoy/tests/delivery-rank-clients.ts` once under bun, with the fixture's Dispatch credential.
+The driver builds the Codex plugin's bundles from this checkout into a plugin root of its own (`buildBundles` of `packages/claude-envoy/scripts/build.ts`), and starts the plugin's real server (`bin/envoy-channel.ts --host codex`) over stdio as its `codex` process, so the `dispatch` tool runs the bundled `dist/dispatch.js`.
+It also keeps a live block-mode AskGate record of one session, and runs this checkout's `bun packages/envoy-client/bin/dispatch.ts` as that session.
+Every home, state and configuration directory of each process it starts is its own.
+It prints one JSON report, and the step judges it.
+The step then runs the Codex tool's own test with the package's command for one file (`packages/claude-envoy/README.md`, "Local checks"), whose `--timeout` and preloads that test needs.
+
 The five `c-rank-source` steps read exact source chains, unfinished inputs, done boundaries and caller-relative stored stack lending through Dispatch's across-project route.
 Every explanation array must be present and non-null, including an empty one.
 The private-boundary step compares each unauthorized answer whole before and after Q exists, except for the top-level `read_at`, and checks the browser owner's positive answer.
@@ -122,6 +130,7 @@ The steps of this change's checks, each a paragraph of its check block:
 | `c-rank-readers-tie` | T (place 5) blocked by E1 (P1, place 80) and E2 (P3, place 70), both todo | both inherit T's effective rank, next-issue skips T and prints E2, E1, E2 takes A's freed slot, and their conflicting ready pull requests both pass |
 | `c-rank-readers-edit` | all three fixtures together, A's slot held, and a queue cap of one; A1 becomes P1 and A2 P3, then both return to their original levels, and B1 and E1 become P3 and C1 and E2 become P1, one write at a time | after changed-input processing for each write, the across answer, A's real `legion state` line, next-issue and all window verdicts remain unchanged, the cap orders E2, E1, A1, C1, C2 with B1 held by A1, and no edit grants a slot |
 | `c-rank-readers-chain` | H of A (place 5) blocked by M (place 90), which is blocked by N of B (place 95), and unrelated U of B (place 50), with two occupied slots in B freed one at a time | N inherits H's rank and takes the first freed slot ahead of U; removing M's link to N puts U above N and U takes the next slot; restoring the link restores N's inherited rank; marking M done then puts U above N again |
+| `c-clients` | A1 (P3, place 10), A2 (P2, place 20) and A3 (P1, place 30) of A, all todo; `dispatch next-issue --project A`, `dispatch delivery-rank --project A` with the three as new starts, and the keys-only `dispatch delivery-rank`, each through the Codex plugin's `dispatch` tool and through a session whose AskGate runs in block mode; one `dispatch comment` in that session; then `bun run test tests/codex-dispatch-tool.test.ts` in `packages/claude-envoy` | each of the six sends exits 0 and prints A1, A2, A3, the order of the answer across projects, and neither gate refuses or holds one; the comment is refused with exit 1, `AskGate is on for this session`; the Codex tool's test exits 0 with no failure |
 | `c-rank-source-chain` | H of A (place 5) blocked by M (place 90), M blocked by N of B (place 95), and unrelated U of B (place 50); M's link removed, restored, M moved to `done`, then back to `todo` | exact answers for H, M, N, U: N names ultimate source H and the two ordered links, M names H and one link, H/U name no source; inputs are M/H in key-byte order for N and H for M; removal clears N's explanation, done M stops the walk and appears alone on N's done boundary, and reopening restores the chain and inputs with no done boundary |
 | `c-rank-source-private-boundary` | private H owned by browser person `smoke`, readable N of B and its readable dependant D, then Q of H created as the owner and moved to `done`, blocked by N; real named-B and unscoped-person credentials | H's owner sees exactly Q on N's done boundary; each unauthorized answer is byte-equivalent after removing only top-level `read_at`, no entry or bytes expose Q or H, and every source, chain, input and boundary remains exactly as before Q existed |
 | `c-rank-source-stack` | L4 of A (place 90), lower PR 1, and ready V4 (place 10), upper PR 2 in stack 1 onto `main`, in `acme/widgets`; completed pass, then alice's later request for changes and a real reconcile while the evaluator lease is held, then a new completed pass | L4's separate stored lending is exactly `{issue, pull_request, lender, lender_pull_request, stack, pass_at}` with L4, PR 1, V4, PR 2, stack 1 on `main`, each reference naming `acme/widgets`, and `pass_at` equal to the stored completion timestamp within the posted-run and held-lease bounds; it survives the reconcile unchanged, including `pass_at`, until the evaluator completes again, then becomes exactly `[]`; L4's order entry never inherits from the stack |
@@ -161,6 +170,7 @@ Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step n
 For example, `DELIVERY_RANK_STEPS=c-returned,c-dependencies-chain` selects both returned steps and the chain.
 `DELIVERY_RANK_STEPS=c-across` selects the four answers across projects.
 `DELIVERY_RANK_STEPS=c-rank-readers` selects the five public-project reader steps.
+`DELIVERY_RANK_STEPS=c-clients` selects the step of the Codex tool and the block-mode AskGate session.
 `DELIVERY_RANK_STEPS=c-rank-source` selects the five explanation-source steps.
 `DELIVERY_RANK_STEPS=c-one-order-window,c-own-place-window,c-dependencies-window,c-dependencies-stack,c-dependencies-dependant,c-unread-window` selects the six merge window steps.
 `DELIVERY_RANK_STEPS=c-one-order-admission,c-own-place-admission,c-dependencies-other-project` selects the admission paragraphs of c-one-order and c-own-place and the prerequisite in another project.

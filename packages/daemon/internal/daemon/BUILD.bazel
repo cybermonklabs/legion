@@ -318,6 +318,7 @@ go_test(
         "delivery_rank_across_live_test.go",
         "delivery_rank_admission_live_test.go",
         "delivery_rank_base_live_test.go",
+        "delivery_rank_clients_live_test.go",
         "delivery_rank_fallback_test.go",
         "delivery_rank_fleet_live_test.go",
         "delivery_rank_helpers_test.go",

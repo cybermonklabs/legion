@@ -45,7 +45,7 @@ type deliveryRankProof struct {
 
 // rankStep is one step of the proof. Its name starts with the id of the check it serves: the
 // checks of this change's Verification document (c-one-order, c-returned, c-own-place,
-// c-dependencies, c-across, c-rank-readers, c-rank-source, c-unread, c-no-setting), and the reader release's own checks it still
+// c-dependencies, c-across, c-rank-readers, c-clients, c-rank-source, c-unread, c-no-setting), and the reader release's own checks it still
 // proves (c-event, c-unread, c-compat, c-scope, c-release). base asks for the archived pre-reader
 // build (buildBase), and cli for the branch's `legion` executable.
 type rankStep struct {
@@ -100,6 +100,8 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-rank-readers-tie", false, false, (*deliveryRankProof).readersTie},
 		{"c-rank-readers-edit", false, true, (*deliveryRankProof).readersEdit},
 		{"c-rank-readers-chain", false, false, (*deliveryRankProof).readersChain},
+		// c-clients: the Codex plugin's dispatch tool and a block-mode AskGate session read the rank as Dispatch answers it.
+		{"c-clients", false, false, (*deliveryRankProof).clients},
 		// c-rank-source: exact dependency explanations, private done boundaries and stored stack lending.
 		{"c-rank-source-chain", false, false, (*deliveryRankProof).sourceChain},
 		{"c-rank-source-private-boundary", false, false, (*deliveryRankProof).sourcePrivateBoundary},
