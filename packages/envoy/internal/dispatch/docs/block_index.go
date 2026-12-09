@@ -563,7 +563,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 				// Another build wrote an element this build does not know, during a release; a
 				// build that reads it windows the owner, which stays owed until then.
 				s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
-					"owner", owner.name, "id", id, "error", err)
+					"owner", owner.name, "id", id, "error", LoggedError(err))
 			case err != nil:
 				s.log().Error("dispatch: block index skipped an owner it could not window",
 					"owner", owner.name, "id", id, "error", err)
