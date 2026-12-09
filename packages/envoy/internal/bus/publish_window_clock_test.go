@@ -85,7 +85,7 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 		client := frozenClockClient(t, fake)
 		item := contracts.Envelope{EventID: "evt-publish-window-clock-forward", Topic: subject}
 		err := awaitTheFlushsEnd(t, fake, start.Add(window), "StartRequestStoredTo", func() error {
-			_, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.EventID, subject), window)
+			_, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.EventID, subject), window, bus.Keep{})
 			return err
 		})
 		requireTheFlushsEnd(t, "StartRequestStoredTo", subject, err)

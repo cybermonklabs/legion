@@ -167,6 +167,7 @@ go_test(
         "registration_lost_test.go",
         "release_test.go",
         "remote_nats_test.go",
+        "request_cancel_lock_test.go",
         "request_denied_window_test.go",
         "request_flush_settled_test.go",
         "request_lost_disconnect_line_test.go",
@@ -272,7 +273,7 @@ go_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), for the envoy-go-race-impossible job.
+# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
 # keep
 go_test_part(
     name = "bus_norace_test",

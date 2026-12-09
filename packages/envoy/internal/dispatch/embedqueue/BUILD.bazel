@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = [
     "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
@@ -54,6 +54,7 @@ go_test(
         "coverage_sources_test.go",
         "coverage_stale_statistics_test.go",
         "coverage_test.go",
+        "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
         "limits_test.go",
         "nothingtoembed_test.go",

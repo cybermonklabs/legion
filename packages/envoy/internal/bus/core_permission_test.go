@@ -225,7 +225,7 @@ func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 	window := beyondTheWaits(t)
 	var err error
 	testwait.Returns(t, "the denied forward to return, which one that waits out its window does only after this wait has given up", func() {
-		_, err = client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), window)
+		_, err = client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), window, bus.Keep{})
 	})
 	if !errors.Is(err, bus.ErrPublishDenied) {
 		t.Fatalf("denied forward returned %v, want ErrPublishDenied", err)

@@ -549,7 +549,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 		_, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		confirmed <- err
 	}()
-	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{EventID: "evt-held-handshake-forward", Topic: subject}, "held-handshake-forward", forwardWindow)
+	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{EventID: "evt-held-handshake-forward", Topic: subject}, "held-handshake-forward", forwardWindow, Keep{})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
@@ -671,7 +671,7 @@ func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 		client, server := ownRetryingClient(t, WithClock(fake))
 		cutUntilDisconnected(t, client, server)
 		ended := runCall(func() (*PendingForward, error) {
-			return client.StartRequestStoredTo(item.Topic, item, "forward-window-clock-connection", window)
+			return client.StartRequestStoredTo(item.Topic, item, "forward-window-clock-connection", window, Keep{})
 		})
 		awaitArmedWhileRunning(t, fake, start.Add(window), "the forward's window to be armed on the fake", ended)
 		endsOnlyAt(t, fake, start.Add(window), "the forward's window", ended.done)
@@ -691,7 +691,7 @@ func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 		if err := silent.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the silent subscriber: %v", err)
 		}
-		forward, err := client.StartRequestStoredTo(item.Topic, item, "forward-window-clock-wait", window)
+		forward, err := client.StartRequestStoredTo(item.Topic, item, "forward-window-clock-wait", window, Keep{})
 		if err != nil {
 			t.Fatalf("control: the forward's send answered %v, want it sent", err)
 		}
@@ -1051,7 +1051,7 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 	var forward *PendingForward
 	var err error
 	testwait.Returns(t, "the forward's send to return, on a client whose clock the row never moves", func() {
-		forward, err = client.StartRequestStoredTo(subject, item, "held-write-duplicate", time.Minute)
+		forward, err = client.StartRequestStoredTo(subject, item, "held-write-duplicate", time.Minute, Keep{})
 	})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)

@@ -108,7 +108,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	var forward *PendingForward
 	var err error
 	testwait.Returns(t, "the forward's send to return, on a client whose clock the row never moves", func() {
-		forward, err = client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute)
+		forward, err = client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute, Keep{})
 	})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)

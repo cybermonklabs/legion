@@ -39,7 +39,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	subject := contracts.LegacyAgentSubject("ses_serving_port")
 	var acks []bus.StoredAck
 	for range 2 {
-		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 		if err != nil {
 			t.Fatalf("StartRequestStoredTo: %v", err)
 		}
@@ -64,7 +64,7 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 	}
 
 	const uncaptured = "test.uncaptured.serving-port"
-	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), window)
+	forward, err := client.StartRequestStoredTo(uncaptured, item, bus.ForwardMsgID(item.DedupeKey, uncaptured), window, bus.Keep{})
 	if err != nil {
 		t.Fatalf("StartRequestStoredTo on %s: %v", uncaptured, err)
 	}
@@ -95,7 +95,7 @@ func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 		DedupeKey:      "publish.unnamed",
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "a forward with no Nats-Msg-Id",
-	}, "", 2*time.Second)
+	}, "", 2*time.Second, bus.Keep{})
 	if forward != nil {
 		t.Fatalf("an unnamed forward returned a pending forward; want none, since nothing was sent")
 	}
@@ -178,7 +178,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		}
 		defer client.Close()
 
-		_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+		_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 		if requested <= 0 || requested > window {
 			t.Fatalf("recorded flush budget = %s, want > 0 and <= the %s window", requested, window)
 		}
@@ -199,7 +199,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		defer client.Close()
 
 		// Control: the same subject and envelope are stored while the server runs.
-		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 24*time.Hour)
+		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 24*time.Hour, bus.Keep{})
 		if err != nil {
 			t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
 		}
@@ -213,7 +213,7 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		// Cleanups run last-in first-out, so this thaw precedes startNATS's shutdown.
 		t.Cleanup(thaw)
 
-		_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+		_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, bus.Keep{})
 		if err == nil {
 			t.Fatal("StartRequestStoredTo against a frozen server returned no error; the forward cannot have been flushed")
 		}
