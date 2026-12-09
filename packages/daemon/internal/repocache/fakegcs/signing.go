@@ -68,8 +68,9 @@ func accessDenied(details string) *Refusal {
 
 // Verify checks a request of method for u, received with Host host, and answers the bucket and the
 // object name its path names, or the Refusal that says why it does not hold. The canonical request
-// signs the host without its port, as the conformance file's "Simple GET with non-default hostname"
-// row signs localhost:8080 as host:localhost, and the path and query as RFC 3986 encodes them.
+// signs the path and query as RFC 3986 encodes them, and the host without its port, as the pinned
+// cloud.google.com/go/storage module's internal/test/conformance/v4_signatures.json signs
+// localhost:8080 as host:localhost in its "Simple GET with non-default hostname" row.
 func (v Verifier) Verify(method, host string, u *url.URL) (bucket, object string, err error) {
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
