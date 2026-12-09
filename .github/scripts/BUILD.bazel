@@ -1,4 +1,3 @@
-load("//bazel/go:host.bzl", "host_go_commands")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test", "step_test")
 
@@ -50,6 +49,7 @@ filegroup(
         "//:.github/agent-secrets-client-targets.json",
         "//:.github/envoy-infra-targets.json",
         "//:.github/go-release-targets.json",
+        "//:.github/legion-release-stamps.json",
         "//:.github/workflows/release-envoy-listener.yaml",
         "//:.github/workflows/worker-image.yaml",
         "//tools/bazelci/cmd/release-go:source",
@@ -77,7 +77,7 @@ harness_test(
 
 # Job test: the release scripts. The fold-notes cases run the changie that the job's
 # install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
-# installs from are inputs too, and go-release-notices.sh runs over the three target lists.
+# installs from are inputs too. The license checker refusal cases run the release/image helper.
 harness_test(
     name = "release_push_test",
     timeout = "long",
@@ -85,14 +85,10 @@ harness_test(
     data = [
         "ci-tools.sh",
         "gh-read.sh",
-        "go-release-notices.sh",
-        "release-build-legion.sh",
         "release-bump.sh",
         "release-push.sh",
         "test-lib.sh",
-        "//:.github/agent-secrets-client-targets.json",
         "//:.github/ci-tools.yaml",
-        "//:.github/envoy-infra-targets.json",
         "//:.github/go-release-targets.json",
         "//:.github/private-names.toml",
         "//:.github/workflows/release.yaml",
@@ -1066,6 +1062,7 @@ harness_test(
         "release-build-legion.sh",
         "release-push.sh",
         "test-lib.sh",
+        "//:.github/legion-release-stamps.json",
     ],
     tags = ["no-sandbox"],
     tools = ["go"],
@@ -1546,75 +1543,6 @@ harness_test(
     tools = ["go"],
 )
 
-# The release commands go-release-notices.sh loops over: their Go closures, declared without
-# compiling binaries Bazel never runs.
-go_srcs(
-    name = "go_release_notices_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/infra/cmd/envoy-infra",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
-    ],
-)
-
-# "Check every Go release archive's third-party notices can be written and the cross-built commands
-# compile": go-release-notices.sh writes every notice into this lint target's undeclared outputs.
-# The declared go_licenses tool builds the host checker from tools/go.mod and go.sum once in
-# Bazel's dependency graph, rather than rebuilding it inside the test. go-third-party-notices.sh
-# copies the LICENSE of internal/natschart, and each NOTICE file beside it, into the notices of
-# pulumi-resource-envoy-infra, which links that package. The host go compiles release commands
-# from the build cache setup-bazel moves in from main's go-notices entry on every lint run
-# (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry),
-# and fetches from the proxy any module the job's module cache lacks. The published eternal
-# target and lint configuration's 2,200 s bound remain temporarily; they are not a timing fix
-# (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
-step_test(
-    name = "go_release_notices",
-    timeout = "eternal",
-    command = [
-        "bash",
-        "-c",
-        "mkdir -p \"$$TEST_UNDECLARED_OUTPUTS_DIR/notices\" && " +
-        ".github/scripts/go-release-notices.sh \"$$TEST_UNDECLARED_OUTPUTS_DIR/notices\"",
-    ],
-    data = [
-        "check-private-names.sh",
-        "go-release-notices.sh",
-        "release-build-legion.sh",
-        "release-push.sh",
-        ":go_release_notices_go_srcs",
-        ":go_release_notices_host_go",
-        "//:.github/agent-secrets-client-targets.json",
-        "//:.github/changelog-packages",
-        "//:.github/envoy-infra-targets.json",
-        "//:.github/go-release-targets.json",
-        "//:.github/private-names.toml",
-        "//:.github/workflows/private-names.yaml",
-        "//:go_work",
-        "//packages/envoy/infra/internal/natschart:all_files",
-        "//scripts:go-third-party-notices.sh",
-    ],
-    tags = [
-        "manual",
-        "no-sandbox",
-        "requires-network",
-    ],
-    tools = ["go", "go_licenses"],
-)
-
-# The execution script traverses these same release loops in its source-command mode.
-host_go_commands(
-    name = "go_release_notices_host_go",
-    holder = "go_release_notices",
-    command = {
-        "directory": ".",
-        "describe": ["bash", ".github/scripts/go-release-notices.sh", "-list"],
-    },
-)
-
 # "Check every tracked path has a quality class": git reads each tracked path's class off the root
 # .gitattributes (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate).
 step_test(
@@ -1906,7 +1834,6 @@ exports_files(
         "gh-read.test.sh",
         "go-cpu-exec.py",
         "go-cpu-runner.py",
-        "go-release-notices.sh",
         "go_build_tags.py",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",

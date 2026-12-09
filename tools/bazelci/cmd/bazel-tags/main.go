@@ -8,9 +8,10 @@
 // The inventory includes every merge-group configuration, including suites held back on PRs.
 // A file compiles in a required target in one of two ways:
 //   - Bazel compiles it as a source of a go_library, go_test or go_binary.
-//     cquery supplies configured edges, platforms, tags and transitions. A go_srcs ends the walk
-//     because it holds sources without compiling them. Manual targets count only where the
-//     configuration names them, or a requested target depends on them.
+//     cquery supplies configured edges, platforms, tags and transitions. go_srcs,
+//     go_srcs_for_platform and standalone go_source providers compile nothing. Embedded sources
+//     are credited to their real compiler. Manual targets count only where the configuration
+//     names them, or a requested target depends on them.
 //   - A required test actually runs a host-Go compiler. Its configured execution constructor
 //     supplies the command, preparation and owning Go test; a build-only holder earns no nested
 //     execution credit. Native CGO defaults must resolve or give identical repository file sets.

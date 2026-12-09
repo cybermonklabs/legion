@@ -38,11 +38,11 @@ class ConfigurationsFailed(Exception):
 
 
 def pattern_sets(root):
-    """(job, unit, patterns, configuration) for each pattern set of the configurations file under
-    root, in the file's order: job and unit are the set's `from`, and configuration is the
-    configuration that holds the set (tools/bazelci/cmd/bazel-shards's package doc says what each
-    field is). ConfigurationsFailed where the file cannot be read, or where a set's `from` is no
-    `<job>/<unit>` or its patterns name no target, with every such set named."""
+    """(job, unit, patterns, pattern_set, configuration) for each pattern set of the configurations
+    file under root, in the file's order: job and unit are the set's `from`, patterns is its
+    target-pattern list, pattern_set is the complete set object, and configuration holds it.
+    ConfigurationsFailed where the file cannot be read, a set's `from` is no `<job>/<unit>`, or
+    its patterns name no target, with every such set named."""
     path = os.path.join(root, CONFIGURATIONS)
     try:
         with open(path, encoding="utf-8") as handle:
@@ -61,7 +61,7 @@ def pattern_sets(root):
             elif not patterns or patterns[0].startswith("-"):
                 problems.append(f"{where}: its patterns name no target")
             else:
-                found.append((match.group(1), match.group(2), patterns, configuration))
+                found.append((match.group(1), match.group(2), patterns, pattern_set, configuration))
     if problems:
         raise ConfigurationsFailed(f"{CONFIGURATIONS}: " + "; ".join(problems))
     return found
@@ -122,12 +122,15 @@ def query_rules(text, fields):
     return rules
 
 
-def expression(patterns):
-    """The patterns as one query, read left to right as a command line reads them."""
+def expression(patterns, target_tag=None):
+    """The patterns as one query, optionally restricted to one exact Bazel target tag."""
     text = ""
     for pattern in patterns:
         word = json.dumps(pattern[1:] if pattern.startswith("-") else pattern)
         text = f"({text} {'-' if pattern.startswith('-') else '+'} {word})" if text else word
+    if target_tag:
+        tag = rf"[\[ ]{target_tag}[,\]]"
+        text = f'attr(tags, "{tag}", {text})'
     return text
 
 

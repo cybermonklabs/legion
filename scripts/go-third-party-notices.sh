@@ -18,9 +18,11 @@
 # GO_LICENSES_MODULE names the directory that holds that go.mod and go.sum, for an image build
 # that copies the two files and not the checkout; by default it is the tools directory of the
 # checkout this script is in.
-# GO_LICENSES_BIN, when set, is the declared host checker Bazel supplies through bazel/tools.
+# GO_LICENSES_BIN, when set, is the declared host checker supplied by bazel/go/release.bzl.
 # Normal calls run it without building or looking on PATH; --install builds at that path instead
 # of the default cache path. Without it, release and image calls keep their cached host build.
+# GO_SDK_LICENSE_DIR, when set, supplies the declared SDK LICENSE and adjacent NOTICE files.
+# Other callers read them from GOROOT as before.
 #
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
@@ -44,8 +46,8 @@ fi
 goroot="$(go env GOROOT)"
 export GOROOT="$goroot"
 go_cmd="$goroot/bin/go"
-# The toolchain's version and its host, from one `go env`: the script runs once per release archive
-# (18 times in lint's notices step), and each go process it starts is time on every one of them.
+# The toolchain's version and its host, from one `go env`: the script runs once per archive in the
+# release target lists, and each go process it starts is time on every one of them.
 # The assignment, not the read, runs go, so `set -e` stops the script when it fails; a `go env` that
 # printed fewer than three lines is refused with a message naming the three values it reads.
 go_env="$("$go_cmd" env GOVERSION GOHOSTOS GOHOSTARCH)"
@@ -67,8 +69,7 @@ EOF
 # would fall back to a `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool
 # links a C library no longer depends on which caller's environment builds it first. It takes the
 # caller's GOFLAGS, with -mod=readonly after them: go takes the last -mod a GOFLAGS names, so no
-# caller's -mod replaces it. .github/scripts/go-release-notices.sh exports -trimpath there, so this
-# build's compiles match those of a build cache filled at other paths (that script says why).
+# caller's -mod replaces it. Bazel's declared checker build supplies -trimpath too.
 tool="${GO_LICENSES_BIN:-${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$go_licenses_version-$go_version-$go_hostos-$go_hostarch/go-licenses}"
 if { [ "$1" = --install ] || [ -z "${GO_LICENSES_BIN:-}" ]; } && [ ! -x "$tool" ]; then
   mkdir -p "$(dirname "$tool")"
@@ -158,7 +159,7 @@ chart_dir="$(embedded_license_dir github.com/sjawhar/envoy/infra/internal/natsch
   echo "This file also lists third-party code or data in the repository that the programs include."
   echo "Each module's source is published at the version shown under its module path, or, where a"
   echo "Source line names a replacement, under that path instead."
-  section "Go standard library and runtime $go_version" "BSD-3-Clause" "$goroot/LICENSE"
+  section "Go standard library and runtime $go_version" "BSD-3-Clause" "${GO_SDK_LICENSE_DIR:-$goroot}/LICENSE"
   if [ -n "$ste_dir" ]; then
     section "ste-lint hard rules, ported into internal/dispatch/specform/ste" "MIT" "$ste_dir/LICENSE" \
       "github.com/danyuchn/asd-ste100-skill@32511c6992ecb5f1971e46a2943f2e6adceedafe"

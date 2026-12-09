@@ -235,7 +235,7 @@ filegroup(
 # files .github/scripts/check-ci-images.sh reads image references out of), the scripts the image
 # targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
 # //packages/envoy:smoke_image), and the notices script
-# //.github/scripts:go_release_notices runs and //tools:go_licenses builds with.
+# //bazel/go:release_notices runs and //tools:go_licenses builds with.
 # keep
 exports_files(
     [
@@ -253,6 +253,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//bazel/go:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "//tools:__pkg__",

@@ -423,6 +423,67 @@ check "an exempt job has one" "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}CI_
 check "a test file a step of a job that runs on every change names is that job's" \
   "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
 
+echo "case: target-tag queries match whole Bazel tag-list elements"
+status=0
+python3 - "$script_dir" <<'PY' || status=$?
+import re
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from bazel_patterns import expression
+
+text = expression(["//packages/daemon/cmd/legion:all"], "release-cross-build")
+match = re.fullmatch(r'attr\(tags, "([^"]+)", "//packages/daemon/cmd/legion:all"\)', text)
+if not match:
+    raise AssertionError(f"expected a tag filter over the requested target, got {text!r}")
+pattern = re.compile(match[1])
+for tags, want in [
+    ("[release-cross-build]", True),
+    ("[manual, release-cross-build]", True),
+    ("[release-cross-build, manual]", True),
+    ("[a, release-cross-build, b]", True),
+    ("[]", False),
+    ("[manual]", False),
+    ("[release-cross-build-extra]", False),
+    ("[extra-release-cross-build]", False),
+    ("[release-cross-build_extra]", False),
+    ("[extra_release-cross-build]", False),
+    ("[release-cross-build.v2]", False),
+    ("[v2.release-cross-build]", False),
+    ("[release-cross-build:1]", False),
+    ("[foo/release-cross-build]", False),
+]:
+    got = bool(pattern.search(tags))
+    if got != want:
+        raise AssertionError(f"{text!r} matches {tags!r} = {got}; want {want}")
+PY
+check "the emitted target-tag regex accepts exact tags and rejects near-misses" "$(is "$status" 0)"
+
+echo "case: executed test sets keep coverage beside tagged and untagged build sets"
+build_root="$work/root-build-only"
+cp -r "$root" "$build_root"
+jq '.configurations[1].pattern_sets[0].patterns |=
+      map(select(. != "//tools/..." and . != "//packages/daemon/internal/supervise:supervise_table_pins_test")) |
+    .configurations += [{
+      name: "arm64-release-builds", architecture: "arm64", job: "shard",
+      command: "build", flags: ["--test_timeout=900"],
+      pattern_sets: [
+        {from: "release/builds", target_tag: "release-cross-build", patterns: ["//tools/..."]},
+        {from: "release/compile-only", patterns: ["//packages/daemon/internal/supervise:supervise_table_pins_test"]}
+      ]
+    }]' \
+  "$root/.github/ci/configurations.json" > "$build_root/.github/ci/configurations.json"
+status=0
+build_list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$build_root" 2> "$work/err") || status=$?
+check "the mixed test/build configurations read successfully" "$(is "$status" 0)"
+check "the untagged test set retains execution coverage" \
+  "$(has "$build_list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test")"
+check "the tagged build set gives its matching test no execution credit" \
+  "$(has "$build_list" "target${tab}//tools/moves/registry:registry_test${tab}no-unit${tab}a test target in no job's unit")"
+check "the untagged build set also gives its test no execution credit" \
+  "$(has "$build_list" "target${tab}//packages/daemon/internal/supervise:supervise_table_pins_test${tab}no-unit${tab}a test target in no job's unit")"
+
 # odd_configurations <name> <from> <patterns JSON>: a copy of the checkout above whose
 # configurations file holds one configuration with one pattern set.
 odd_configurations() {

@@ -84,6 +84,7 @@ Forced-order listing completes the real patch, replacement and checksum preparat
 Cipher build metadata calls the constructors the owning tests use, including `backends.All()`, through a Go process inside the Envoy module.
 Only a required test invocation which selects the owning test earns nested execution credit.
 Building a test holder or holding a source-only provider earns none.
+The transitioned `go_srcs_for_platform` rule also earns no compile credit; an embedded `go_source` is credited only to the real compiler that embeds it.
 An unknown test selection or differing native-CGO repository file sets is an unresolved result, not coverage.
 A file that only another build tag compiles gets a compile-only `go_test_part` target under a transition (`race = "on"`, `gotags`).
 Tag it `manual` and name it in a required build configuration, such as `x86-64-build`.
@@ -92,6 +93,9 @@ Tag it `manual` and name it in a required build configuration, such as `x86-64-b
 
 The graph proofs in `bazel/coverage-list.py` and `.github/scripts/ci-bazel-jobs.test.sh` use the same configuration-wide manual-label rule.
 The required-target inventory includes explicitly named compile-only targets, but the comparison with previously executed tests credits only configurations whose command is `test`.
+Build sets with `target_tag` select only that exact Bazel target tag and earn no test ownership.
+Native release links run whole in `arm64-release-builds`, and separate declared notices actions run in `arm64-release-notices`, each a dedicated shard entry.
+Their platform lists and Legion linker assignments come from the existing release manifests and .github/legion-release-stamps.json; the notices checker is the pinned `//tools:go_licenses` in the execution configuration.
 
 A file that only another platform builds gets a cross `go vet` target, as `//packages/envoy:go_vet_windows` is.
 `go run ./tools/bazelci/cmd/bazel-goversions` prints each module that a shipped binary's recipe links at another version than the one Bazel builds and tests with.
