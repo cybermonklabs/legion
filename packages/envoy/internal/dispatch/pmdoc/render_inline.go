@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -339,6 +340,7 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 // as it is (angleOpener).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
+	r.htmlLine = 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
@@ -444,6 +446,25 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			r.endLine(true)
 			r.writeSyntax("\n" + prefix)
+			// Inline HTML right after the break stands at the start of the next line, where HTML
+			// on which a reader opens a block of HTML ends the paragraph: the browser editor's
+			// parser where micromark opens one, and Go's reader, which keeps goldmark's block
+			// parser, where goldmark does as well, and Go's reader refuses either block
+			// (ErrBlockHTML). Whether one opens can turn on the whole line, the text after the HTML
+			// included: goldmark opens one on `<meta\ta="b">` alone on its line and none on it
+			// before more text. So the line is written as it is and judged once it ends
+			// (indentHTMLLine): where Go's reader refuses it, it is written four columns past the
+			// paragraph's content, where no block opens and the indented code the line would be
+			// cannot interrupt a paragraph, so the line stays the paragraph's and both readers take
+			// the spaces off it. HTML on which neither reader opens a block, such as `<i>`, stands
+			// at the line's start. The browser editor's writer spells the break so too
+			// (packages/proof-editor/src/hard-break-before-html.ts). The line is judged only where
+			// breakLineHTML holds the HTML: in a paragraph outside a table cell, after a hard break
+			// node, which a line feed in text the tree holds is not (writtenLineBreaks). In a
+			// heading of level 1 or 2 the HTML stands at the line's start as it is.
+			if index+1 < len(nodes) && nodes[index+1].Type == "html" && r.breakLineHTML[nodes[index+1]] {
+				r.htmlLineAt = r.b.Len()
+			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
 			r.closeMarks(active, escapePipes)
@@ -456,7 +477,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.closeMarks(active, escapePipes)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			r.writeSyntax(escapeTableHTMLPipes(value, escapePipes))
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, escapePipes)
@@ -480,8 +501,14 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 // which goldmark can read as a paragraph. A lone `:::` at the prefix of the typed block around it
 // closes that block, which the line read on its own cannot show. A line the textblock goes on past,
 // at a line ending in its text or a hard break (continues), is judged with a line of text after
-// it: a task marker opens a list item only where the paragraph goes on.
+// it: a task marker opens a list item only where the paragraph goes on. A line inline HTML opens
+// after a hard break is judged first, as a whole (indentHTMLLine). A line right after a line of
+// inline HTML that needs the paragraph above it (htmlLine) is read after that line as written, in
+// its containers, behind a paragraph line no table heads (htmlProbeHead): that line may stand four
+// columns in or continue its containers lazily, which no reading of the lines without their
+// containers' prefix keeps.
 func (r *renderer) endLine(continues bool) {
+	r.indentHTMLLine()
 	candidate := r.heldLineStart
 	if candidate == nil {
 		return
@@ -503,12 +530,21 @@ func (r *renderer) endLine(continues bool) {
 		if continues {
 			judged, rewritten = judged+"\nx", rewritten+"\nx"
 		}
-		var footnote string
-		if readFrom == r.footnoteLineAt && r.footnoteLabel != "" {
-			footnote = r.footnoteLabel
-		}
 		htmlBlock := candidate.char == '<' && candidate.firstOnLine && htmlBlockStart(line[offset:], candidate.afterLine)
-		if !htmlBlock && lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote) {
+		var reads bool
+		switch {
+		case htmlBlock:
+		case readFrom != lineFrom && readFrom == r.htmlLine && r.htmlLine > 0:
+			head := r.htmlProbeHead() + "\n" + before
+			reads = slices.Equal(blockKinds(head+judged), blockKinds(head+rewritten))
+		default:
+			var footnote string
+			if readFrom == r.footnoteLineAt && r.footnoteLabel != "" {
+				footnote = r.footnoteLabel
+			}
+			reads = lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote)
+		}
+		if reads {
 			return
 		}
 	}
