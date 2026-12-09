@@ -3557,7 +3557,7 @@ func (c *Client) Publish(item contracts.Envelope) error {
 // (publishWithinBudget in cmd/listener), so an attempt that cannot reach the bus ends inside the
 // bound the report gave it, but for that wait. The listener's HTTP handlers bound their publishes
 // by their own ctx the same way, through PublishEachWithin (the webhook routes),
-// PublishAckWithinKeptFor (the send route) and PublishAckOnWithHeader (the publish route).
+// PublishAckWithHeader (the send route) and PublishAckOnWithHeader (the publish route).
 func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) error {
 	_, err := c.PublishReportingDuplicateWithin(ctx, item)
 	return err
@@ -4048,7 +4048,7 @@ func preconditionLost(err error) bool {
 //
 // ctx is the publish's bound, so it is both what the wait for a reconnect ends with and the window
 // publishConfirmed flushes and confirms within. A caller answering inside a deadline of its own
-// (the listener's routes: a publish through PublishAckWithinKeptFor, PublishAckOn or
+// (the listener's routes: a publish through PublishAckWithHeader, PublishAckOnWithHeader or
 // PublishEachWithin) is held past it
 // only by the publish's and the flush's waits for nats.go's connection lock, which they take
 // before they wait on ctx: a publish made while a reconnect's handshake holds that lock waits for

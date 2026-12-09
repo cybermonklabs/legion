@@ -86,19 +86,24 @@ func (f fixture) resolver(log *testlog.Buffer, operator []string, roleFiles map[
 	}
 }
 
-// environment is the read's environment for list: minimal's variables, then PI_CONFIG_FILES.
+// environment is the environment of the test's own runs of the pinned Oh My Pi for list:
+// minimal's variables, then PI_CONFIG_FILES. It carries the read's overlays and HOME, and the
+// fixture's TMPDIR, not the `tmp` directory of the read's own working directory.
 func (f fixture) environment(list []string) []string {
 	return append(minimal(f.getenv, f.home), "PI_CONFIG_FILES="+strings.Join(list, ":"))
 }
 
-// printed is the value the pinned Oh My Pi itself prints for list, run as the read runs it.
+// printed is the value the pinned Oh My Pi itself prints for list, in an independent run with the
+// read's overlays and HOME, in / under the fixture's TMPDIR (environment), not in the read's own
+// new working directory.
 func (f fixture) printed(t *testing.T, list []string) json.RawMessage {
 	t.Helper()
 	return printedChains(t, f.omp, "/", f.environment(list))
 }
 
-// printedRoles is the modelRoles value the pinned Oh My Pi itself prints for list, in a run of its
-// own (`config get modelRoles --json`), with the read's environment.
+// printedRoles is the modelRoles value the pinned Oh My Pi itself prints for list, in an
+// independent run of its own (`config get modelRoles --json`) with the read's overlays and HOME, in
+// / under the fixture's TMPDIR (environment), not in the read's own new working directory.
 func (f fixture) printedRoles(t *testing.T, list []string) json.RawMessage {
 	t.Helper()
 	return printedSetting(t, f.omp, "modelRoles", "/", f.environment(list))
@@ -128,8 +133,9 @@ func (f fixture) listed(t *testing.T, list []string) answerchains.Settings {
 	return answerchains.Settings{FallbackChains: printed.Chains.Value, ModelRoles: printed.Roles.Value}
 }
 
-// refusal is the last `error:` line of the pinned Oh My Pi's refusal of list, run as the read
-// runs it.
+// refusal is the last `error:` line of the pinned Oh My Pi's refusal of list, in an independent
+// run with the read's overlays and HOME, in / under the fixture's TMPDIR (environment), not in
+// the read's own new working directory.
 func (f fixture) refusal(t *testing.T, list []string) string {
 	t.Helper()
 	stdout, stderr, err := ompRun(t, f.omp, "retry.fallbackChains", "/", f.environment(list))
@@ -716,7 +722,9 @@ func TestTheReadTakesNoProjectSettingsFromTheDaemonsWorkingDirectory(t *testing.
 // answer-* directory directly under the work directory Read is given, whose environment is
 // PI_CONFIG_FILES, HOME the home Read is given, the daemon's PATH and LANG, TMPDIR the `tmp`
 // directory of that working directory, and nothing else getenv would answer, its HOME and TMPDIR
-// included. That one command answers both the chains and the model roles of the list.
+// included. That one command answers both the chains and the model roles of the list. Once Chains
+// has returned, that working directory is gone, the work directory holds no entry, and the log
+// holds no line.
 func TestTheReadStartsOneCommandThroughTheStarterItIsGiven(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -765,50 +773,12 @@ func TestTheReadStartsOneCommandThroughTheStarterItIsGiven(t *testing.T) {
 	if env := slices.Sorted(slices.Values(cmd.Env)); !slices.Equal(env, want) {
 		t.Errorf("the read ran under %q, want %q", env, want)
 	}
-}
-
-// The read keeps its temporary files in a working directory of its own and removes it: the TMPDIR
-// the started command is handed lies inside the command's working directory, which no longer
-// exists once Chains has returned, leaving the work directory Read is given with no entry, and the
-// read still answers what Oh My Pi prints for the list.
-func TestTheReadKeepsItsTemporaryFilesInItsOwnDirectoryAndRemovesIt(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	own := writeOverlay(t, t.TempDir(), "implementer.yml", chainOverlay("default", "anthropic/claude-opus-5-5", "openai/gpt-5")+"modelRoles:\n  default: openai/gpt-5\n")
-	var started []*exec.Cmd
-	record := func(cmd *exec.Cmd) (func(), error) {
-		started = append(started, cmd)
-		return procgroup.NoReaper(cmd)
-	}
-	var log testlog.Buffer
-	r := answerchains.Resolver{
-		RoleFiles: map[claim.Role][]string{claim.RoleImplementer: {own}},
-		Read:      answerchains.Read("", f.getenv, f.home, f.work, record),
-		Log:       slog.New(slog.NewJSONHandler(&log, nil)),
-	}
-
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
-	if len(started) != 1 {
-		t.Fatalf("one Chains call started %d commands through its starter, want one", len(started))
-	}
-	cmd := started[0]
-	var tmp string
-	for _, pair := range cmd.Env {
-		if value, ok := strings.CutPrefix(pair, "TMPDIR="); ok {
-			tmp = value
-		}
-	}
-	if !filepath.IsAbs(cmd.Dir) || !strings.HasPrefix(tmp, cmd.Dir+string(filepath.Separator)) {
-		t.Errorf("the read ran in %q with the TMPDIR %q, want a TMPDIR inside its working directory", cmd.Dir, tmp)
-	}
 	if _, err := os.Stat(cmd.Dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the read's working directory %s after Chains returned: %v; want it removed", cmd.Dir, err)
 	}
 	if entries, err := os.ReadDir(f.work); err != nil || len(entries) != 0 {
 		t.Errorf("the work directory %s after Chains returned holds %v (%v); want no entry", f.work, entries, err)
 	}
-	requireChains(t, got.FallbackChains, f.printed(t, []string{own}), "default")
-	requireRoles(t, got.ModelRoles, f.printedRoles(t, []string{own}))
 	if lines := logLines(t, &log); len(lines) != 0 {
 		t.Errorf("the log took %v, want nothing", lines)
 	}
