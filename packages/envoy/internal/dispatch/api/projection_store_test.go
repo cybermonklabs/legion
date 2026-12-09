@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and
@@ -49,22 +50,15 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // one rule the projections rest on: a row of one of them is written only by a transaction that
 // writes the row's node in the store first, and the two commit together or not at all.
 //
-// The source scan is coverage - it names every statement that writes a projected table, so a new
-// writer cannot arrive unnoticed, refuses one whose table is built at runtime at a site the test
-// does not name (runtimeTableSites), and holds each one that makes or unmakes a row or sets a
-// column the store states (projectedColumns, which holds every column of a projected table the
-// census compares, as graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds
-// requires) to the store writer's call path - and the Postgres halves are the proof: a
-// failure injected between the two writes leaves neither side, a row whose node was never
-// written is refused inside the statement that writes it, the real write paths leave every row
-// they insert with its node and its tuples from the transaction that inserted the row, and an
-// update of a column a tuple projects carries the transaction of the tuple it appended.
-//
-// The source scan, the read of the schema's migrations and the database half share nothing:
-// neither the scan nor the read opens a database, and the database run writes nothing either of
-// them reads. So each runs as a parallel subtest of its own, beside the other two, and the two
-// that need no database run where the database half skips (storetest.Open skips it without
-// DISPATCH_TEST_DATABASE_URL).
+// This test is the coverage, and it reads source alone. The scan names every statement that
+// writes a projected table, so a new writer cannot arrive unnoticed, refuses one whose table is
+// built at runtime at a site the test does not name (runtimeTableSites), and holds each one that
+// makes or unmakes a row or sets a column the store states (projectedColumns, which holds every
+// column of a projected table the census compares, as graphcensus's
+// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires) to the store writer's
+// call path; and no migration writes a projected table. The two scans share nothing, so each
+// runs as a parallel subtest of its own, and neither opens a database.
+// TestAProjectionRowCommitsOnlyWithItsNode holds the Postgres halves, which are the proof.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
@@ -75,39 +69,46 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 		t.Parallel()
 		requireNoMigrationWritesAProjection(t)
 	})
-	t.Run("on a database written through the real write paths", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		run := newProjectionRun(t)
-		t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
-			requireNoStoredFunctionWritesAProjection(t, ctx, run)
-		})
-		t.Run("no projected table carries a deferred check", func(t *testing.T) {
-			requireNoDeferredCheckOnAProjection(t, ctx, run)
-		})
-		t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
-			requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
-		})
-		t.Run("every statement of a write runs in the node write's own transaction", func(t *testing.T) {
-			requireOneTransactionPerWrite(t, ctx, run)
-		})
-		t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
-			requireNeitherSideSurvivesAFailure(t, ctx, run)
-		})
-		// The rows are read before any step of the run updates one: an update moves a row's xmin to
-		// its own transaction, which the row's node need not share, so the reparent below comes after.
-		t.Run("the real write paths leave every row they insert with its node and its tuples", func(t *testing.T) {
-			requireEveryRowHasItsNodeAndTuples(t, ctx, run)
-		})
-		t.Run("a reparent's row carries the transaction of the part_of tuple it appended", func(t *testing.T) {
-			requireAReparentCarriesItsTuplesTransaction(t, ctx, run)
-		})
-		t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
-			requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
-		})
-		t.Run("two writers over one node commit one after the other", func(t *testing.T) {
-			requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
-		})
+}
+
+// TestAProjectionRowCommitsOnlyWithItsNode is the Postgres half of the rule
+// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer to: a failure injected between
+// the two writes leaves neither side, a row whose node was never written is refused inside the
+// statement that writes it, the real write paths leave every row they insert with its node and
+// its tuples from the transaction that inserted the row, and an update of a column a tuple
+// projects carries the transaction of the tuple it appended.
+func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run := newProjectionRun(t)
+	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
+		requireNoStoredFunctionWritesAProjection(t, ctx, run)
+	})
+	t.Run("no projected table carries a deferred check", func(t *testing.T) {
+		requireNoDeferredCheckOnAProjection(t, ctx, run)
+	})
+	t.Run("a row naming a node the store does not hold is refused inside the statement", func(t *testing.T) {
+		requireTheForeignKeyRefusesInsideTheStatement(t, ctx, run)
+	})
+	t.Run("every statement of a write runs in the node write's own transaction", func(t *testing.T) {
+		requireOneTransactionPerWrite(t, ctx, run)
+	})
+	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
+		requireNeitherSideSurvivesAFailure(t, ctx, run)
+	})
+	// The rows are read before any step of the run updates one: an update moves a row's xmin to
+	// its own transaction, which the row's node need not share, so the reparent below comes after.
+	t.Run("the real write paths leave every row they insert with its node and its tuples", func(t *testing.T) {
+		requireEveryRowHasItsNodeAndTuples(t, ctx, run)
+	})
+	t.Run("a reparent's row carries the transaction of the part_of tuple it appended", func(t *testing.T) {
+		requireAReparentCarriesItsTuplesTransaction(t, ctx, run)
+	})
+	t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
+		requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
+	})
+	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
+		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
 	})
 }
 
@@ -631,7 +632,8 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
 	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
-	// projected.
+	// projected, for the fills cursorFillTables declares alone (requireEveryCursorFillDeclared,
+	// which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
@@ -938,7 +940,9 @@ func receiverName(fields *ast.FieldList) string {
 // link writer is the second case - refs.IndexBlocks writes the nodes and calls it.
 //
 // A statement whose table is built at runtime is held as the projected tables runtimeTableSites
-// says it reaches (runtimeTableWrites), and fails where the list does not name its site.
+// says it reaches (runtimeTableWrites), and fails where the list does not name its site. The site
+// of CursorFill.batch reaches no projected table for the fills cursorFillTables declares, and a
+// CursorFill on any other table fails here (requireEveryCursorFillDeclared).
 //
 // The writers of comments are held to the commentsRowWriters names, each by the function the
 // scan reports its statement in: another function that makes, unmakes or sets a projected column
@@ -954,6 +958,7 @@ func requireEveryWriteIsOnTheStorePath(t *testing.T, sources *projectionSources)
 			sources.files, len(commentsRowWriters))
 	}
 	runtimeWrites, sites := sources.runtimeTableWrites(t)
+	requireEveryCursorFillDeclared(t)
 	writes := slices.Concat(sources.writes, runtimeWrites)
 	// commentWrites is every held statement of comments by the function it is in, as
 	// commentsRowWriters names one.
@@ -2171,13 +2176,11 @@ func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...
 }
 
 // repositoryRoot is the directory the repository's sources start at, found by climbing out of
-// the package this test runs in.
+// the checkout's directory of the package this test runs in (testcheckout: under Bazel the
+// working directory is the runfiles tree, which is in no repository).
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
-	here, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatalf("read the test's own directory: %v", err)
-	}
+	here := testcheckout.Dir(t)
 	for directory := here; ; {
 		for _, marker := range []string{".git", ".jj"} {
 			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
