@@ -917,6 +917,10 @@
             "//tools/bazelci/cmd/bazel-capture:bazel-capture",
             "//tools/citoolsproof:citoolsproof_registry_test"
           ]
+        },
+        {
+          "from": "tool-fallback/workflow-test-build",
+          "patterns": ["//tools/citoolsproof:citoolsproof_workflow_test"]
         }
       ]
     },
