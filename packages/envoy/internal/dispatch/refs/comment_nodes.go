@@ -57,7 +57,7 @@ type commentRow struct {
 // past the store's address bound (CommentInTheStore), which no writer gives a node. The caller
 // reads it under the owner locks of those comments (LockCommentOwners), which it takes before, so
 // what it reads is what it writes.
-func CommentsNamingNoNode(ctx context.Context, q graphstore.Queryer, ids []string, causes []int64) (CommentWrite, error) {
+func CommentsNamingNoNode(ctx context.Context, q store.Queryer, ids []string, causes []int64) (CommentWrite, error) {
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.author, c.created_at,
 		       coalesce(anchor.ref_key, ''), coalesce(owner.ref_key, ''), named.cause,
