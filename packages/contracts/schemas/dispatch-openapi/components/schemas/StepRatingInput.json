@@ -1,0 +1,144 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "agent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "answers": {
+      "items": {
+        "$ref": "#/components/schemas/StepAnswerInput"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "generation": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "step",
+        "retro",
+        "merge",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "model": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "rating": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "rating_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "report": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "result": {
+      "enum": [
+        "passed",
+        "failed",
+        "stopped",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "returned_to": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "role": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "set_model": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "step": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "task": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "type": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "rating",
+    "rating_reason"
+  ],
+  "type": "object"
+}
