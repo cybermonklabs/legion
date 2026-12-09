@@ -235,10 +235,8 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	// The writer is bound by the first pass that finds NATS connected and the bucket made, as the
 	// running pass binds it, rather than here.
 	h.reconciler.Open = h.openWriter(h.ciClock.Now)
-	// A failed test prints what the harness's Reconciler logged, the error of each read it gave up
-	// on among it. Cleanups run last first, so this one runs before those registered above: before
-	// the writers' watch ends and the GitHub stand-in, the bus client and the database close, so no
-	// teardown that hangs or fails keeps the log out of the test's output.
+	// Print a failed test's Reconciler log before the resource cleanups registered above.
+	// Cleanups registered by the caller after this function returns still run first.
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the Reconciler logged:\n%s", logs.String())
