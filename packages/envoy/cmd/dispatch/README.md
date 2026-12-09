@@ -1540,7 +1540,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The listener must then claim, ask and pass `ClaimStillHeld` before publication; a clear grants no publication.
   One take-up can therefore restore an unchanged head with no webhook or snapshot change.
   A TTL-old stop, whose `verify_retry_at` is zero, stays stopped until expiry if Dispatch never takes its head up.
-  Named residual: the clear, like the retirement's stop, compares the stream before its compare-and-swap, which is the same window every `casRecord` write of the CI store has, `MarkVerified` included, since JetStream's write checks only the key's last revision and not the stream's incarnation.
+  Named residual: the clear, like the retirement's stop and `MarkVerified`, compares the stream before a compare-and-swap on the revision alone, since JetStream's write checks only the key's last revision and not the stream's incarnation (`ClearVerifyStop` and `RetireVerify` write through `casRecord`, and `MarkVerified` through `Store.update`).
   A bucket deleted and made again inside one such write, with the key in the new bucket at the old record's revision, takes that write; a KV revision is the stream's sequence, so the new bucket must already hold that many messages within that write.
   No test holds that this window is closed, and a probe that makes the bucket again inside the clear's write shows the write landing; only a stream field that every listener writes would close it.
   The pass logs each successful clear at INFO, `ci reconcile reactivated a stopped head`, with `repository`, `pr`, `sha`, `generation`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state` and `pull_head_sha`.
@@ -1722,7 +1722,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Dispatch deletes the request at its revision only after the stop committed or the guard found the episode already ended; an answered or refused request, or any error, is not deleted.
   This path never calls `MarkVerified` and authorizes no settlement.
   Each retirement logs one INFO, `ci verify retired an obsolete episode`, with `repository`, `pr`, `sha`, `request`, `episode`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state`, `pull_head_sha` and `stop_revision` (zero when the episode had already ended).
-  A failed delete retries that exact request without another read or stop.
+  A failed delete retries that exact request with no GitHub read, going back through `cistore.Writer.RetireVerify` so the bucket's stream and the record's guard are checked again before `DoneVerifying` runs.
   A successor episode gets its own request and currentness read; an obsolete head eventually costs about two whole reads an hour at the maximum backoff instead of one each minute.
 
 - The listener publishes once the record's `verified_rev` is at or past the revision of its episode's request and below the record's own revision, its `verified_stream` is the bucket's stream now, the record is still ready to settle on what the read merged in, and the record still carries the exact claim ID, generation and snapshot it asked under, as the listener last wrote it (the claim's `claimed_at`), with more than 30 seconds of the claim's life left; that check reads the record fresh, and it is the authorization point (`cistore.Store.ClaimStillHeld`).

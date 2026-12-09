@@ -563,7 +563,6 @@ type VerifyStop struct {
 	VerifyRetryAt int64
 }
 
-// stopOf is st's stop (VerifyStop).
 func stopOf(st State) VerifyStop {
 	return VerifyStop{Generation: st.Generation, VerifyStopped: st.VerifyStopped, VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt}
 }
