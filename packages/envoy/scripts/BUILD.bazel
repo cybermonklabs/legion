@@ -462,7 +462,8 @@ exports_files(
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
 # forced-order.sh copies nats-server out of the module cache, patches it with
 # internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
-# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
+# daemon module's packages, or `go test -tags odatrace,testhooks -race` of the envoy module's,
+# against the copy, in the checkout: no-sandbox, requires-network. It fails a package
 # whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
 # packages' own files, whose odatrace files no default build compiles) and the hooks.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.1, which the VM hub

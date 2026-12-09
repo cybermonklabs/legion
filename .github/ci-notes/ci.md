@@ -3308,7 +3308,7 @@ merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing s
 also restarted the service) took 27 s, against 2 s before, when
 the previous build's compile had filled the caches first. In the dispatch-two-builds job of run
 45360231949, the two steps printed 16 and 67 `go: downloading` lines. Each push to main fills
-go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, which builds the
+go-envoy-test with `go test -count=1 -tags testhooks -run '^$' ./...` over the envoy module, which builds the
 test binary of every package and runs no test, so it holds what both steps' host go builds (the
 twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.

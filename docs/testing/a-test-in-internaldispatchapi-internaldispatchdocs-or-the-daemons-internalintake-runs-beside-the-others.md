@@ -9,7 +9,7 @@ the default logger (`logtest.SetDefault`, `slog.SetDefault`), the environment (`
 Its first line says which ([the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)).
 Those pmdoc seams but `pmdoc.SetBlockIDGenerator` build only under the Go tag `testhooks`, as the test hooks of `packages/envoy` and the seams its `testhooks` files declare do, so a test file that calls one carries `//go:build testhooks`.
 Pass `-tags testhooks` to this module's test and vet commands.
-CI runs `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone without the tag.
+CI's production actions omit it: the untagged build and vet, the production OpenAPI check, the production test unit and the generated Darwin tag sets without it (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
 A docs test that reads the document service's lines gives each service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds, the service's ygo server and its duty loops), sets its own in the `logger` field of each store it builds itself, and runs beside the others;
 only a test of the default itself sets the default logger (`TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine`).
 

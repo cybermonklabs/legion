@@ -43,6 +43,6 @@ The Darwin target still vets every tag set `go_build_tags.py` generates, includi
 Its generated host-Go flags are the existing exception to the base-tag rule.
 `services` builds the production commands untagged, and `production-vet`, in envoy-go-build-production-vet, runs the untagged Linux vet of the module and its tests.
 The first `openapi --check`, in envoy-go-build, builds `//packages/envoy/cmd/dispatch:dispatch` untagged and checks the two public documents.
-The second, in envoy-go-build-production-vet, builds that same target with `--config=testhooks` and checks those documents and `dispatch-openapi-test-hooks.json`.
+The second, in envoy-go-build-production-vet, builds that same target with `--config=testhooks` and checks the two public documents' entries and the test hooks' entries under `packages/contracts/schemas/dispatch-openapi-test-hooks/`.
 The graph's workflow inventory in `.github/scripts/ci-bazel-jobs.test.sh` names the production units and the first OpenAPI step, and refuses a stale exemption or one selecting `testhooks`.
 `.github/scripts/ci-bazel-jobs.test.sh#OPENAPI_BAZEL_STEPS` holds each OpenAPI step to its workflow, its job, its name, its directory and its whole script.

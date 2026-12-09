@@ -665,8 +665,8 @@ with none prints `UNKNOWN: no registry file` and exits 1.
 packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
 ```
 
-It runs only the named tests in only the named packages, `go test -json -count=1 -timeout 5m
--run '^(TEST|…)$' PACKAGE...`, each package a `./` path under `packages/envoy`, and prints
+It runs only the named tests in only the named packages, `go test -json -count=1 -tags testhooks
+-timeout 5m -run '^(TEST|…)$' PACKAGE...`, each package a `./` path under `packages/envoy`, and prints
 `TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`. It exits 1 when no package or no
 test is named, when a package is not a `./` path, when a name is not a Go test name, when a named
 test has no passing run on some store (a test in none of the named packages included), or when go
@@ -700,7 +700,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With none it runs
 its default table, `./internal/cipher/...`, `./cmd/cipherd/` and `./internal/holdrecord/`, less
 the packages its `DEFAULT_EXCEPT` takes out of them (it is empty: a race-lane package under the
-broker's tree that opens no database would be excluded there). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
+broker's tree that opens no database would be excluded there). That is one `go test -json -count=1 -tags testhooks -timeout 15m` from `packages/envoy`, then it
 reads that report. `--var NAME` names a variable the packages need, and repeats; with none it is
 `BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
 `database_skips=UNKNOWN` naming it, and nothing runs.

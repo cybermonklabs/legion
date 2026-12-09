@@ -31,6 +31,8 @@
 #   4. The aggregates and TypeScript modules leave the commit and stay on disk, ignored.
 #   5. It fails while the commit still holds one, so a merge cannot carry one back.
 #
+# A step that main's later layout changes add (the document's line format, one file per route)
+# is added here by the change that makes it.
 set -euo pipefail
 
 generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts packages/contracts/src/dispatch-api-test-hooks.generated.ts)

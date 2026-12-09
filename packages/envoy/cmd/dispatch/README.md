@@ -675,7 +675,7 @@ A hook's `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
 
 A test hook, and each `…ForTest` seam of the server's packages, is in a file under `//go:build testhooks`, and where production code calls it, a `!testhooks` twin beside it does nothing or answers a zero value; a seam that is a plain field a test sets, such as those of the API server (`internal/dispatch/api/server.go`), is in both builds.
 Pass `-tags testhooks` to the module's test and vet commands (Tests, below).
-CI runs `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone without the tag.
+CI's production actions omit it: the untagged build and vet, the production OpenAPI check, the production test unit and the generated Darwin tag sets without it (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
 The untagged vet fails if a file names a tag-only symbol without the tag.
 
 A build from before the `testhooks` tag, such as the previous release that the two-build test and the browser suite's cross-build run start (`scripts/build-dispatch-build.sh`), mounts its hooks and takes the other `DISPATCH_TEST_*` settings only with `DISPATCH_TEST_HOOKS=1`.

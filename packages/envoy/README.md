@@ -124,7 +124,7 @@ go vet ./...
 `testhooks` is this module's base tag: the test hooks, and the seams that the `testhooks` files
 declare, build under it alone; a seam that is a plain field a test sets, such as the func fields
 of `bus.Client`, is in both builds. Pass it to `go test` and `go vet`, joined with a suite's own tag (`-tags natslive,testhooks`).
-CI runs two checks without it: `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone.
+CI's production actions omit it: the untagged build and vet, the production OpenAPI check, the production test unit and the generated Darwin tag sets without it (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
 The untagged `go build ./cmd/dispatch` builds the production server, which serves no hook and
 refuses every nonempty `DISPATCH_TEST_*` setting it names. The end-to-end tests start
 `dispatchd-test`, the tagged build (`cmd/dispatch/README.md`, "dispatchd-test").
