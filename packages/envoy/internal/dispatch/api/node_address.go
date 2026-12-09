@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -48,7 +49,7 @@ import (
 // BLOCK_INDEX_OWED, and that 409 only where the caller may see the document and the document stands
 // under key. A block the caller may not see, of such a document, answers that 409 as a block id the
 // document does not hold answers it, so the owed path keeps refs.Node's rule too.
-func FindNodeUnderIssue(ctx context.Context, q refs.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
+func FindNodeUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
 	kind, address, ok := decodeNodeAddress(id)
 	if !ok {
 		return model.GraphNode{}, nodeNotFound(key, id)
@@ -100,7 +101,7 @@ func decodeNodeAddress(id string) (kind, address string, ok bool) {
 // nodeOf is the node of kind whose store id is address (byRefKey: a document by its ref_key), read
 // for who: refs.Node's node, but for a block of a document, which is documentBlockNode's, held to
 // the issue key where key is not empty.
-func nodeOf(ctx context.Context, q refs.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, bool, error) {
+func nodeOf(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, bool, error) {
 	if kind == refs.BlockNodeKind {
 		node, found, _, err := documentBlockNode(ctx, q, who, key, address)
 		return node, found, err
@@ -114,7 +115,7 @@ func nodeOf(ctx context.Context, q refs.Queryer, who model.Actor, key, kind, add
 // document_blocks holds; where it is owed it is owedBlock's, whose ChangedVersion is the owed
 // version, or 409 BLOCK_INDEX_OWED. key, where it is not empty, is the issue the route holds the
 // document to.
-func documentBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
+func documentBlockNode(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
 	node, found, owed, err = owedBlock(ctx, q, who, key, address)
 	if err != nil || owed {
 		return node, found, owed, err
@@ -164,7 +165,7 @@ func blockIndexOwed(document, block string, version int) error {
 // answers that 409, in the words a block id the document does not hold answers, as refs.Node
 // answers a node reserved for another author what an address nobody holds answers; once the
 // document is indexed both answer the route's 404.
-func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
+func owedBlock(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
 	block, owed, err := refs.OwedBlockNode(ctx, q, who, address)
 	if err != nil || !owed {
 		return model.GraphNode{}, false, owed, err
@@ -184,7 +185,7 @@ func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, addres
 // the documents whose blocks targets name by node id, `<ref_key>#<block id>`, read in one query;
 // a target with no `#` names no such block. A caller reads a block of only those documents on its
 // own (owedBlock), and every other block as the block index holds it.
-func owedDocuments(ctx context.Context, q refs.Queryer, targets []refs.Target) ([]string, error) {
+func owedDocuments(ctx context.Context, q store.Queryer, targets []refs.Target) ([]string, error) {
 	documents := make([]string, 0, len(targets))
 	for _, target := range targets {
 		if document, _, addressed := strings.Cut(target.ID, "#"); addressed && !slices.Contains(documents, document) {

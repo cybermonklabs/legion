@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // --- POST /api/v1/issues/{key}/nodes/{id}/pointers ----------------------------------------------
@@ -75,7 +76,7 @@ type pointerWritten struct {
 // answering FindNodeUnderIssue's 404 as one that does not exist. A check of a document whose block
 // index is owed is read as documentBlockNode reads it, so it is 409 BLOCK_INDEX_OWED while the
 // index is owed.
-func pointerEnd(ctx context.Context, q refs.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, storedEnd, error) {
+func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, storedEnd, error) {
 	if kind == graphstore.TupleHasKind {
 		node, err := lensKindNamed(ctx, q, who, address)
 		return node, storedEnd{kind: graphstore.KindLensKind, id: node.ID}, err

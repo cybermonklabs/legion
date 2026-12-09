@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/sync/singleflight"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // versionTextsHeld is the most stored versions a VersionTexts holds the block texts of. A server
@@ -58,7 +60,7 @@ type VersionTexts struct {
 // nothing is read or parsed. Any other version's markdown is read from artifact_versions and
 // parsed once (parse), and the version is held from then on: the first read of each version in a
 // process pays that parse.
-func (c *VersionTexts) BlockText(ctx context.Context, q Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
+func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
 	key := versionKey{artifactID: artifactID, version: version}
 	texts, found := c.get(key)
 	if !found {
