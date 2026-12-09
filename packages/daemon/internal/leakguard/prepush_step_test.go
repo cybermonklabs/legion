@@ -2886,17 +2886,21 @@ bun_install(
 `
 
 // prepushNativeChecks is the native commit's checks/BUILD.bazel, of the name of the file's
-// repository.
+// repository. The check holds the install through :files, the public target of the head's
+// bun_install that holds its install_fields.json and install.tar, the archive of the whole
+// installed tree, as the head's own Bun targets hold @bun_deps//:files (bazel/bun/inputs.bzl); the
+// rule exports no package.json.
 const prepushNativeChecks = `load(":defs.bzl", "prepush_check_test")
 
 # The check whose work is check-fast.sh. It needs the downloaded file and the installed
-# node_modules, so its preparation fetches both.
+# node_modules, the install's archive and its manifest fields, so its preparation fetches both
+# and its test action reads the installed bytes.
 prepush_check_test(
     name = "fast",
     data = [
         "//:markers",
         "@%s//file",
-        "@prepush_node_modules//:package.json",
+        "@prepush_node_modules//:files",
     ],
 )
 `
