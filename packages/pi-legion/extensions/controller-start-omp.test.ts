@@ -2742,10 +2742,7 @@ test.skipIf(skip)(
     expect(await runSettlement).toMatchObject({ first: "received", final: "done" });
 
     // Neither unreadable JSON nor a future conclusion is evidence of success.
-    for (const options of [
-      { payload: "{not-json" },
-      { conclusion: "unknown_future_conclusion" },
-    ]) {
+    for (const options of [{ payload: "{not-json" }, { conclusion: "unknown_future_conclusion" }]) {
       const uncertain = inbound.storeWorkflowRun(scheduled, options);
       const uncertainSettlement = uncertain.deliverSettled(claimed);
       await settled("the session settled having read the uncertain scheduled run", () =>

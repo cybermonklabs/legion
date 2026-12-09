@@ -27405,7 +27405,9 @@ describe("controller watched-workflow green-run filter", () => {
         "every non-suppressed watched workflow frame to arrive as a card",
         () => session.cards().length === cases.length
       );
-      const deliveredIds = session.cards().map((card) => card.content.match(/\n {2}id: (\S+)/)?.[1]);
+      const deliveredIds = session
+        .cards()
+        .map((card) => card.content.match(/\n {2}id: (\S+)/)?.[1]);
       expect(deliveredIds).toEqual(cases.map((entry) => `evt-${entry.id}`));
       for (const card of session.cards()) {
         expect(card.options).toMatchObject({ triggerTurn: true });
