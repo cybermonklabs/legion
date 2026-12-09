@@ -1,8 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/hash-gate/** hashGateEvent
-//ci:reads packages/daemon/internal/dispatch/testdata/reviews/prekind-artifact.json TestHashGateReadApprovalRecordsOneReading reads the captured artifact read through ../dispatch/testdata/reviews
-
 import (
 	"context"
 	"encoding/json"
