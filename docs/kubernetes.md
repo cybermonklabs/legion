@@ -9901,8 +9901,6 @@ This section is a file of its own: [`docs/rollbacks/20261120210000_issue_release
 
 This section is a file of its own: [`docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md`](rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace).
 
-A rollback past `20261207034849_workspace_no_reader` runs the way back in its rollback file, [Rolling back the release that keeps a pod no path can read until a person confirms](rollbacks/20261207034849_workspace_no_reader.md#rolling-back-the-release-that-keeps-a-pod-no-path-can-read-until-a-person-confirms), before the block above, which drops `idle_release_declines`.
-
 ### Pausing a project
 
 A project can be paused and resumed as a whole.
