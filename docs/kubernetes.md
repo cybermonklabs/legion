@@ -56,8 +56,8 @@ It carries:
   Its `dist/envoy-channel.js` is the worker's MCP server for the Legion tool, the claim, Envoy tools, and the phase reminder.
   Claude Code loads the role's generated Legion plugin and one plugin for each community package Legion pins, under that package's original name, from `legion/roles/<role>/`; a role the deployment defines loads the implementer's Legion plugin alone.
   Those plugins include the helpers the skills run, with their executable paths intact.
-  The image's `plugin` stage builds these files from source using `scripts/build.ts --out` and the Bun pin in `.bun-version`.
-  The repository ignores the generated `dist/` and `legion/` directories, and the image does not install a published npm package.
+  claude-envoy ships as a build of that commit's source, which the image's `plugin` stage makes (`scripts/build.ts --out` on the Bun `.bun-version` pins).
+  No commit holds its `dist/` and `legion/`, which the repository ignores (`.gitignore`), so a checkout has them only once it is built there, and the image installs no npm release of it.
   The image is where a Kubernetes deployment gets it.
   The pin and the plugin are in every image, whatever a deployment's `worker_backends` names
   — one image serves both harnesses — and the image build's probe checks both, in `legion probe-image`'s Claude lane (below) and its `claude-code` row.

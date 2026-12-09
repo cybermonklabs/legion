@@ -1,5 +1,7 @@
 package cancel_test
 
+//ci:reads .github/merge-group-cancels.cases.json TestMergeGroupCancelCases drives the cancel worker with every shared case of merge-group-cancels.sh and the shared decision (readSharedCases)
+
 import (
 	"slices"
 	"testing"

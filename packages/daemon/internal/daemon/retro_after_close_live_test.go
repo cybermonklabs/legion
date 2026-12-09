@@ -4,11 +4,11 @@
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
 // check after a merge, and the retro of an open issue whose pull request merged sends its findings
 // to the tree's root architect the same way. Each retro's agent gets one task after the close,
-// whose text says the issue is closed, that the retro moves it nowhere and where a finding goes;
-// it completes with a plan rating, which the daemon takes and the Dispatch stand-in records
-// beside the retro's row; the issue's status stays as the close left it; and an issue whose last
-// run had its retro, or that Legion never started, gets none. scripts/e2e/retro-after-close.sh
-// builds this driver with
+// whose text says the issue is closed, that the retro moves it nowhere and that the retro skill's
+// steps that move work back do not apply, and where a finding goes; it completes with a plan
+// rating, which the daemon takes and the Dispatch stand-in records beside the retro's row; the
+// issue's status stays as the close left it; and an issue whose last run had its retro, or that
+// Legion never started, gets none. scripts/e2e/retro-after-close.sh builds this driver with
 // `-tags e2e` and owns the nats-server and the PostgreSQL it runs against, through the run
 // lib/live-daemon-proof.sh makes around every whole-daemon live proof.
 //
@@ -105,10 +105,12 @@ const (
 // The clauses R2 says a retro task after a close holds, in the words the daemon's task gives them
 // (workflow's retroAfterCloseTask and findingsClause): the issue is closed (retroClosedClause,
 // retro_task_text_test.go, beside the words of the retro beside the merge), the retro moves it
-// nowhere, a requirement the retro finds unmet goes to the tree's root architect, and a
-// requirement another open child of the same parent carries is pending and goes to no one.
+// nowhere and the retro skill's steps that move work back do not apply, a requirement the retro
+// finds unmet goes to the tree's root architect, and a requirement another open child of the same
+// parent carries is pending and goes to no one.
 const (
 	retroNowhereClause = "the retro moves it nowhere"
+	retroSkillClause   = "steps that move work back do not apply"
 	retroFindingClause = "goes to the tree's root architect"
 	retroPendingClause = "another open child of the same parent carries is pending and goes to no one"
 )
@@ -2026,7 +2028,7 @@ func (r *retroLive) requireNoRetro(issue string, mark taskMark, cause string) {
 func (r *retroLive) requireR2(issue, tree, task string, owning ...*retroAgent) {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(tree, claim.RoleArchitect))
-	r.requireTaskHolds(issue, task, "the test root's architect's role topic "+topic, topic, retroClosedClause, retroNowhereClause, retroFindingClause, retroPendingClause)
+	r.requireTaskHolds(issue, task, "the test root's architect's role topic "+topic, topic, retroClosedClause, retroNowhereClause, retroSkillClause, retroFindingClause, retroPendingClause)
 	for _, architect := range owning {
 		if other := notify.RoleTopicPrefix + string(architect.token); strings.Contains(task, other) {
 			r.fail("%s's retro task names %s, the role topic of %s's architect, want the test root's %s alone", issue, other, architect.issue, topic)

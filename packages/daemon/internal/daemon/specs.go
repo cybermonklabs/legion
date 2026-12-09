@@ -218,10 +218,11 @@ func (s specs) ownersOf(role claim.Role) []string {
 // and the instructions of each arm the claim's unit was drawn into, each file read again first
 // (copies), so a launch carries what the operator's files hold now — and its repository with that
 // repository's default branch, whose workspace is on the daemon's host by then when the runtime
-// leaves workspaces to the daemon (ensureWorkspace). The controller's launch (controllerSpawnSpec)
-// is its own. Each reads its repository's role file first (repositoryRole), whose mode decides
-// which of Legion's role text the launch keeps (rolePromptPaths, ControllerPromptPaths), and
-// composes its text after that. Both name the backend the role runs on and append its prompt part
+// leaves workspaces to the daemon
+// (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Each reads its
+// repository's role file first (repositoryRole), whose mode decides which of Legion's role text
+// the launch keeps (rolePromptPaths, ControllerPromptPaths), and composes its text after that.
+// Both name the backend the role runs on and are told its prompt part after the role's parts
 // (launchBackend).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
 // same way for both — the controller the daemon launches (`controller: daemon`) is covered like
@@ -1011,7 +1012,8 @@ func ProductionCheckFragment(check claim.Role) string {
 
 // SlackChannelsFragment names the project's Slack channels, the list the controller answers
 // mentions from: its plugin subscribes to each one's mention topic itself, while the session holds
-// the controller role. The controller prompt says which requests to act on.
+// the controller role, so the model subscribes to nothing. The controller prompt says which
+// requests to act on.
 func SlackChannelsFragment(channels []string) string {
 	named := make([]string, 0, len(channels))
 	for _, channel := range channels {

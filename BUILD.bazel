@@ -523,8 +523,8 @@ filegroup(
     ],
 )
 
-# The second registered CI image's separate context; neither context includes a BUILD file,
-# because ci_images.recipe_sha256 hashes every file of the context.
+# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# keep
 filegroup(
     name = "github_pgvector_textsearch",
     srcs = glob([".github/pgvector-textsearch/**"]),

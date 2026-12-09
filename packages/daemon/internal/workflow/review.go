@@ -2039,7 +2039,7 @@ func taskSentence(w Walk) string {
 //
 // waitingOn is the issue's open Dispatch children where they hold the start this request for
 // changes would make, so the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10),
-// and empty otherwise. The round counts as any other, and the cap's words name the issue as
+// and empty otherwise. The round counts as any other, and the cap's message names the issue as
 // waiting on those children rather than as started. Only the pr-blocked notice, which the
 // architect reads, then adds that a child of another project is not the architect's to release or
 // end (otherProjectChild); the post on the issue leaves that out. The round that tells prompts the

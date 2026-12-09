@@ -110,7 +110,7 @@ bun_test(
     data = [
         "e2e/README.md",
         "semantic-line-breaks.ts",
-        ":e2e_docs",
+        ":e2e_files",
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
@@ -140,12 +140,6 @@ bun_script_test(
         allow_empty = True,
     ),
     directory = "",
-)
-
-# The current split E2E documents read recursively by the guides' layout test.
-filegroup(
-    name = "e2e_docs",
-    srcs = glob(["e2e/docs/**/*.md"]),
 )
 
 # The files of scripts/e2e beside its lib package, which the suites and the typecheck of

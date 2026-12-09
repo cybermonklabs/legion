@@ -147,7 +147,7 @@ put "$clone" "$changes/new-above.yaml" $'kind: Added\nbody: Declares daemon API 
 run_check
 check "one that declares a number above L: exits 1" "$(is "$status" 1)"
 check "one that declares a number above L: is refused by name" \
-  "$(contains "$err" "^::error file=$changes/new-above.yaml::.*declares daemon API contract 3, above L = 2")"
+  "$(contains "$err" "^::error file=$changes/new-above.yaml::.*declares daemon API contract 3, above L = 2.*names the entry.s id")"
 restore
 
 echo "case: --main names the ref to read"

@@ -400,7 +400,10 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	}
 }
 
-// The controller receives the configured Slack channels in the prompt, not as a pane variable.
+// The daemon's controller is told the project's Slack channels after its repositories, as the
+// list the controller answers mentions from; a project with no channel gets no prompt line. Its
+// environment's LEGION_SLACK_CHANNELS is the runtime's to set (sandbox.Options.ControllerSlackChannels),
+// never the spec's, which the runtime would refuse.
 func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

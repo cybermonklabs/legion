@@ -1233,12 +1233,6 @@ type seenRequest struct {
 	// own was started on — rather than a tool's result alone.
 	last   string
 	prompt bool
-	// recent is the text of every user message after the last assistant message that holds a
-	// user's text: what the turn began on. That is the task, or an Envoy card, or the cards
-	// pi-envoy folded into an idle session with no turn and the wake it then sends naming them
-	// above it ("1 Envoy message above arrived with no turn to read it"), a message of its own
-	// after theirs, which is then the last.
-	recent string
 	// conversation is the text of every message of the request. Only the rules read it, as the
 	// request arrives (ruleFor), so the request kept in seen drops it.
 	conversation string
@@ -1421,18 +1415,12 @@ func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequ
 	}
 	system, _ := contentText(request.System)
 	seen.subagent = strings.Contains(system, subagentMark)
-	var conversation, recent strings.Builder
+	var conversation strings.Builder
 	for _, message := range request.Messages {
-		text, prompted := contentText(message.Content)
+		text, _ := contentText(message.Content)
 		conversation.WriteString(text)
-		switch {
-		case message.Role != "user":
-			recent.Reset()
-		case prompted:
-			recent.WriteString(text)
-		}
 	}
-	seen.conversation, seen.recent = conversation.String(), recent.String()
+	seen.conversation = conversation.String()
 	// The newest message the session sent: past any date/cwd reminder the host sends after it
 	// (isDateCwdReminder), which on a run that crosses midnight would read as a prompt.
 	newest := len(request.Messages) - 1

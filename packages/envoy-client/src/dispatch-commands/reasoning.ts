@@ -361,6 +361,8 @@ export async function lensesCommand(context: SessionContext): Promise<DispatchTo
   };
 }
 
+/** What a write of a node's state answers: the line naming the node and the state it moved from
+ *  and to, `verb` saying how it moved, and the two states. */
 function stateResult(
   issueKey: string,
   verb: string,

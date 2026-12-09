@@ -51,7 +51,7 @@ type ompLauncher struct {
 // session another live process still holds ends the pane's Oh My Pi rather than moving it onto a
 // session id the daemon never recorded. The pair comes after the operator's pane variables, which
 // may not name it (runtime.PaneVariableRefusal). A fresh launch carries no pairs.
-func (l ompLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (string, []string, error) {
+func (l ompLauncher) Launch(spec runtime.SpawnSpec, _ Host, promptFile string) (string, []string, error) {
 	var pairs []string
 	if spec.ResumeSessionFile != "" {
 		pairs = []string{"-e", runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}

@@ -591,7 +591,7 @@ check "the visual job is kept, with a null leg and its conclusion" \
 check "the merge job is kept, with a null leg" "$(is "$(field 37 .leg)" null)"
 check "ci.yaml's own jobs under the outer name are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 38 or .id == 39 or .id == 44)] | length' "$work/out.json")" 0)"
-check "and so are the other callers' jobs under the same outer name" \
+check "and so are the other two callers' jobs under the same outer name" \
   "$(is "$(jq -r '[.[] | select((.id >= 40 and .id <= 43) or .id == 46)] | length' "$work/out.json")" 0)"
 check "and a leg named under two outer names" \
   "$(is "$(jq -r '[.[] | select(.id == 45)] | length' "$work/out.json")" 0)"

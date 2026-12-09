@@ -11,9 +11,15 @@ import (
 )
 
 // A child its finished tree hands over as a root of its own keeps the architect that worked it.
-// The child's first phase starts the architect under the old tree. After the root closes and
-// its linger ends, the daemon writes todo to Dispatch and admission resumes the same architect
-// claim and session in the child's new tree. The Dispatch event changes nothing more.
+// The child's architect claim is the one its own first phase start created under its tree.
+// A person then closes the root as
+// done, its tree lingers, and the linger's end closes the tree's claims and hands the child, still
+// in the workflow, to Legion with one Dispatch write of todo and the legion label, which the
+// outbox applies to the record once Dispatch shows it (the outbox's consumeHandover): the child
+// is admitted as a root of its own. Admission's start of its root architect finds the child's
+// architect claim and resumes it: the same claim, re-pointed at the child's new tree, relaunched
+// from the session file it recorded with the session it registered. The write's own event,
+// arriving after, changes nothing more.
 func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

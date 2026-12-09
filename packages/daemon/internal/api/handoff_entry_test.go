@@ -606,8 +606,9 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// A further completion from that claim is refused with HANDOFF_NOT_CURRENT_PHASE, even if it
-// names a newer handoff record rather than repeating the accepted completion. A behind completion taken at the
+// The same answer holds for any further completion from that claim, not only a byte-for-byte
+// repeat. A level claim's further completion naming a newer record of the phase is answered
+// with HANDOFF_NOT_CURRENT_PHASE. A behind completion taken at the
 // recorded head leaves the claim serving the entry it was behind on, so a further completion that
 // names a newer record meets the entry fence in reviewing. It must not be answered
 // HANDOFF_STALE_ENTRY, which tells the worker the current entry's task is owed to it and the

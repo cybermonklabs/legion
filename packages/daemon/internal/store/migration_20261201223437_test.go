@@ -515,7 +515,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		runThePublishedControllerNoticesWayBack(t, conn)
 		runTheClaimTokenWaysBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before this one: %v", claimLaunchFailureTimesRelease, err)
+			t.Fatalf("run the way back of %s, after the claim-token ways back: %v", claimLaunchFailureTimesRelease, err)
 		}
 		runTheReleaseHoldsWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {

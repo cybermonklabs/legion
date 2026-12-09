@@ -222,7 +222,7 @@ type Config struct {
 	SlotRule record.SlotRule
 	// ReadTotals reads the totals of each live launch of agents, before a fact's transaction
 	// (ReadFact), each read bounded by 5 s. It answers each read that gave totals. A step's start
-	// and end use these reads (keepStartTotals, writeLaunches). Nil reads nothing, and an end then
+	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
 	// writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
 	// WorkspaceDir is the directory the runtime starts a role's process of the issue key in, when
@@ -2325,7 +2325,7 @@ func missingList(list []record.VolumeMissing) string {
 // and only what it pushed and committed survives. Nothing of the issue moves — the worker is
 // running — and nothing is held: the report is the whole point, since a worker that lost its
 // memory is otherwise indistinguishable from one that is merely slow. The controller gets no copy:
-// the architect is the one who acts on it, and a person reads the issue. An issue the
+// the architect is the one who acts on it, and a person reads the issue (#4065). An issue the
 // record does not hold tells nobody.
 //
 // The fact's cause chooses the words, the notice kind and the warning line. A session no store
@@ -2335,7 +2335,7 @@ func missingList(list []record.VolumeMissing) string {
 // session that the pod's launcher, older than this release, could not look up by its id, and that
 // Oh My Pi did not resume by that id, is told as forgotten, in a notice of the kind
 // session-forgotten, and nothing says it was lost: nothing of it was deleted, and a store may hold
-// it still. The kind is part of what the architect hears, since the
+// it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
 // outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
 // has a kind of its own.
 //

@@ -1,5 +1,7 @@
 package main
 
+//ci:reads tools/moves/internal/transform/testdata/specifiers/** TestSpecifiersPrintsTheFixturesResolutions copies the specifier pass's fixture from ../../internal/transform/testdata/specifiers and holds the command's output to its expected.jsonl
+
 import (
 	"flag"
 	"io/fs"

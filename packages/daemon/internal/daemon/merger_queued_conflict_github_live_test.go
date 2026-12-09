@@ -918,7 +918,8 @@ func (g *queuedGitHub) buildGroup(base, head string) string {
 // settledView.line), and true. It answers that message also where main-gate already succeeded at
 // a state read of the turn (stateRead), since the daemon tells the worker of a settlement
 // whenever it came. A merger that ended its turn waiting for the check then gets the result.
-// The run sends at most one such wake (queuedWatch). It answers false in other states or scenarios.
+// The run sends at most one such wake (queuedWatch). In every other state and scenario it answers
+// false.
 func (g *queuedGitHub) settle() (message string, ok bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

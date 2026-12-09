@@ -227,6 +227,7 @@ exports_files(
 exports_files(
     [
         ".changes/unreleased/pr2989-Changed-20261108-074108.yaml",
+        "AGENTS.md",
     ],
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",

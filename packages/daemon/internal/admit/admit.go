@@ -197,8 +197,8 @@ func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 }
 
 // ReportCapabilities registers open, whose answer every tick controller notice carries as its
-// openCapabilities: the daemon's report of the deployment capabilities with no decision. No other
-// wake carries it.
+// openCapabilities: the daemon's report of the deployment capabilities with no decision, so the
+// controller's periodic turn names each gap in the day's report. No other wake carries it.
 func (a *Admission) ReportCapabilities(open func() []string) {
 	a.openCapabilities = open
 }

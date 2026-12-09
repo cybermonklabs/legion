@@ -433,11 +433,10 @@ fi
 if [ -n "$LEGION_TEST_HOLD" ]; then
   : >%[1]s/held
   hold_dir=$(dirname "$LEGION_TEST_HOLD")
-%[4]s  previous=; for a in "$@"; do [ "$previous" = --append-system-prompt ] && cp "$a" %[1]s/held-prompt; previous=$a; done
+%[4]s  [ "$1" = --append-system-prompt ] && cp "$2" %[1]s/held-prompt
   exit 0
 fi
-prompt=; previous=; for a in "$@"; do [ "$previous" = --append-system-prompt ] && prompt=$a; previous=$a; done
-if [ -n "$prompt" ]; then cp "$prompt" %[1]s/system-prompt; stat -c %%a "$prompt" >%[1]s/system-prompt-mode; fi
+if [ "$1" = --append-system-prompt ]; then cp "$2" %[1]s/system-prompt; stat -c %%a "$2" >%[1]s/system-prompt-mode; fi
 for a in "$@"; do printf '%%s\0' "$a"; done >%[1]s/argv
 readlink /proc/self/fd/0 >%[1]s/stdin
 env -0 >%[1]s/env
@@ -618,7 +617,7 @@ func (c *operatorMachine) systemPrompt() string {
 	c.t.Helper()
 	argv := c.argv()
 	if len(argv) != 3 || argv[0] != "--append-system-prompt" {
-		c.t.Fatalf("Oh My Pi's argv = %q, want the prompt file and start word", argv)
+		c.t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> and the start word", argv)
 	}
 	prompt, err := os.ReadFile(filepath.Join(c.record, "system-prompt"))
 	if err != nil {
@@ -772,7 +771,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	// argv ends with the command that sends it.
 	argv := c.argv()
 	if len(argv) != 3 || argv[0] != "--append-system-prompt" || argv[2] != "/legion-controller-start" {
-		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> and the start word", argv)
+		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", argv)
 	}
 	promptFile := argv[1]
 	if filepath.Dir(promptFile) != filepath.Join(c.defaultDir, "secrets") {
@@ -857,8 +856,16 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 			t.Errorf("%s is set; only its _FILE pointer may be", name)
 		}
 	}
-	if strings.Contains(errb, "LEGION_TEST_PREFIX_RAN=1") || strings.Contains(errb, string(secret)) {
-		t.Error("controller start exposed a launcher argument or capability in stderr")
+	// Three lines: the probe, named before it runs so a prompt or a wait can be tied to it; the
+	// no-App line, since this default daemon has no Tokens; then the launch. The probe line shows
+	// the launch prefix as its program and how many arguments follow (omplaunch.WithPrefixShown),
+	// never the `LEGION_TEST_PREFIX_RAN=1` it sets.
+	wantProbe := fmt.Sprintf("[legion] checking the controller's Oh My Pi (env (1 argument, not shown) %s) in %s before the daemon mints a capability\n",
+		filepath.Join(c.record, "omp"), filepath.Join(c.defaultDir, "controller"))
+	wantNoApp := "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody\n"
+	wantLog := fmt.Sprintf("[legion] starting the controller for demo against %s; state in %s\n", d.url, c.defaultDir)
+	if errb != wantProbe+wantNoApp+wantLog {
+		t.Errorf("stderr = %q, want %q", errb, wantProbe+wantNoApp+wantLog)
 	}
 }
 
@@ -1332,8 +1339,8 @@ func TestControllerSecretWithoutTheWatchedWorkflowListIsRefused(t *testing.T) {
 		}))
 		_, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
 		server.Close()
-		if err == nil {
-			t.Errorf("fetchControllerSecret(%s) accepted an absent or null watched-workflow list", body)
+		if want := "answered no watched workflows (watchedWorkflows); upgrade the daemon"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("fetchControllerSecret(%s) error = %v; want it to name %q", body, err, want)
 		}
 	}
 }

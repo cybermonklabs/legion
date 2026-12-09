@@ -4478,7 +4478,8 @@ test("read_state's summary prints the pause's line while the project is paused a
 });
 
 // What the controller reads of the wake pacing in `read_state` with no field: one line with how
-// many wakes the pacing holds and when the earliest is due, or that no count was served.
+// many wakes the pacing holds until their turn and when the earliest of them is due, or, where the
+// daemon served no count, a line that says so.
 test("read_state's summary counts the wakes the pacing holds and says when the earliest is due, or that the daemon served no count", async () => {
   const wakesLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("wakes waiting"));

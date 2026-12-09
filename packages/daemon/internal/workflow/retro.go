@@ -472,9 +472,10 @@ func findingsClause(topic string) string {
 }
 
 // retroAfterCloseTask is the task of the retro after the close of stood's issue (retroTask): the
-// issue is closed and the retro moves it nowhere.
+// issue is closed, the retro moves it nowhere and the retro skill's steps that move work back do
+// not apply.
 func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
-	return retroTask(stood, at, pr, topic, " This issue is closed: the retro moves it nowhere.")
+	return retroTask(stood, at, pr, topic, " This issue is closed: the retro moves it nowhere, and the retro skill's steps that move work back do not apply to it.")
 }
 
 // retroBesideMergeTask is the task of the retro beside the merge of stood's issue (retroTask),

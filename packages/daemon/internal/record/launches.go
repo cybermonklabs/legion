@@ -190,7 +190,7 @@ func (s *Postgres) KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, pro
 // store holds, or the store holds none. Two facts can read one launch in either order, so the read
 // that commits later can be the older. A launch with no row, one that started under the release
 // before, gets its row with read and no profile: a step keeps a read only of the generation its
-// claim's row records a process at (workflow's keepStartTotals and writeLaunches), and the claim
+// claim's row records a process at (workflow's keepStartTotals and writeCounts), and the claim
 // write that records a process adds that launch's row with its profile in the same statement
 // (store's upsertClaim), so a launch of this release always has its row before a read is kept.
 func (s *Postgres) KeepRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead) error {

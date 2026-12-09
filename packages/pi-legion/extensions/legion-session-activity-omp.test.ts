@@ -40,7 +40,7 @@ import { span, until } from "@legion/test-fixtures/wait";
 //     `subagent`;
 //   - a named `bash` service — it is *not* reported, and this case pins that it is not. A service
 //     runs outside the session's job manager, so `getAsyncJobSnapshot()` never names it and the
-//     daemon cannot count it as session activity.
+//     daemon cannot know it is there.
 //
 // The pane is a role session as a pod runs one: pi-envoy's extension and this package's root (the
 // root, not extensions/legion.ts, so Oh My Pi discovers the `agents/` beside it), the role's

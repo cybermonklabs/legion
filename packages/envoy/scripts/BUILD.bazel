@@ -635,7 +635,6 @@ go_srcs(
     deps = [
         "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )

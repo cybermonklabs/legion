@@ -1633,9 +1633,9 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
-// owner gives no plan runs, and its declared experiments are what each issue the engine records
-// is drawn for. hookPrompts are the words boot read for hooks that name a file (readBoot),
-// which engineHooks puts in the place of each such hook's path.
+// owner gives no plan runs, and its own project's declared experiments are what each issue the
+// engine records is drawn for. hookPrompts are the words boot read for the hooks that name a file
+// (readBoot), which engineHooks puts in the place of each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{

@@ -4378,6 +4378,50 @@ describe("executeDispatchTool", () => {
     expect(root.replace(/"(?:[^"\\]|\\.)*"/g, "")).not.toContain(" · child of ");
   });
 
+  test("dispatch_issue returns duplicate candidates instead of throwing", async () => {
+    const candidates = [
+      {
+        key: "LEGION-12",
+        title: "Global search across issues and documents",
+        status: "triage",
+        snippet: "<mark>Global</mark> <mark>search</mark> …",
+        shared_terms: 4,
+        href: "/issues/LEGION-12",
+      },
+    ];
+    const fetchImpl = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      new Response(
+        JSON.stringify({
+          error: "possible duplicate of LEGION-12: Global search across issues and documents",
+          code: "POSSIBLE_DUPLICATE",
+          candidates,
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } }
+      );
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_issue",
+      args: { project: "LEGION", title: "Global search across issues and documents" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(result).toEqual({
+      text: [
+        'Not created: "Global search across issues and documents" is a near copy of an open issue.',
+        "LEGION-12 [triage] Global search across issues and documents → http://dispatch.test/issues/LEGION-12",
+        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
+        "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
+      ].join("\n"),
+      details: { duplicates: candidates },
+      refused: true,
+    });
+  });
+
   test("dispatch_issue forwards force", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {

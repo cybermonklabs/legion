@@ -26,10 +26,10 @@ const defaultTask = plan.DefaultTask
 // StepAgent is what the daemon reads of a step's agent where it writes the step's end, the one
 // write of a step's record that names either field (endRun): the session its claim records now,
 // and the model that answered it last in that session as `<provider>/<model>`, or the model alone
-// when the frame named no provider. Each is "" where the daemon reads none or reads text outside
+// when the frame named no provider. Either is "" where the daemon reads none, or reads text outside
 // the form of a step's agent text (the daemon's stepAgent), and the end then leaves that field
 // out, so the record names none. The role profile the end names is the run's own launches'
-// (writeLaunches), which the store holds, never what the agent's claim names now.
+// (writeCounts), which the store holds, never what the agent's claim names now.
 type StepAgent struct {
 	Session string
 	Model   string
@@ -377,7 +377,7 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, before record.Issue, w 
 // head now (taskHead), none where it has none — and the session and the model of one read of the
 // start's agent now, the only write that names either (startStep).
 // It also carries the role profile, the set model and the answers of the run's own launches
-// (writeLaunches).
+// (writeCounts).
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, end StepEnd, identity func(start record.StepStart) record.StepRecord) (bool, error) {
 	endCommit := end.Commit
 	if endCommit == "" {
@@ -409,7 +409,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, issue string, place reco
 	if read.Model != "" {
 		write.Model = new(read.Model)
 	}
-	if err := e.writeLaunches(ctx, tx, issue, place, start, end.before, &write); err != nil {
+	if err := e.writeCounts(ctx, tx, issue, place, start, end.before, &write); err != nil {
 		return false, err
 	}
 	return true, e.enqueue(ctx, tx, issue, write)

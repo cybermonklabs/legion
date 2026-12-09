@@ -2,9 +2,14 @@
 # The `prepack` and `postpack` of @sjawhar/claude-envoy, and the one place that makes the packed
 # tarball carry the plugin's skills.
 #
-# skills/<name> is a symlink into the repository's skills/. Those links define this plugin's
-# skill list. `bun pm pack` omits these links, so prepack replaces each with its target's files.
-# Postpack restores the links to leave the checkout unchanged.
+# skills/<name> is a symlink into the repository's skills/, and those eight links are the
+# statement of which skills this plugin ships. `bun pm pack` packs a link as nothing at all —
+# measured on bun 1.4.4: with `skills/**` in `files` and the links in place, the tarball held no
+# package/skills member whatever — so an install got no skill, and the SessionStart and
+# SubagentStart hook hooks/hooks.json runs on every session, `session-hook.js dispatch-first`,
+# threw on the SKILL.md it reads under the plugin root. prepack replaces each link with the
+# directory it points at, which `files` then packs as real files; postpack puts the links back, so
+# the checkout is as the pack found it.
 #
 # This is what the two Oh My Pi plugins do (scripts/pi-plugin-prepack.sh, their prepack, stages
 # each one's skills into dist/skills and their postpack removes them again). The difference is

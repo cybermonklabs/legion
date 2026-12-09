@@ -13,31 +13,7 @@ The router's inline `scope` body runs before checkout; [Scope before checkout](#
 In the text moved here, "this file" and "this workflow" refer to `.github/workflows/ci.yaml`,
 where every one of these comments first stood.
 
-## Workflow input descriptions
-
-The longer descriptions of the workflow's inputs are kept here; the workflow keeps a short description, each input's type and its default or options.
-
-- `migration-base`: The commit main pointed at before the push this run tests.
-  A run on main must name it.
-  With none, a run on another branch compares envoy-go-build's migrations and text-checks' move registry with the branch's merge base with main, and the clone gate of dispatch-ui compares the head's clone baseline with the head's own.
-- `two-builds-previous`: A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as the previous build.
-  release-envoy-listener.yaml names the release before each one it tags.
-- `as-pull-request-labels`: A JSON array of label names, such as `["lane:envoy_go"]`: select as a pull request of this branch with those labels would, to measure a pull request's selection on a scratch branch.
-  It holds slow suites back, takes the pull-request fuzz and property counts, runs the jobs and steps only a pull request runs, and has ci-ok judge it as a pull request.
-  Empty selects as any dispatch of a branch does.
-- `round-trips`: Envoy Postgres timing.
-  `default` adds no control or delay and is used on pull requests, merge groups and the daily run.
-  `plain` adds a control outside the alone job.
-  `delay-0.5ms` and `delay-1ms` also add delay.
-  `sample-alone` adds the same control as `plain` and enables the sampler in the alone job.
-
 ## How the changes job selects jobs and targets with Bazel
-
-The selector's answer lists each modelled unit that runs, with its legs, and whether the first job could not answer, which ci-ok fails.
-The event step's `pull_request` and `labels` outputs feed the label terms and each pull-request gate.
-The plan lists the answer's modes; a failure means no answer.
-The two Bazel steps run in the plan's query mode alone, and the answer step reads a failure.
-The changes job runs only `bazel query` and `bazel mod` (bazel-diff, bazel/affected.sh), which execute no actions and never read the disk cache.
 
 No path filter or generated filter table is consulted for selection.
 Modelled tests, checks, builds and harnesses have Bazel targets beside their code.
@@ -47,7 +23,7 @@ Their prepared graph declarations do not select or execute those native units.
 Each modelled job declares its runner shape as one or
 more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
 calls, a `.github/workflows/ci-job-*.yaml` file, dispatch-browser.yaml, docs-site.yaml,
-worker-image.yaml, or in a workflow that one calls; an inline job of
+worker-image.yaml or ci-image-build.yaml, or in a workflow that one calls; an inline job of
 `ci.yaml` may declare one too): `BAZEL_UNIT` is `<ci.yaml job id>/<unit>[<legs>]` (default 1 leg) and `BAZEL_TARGETS`
 its whitespace-separated Bazel target patterns (a leading `-` subtracts); a sub-job running more
 than one unit on the same runner declares `BAZEL_UNIT_<n>` / `BAZEL_TARGETS_<n>` for `<n>` from 2
@@ -797,9 +773,6 @@ of the same ref and entry, but never a running one.
 
 ## The commit a change is measured against
 
-The base output is the base step's commit, which a dispatch that selects as a pull request hands its steps.
-A dispatch that names `migration-base` is measured against that commit, as its envoy-go-build and text-checks are: edited-migrations-base.sh reads the input from `MIGRATION_BASE` alone.
-
 The changes job hands `bazel/bazel-select.sh plan` (and thus `bazel/affected.sh <base> <head>`)
 the commit the run's change lands onto: on a merge group, main's commit under the group, the
 merge base of the group's head with main; on a pull request, and on the
@@ -999,8 +972,6 @@ failure ci-ok does not read, since the merge queue's full lane gates every row o
 a required check is the repository owner's to change
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs says the rest).
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
-It runs on a draft too; otherwise it starts where `changes` says the run selects as a pull request.
-A dispatch that names `migration-base` checks fragments added since that commit, the base its changes job measured it against; edited-migrations-base.sh reads that input from `MIGRATION_BASE` alone.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
 It needs `changes`, and runs where `changes` says the run selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), and on a draft, where `changes` is skipped.
 Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
@@ -1041,8 +1012,6 @@ about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222). priori
 runs there for the same reason: git, jq and gh are all it runs.
 
 ## Why a change that conflicts with a priority pull request fails
-
-The job runs on every non-draft run, also when `changes` failed, as lint does.
 
 A pull request labelled `priority` merges first. No other change may land ahead of it a conflict
 with it, which would leave the priority pull request, once approved or queued, to resolve a
@@ -1108,9 +1077,6 @@ Its sparse checkout therefore names only that directory.
 
 ## What the priority-conflicts job's scopes are for
 
-The job reads only .github: priority-conflicts.sh and the scripts and action it runs.
-`.github/scripts/merge-group-entries.sh#base_seconds` bounds the base fetch, as the base step is bounded.
-
 `pull-requests: read` is the script's one read: the open pull requests labelled priority,
 through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: write` are the
 ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
@@ -1150,15 +1116,7 @@ and each concludes the failure such an attempt must get in a step instead
 Selected like any other job now that no run of this workflow is a push to main.
 docs-pages.yaml still builds and deploys main's site, on a push trigger of its own.
 
-## Packages with no build
-
-The shared test fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.
-The secrets broker's TypeScript client, which packages/envoy-client's broker credential imports, also has no build: its consumers read its sources through the workspace.
-
 ## The fast half of a split job comes back on every push
-
-The dashboard's and the proof editor's fast checks have no label term, only the every-job term, so they come back on every push.
-The checks whose subject is text run in a job with no database and also have no label term, only the every-job term, since it is one of the cheapest jobs of the file.
 
 tooling_checks, pi_legion_build and envoy_infra_build select the halves of three jobs that a
 pull request runs: the builds, lints, typechecks, vets and fast tests that shared a job with a
@@ -1357,10 +1315,9 @@ The [lane-label section](#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
 
 ## The changes job's timeout
 
-The changes job's 40-minute timeout exceeds its steps' 32-minute total.
-The bazel-diff query has 10 minutes.
-The cache restore, checkout, base selection and answer each have 3 minutes.
-Bazel setup has 2 minutes, and each remaining step has 1 minute.
+The changes job's `timeout-minutes` of 40 is above its steps' timeouts, 32 minutes:
+the query's 10 (bazel-diff's bound), 3 each for the cache restore, checkout, base and answer,
+2 for Bazel setup, and 1 for each other step.
 
 ## The changes job says what decided each slow suite
 
@@ -1763,8 +1720,6 @@ does not change what this run selects. On a run that selects every job (`every-j
 schedule) or `two-builds-previous`, the Bazel query is skipped altogether.
 
 ## Why the lint job holds each of its scopes
-
-Lint reads the whole tree, so it runs on every non-draft run, also when `changes` failed.
 
 The ci-ok-report step is the whole of this job's GitHub writing but one: it posts a failing ci-ok
 with `checks: write` and names the run's jobs in it with `actions: read`. The quality report is
@@ -2582,12 +2537,6 @@ dispatch-browser.yaml starts under it. The merge job reads only the jobs named u
 caller, every artifact name starts with the id so callers that share a run share none, and
 the merge job's ci-ok report names it.
 
-A `ci_check` names one browser lane per issue, as
-[The browser suite's two outputs, one per lane](#the-browser-suites-two-outputs-one-per-lane) says.
-While `lane:dispatch_browser` selects the full lane, `dispatch-browser-pr / <job>` is absent at
-the head, but its name is correct. The next ordinary push after the label comes off runs the
-subset again.
-
 The matrix is in the called workflow and cannot be here. Every leg of a matrix shares one
 job id, and .github/actions/ci-ok-report posts the failing ci-ok of a merge-group run from
 the job whose own result decides that run, as that job's last step: legs written here would
@@ -3026,8 +2975,8 @@ which check-workflow-files.sh's rule 7 holds every Postgres service to and which
 pg_stat_statements. So envoy-go-race-impossible's step "Start a Postgres that preloads
 pg_stat_statements" (.github/workflows/ci-job-envoy-go.yaml) starts one more Postgres, from the
 service's own image, which the runner already holds, on port 5433, with the settings those checks
-name, and holds it to preloading the module before the Bazel step runs `api_pg_stat_test` on it.
-That image preloads pg_textsearch
+name, and holds it to preloading the module before the step "Test what the race build cannot run at
+all or at full size" runs the four on it. That image preloads pg_textsearch
 (.github/pgvector-textsearch/pgvector-textsearch.Dockerfile), and the step's
 -c shared_preload_libraries argument replaces the image's own preload, so the argument names both
 modules and the step's guard checks that exact list. Its 3 minutes bound the seconds a server takes
@@ -3689,8 +3638,8 @@ Its context is separate from .github/docker so its files do not change the brows
 The `prepare` job reads the row once and compares the amd64 image config's label with that hash.
 A matching row skips the native build; the publish job reports the existing row's digest.
 A different or missing label runs the complete native build and publication sequence.
-The Build and push step keeps its five-minute bound for both image callers.
-The ci-images job checks that the row's digest exists and that each registered platform carries the correct recipe hash.
+The ci-images job checks that the row's digest exists and that each registered platform
+carries the correct recipe hash.
 
 Both image jobs call the same workflow to stay inside the reusable-workflow limit.
 Each call passes its own Dockerfile, context and job ID. The concurrency key includes

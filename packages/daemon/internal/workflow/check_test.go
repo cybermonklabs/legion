@@ -1523,6 +1523,29 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	}
 }
 
+// The check task holds none of the retired phrases: what a look proves is a result recorded
+// against the issue's after_merge check, so each of the three verdicts asks for
+// `dispatch result` at the merge commit and none asks for the retired Production: line. The task
+// is prose for a pane, so it carries the phrases without their backticks.
+func TestTheCheckTaskAsksForARecordedResultAndNoRetiredLine(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
+	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", OpenedAt: checkOpened, Looks: 1}
+	for _, last := range []bool{false, true} {
+		task := checkTask(issue, check, checkTaskLookID, wakeMerge, "", last, nil, "", "")
+		for _, retired := range []string{"Production: line", "pending deploy of", "proof array"} {
+			if strings.Contains(task, retired) {
+				t.Errorf("the check task (last %t) still says %q", last, retired)
+			}
+		}
+		for _, want := range []string{"merge commit merge-43", "dispatch result"} {
+			if !strings.Contains(task, want) {
+				t.Errorf("the check task (last %t) omits %q", last, want)
+			}
+		}
+	}
+}
+
 // lookServedRun is the run of a Verification document's after_merge check in the document's own
 // form: its commands in backticks, and the token they name between the HTML entities &lt; and
 // &gt;, as the document holds it.
@@ -1572,12 +1595,14 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 // A look a check's wake starts reads the issue's newest read of its checks (lookChecks), as the
 // boot's new task of an open look does. Where that read is not usable, none stored or one that
 // failed, the look asks for a fresh read in the same transaction, one row for the issue due now,
-// and its task names the cause. Over a decoded read the look asks for no read, and its task names
-// each check a look runs and no other check of the read: a before_merge check or one CI runs. So a
-// wake after a fresh read that decoded names the after_merge check no CI job runs beside a
-// before_merge one, and a read stored as the daemon stores one, Dispatch's answer as its Dispatch
-// client decoded it (servedResults), names its check whose run holds HTML entities as the
-// document writes them (lookServedRun) and whose text holds the token as Go's encoder sends it.
+// and its task names the cause and tells the role to read the checks itself with dispatch
+// results, never that the document names no check. Over a decoded read the look asks for no read
+// and its task never says the read is not usable: it says the read names none where the read
+// names no check a look runs, and otherwise lists each one. So a wake after a fresh read that
+// decoded lists the after_merge check no CI job runs beside a before_merge one, and a read stored
+// as the daemon stores one, Dispatch's answer as its Dispatch client decoded it (servedResults),
+// lists its check whose run holds HTML entities as the document writes them (lookServedRun) and
+// whose text holds the token as Go's encoder sends it.
 func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1636,14 +1661,17 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 					t.Fatalf("%s's reads of its checks after the look started = %+v, want none: its newest read decodes", child.Key, reads)
 				}
 				for _, id := range tc.listed {
-					if !strings.Contains(task, id) {
-						t.Fatalf("the look's task over a decoded read that lists %s =\n%s\nwant it to name that check", id, task)
+					if line := "\nCheck " + id + ", when after_merge: record its result at"; !strings.Contains(task, line) {
+						t.Fatalf("the look's task over a decoded read that lists %s =\n%s\nwant it to say %q", id, task, line)
 					}
 				}
-				for _, block := range tc.read {
-					if !slices.Contains(tc.listed, block.BlockID) && strings.Contains(task, block.BlockID) {
-						t.Fatalf("the look's task over a decoded read =\n%s\nnames %s, a check no look runs", task, block.BlockID)
-					}
+				switch {
+				case strings.Contains(task, "is not usable"):
+					t.Fatalf("the look's task over a decoded read =\n%s\nwant no word that the read is not usable", task)
+				case len(tc.listed) == 0 && !strings.Contains(task, checkTaskNamesNoCheck):
+					t.Fatalf("the look's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", task, checkTaskNamesNoCheck)
+				case len(tc.listed) != 0 && strings.Contains(task, checkTaskNamesNoCheck):
+					t.Fatalf("the look's task over a decoded read that lists %q =\n%s\nwant no word that the document names no check", tc.listed, task)
 				}
 				return
 			}
@@ -1651,8 +1679,13 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 			if len(reads) != 1 || json.Unmarshal(reads[0].payload, &asked) != nil || asked.Generation != child.Generation || reads[0].nextAt.After(wake) {
 				t.Fatalf("%s's reads of its checks after the look started = %+v, want one at its generation %d, due now (%s)", child.Key, reads, child.Generation, wake)
 			}
-			if !strings.Contains(task, tc.unread) {
-				t.Fatalf("the look's task over a read that is not usable =\n%s\nwant it to name the cause %q", task, tc.unread)
+			for _, want := range []string{"is not usable", tc.unread, "The daemon asked for a fresh read of the checks.", "`dispatch results --issue " + child.Key + "`"} {
+				if !strings.Contains(task, want) {
+					t.Fatalf("the look's task over a read that is not usable =\n%s\nwant it to say %q", task, want)
+				}
+			}
+			if strings.Contains(task, checkTaskNamesNoCheck) {
+				t.Fatalf("the look's task over a read that is not usable =\n%s\nwant no word that the document names no check", task)
 			}
 		})
 	}

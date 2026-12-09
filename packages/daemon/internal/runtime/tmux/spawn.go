@@ -602,16 +602,10 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	harness := runtime.Backends[backend].Name
-	var launchEnv map[string]string
-	paneEnvironment := func() map[string]string {
-		if launchEnv == nil {
-			launchEnv = maps.Clone(r.paneEnv)
-			maps.Copy(launchEnv, r.operatorEnv)
-		}
-		return launchEnv
-	}
 	paneSessions := func() (string, error) {
-		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, paneEnvironment(), workDir)
+		env := maps.Clone(r.paneEnv)
+		maps.Copy(env, r.operatorEnv)
+		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, workDir)
 		if err != nil {
 			return "", fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
 		}
@@ -690,8 +684,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		path = spec.Env["PATH"]
 	}
 	path = workerbin.Path(path, r.stateDir)
-	host := Host{StateDir: r.stateDir, Legion: r.legion}
-	inner, backendPairs, err := launcher.Launch(spec, host, promptFile)
+	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err
 	}

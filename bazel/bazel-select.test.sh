@@ -1209,7 +1209,7 @@ check "the download failed, changes succeeded: exit 1, and no bazel test runs" \
   "$(is "$action_status/$(cat "$run/ran.log")" 1/)"
 check "  naming the download" \
   "$(contains "$action_out" "::error::bazel-test: the download of the artifact bazel-reached ended failure")"
-# No changes was handed in, as by ci-image-build.yaml's one-leg image steps: a failed download runs the
+# No changes was handed in, as by browser-image.yaml's one-leg step: a failed download runs the
 # leg's share of the unit whole, which for one leg is the whole unit.
 run_action_step "$run" "" 1 false failure
 check "the download failed, no changes handed in: exits 0, on its share of the unit whole" \

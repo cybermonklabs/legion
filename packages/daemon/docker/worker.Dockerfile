@@ -560,7 +560,7 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
 # stage's final step refuses a plugin file anyone but root can write.
 COPY .bun-version /repo/.bun-version
 # The build reports bun.lock as the read behind each community skill it copies into a role's plugin
-# (buildLegionPlugins), since the lockfile decides which release the install put in node_modules.
+# (buildLegionPlugin), since the lockfile decides which release the install put in node_modules.
 # plugin-deps put the same file at /repo/bun.lock and installed from it, but this stage copies it
 # itself: .github/scripts/check-image-build-inputs.sh counts a file a build reports reading as in
 # place only where a COPY of the build's own stage, above its step, puts it there.

@@ -2,6 +2,10 @@ package textcheck
 
 // This test reads internal/config's key table as source text rather than importing the
 // package, so the table is a read of its own beside the rollback pages.
+//ci:reads packages/daemon/internal/config/keytable.go `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestThePlanGuidanceRollbackSectionNamesTheKeyTheTableDeclares (planGuidanceKeyTable)
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestThePlanGuidanceRollbackSectionNamesTheKeyTheTableDeclares (wayBackGuide)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestThePlanGuidanceRollbackSectionNamesTheKeyTheTableDeclares
+//ci:reads docs/rollbacks/sections/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads section-only pages for TestThePlanGuidanceRollbackSectionNamesTheKeyTheTableDeclares
 
 import (
 	"fmt"

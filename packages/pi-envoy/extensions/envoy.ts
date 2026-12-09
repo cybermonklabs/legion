@@ -880,7 +880,7 @@ function envoySkillsDirectory(): string {
 
 // Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
 // inside the `context` handler would not do that: Oh My Pi catches it and sends the request anyway.
-const DISPATCH_FIRST_TEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
+const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 // The `dispatch` command this plugin ships: `bin/` is one directory above this module in both
 // layouts (`<pkg>/dist/envoy.js` packed, `<pkg>/extensions/envoy.ts` in the repository). Oh My Pi
@@ -7342,7 +7342,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         context.models?.current()
       );
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
-      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_TEXT);
+      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
       const branchForAnswers = (session: string): (() => readonly unknown[]) | undefined => {
         if (session === "" || session === id) return undefined;
         const manager = liveAgentSession(session)?.sessionManager;
