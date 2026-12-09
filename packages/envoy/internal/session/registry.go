@@ -688,8 +688,18 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 }
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
-// decode, which evicted the session.
+// decode, which evicted the session. A record BeforeMoveHeard takes is applied when that hook
+// applies it, and not here.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if hold := BeforeMoveHeard; hold != nil && hold(entry.Key, func() { c.apply(entry) }) {
+		return
+	}
+	c.apply(entry)
+}
+
+// apply is Apply's work, under the registry's lock: the cache takes entry, and every OnChange
+// function hears it once that lock is released.
+func (c sessionCache) apply(entry kvwatch.Entry) {
 	r := c.r
 	r.mu.Lock()
 	defer r.unlockAndNotify()
@@ -697,6 +707,20 @@ func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 		r.logger().Warn("session registry watcher evicted malformed value", slog.String("key", entry.Key), slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
 	}
 }
+
+// BeforeMoveHeard, when not nil, is offered each record the session cache's watcher delivers, by
+// the session it is keyed by, before the cache applies it; nil, as everywhere but the listener's
+// observation build, applies each record at once. It answers true when it takes the record: the
+// cache then leaves the record unapplied, with every reader (Get, List, OnChange) still answering
+// the session's earlier entry, until the hook calls apply, once, from a goroutine of its own. It
+// answers false to have the cache apply the record at once. It runs on the watcher's goroutine and
+// outside the registry's lock, so it must not block: a record it takes waits in the hook, and every
+// other session's records apply meanwhile. A record that a whole read of the bucket delivers counts
+// as that read's evidence of the session only once it is applied, so a read that completes while
+// the hook holds the session's record removes the session's entry. The listener's observation build
+// sets it before the registry opens (cmd/listener's relay-before-move-heard barrier), so no
+// watcher reads it while it is written.
+var BeforeMoveHeard func(sessionID string, apply func()) bool
 
 // CompleteRead removes every row and fence entry the read found no evidence of: the bucket no
 // longer holds that session. A removed row's last heartbeat is kept for LastSeen, and its record's

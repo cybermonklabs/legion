@@ -219,6 +219,7 @@ packages/envoy:
       - internal/pgmigrate                      # 84 s
       - internal/dispatch/legionfacts           # 50 s (run 47345337242)
       - loadtest                                # 41 s
+      - internal/listenertest                   # not measured in CI yet: it builds the listener twice (ordinary and observation build), 6 s locally on a warm build cache
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
       - internal/dispatch/mergewindow           # 18 s (run 46279011553)

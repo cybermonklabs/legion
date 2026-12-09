@@ -667,7 +667,7 @@ func crashRenew(bucket natsgo.KeyValue, role string) error {
 
 // crashAnswerReceived answers a frame received and nothing more: the session took it and has not
 // read it, so it stays unacknowledged on the session's consumer.
-func crashAnswerReceived(relayedFrame) []string { return []string{relayReplyReceived} }
+func crashAnswerReceived(relayedFrame) []string { return []string{bus.RelayReplyReceived} }
 
 // crashKeptCopy is a frame that is a kept lane copy's forward, which carries the time it was kept.
 func crashKeptCopy(frame relayedFrame) bool { return frame.item.KeptAt != nil }

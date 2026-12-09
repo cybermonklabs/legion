@@ -1,0 +1,61 @@
+//go:build !envoy_observation_test
+
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logging"
+)
+
+// The observation hooks of every build but the observation build (observation_hooks_control.go,
+// the tag envoy_observation_test, which only tests build): every barrier passes at once, nothing is
+// observed, and nothing here allocates. The listener's start refuses the observation build's
+// settings, naming each, and serves no control route.
+
+// startObservation refuses ENVOY_OBSERVATION_ADDR and ENVOY_OBSERVATION_HOLD, naming the one set:
+// no build a deployment runs takes them.
+func startObservation(lookup func(string) (string, bool), _ *logging.Logger) error {
+	for _, setting := range []string{observationAddrSetting, observationHoldSetting} {
+		if _, set := lookup(setting); set {
+			return fmt.Errorf("%s is a setting of the listener's observation build (the build tag envoy_observation_test), which only tests build; this build refuses it, so unset it", setting)
+		}
+	}
+	return nil
+}
+
+// observationStopsWith does nothing: this build holds no barrier for the listener's stop to release.
+func observationStopsWith(context.Context) {}
+
+// observeSessionConsumers installs no pull observer.
+func observeSessionConsumers(*bus.SessionConsumers) {}
+
+// observedRunContext is the run's context as it is.
+func observedRunContext(ctx context.Context, _ string) context.Context { return ctx }
+
+// observeRelayBeforeRestart passes relay-before-restart at once, and reports that nothing held it.
+func observeRelayBeforeRestart(context.Context, string) bool { return false }
+
+// observeRelayAfterRestart passes relay-after-restart-before-pull at once, and reports that
+// nothing held it.
+func observeRelayAfterRestart(context.Context, string, observedBoundary) bool { return false }
+
+// observeBeforeBind passes listener-before-bind at once.
+func observeBeforeBind(context.Context) {}
+
+// observeBeforeHealthCheck passes listener-before-health-check at once.
+func observeBeforeHealthCheck(context.Context) {}
+
+// observeBeforeOwnershipDrain passes listener-before-ownership-drain at once.
+func observeBeforeOwnershipDrain(context.Context) {}
+
+// observeLoopPass records nothing.
+func observeLoopPass(bool) {}
+
+// observeStopAll records nothing.
+func observeStopAll(relayCancelReason) {}
+
+// observeGainStart records nothing.
+func observeGainStart(int) {}

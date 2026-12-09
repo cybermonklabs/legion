@@ -158,9 +158,9 @@ func newCopiesRig(t *testing.T) *copiesRig {
 // copiesReadMark, so its consumer acknowledges that one and holds every other unacknowledged.
 func copiesHolderAnswer(frame relayedFrame) []string {
 	if strings.HasPrefix(frame.item.PayloadSummary, copiesReadMark) {
-		return []string{relayReplyReceived, relayReplyDone}
+		return []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 	}
-	return []string{relayReplyReceived}
+	return []string{bus.RelayReplyReceived}
 }
 
 // startCopiesStandIn is startSessionStandIn whose stand-in answers nothing more, and whose
@@ -432,7 +432,7 @@ func (rig *relayRig) awaitHandoverReceived(t *testing.T, role, holder string, he
 func (rig *copiesRig) returnAndReceive(t *testing.T, sessionID string, want ...string) copiesReceived {
 	t.Helper()
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	standIn := startCopiesStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return []string{relayReplyReceived} })
+	standIn := startCopiesStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
 	rig.register(t, sessionID, map[string]any{"delivery": map[string]any{"consumer": true, "epoch": "epoch-returned-" + sessionID}})
 	received := copiesReceived{}
 	for missing := received.missing(want); len(missing) > 0; missing = received.missing(want) {

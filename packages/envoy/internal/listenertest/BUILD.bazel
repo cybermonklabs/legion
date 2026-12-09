@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "listenertest",
+    srcs = [
+        "control.go",
+        "listenertest.go",
+        "standin.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/listenertest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "listenertest_test",
+    srcs = ["listenertest_test.go"],
+    # Its tests build the listener with the host go in the checkout (testcheckout), with the
+    # runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    deps = [
+        ":listenertest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

@@ -37,7 +37,8 @@ import (
 // registration it can give no consumer is refused, since nothing else delivers to a session.
 const sessionDeliveryConsumer = "consumer"
 
-// The headers of a relay frame and the replies to it (packages/envoy/cmd/listener/session_relay.go).
+// The headers of a relay frame (packages/envoy/cmd/listener/session_relay.go); the replies to it
+// are bus.RelayReplyReceived and bus.RelayReplyDone.
 const (
 	relayHeaderSubject   = "Envoy-Subject"
 	relayHeaderStreamSeq = "Envoy-Stream-Seq"
@@ -45,11 +46,6 @@ const (
 	relayHeaderStoredAt  = "Envoy-Stored-At"
 	relayHeaderGap       = "Envoy-Gap"
 	relayHeaderStreamID  = "Envoy-Stream-Id"
-)
-
-var (
-	relayReplyReceived = []byte("received")
-	relayReplyDone     = []byte("done")
 )
 
 // relayFrameRec is one relay frame a session got, as relay-frames.csv lists it.
@@ -174,12 +170,12 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 	return func(m *nats.Msg) {
 		if m.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			if m.Reply != "" {
-				_ = m.Respond(relayReplyDone)
+				_ = m.Respond([]byte(bus.RelayReplyDone))
 			}
 			return
 		}
 		now := time.Now().UnixNano()
-		r.reply(m, relayReplyReceived)
+		r.reply(m, []byte(bus.RelayReplyReceived))
 		r.frameCount.Add(1)
 		rec := relayFrameRec{Session: session, Subject: m.Header.Get(relayHeaderSubject), Recv: now}
 		rec.Seq, _ = strconv.ParseUint(m.Header.Get(relayHeaderStreamSeq), 10, 64)
@@ -221,7 +217,7 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 			ns.envelopes.offer(key, m.Data, nonce)
 			ns.receipts.add(receipt{EventID: ev.ID, Recv: now, Agent: agent, Published: rec.StoredAt})
 		}
-		rec.Done = r.reply(m, relayReplyDone)
+		rec.Done = r.reply(m, []byte(bus.RelayReplyDone))
 		r.frames.add(rec)
 		r.wrote(session, m.Header.Get(relayHeaderStreamID), rec.Seq)
 	}

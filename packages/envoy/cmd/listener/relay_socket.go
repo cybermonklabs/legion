@@ -660,7 +660,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 // publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak; the relay ignores any other),
+// relay's reply words (bus.RelayReplyReceived, Progress, Done, Nak; the relay ignores any other),
 // published on the sockets' connection and flushed before the reader reads on. A pub of another
 // subject or another body is refused publish_not_granted, so a client publishes nothing but
 // receipts, each a word long.
@@ -683,7 +683,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 // read as onReply reads it.
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
-	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
 		return true
 	}
 	return false
@@ -723,10 +723,10 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 // only when it starts a run of them (unknownNaks): the relay delivers it again at each nak, 1 s
 // rising to 30 s apart, for as long as this replica has no fresh answer.
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict) {
-	answer := relayReplyDone
+	answer := bus.RelayReplyDone
 	switch {
 	case verdict.action == frameAnswerUnknown, msg.Header.Get(relayHeaderGap) == "true":
-		answer = relayReplyNak
+		answer = bus.RelayReplyNak
 	default:
 		if socket.repositories != nil {
 			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
