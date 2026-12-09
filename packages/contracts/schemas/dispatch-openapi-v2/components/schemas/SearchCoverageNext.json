@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "filled": {
+      "type": "boolean"
+    },
+    "identity": {
+      "type": "string"
+    },
+    "kinds": {
+      "$ref": "#/components/schemas/SearchCoverageKinds"
+    },
+    "model": {
+      "type": "string"
+    },
+    "place": {
+      "type": "string"
+    },
+    "size": {
+      "type": "integer"
+    },
+    "text_version": {
+      "type": "integer"
+    },
+    "total": {
+      "$ref": "#/components/schemas/SearchCoverageCounts"
+    }
+  },
+  "required": [
+    "identity",
+    "place",
+    "model",
+    "text_version",
+    "size",
+    "filled",
+    "total",
+    "kinds"
+  ],
+  "type": "object"
+}

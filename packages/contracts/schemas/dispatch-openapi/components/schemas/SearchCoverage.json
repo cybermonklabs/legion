@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "identity": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kinds": {
+      "$ref": "#/components/schemas/SearchCoverageKinds"
+    },
+    "last_move": {
+      "$ref": "#/components/schemas/SearchCoverageMove"
+    },
+    "model": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "next": {
+      "$ref": "#/components/schemas/SearchCoverageNext"
+    },
+    "not_indexed": {
+      "items": {
+        "$ref": "#/components/schemas/SearchCoverageNotIndexed"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "place": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "total": {
+      "$ref": "#/components/schemas/SearchCoverageCounts"
+    }
+  },
+  "required": [
+    "identity",
+    "place",
+    "model",
+    "total",
+    "kinds",
+    "not_indexed"
+  ],
+  "type": "object"
+}

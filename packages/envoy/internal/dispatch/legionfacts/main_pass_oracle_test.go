@@ -1,7 +1,5 @@
 package legionfacts
 
-//ci:reads packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql TestAPassKeepsMainsOtherStatements os.ReadFile (mainStatementsDir, ../legion/metrics/testdata/main-6fe28d84)
-
 // This file holds main's pass under test. testdata/main-6fe28d84-pass.json is what main's own code,
 // commit 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read

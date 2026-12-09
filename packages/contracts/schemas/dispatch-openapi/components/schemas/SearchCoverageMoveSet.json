@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "identity": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "text_version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "identity",
+    "text_version"
+  ],
+  "type": "object"
+}
