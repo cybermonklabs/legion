@@ -3060,7 +3060,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
 	t.Cleanup(legacyConn.Close)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -3100,7 +3100,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	// calls bindListenerDurable, which retries the bind every durableBindInterval up to
 	// durableBindDeadline. internal/bus/stream_config_test.go waits the same way.
 	testwait.Until(t, "the server to report the legacy durable consumer no longer push-bound after the legacy connection closed", func() (string, bool) {
-		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+		info, err := client.JS().ConsumerInfo(bus.Stream, consumer, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("read the legacy durable consumer: %v", err)
 		}
@@ -3115,7 +3115,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 		t.Fatalf("boot migrated durable consumer: %v", err)
 	}
 	t.Cleanup(func() { _ = durableSub.Unsubscribe() })
-	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumer)
+	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumer, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("read migrated consumer: %v", err)
 	}
@@ -3134,10 +3134,10 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 		t.Fatalf("boot migrated role lane: %v", err)
 	}
 	t.Cleanup(func() { _ = roleSub.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush migrated listener subscriptions: %v", err)
 	}
-	if _, err := client.JS().Publish("notifications.github.acme.widgets.migration", []byte("durable")); err != nil {
+	if _, err := client.JS().Publish("notifications.github.acme.widgets.migration", []byte("durable"), natsgo.Context(testnats.Context(t))); err != nil {
 		t.Fatalf("publish durable migration message: %v", err)
 	}
 	testwait.Receive(t, "the migrated durable listener to receive a non-role message", durableReceived)
@@ -4354,8 +4354,12 @@ func TestHealthzConsumerLag(t *testing.T) {
 	// Leave deliveries unacknowledged: the durable stops delivering at its existing limit,
 	// so one more publish leaves distinct, nonzero pending and acknowledgement counts.
 	deps := openHealthzDeps(t, client, consumer, func(*natsgo.Msg) {})
-	// No verdict here reads healthzBudget, so it is armed on a clock held to the give-up: a late
-	// answer on a loaded machine costs the row time, not its 200.
+	// No verdict here reads healthzBudget, so it is armed on a clock held to the give-up. That budget
+	// alone bounds the bus flush and the durable's info read, so a late answer to either costs the
+	// row time, not its 200. The two cache pings wait on the budget too, but each read of a bucket's
+	// stream they make keeps its own bound, bus.RequestTimeout's 10 s on the client's real clock
+	// (bus.KeyValue.ReadStreamState): a read answered after that ends its ping with an error, and
+	// /healthz then answers no 200 "healthy", which fails the row.
 	deps.clock = heldToTheGiveUp(t)
 	get := serveHealthz(deps)
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
