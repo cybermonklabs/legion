@@ -3,6 +3,8 @@ import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { Mapping } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import * as Y from "yjs";
 import { isTheDocumentsOwn } from "./progressive-build";
 import { promotedHeader } from "./table-commands";
 import { eachChangedTable, isADocumentLoad } from "./table-editing";
@@ -60,6 +62,14 @@ const repairKey = new PluginKey<boolean>("dispatch-table-repair");
 export const tableRepairPlugin = $prose(() => {
   let view: EditorView | undefined;
   let queued = false;
+  let historyRepair:
+    | {
+        manager: Y.UndoManager;
+        stack: Y.UndoManager["undoStack"];
+        item: Y.UndoManager["undoStack"][number];
+      }
+    | undefined;
+  let recordingHistory = false;
   const flush = () => {
     if (queued || !view?.editable || !repairKey.getState(view.state)) return;
     queued = true;
@@ -68,7 +78,49 @@ export const tableRepairPlugin = $prose(() => {
       if (!view || view.isDestroyed || !view.editable || !repairKey.getState(view.state)) return;
       // The remote dispatch has left the y-prosemirror mutex. This update gives its
       // sync view a chance to write the already-repaired document back to Yjs.
-      view.dispatch(view.state.tr.setMeta(repairKey, false).setMeta("addToHistory", false));
+      const tr = view.state.tr.setMeta(repairKey, false).setMeta("addToHistory", false);
+      const history = historyRepair;
+      historyRepair = undefined;
+      if (!history?.stack.includes(history.item)) {
+        view.dispatch(tr);
+        return;
+      }
+      // The UndoManager has already pushed the opposite operation. Fold this deferred write
+      // into that item, rather than adding a separate history event or clearing the Redo stack.
+      const capture = (transaction: Y.Transaction) => {
+        if (transaction.origin !== ySyncPluginKey) return;
+        const insertions = Y.createDeleteSet();
+        transaction.afterState.forEach((end, client) => {
+          const start = transaction.beforeState.get(client) ?? 0;
+          if (end > start) insertions.clients.set(client, [{ clock: start, len: end - start }]);
+        });
+        history.item.insertions = Y.mergeDeleteSets([history.item.insertions, insertions]);
+        history.item.deletions = Y.mergeDeleteSets([history.item.deletions, transaction.deleteSet]);
+        // As in UndoManager's capture, retain deleted content and its parents until the item
+        // is discarded, so the opposite operation can restore a repair that removed content.
+        Y.iterateDeletedStructs(transaction, transaction.deleteSet, (item) => {
+          if (
+            item instanceof Y.Item &&
+            history.manager.scope.some(
+              (type) =>
+                type === transaction.doc ||
+                (type instanceof Y.AbstractType && Y.isParentOf(type, item))
+            )
+          ) {
+            let kept: Y.Item | null = item;
+            while (kept && !kept.keep) {
+              kept.keep = true;
+              kept = kept.parent instanceof Y.AbstractType ? kept.parent._item : null;
+            }
+          }
+        });
+      };
+      history.manager.doc.on("afterTransaction", capture);
+      try {
+        view.dispatch(tr);
+      } finally {
+        history.manager.doc.off("afterTransaction", capture);
+      }
     });
   };
   return new Plugin<boolean>({
@@ -76,6 +128,10 @@ export const tableRepairPlugin = $prose(() => {
     state: {
       init: () => false,
       apply(tr, pending) {
+        if (tr.docChanged && !tr.getMeta("appendedTransaction")) {
+          historyRepair = undefined;
+          recordingHistory = false;
+        }
         return tr.getMeta(repairKey) ?? pending;
       },
     },
@@ -131,6 +187,19 @@ export const tableRepairPlugin = $prose(() => {
         remote &&
         (repair !== undefined ||
           transactions.some((tr) => tr.docChanged && !isTheDocumentsOwn(tr)));
+      if (peerRepair && !recordingHistory) {
+        const manager: Y.UndoManager | undefined = yUndoPluginKey.getState(state)?.undoManager;
+        if (manager && (manager.undoing || manager.redoing)) {
+          recordingHistory = true;
+          const stack = manager.undoing ? manager.redoStack : manager.undoStack;
+          // Observers repair the view before UndoManager records the Undo or Redo transaction.
+          // Its event identifies the item this repair belongs to, even if another key follows
+          // before the microtask runs.
+          manager.once("stack-item-added", ({ stackItem, origin }) => {
+            if (origin === manager) historyRepair = { manager, stack, item: stackItem };
+          });
+        }
+      }
       if (peerRepair && !repairKey.getState(state)) {
         repair ??= state.tr;
         repair.setMeta(repairKey, true);

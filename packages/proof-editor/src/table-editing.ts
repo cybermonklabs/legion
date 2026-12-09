@@ -69,9 +69,11 @@
  * (`isUndoRedoOperation`), and neither does a transaction appended to one: it gives back each row
  * as an earlier edit left it, though the row can hold fewer cells than it did before the Undo, as
  * a row a paste filled out does. So one Undo of a paste into a table with a short row gives each
- * cell back the column it held before the paste, and since prosemirror-history keeps the repair
- * appended to the Undo in the Undo's event, one Redo takes that repair back with the Undo and
- * gives back the table the paste wrote. prosemirror-tables' own `fixTables` reads every short row
+ * cell back the column it held before the paste. prosemirror-history keeps the repair appended
+ * to a local Undo in that Undo's event, so its Redo inverts both. For a shared Undo or Redo,
+ * ./table-repair.ts writes the repair to Yjs after the binding's mutex is released and records
+ * that write in the opposite operation's stack item, so one opposite operation also inverts the
+ * repair. prosemirror-tables' own `fixTables` reads every short row
  * as one the edit cut, so the repair runs its `fixTable`, which the same patch exports, told which
  * rows the edit cut. y-prosemirror applies another writer's change as one replacement of the whole
  * document, so each row such a change brings counts as brought in whole.
