@@ -1360,6 +1360,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (command.state === "succeeded") nativeWrites.seen(command);
     flushReceipts();
   };
+  // The current record of the command on the attempt `address` names, as a shell launch, a
+  // recovered command reply and a frame's handoff read it. The outcome this process holds comes
+  // first: it outlives the transcript that saved it, so a command that finished after its
+  // transcript closed reads finished on all three. Then the open transcript's receipt, only where
+  // it is `address`'s own session's. Then `fallback`: the record the caller already holds, which
+  // is the receipt it acts on, a returned frame's resumed command, or nothing.
+  const currentCommand = <Fallback extends CommandReceipt | undefined>(
+    address: CommandAddress,
+    fallback: Fallback
+  ): CommandReceipt | Fallback => {
+    const stored = dispatchCommands.get(handledAttemptKey(address.message_id, address.attempt));
+    return (
+      commandOutcomes.get(address) ??
+      (stored?.session_id === address.session_id ? stored : fallback)
+    );
+  };
   type UserTurnHandoff = AcceptedUserTurnDelivery | "withdrawn" | "deferred" | undefined;
   // A same-id return can receive the frame again before its former relay's accept answers.
   // Wait for that answer to be classified before deciding whether this copy can become a card.
@@ -2377,8 +2393,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // started for it. The command runs on this detached promise and never inside the queued delivery
   // task, which takes a pass deadline a two-minute command would blow, holding every other Dispatch
   // message for the session behind it. Its launch is one action on the attempt's owner, as every
-  // handoff of a person's Send is, and that action ends with the spawn: the command's run and its
-  // reply (`postTypedInputReply`, an action of its own) hold no owner.
+  // handoff of a person's Send is, and that action ends with the spawn: the command's run holds no
+  // owner, and its reply (`postTypedInputReply`) is an owned action of its own, taken once the
+  // launch's action has ended.
   const runShellCommandTurn = (
     delivery: DispatchDelivery,
     owner: Relay,
@@ -2404,9 +2421,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           flushReceipts();
           return undefined;
         }
-        const stored = dispatchCommands.get(key);
-        const current =
-          commandOutcomes.get(receipt) ?? (stored?.session_id === session ? stored : receipt);
+        const current = currentCommand(receipt, receipt);
         if (current.state !== "pending") return undefined;
         // These checks and the spawn share a synchronous segment. Read the directory only
         // after the relay check proves it still belongs to the recipient.
@@ -2638,7 +2653,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // Prompt and skill completion proves no native write. A failed reply keeps its
           // actual result for recovery, rather than replacing it with an interruption.
           if (command !== undefined) completeCommand({ ...address, state: "answered" });
-          if (!submitted) nativeWrites.cancel(address);
+          // An input that submitted nothing wrote nothing natively. Its cancellation is an action
+          // of its own on the attempt's owner, after the reply's, so a recovery or a reply that
+          // holds the attempt ends first; it then reads what was saved of the Send meanwhile
+          // (`NativeWriteReceipts.retire`) and keeps one written, confirmed or withdrawn as it is.
+          if (!submitted) await actOnAttempt(key, () => nativeWrites.cancel(address));
         })
         .catch((error: unknown) => {
           logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
@@ -2836,18 +2855,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const key = handledAttemptKey(address.message_id, address.attempt);
     return answerCommand(address, () =>
       actOnAttempt(key, async () => {
-        const current = (): CommandReceipt => {
-          const stored = dispatchCommands.get(key);
-          return (
-            commandOutcomes.get(address) ??
-            (stored?.session_id === address.session_id ? stored : address)
-          );
-        };
         if (nativeWrites.withdrawn(address)) {
           flushReceipts();
           return false;
         }
-        const before = current();
+        const before = currentCommand(address, address);
         if (commandFinished(before)) return false;
         const client = await timedDispatchClient(
           USER_TURN_ACCEPT_TIMEOUT_MS,
@@ -2859,7 +2871,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           flushReceipts();
           return false;
         }
-        const command = current();
+        const command = currentCommand(address, address);
         if (commandFinished(command)) return false;
         const body =
           command.state === "pending" ? MOVED_COMMAND_REFUSAL : recoveredCommandReply(command);
@@ -3237,10 +3249,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (nativeWrites.withdrawn(address) && !nativeWrites.withdrawalOwed(address))
           settledSend = true;
         else if (relayOpen(owner)) {
-          resumedCommand =
-            commandOutcomes.get(address) ??
-            dispatchCommands.get(key) ??
-            returnedShells.get(scoped)?.receipt;
+          resumedCommand = currentCommand(address, returnedShells.get(scoped)?.receipt);
           if (!commandOutcomeKnown(resumedCommand) && resumedCommand?.state !== "spent") {
             // A refusal or answer recorded after a switch may not be in the transcript.
             const late = readLateCommandReceipt(process.env, address);
@@ -3600,14 +3609,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const command =
         commandKey === undefined || direct === undefined
           ? undefined
-          : (commandOutcomes.get({
-              session_id: session,
-              message_id: direct.id,
-              attempt: direct.attempt,
-            }) ??
-            dispatchCommands.get(commandKey) ??
-            resumedCommand);
-      if (commandKey !== undefined && command?.session_id === session && direct !== undefined) {
+          : currentCommand(
+              { session_id: session, message_id: direct.id, attempt: direct.attempt },
+              resumedCommand
+            );
+      if (commandKey !== undefined && command !== undefined && direct !== undefined) {
         if (!relayOpen(owner)) {
           returnPendingCommand(owner, commandKey);
           owner.waitingHandoffs.delete(held);

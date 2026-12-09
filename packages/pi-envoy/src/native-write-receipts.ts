@@ -528,11 +528,13 @@ export class NativeWriteReceipts {
     }
   }
 
-  /** Cancels the reservation of `address` after its command ran and wrote nothing natively
-   *  (`runTypedInput`), or after `retire` retired it already (`accepted`'s legacy answer). The
-   *  receipt reads cancelled at once, so no native row of the message confirms a write the command
-   *  never made; its saved command outcome, not this record, keeps the command from running
-   *  again. A cancellation neither store took is a warning, and the next flush writes it again. */
+  /** Cancels the reservation of `address` once its typed input submitted nothing and so wrote
+   *  nothing natively (`runTypedInput`: a command that ran, or an input Oh My Pi refused or failed
+   *  to take), or after `retire` retired it already (`accepted`'s legacy answer). Each caller runs
+   *  it as an action on the attempt's owner. The receipt reads cancelled at once, so no native row
+   *  of the message confirms a write the input never made; a command's saved outcome, not this
+   *  record, keeps the command from running again. A cancellation neither store took is a warning,
+   *  and the next flush writes it again. */
   cancel(address: CommandAddress): void {
     try {
       this.retire(address);

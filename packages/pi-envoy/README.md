@@ -326,7 +326,8 @@ Pi delivers a fallback card only after recording reservation retirement in priva
 A transcript belonging to another session records no retirement for this attempt.
 If neither store accepts the record, the frame returns to the listener without a card and keeps its recoverable reservation.
 This also applies after a final recovery refusal.
-A completed command with no native write cancels its reservation immediately.
+A typed input that submitted nothing and wrote nothing natively (a command that ran, or an input Pi refused or failed to take) cancels its reservation after its reply, where it has one.
+The cancellation is an action of its own on the attempt's owner: a recovery or a reply holding the attempt ends first, and a Send saved meanwhile as written, confirmed or withdrawn stays so.
 The next flush retries any cancellation record that neither store accepted.
 Pi releases the current delivery claim and NAKs an unresolved frame without waiting in its ordered handoff queue.
 Later Sends to the same session can arrive while recovery fails; listener redelivery delivers the original once recovery answers.

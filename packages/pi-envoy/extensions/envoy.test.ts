@@ -3022,6 +3022,104 @@ describe("the live view's stop", () => {
     expect(fixture.deliveries).toEqual([]);
   });
 
+  // Oh My Pi fails to take a plain Send (`sendUserInput` rejects): the Send submitted nothing, so
+  // its reservation is cancelled once its error reply has posted. A returned frame of the Send
+  // recovers its attempt meanwhile, queued on the attempt's owner behind that reply. The
+  // cancellation is an action of its own on that owner, so it waits until the recovery has ended,
+  // and the recovery finds the Send's record as it left it for as long as it holds the attempt.
+  // Dispatch stored the error reply first and answers the recovery settled, so the frame hands Oh
+  // My Pi nothing again.
+  test("the cancellation of a plain Send whose typed input Oh My Pi rejects waits for a recovery queued on its attempt behind the error reply", async () => {
+    const slug = "typed-input-rejected-recovery";
+    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+    const input = Promise.withResolvers<UserInputResult>();
+    const replying = Promise.withResolvers<void>();
+    const replyTaken = Promise.withResolvers<void>();
+    const recovering = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    let recoveries = 0;
+    const row = await bootStop(slug, {
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+      sendUserInput: () => input.promise,
+      // Dispatch takes the error reply when the row lets it, so the recovery queues behind it.
+      replyRefusal: async () => {
+        replying.resolve();
+        await replyTaken.promise;
+        return undefined;
+      },
+      dispatch: async (url, init) => {
+        if (!url.pathname.endsWith("/recover")) return undefined;
+        recoveries += 1;
+        recovering.resolve();
+        await recovered.promise;
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer"),
+              accepted_as: "user_turn",
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "pending",
+              answered: true,
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    const record = () => JSON.parse(readFileSync(sendRecord(), "utf8")).state;
+    const again = `_INBOX.${slug}.again`;
+    row.agent.push(directDispatchEnvelope("steer", slug));
+    await row.delivered(1);
+    await settle();
+    expect(record()).toBe("accepted");
+    // Another action holds the attempt while the returned frame arrives and Oh My Pi fails the
+    // input: the frame's first read of the attempt and the error reply queue behind it, in that
+    // order, so the frame's recovery queues behind the reply.
+    const released = Promise.withResolvers<void>();
+    const holding = actOnAttempt(key, () => released.promise);
+    try {
+      row.agent.push(directDispatchEnvelope("steer", `${slug}-again`), again);
+      await settle();
+      input.reject(new Error("Oh My Pi could not take the input"));
+      await settle();
+    } finally {
+      released.resolve();
+      await holding;
+    }
+    try {
+      await settled("the error reply to reach Dispatch", replying.promise);
+      await settle();
+      expect(recoveries).toBe(0);
+    } finally {
+      replyTaken.resolve();
+    }
+    try {
+      await settled("the returned frame's recovery to reach Dispatch", recovering.promise);
+      await settle();
+      // The recovery holds the attempt, and the Send's record is still the one it found.
+      expect(record()).toBe("accepted");
+    } finally {
+      recovered.resolve();
+    }
+    await until("the returned frame to settle", () => relayAnswers(again).includes("done"));
+    await actOnAttempt(key, () => undefined);
+    // The cancellation retired the reservation once the recovery had ended, and Dispatch's
+    // settled answer confirmed the attempt after it.
+    expect(requestedWriteReceipts(row.context.sessionManager.getEntries())).not.toContain(key);
+    expect(record()).toBe("confirmed");
+    expect(recoveries).toBe(1);
+    expect(row.inputs).toHaveLength(1);
+    expect(row.replies).toEqual([
+      {
+        path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+        body: {
+          actor: { id: session, kind: "session" },
+          attempt: 1,
+          body: "This message was not run: Oh My Pi could not take the input",
+        },
+      },
+    ]);
+  });
+
   test("a frame meeting saved unconfirmed native-written evidence flushes one owned receipt and never writes again", async () => {
     const slug = "saved-written-frame-flush";
     const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
