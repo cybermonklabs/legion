@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   type AppCredentialSource,
   type AppRole,
@@ -37,6 +37,10 @@ const { url: standIn, seen, verified, dir } = standInGitHub("app-logins-test");
 const script = join(import.meta.dir, "app-logins.ts");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
+// The PATH every child of this file gets: the caller's, behind this Bun's own directory. A child
+// shell runs `bun` by name under `home`, where a `bun` that is a mise shim has no version ("bun is
+// not a valid shim").
+const childPath = `${dirname(process.execPath)}:${process.env.PATH ?? ""}`;
 
 // A GitHub that never answers: a listener of this file's own, held until the file ends, that closes
 // every connection it accepts before a byte of an answer (fetch reads ECONNRESET). The port of a
@@ -93,8 +97,8 @@ const keyApp = (id: string, command = `cat -- ${join(dir, `key-${id}.pem`)}`) =>
 // is given stdin, so a token command that inherited it would read `stdin-leak` where the
 // closed-stdin case expects nothing.
 async function run(path: string, env: Record<string, string> = {}, api = standIn) {
-  const child = Bun.spawn(["bun", script, path, api], {
-    env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
+  const child = Bun.spawn([process.execPath, script, path, api], {
+    env: { PATH: childPath, HOME: home, ...env },
     stdin: new Blob(["stdin-leak"]),
     stdout: "pipe",
     stderr: "pipe",
