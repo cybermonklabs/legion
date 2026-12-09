@@ -264,6 +264,7 @@ packages/envoy:
       - internal/redact
       - natsgrant
       - cmd/dispatch-grant
+      - internal/topology
       - envoybus
       - awsbody
       - internal/oauthrefusal
