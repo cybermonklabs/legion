@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  `TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastTheDeadline`
+  and `TestRunCommandReportsTheCommandsOwnExitWhenAChildHoldsItsPipesPastIt`
+  now drive their budgets on an injectable fake clock advanced only after the
+  command is reaped while a `setsid` `testexec.PipeHolder` child holds its
+  output pipes.
+time: 2026-12-09T06:33:56Z
+custom:
+  Issue: pr8355
