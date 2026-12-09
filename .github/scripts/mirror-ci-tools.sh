@@ -105,11 +105,12 @@
 #      Anything but 200 is refused, naming the row: an asset that answered and a fill that then
 #      did not land is a defect, not an outage.
 #
-# An `npm` row needs no copy of ours, and this run prints one line per such row and reads
-# nothing for it.
+# A row whose second source is not `ghcr-mirror` needs no copy of ours, since that source serves
+# the bytes itself: this run reads that word of the row, prints one `none` line for the row, and
+# reads nothing else for it.
 #
-# It prints exactly one of `held`, `filled` or `cold` per ghcr-mirror row, one line per npm row,
-# and one summary line at the end that counts each.
+# It prints exactly one of `held`, `filled` or `cold` per ghcr-mirror row, one `none` line per
+# row whose second source is not `ghcr-mirror`, and one summary line at the end that counts each.
 #
 # THE PUSH, from a directory of this run that holds the verified bytes under the layer's title:
 #
@@ -144,10 +145,15 @@
 #                         helper's own ci_tools_github_url, which is what applies it to a row's
 #                         `primary`.
 #
+# THE TEST-ONLY SWITCH, beside those seams and not one of them: CI_TOOLS_REDIRECT_HTTP, read by
+# that helper alone. Set to 1, it lets the helper's request after a registry's redirect read a
+# store at an http address as well as an https one; unset or set to anything else, that request
+# reads an https store alone. No workflow and no action sets it.
+#
 # .github/scripts/mirror-ci-tools.test.sh serves the package from a real Distribution registry and
-# the release host from a local HTTP front, through those seams, with a real ORAS, and gives each
-# run a Docker login of its own through DOCKER_CONFIG, so no case of it reaches the network or
-# reads a runner's login.
+# the release host from a local HTTP front, through those seams and that switch, with a real ORAS,
+# and gives each run a Docker login of its own through DOCKER_CONFIG, so no case of it reaches the
+# network or reads a runner's login.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh
 # CI runs it in ci.yaml's changes job, after that job's image copy, under the login that job

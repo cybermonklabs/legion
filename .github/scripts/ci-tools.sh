@@ -184,7 +184,9 @@
 #                                         argument takes the default bound. Registry pulls carry
 #                                         this anonymous bearer only to the initial registry
 #                                         request, never to a redirected store. The copier
-#                                         hands its push credential to ORAS alone.
+#                                         passes ORAS no user name, password, standard input
+#                                         or `--registry-config`, so ORAS reads the job's
+#                                         existing Docker login itself.
 #   ci_tools_verify <row> <file> <source> holds <file> to that digest and writes the line that
 #                                         names <source>. It is what an action calls to hold an
 #                                         installed binary to its row, so it leaves the file where
@@ -281,8 +283,16 @@
 #                          source writes an address of its own. Read by ci_tools__seamed_url
 #                          alone, so every such URL is fetched the one way.
 #
+# THE TEST-ONLY SWITCH, beside those seams and not one of them: CI_TOOLS_REDIRECT_HTTP. Set to 1,
+# it lets the request after a registry's redirect read a store at an http address as well as an
+# https one (ci_tools__store_address and ci_tools__store_proto below); unset or set to anything
+# else, that request reads an https store alone. .github/scripts/ci-tools.test.sh and
+# .github/scripts/mirror-ci-tools.test.sh set it for their http stand-ins, and no workflow and no
+# action sets it.
+#
 # .github/scripts/ci-tools.test.sh serves all four sources from a local HTTP origin through
-# those five seams, so every case runs this file's own code and no case reaches the network.
+# those five seams and that switch, so every case runs this file's own code and no case reaches
+# the network.
 
 ci_tools__error() {
   printf '::error::ci-tools: %s\n' "$*" >&2
