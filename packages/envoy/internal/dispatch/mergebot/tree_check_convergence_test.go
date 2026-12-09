@@ -1,0 +1,342 @@
+package mergebot_test
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+func expireTreePost(h *treeHarness) {
+	h.t.Helper()
+	h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '2 minutes' where state='post_sending'`)
+}
+func assertTreeRunsCompleted(t *testing.T, h *treeHarness, ids ...int64) {
+	t.Helper()
+	h.gh.mu.Lock()
+	defer h.gh.mu.Unlock()
+	for _, id := range ids {
+		r := h.gh.checkRuns[id]
+		if r.Status != "completed" || r.Conclusion != "success" {
+			t.Fatalf("run %d = %+v", id, r)
+		}
+	}
+}
+func assertTreeRecordedIDs(t *testing.T, h *treeHarness, ids ...int64) {
+	t.Helper()
+	var got []int64
+	var first int64
+	if err := h.pool.QueryRow(t.Context(), `select check_runs,check_run from merge_bot_tree_checks where kind='merge_group'`).Scan(&got, &first); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, ids) || first != ids[0] {
+		t.Fatalf("recorded=%v first=%d want=%v", got, first, ids)
+	}
+}
+
+func TestMergeBotGroupCheckADeadClaimBeforePostingWaitsForTheGrace(t *testing.T) {
+	h := newTreeHarness(t)
+	h.gh.heads[8338] = memberHead
+	id := uuid.Must(uuid.NewV7())
+	if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "head", Number: 8338, HeadSHA: memberHead, State: mergebot.TreePostSending, Claimant: uuid.Must(uuid.NewV7()), Verdict: "head_tested", Conclusion: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	h.step()
+	if len(h.w.posts) != 0 {
+		t.Fatal("claim taken over inside the grace")
+	}
+	expireTreePost(h)
+	h.step()
+	if len(h.w.posts) != 1 {
+		t.Fatalf("posts=%d, want one after expiry", len(h.w.posts))
+	}
+}
+
+func TestMergeBotGroupCheckAStalledClaimantConvergesAfterTakeover(t *testing.T) {
+	h := newTreeHarness(t)
+	h.group(treeQueue())
+	barrier := &checkLookupBarrier{GitHubReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: barrier, Writes: h.w}
+	h.bot.GitHub = barrier
+	done := make(chan struct{})
+	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
+	<-barrier.started
+	expireTreePost(h)
+	h.step()
+	if h.row().State != mergebot.TreeDone || len(h.w.posts) != 1 {
+		t.Fatalf("takeover row=%+v posts=%d", h.row(), len(h.w.posts))
+	}
+	close(barrier.release)
+	<-done
+	h.step()
+	if len(h.w.posts) != 2 || len(h.w.dispatches) != 1 {
+		t.Fatalf("posts=%d dispatches=%d", len(h.w.posts), len(h.w.dispatches))
+	}
+	assertTreeRunsCompleted(t, h, 501, 502)
+	assertTreeRecordedIDs(t, h, 501, 502)
+}
+
+type delayedCheckAcceptance struct {
+	mergebot.LandWrites
+	gh                *treeGitHub
+	mu                sync.Mutex
+	calls             int
+	accepted, release chan struct{}
+}
+
+func (w *delayedCheckAcceptance) PostCheck(ctx context.Context, repo string, p githubapp.CheckRunPost) (int64, error) {
+	id, err := w.LandWrites.PostCheck(ctx, repo, p)
+	if err != nil {
+		return id, err
+	}
+	w.mu.Lock()
+	w.calls++
+	first := w.calls == 1
+	w.mu.Unlock()
+	if first {
+		w.gh.mu.Lock()
+		w.gh.hidden[id] = true
+		w.gh.mu.Unlock()
+		close(w.accepted)
+		<-w.release
+		w.gh.mu.Lock()
+		delete(w.gh.hidden, id)
+		w.gh.mu.Unlock()
+	}
+	return id, nil
+}
+func TestMergeBotGroupCheckAnAcceptedPostHiddenPastTheGraceConverges(t *testing.T) {
+	h := newTreeHarness(t)
+	var logs bytes.Buffer
+	h.bot.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	h.group(treeQueue())
+	delayed := &delayedCheckAcceptance{LandWrites: h.w, gh: h.gh, accepted: make(chan struct{}), release: make(chan struct{})}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: h.gh, Writes: delayed, Log: h.bot.Log}
+	done := make(chan struct{})
+	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
+	<-delayed.accepted
+	expireTreePost(h)
+	h.step()
+	if h.row().CheckRun != 502 {
+		t.Fatalf("hidden run was not hidden: %+v", h.row())
+	}
+	close(delayed.release)
+	<-done
+	h.step()
+	assertTreeRunsCompleted(t, h, 501, 502)
+	assertTreeRecordedIDs(t, h, 501, 502)
+	if !strings.Contains(logs.String(), "duplicate check run") || !strings.Contains(logs.String(), groupCommit) {
+		t.Fatalf("missing duplicate log: %s", logs.String())
+	}
+}
+
+func TestMergeBotGroupCheckDuplicateCIRunsNeverChangeTheCanonicalResult(t *testing.T) {
+	h := newTreeHarness(t)
+	h.w.visible = false
+	h.group(treeQueue())
+	h.step()
+	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 800}}, {GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}}
+	h.gh.jobsByRun[800] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure"}}
+	h.step()
+	if c := h.row(); c.CIRun != 700 || c.Conclusion != "success" {
+		t.Fatalf("canonical row=%+v", c)
+	}
+	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}, {GroupRun: mergebot.GroupRun{ID: 600}}}
+	h.gh.jobsByRun[600] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure"}}
+	h.step()
+	if c := h.row(); c.CIRun != 700 || c.Conclusion != "success" {
+		t.Fatalf("late earlier run replaced the canonical result: %+v", c)
+	}
+	if !reflect.DeepEqual(h.w.cancels, []int64{800, 600}) {
+		t.Fatalf("cancelled=%v", h.w.cancels)
+	}
+}
+
+func TestMergeBotGroupCheckDuplicatesStayPendingThenLateRunsGetTheStoredConclusion(t *testing.T) {
+	h := newTreeHarness(t)
+	h.w.visible = false
+	h.group(treeQueue())
+	h.step()
+	duplicate := h.w.posts[0]
+	if _, err := h.w.PostCheck(t.Context(), treeRepo, duplicate); err != nil {
+		t.Fatal(err)
+	}
+	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700}}}
+	h.step()
+	for _, id := range []int64{501, 502} {
+		if r := h.gh.checkRuns[id]; r.Status != "in_progress" || r.Conclusion != "" {
+			t.Fatalf("premature completion %+v", r)
+		}
+	}
+	if len(h.w.completions) != 0 {
+		t.Fatalf("premature patches %v", h.w.completions)
+	}
+	h.gh.runs[0].Completed = true
+	h.step()
+	assertTreeRunsCompleted(t, h, 501, 502)
+	if _, err := h.w.PostCheck(t.Context(), treeRepo, duplicate); err != nil {
+		t.Fatal(err)
+	}
+	h.step()
+	assertTreeRunsCompleted(t, h, 501, 502, 503)
+	assertTreeRecordedIDs(t, h, 501, 502, 503)
+}
+
+func TestMergeBotGroupCheckLateDuplicatesOnlyCompleteOnACurrentOpenHead(t *testing.T) {
+	for _, state := range []string{"current", "moved", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			h := newTreeHarness(t)
+			h.staging(treeMembers(), "tree", "lands")
+			h.step()
+			late := h.w.posts[0]
+			late.Status, late.Conclusion = "in_progress", ""
+			if _, err := h.w.PostCheck(t.Context(), treeRepo, late); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			h.bot.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			if state == "moved" {
+				h.gh.heads[8338] = "new-head"
+			}
+			if state == "closed" {
+				h.gh.closed[8338] = true
+			}
+			h.step()
+			if state == "current" {
+				assertTreeRunsCompleted(t, h, 501, 502)
+			} else {
+				if r := h.gh.checkRuns[502]; r.Status != "in_progress" {
+					t.Fatalf("inactive head changed %+v", r)
+				}
+				if !strings.Contains(logs.String(), "inactive check head") || !strings.Contains(logs.String(), memberHead) {
+					t.Fatalf("missing inactive-head log: %s", logs.String())
+				}
+			}
+		})
+	}
+}
+
+func TestMergeBotGroupCheckReconciliationBatchRotates(t *testing.T) {
+	h := newTreeHarness(t)
+	for n := range 3 {
+		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: uuid.Must(uuid.NewV7()), Kind: "head", Number: n + 1, HeadSHA: memberHead, State: mergebot.TreeDone, Conclusion: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[uuid.UUID]bool{}
+	for range 3 {
+		rows, _, err := h.st.TreeChecksToReconcile(t.Context(), treeRepo, 1)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("batch=%v err=%v", rows, err)
+		}
+		if seen[rows[0].ID] {
+			t.Fatal("reconciliation starved an older row")
+		}
+		seen[rows[0].ID] = true
+	}
+}
+
+func TestMergeBotGroupCheckDestroyedOrOldGroupsStopReconciliation(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		t.Run(map[bool]string{false: "destroyed", true: "old"}[old], func(t *testing.T) {
+			h := newTreeHarness(t)
+			h.group(treeQueue())
+			h.step()
+			late := h.w.posts[0]
+			late.Status, late.Conclusion = "in_progress", ""
+			if _, err := h.w.PostCheck(t.Context(), treeRepo, late); err != nil {
+				t.Fatal(err)
+			}
+			if old {
+				h.exec(`update merge_window_merge_groups set received_at=clock_timestamp()-interval '25 hours'`)
+			} else {
+				h.exec(`update merge_window_merge_groups set destroyed_at=clock_timestamp()`)
+			}
+			h.step()
+			if h.gh.checkRuns[502].Status != "in_progress" {
+				t.Fatal("inactive group duplicate was patched")
+			}
+		})
+	}
+}
+
+func TestMergeBotGroupCheckRecordingRunsNeverForgetsAnEarlierObservation(t *testing.T) {
+	h := newTreeHarness(t)
+	c := mergebot.TreeCheck{Repo: treeRepo, ID: uuid.Must(uuid.NewV7()), Kind: "head", State: mergebot.TreeCIRunning, HeadSHA: memberHead, CheckRun: 502, CheckRuns: []int64{502}}
+	if _, err := h.st.StartTreeCheck(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	for _, ids := range [][]int64{{502, 503}, {501, 502}} {
+		if err := h.st.RecordTreeReconciled(t.Context(), treeRepo, c.ID, ids, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.State, c.Conclusion = mergebot.TreeCompleteIntended, "success"
+	if ok, err := h.st.AdvanceTreeCheck(t.Context(), treeRepo, c.ID, mergebot.TreeCIRunning, c); err != nil || !ok {
+		t.Fatalf("advance=%t %v", ok, err)
+	}
+	var ids []int64
+	var first int64
+	if err := h.pool.QueryRow(t.Context(), `select check_runs,check_run from merge_bot_tree_checks where id=$1`, c.ID).Scan(&ids, &first); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(ids, []int64{501, 502, 503}) || first != 501 {
+		t.Fatalf("recorded=%v first=%d, want [501 502 503]/501", ids, first)
+	}
+}
+
+func TestMergeBotGroupCheckACIRunVisibleAfterStartFailureIsCancelled(t *testing.T) {
+	h := newTreeHarness(t)
+	h.w.visible = false
+	h.group(treeQueue())
+	h.step()
+	for range 3 {
+		h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '6 minutes'`)
+		h.step()
+	}
+	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700}}}
+	h.step()
+	if c := h.row(); c.Conclusion != "failure" || c.CIRun != 0 || !reflect.DeepEqual(h.w.cancels, []int64{700}) {
+		t.Fatalf("late CI row=%+v cancels=%v", c, h.w.cancels)
+	}
+}
+
+func TestMergeBotGroupCheckRecordedGroupTimeBoundsReconciliationWithoutAQueueRead(t *testing.T) {
+	for _, oldRead := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no queue read", true: "older queue read"}[oldRead], func(t *testing.T) {
+			h := newTreeHarness(t)
+			if oldRead {
+				h.group(treeQueue())
+				h.exec(`update merge_bot_queue_reads set read_at=clock_timestamp()-interval '25 hours'`)
+			} else {
+				h.group(nil)
+			}
+			id := uuid.Must(uuid.NewV7())
+			if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "merge_group", HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", State: mergebot.TreeDone, Verdict: "runs_ci", CIRun: 700, CheckRun: 501, Conclusion: "success"}); err != nil {
+				t.Fatal(err)
+			}
+			h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}}
+			p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: groupCommit, ExternalID: id.String(), Status: "in_progress"}
+			if _, err := h.w.PostCheck(t.Context(), treeRepo, p); err != nil {
+				t.Fatal(err)
+			}
+			h.step()
+			assertTreeRunsCompleted(t, h, 501)
+			if _, err := h.w.PostCheck(t.Context(), treeRepo, p); err != nil {
+				t.Fatal(err)
+			}
+			h.exec(`update merge_window_merge_groups set received_at=clock_timestamp()-interval '25 hours'`)
+			h.step()
+			if h.gh.checkRuns[502].Status != "in_progress" {
+				t.Fatal("group remained reconciled beyond its recorded lifetime")
+			}
+		})
+	}
+}

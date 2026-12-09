@@ -5,6 +5,8 @@ package mergebotgithub
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -47,7 +49,7 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
-	state := mergebot.PullRequestState{Head: end.Head, Merged: end.Merged}
+	state := mergebot.PullRequestState{Head: end.Head, Merged: end.Merged, Closed: end.Closed}
 	if end.MergedAt != nil {
 		state.MergedAt = end.MergedAt.UTC()
 	}
@@ -205,4 +207,86 @@ func (r Reads) Changes(ctx context.Context, repo string, number int, head string
 		}
 	}
 	return change, nil
+}
+
+// CommitTree reads only the root tree of the specified commit.
+func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error) {
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return "", err
+	}
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	return r.client.CommitTree(ctx, token, owner, name, sha)
+}
+
+// IntentRuns binds a dispatch to its exact commit and persisted intent identity.
+func (r Reads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := delivery.ListDispatchRunsAt(githubrate.WithCaller(ctx, mergebot.GitHubCaller), r.clock, r.client, owner, name, sha)
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.StagingRun
+	for _, run := range runs {
+		if run.HeadSHA != sha || run.DisplayTitle != "merge-bot check "+intent || run.Event == nil || *run.Event != "workflow_dispatch" {
+			continue
+		}
+		if run.RunAttempt != nil && *run.RunAttempt > 1 {
+			run, err = delivery.FetchMergeGroupAttempt(githubrate.WithCaller(ctx, mergebot.GitHubCaller), r.clock, r.client, owner, name, run.RunID, 1)
+			if err != nil {
+				return nil, err
+			}
+			if run.HeadSHA != sha {
+				return nil, fmt.Errorf("dispatch attempt answered another commit")
+			}
+		}
+		item := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}}
+		if run.HeadBranch != nil {
+			item.Branch = *run.HeadBranch
+		}
+		if run.Conclusion != nil {
+			item.Conclusion = *run.Conclusion
+		}
+		if run.CompletedAt != nil {
+			item.CompletedAt = *run.CompletedAt
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (r Reads) CheckRunsByExternalID(ctx context.Context, repo, sha, externalID string) ([]int64, error) {
+	runs, err := r.TreeCheckRuns(ctx, repo, sha, "merge-bot", externalID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, len(runs))
+	for i, run := range runs {
+		ids[i] = run.ID
+	}
+	return ids, nil
+}
+
+func (r Reads) TreeCheckRuns(ctx context.Context, repo, head, name, externalID string) ([]githubapp.CheckRun, error) {
+	owner, repository, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
+	token, err := r.client.RepositoryToken(ctx, owner, repository)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := r.client.CheckRunsAt(ctx, token, owner, repository, head, name)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(runs, func(run githubapp.CheckRun) bool { return run.ExternalID != externalID }), nil
 }

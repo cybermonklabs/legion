@@ -144,3 +144,140 @@ func TestCheckRunWritesRefused(t *testing.T) {
 		t.Fatalf("UpdateCheckRunOutput of a run GitHub cannot find: %v, want an error naming status 404", err)
 	}
 }
+
+func TestCreateCheckRunPostsCompletedWhenNoStatusIsGiven(t *testing.T) {
+	TestCheckRunWritesSendTheRunAndItsOutput(t)
+}
+
+func TestCreateCheckRunPostsInProgressWithNoConclusion(t *testing.T) {
+	var body map[string]any
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"id":501}`)
+	})
+	id, err := client.CreateCheckRun(t.Context(), "token", "acme", "web", CheckRunPost{
+		Name: "merge-bot", HeadSHA: checkRunCommit, Status: "in_progress", Conclusion: "failure", ExternalID: "intent",
+	})
+	if err != nil || id != 501 {
+		t.Fatalf("create = %d, %v", id, err)
+	}
+	if body["status"] != "in_progress" {
+		t.Fatalf("status = %v, want in_progress", body["status"])
+	}
+	for _, key := range []string{"conclusion", "completed_at"} {
+		if _, present := body[key]; present {
+			t.Fatalf("in_progress posted %s: %v", key, body)
+		}
+	}
+}
+
+func TestCompleteCheckRunPatchesStatusConclusionAndOutput(t *testing.T) {
+	var body map[string]any
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprint(w, `{"id":501}`)
+	})
+	if err := client.CompleteCheckRun(t.Context(), "token", "acme", "web", 501, "failure", "CI failed", "see the run"); err != nil {
+		t.Fatal(err)
+	}
+	sent := fake.last(t)
+	if sent.method != http.MethodPatch || sent.path != "/repos/acme/web/check-runs/501" ||
+		body["status"] != "completed" || body["conclusion"] != "failure" || body["completed_at"] == nil ||
+		!reflect.DeepEqual(body["output"], map[string]any{"title": "CI failed", "summary": "see the run"}) {
+		t.Fatalf("patch %v: %v", sent, body)
+	}
+}
+
+func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/web/commits/"+checkRunCommit+"/check-runs" || r.URL.Query().Get("check_name") != "merge-bot" {
+			t.Errorf("read %s", r.URL)
+		}
+		fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"external_id":"one"},{"id":502,"name":"merge-bot","head_sha":%q,"external_id":"two"}]}`, checkRunCommit, checkRunCommit)
+	})
+	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
+	if err != nil || len(runs) != 2 || runs[0].ExternalID != "one" || runs[1].ExternalID != "two" {
+		t.Fatalf("runs = %+v, %v", runs, err)
+	}
+}
+
+func TestDispatchWorkflowSendsTheIntentAndMigrationBase(t *testing.T) {
+	var body map[string]any
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if err := client.DispatchWorkflow(t.Context(), "actions-token", "acme", "web", "refs/heads/gh-readonly-queue/main/pr-7-parent", "base", "intent-id"); err != nil {
+		t.Fatal(err)
+	}
+	if sent := fake.last(t); sent.method != http.MethodPost || sent.path != "/repos/acme/web/actions/workflows/ci.yaml/dispatches" {
+		t.Fatalf("dispatch %+v", sent)
+	}
+	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent-id"}}
+	if !reflect.DeepEqual(body, want) {
+		t.Fatalf("dispatch body=%v, want %v", body, want)
+	}
+}
+
+func TestCheckRunsAtReadsLargeCheckOutputs(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"total_count":9,"check_runs":[`)
+		for i := range 9 {
+			if i != 0 {
+				fmt.Fprint(w, ",")
+			}
+			fmt.Fprintf(w, `{"id":%d,"name":"merge-bot","head_sha":%q,"external_id":"intent","output":{"summary":%q,"text":%q}}`,
+				i+1, checkRunCommit, strings.Repeat("s", 65535), strings.Repeat("t", 65535))
+		}
+		fmt.Fprint(w, `]}`)
+	})
+	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
+	if err != nil || len(runs) != 9 {
+		t.Fatalf("runs=%d err=%v, want all 9 runs", len(runs), err)
+	}
+}
+
+func TestCancelWorkflowRunUsesAnEmptyBodyAndAcceptsAnEndedRun(t *testing.T) {
+	for _, status := range []int{http.StatusAccepted, http.StatusConflict, http.StatusBadGateway} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.ContentLength != 0 {
+					t.Errorf("cancel body length=%d, want no body", r.ContentLength)
+				}
+				w.WriteHeader(status)
+			})
+			err := client.CancelWorkflowRun(t.Context(), "token", "acme", "web", 700)
+			if (err != nil) != (status == http.StatusBadGateway) {
+				t.Fatalf("cancel err=%v status=%d", err, status)
+			}
+			if sent := fake.last(t); sent.method != http.MethodPost || sent.path != "/repos/acme/web/actions/runs/700/cancel" {
+				t.Fatalf("cancel %+v", sent)
+			}
+		})
+	}
+}
+
+func TestCheckRunsAtReadsStatusAndConclusionOnEveryPage(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"status":"in_progress","external_id":"intent"}]}`, checkRunCommit)
+		case "2":
+			fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":502,"name":"merge-bot","head_sha":%q,"status":"completed","conclusion":"success","external_id":"intent"}]}`, checkRunCommit)
+		default:
+			t.Errorf("unexpected page %s", r.URL)
+			w.WriteHeader(400)
+		}
+	})
+	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
+	if err != nil || len(runs) != 2 || runs[0].Status != "in_progress" || runs[1].Status != "completed" || runs[1].Conclusion != "success" {
+		t.Fatalf("runs=%+v err=%v", runs, err)
+	}
+}

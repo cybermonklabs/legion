@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -498,4 +499,57 @@ func (s *failCauseOnce) AdvanceTreeCheck(ctx context.Context, repo string, id uu
 
 func (s *failCauseOnce) QueueReadHolding(ctx context.Context, repo, groupSHA string) (mergebot.QueueRead, bool, error) {
 	return mergebot.QueueRead{}, false, errors.ErrUnsupported
+}
+
+func (s *failGroupOnce) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
+}
+func (s failGroupRecords) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
+}
+func (s *failCauseOnce) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
+}
+
+func (r *fakeReads) TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error) {
+	return nil, errors.ErrUnsupported
+}
+func (r artifactReadFailure) TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error) {
+	return nil, errors.ErrUnsupported
+}
+func (r attemptFailures) TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error) {
+	return nil, errors.ErrUnsupported
+}
+func (r *deferredDepartureCause) TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error) {
+	return nil, errors.ErrUnsupported
+}
+func (r causeReads) TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error) {
+	return nil, errors.ErrUnsupported
+}
+func (s *failGroupOnce) TreeChecksToReconcile(context.Context, string, int) ([]mergebot.TreeCheck, time.Time, error) {
+	return nil, time.Time{}, errors.ErrUnsupported
+}
+func (s *failGroupOnce) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
+	return errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) TreeChecksToReconcile(context.Context, string, int) ([]mergebot.TreeCheck, time.Time, error) {
+	return nil, time.Time{}, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
+	return errors.ErrUnsupported
+}
+func (s failGroupRecords) TreeChecksToReconcile(context.Context, string, int) ([]mergebot.TreeCheck, time.Time, error) {
+	return nil, time.Time{}, errors.ErrUnsupported
+}
+func (s failGroupRecords) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
+	return errors.ErrUnsupported
+}
+func (s *failCauseOnce) TreeChecksToReconcile(context.Context, string, int) ([]mergebot.TreeCheck, time.Time, error) {
+	return nil, time.Time{}, errors.ErrUnsupported
+}
+func (s *failCauseOnce) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
+	return errors.ErrUnsupported
 }

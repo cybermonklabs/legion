@@ -45,6 +45,7 @@ go_test(
         "client_statuses_test.go",
         "client_test.go",
         "close_token_test.go",
+        "commit_tree_test.go",
         "commits_test.go",
         "conclusion_test.go",
         "contents_token_test.go",

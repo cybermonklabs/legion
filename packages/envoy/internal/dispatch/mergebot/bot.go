@@ -43,6 +43,7 @@ type GitHubReads interface {
 	AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error)
 	IntentRuns(ctx context.Context, repo, sha, intent string) ([]StagingRun, error)
 	CheckRunsByExternalID(ctx context.Context, repo, sha, externalID string) ([]int64, error)
+	TreeCheckRuns(ctx context.Context, repo, head, name, externalID string) ([]githubapp.CheckRun, error)
 }
 
 // PullRequestState is a pull request as GitHub holds it now: its head, and whether it merged and
@@ -50,6 +51,7 @@ type GitHubReads interface {
 type PullRequestState struct {
 	Head     string
 	Merged   bool
+	Closed   bool
 	MergedAt time.Time
 }
 
@@ -113,6 +115,8 @@ type BotStore interface {
 	UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from TreeCheckState, to TreeCheck) (bool, error)
 	QueueReadHolding(ctx context.Context, repo, groupSHA string) (QueueRead, bool, error)
+	TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
+	RecordTreeReconciled(ctx context.Context, repo string, id uuid.UUID, checks []int64, active bool) error
 }
 
 // The bot's bounds.
@@ -165,9 +169,10 @@ type Bot struct {
 	Flaky      FlakyRecord
 	Writes     LandWrites
 
-	once sync.Once
-	wake chan struct{}
-	mu   sync.Mutex
+	once         sync.Once
+	wake         chan struct{}
+	mu           sync.Mutex
+	treeClaimant uuid.UUID
 	// pending keeps every judged evaluation in order until its group record succeeds.
 	pending        map[string][]evaluated
 	passes         map[string]time.Time
@@ -219,6 +224,7 @@ type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	CompleteCheck(ctx context.Context, repo string, id int64, conclusion, title, summary string) error
 	StartCI(ctx context.Context, repo, ref, migrationBase, intent string) error
+	CancelCI(ctx context.Context, repo string, run int64) error
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.

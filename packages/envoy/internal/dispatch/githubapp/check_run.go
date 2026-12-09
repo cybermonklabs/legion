@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -19,10 +20,11 @@ import (
 // name that holds " / " a called job, or a job or a leg whose own name or matrix values hold it,
 // so the name alone does not say which job ran, whether it is a leg or whether it was called.
 type CheckRun struct {
-	ID         int64
-	Name       string
-	HeadSHA    string
-	ExternalID string
+	ID                 int64
+	Name               string
+	HeadSHA            string
+	ExternalID         string
+	Status, Conclusion string
 }
 
 // CheckRun reads one check run of owner/repo by its id (`GET /repos/{owner}/{repo}/check-runs/{id}`,
@@ -54,9 +56,8 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA}, nil
 }
 
-// CheckRunPost is one completed check run the App posts: its name, its commit, its conclusion
-// (success or failure), the title and summary of its output, and an external id the poster keys
-// it by.
+// CheckRunPost is a check run's commit, external identity, output and status. An empty status
+// means completed; in_progress omits the conclusion and completion time.
 type CheckRunPost struct {
 	Name, HeadSHA, Conclusion, Title, Summary, ExternalID string
 	Status                                                string
@@ -68,19 +69,29 @@ type checkRunOutput struct {
 	Summary string `json:"summary"`
 }
 
-// CreateCheckRun posts run to owner/repo as a completed check run (`POST
-// /repos/{owner}/{repo}/check-runs`, with an installation token that writes checks) and answers
-// the id GitHub gave it. Anything but GitHub's 201 with an id is an error: a limit GitHub answered
-// is its *RateLimitError, and every other refusal names its status.
+// CreateCheckRun posts run to owner/repo (`POST /repos/{owner}/{repo}/check-runs`) and answers
+// its id. Empty status preserves the completed-check default. Anything but GitHub's 201 with
+// an id is an error; rate-limit refusals remain *RateLimitError.
 func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, run CheckRunPost) (int64, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
-	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/check-runs", http.StatusCreated, map[string]any{
-		"name": run.Name, "head_sha": run.HeadSHA, "status": "completed", "conclusion": run.Conclusion,
-		"completed_at": c.now().UTC().Format(time.RFC3339), "external_id": run.ExternalID,
+	status := run.Status
+	if status == "" {
+		status = "completed"
+	}
+	if status != "completed" && status != "in_progress" {
+		return 0, fmt.Errorf("unsupported check-run status %q", status)
+	}
+	payload := map[string]any{
+		"name": run.Name, "head_sha": run.HeadSHA, "status": status, "external_id": run.ExternalID,
 		"output": checkRunOutput{Title: run.Title, Summary: run.Summary},
-	})
+	}
+	if status == "completed" {
+		payload["conclusion"] = run.Conclusion
+		payload["completed_at"] = c.now().UTC().Format(time.RFC3339)
+	}
+	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/check-runs", http.StatusCreated, payload)
 	if err != nil {
 		return 0, err
 	}
@@ -107,12 +118,77 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 
 // CompleteCheckRun completes a previously posted check run.
 func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string, id int64, conclusion, title, summary string) error {
-	return errors.ErrUnsupported
+	if c == nil {
+		return ErrNoAppKey
+	}
+	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
+		map[string]any{"status": "completed", "conclusion": conclusion, "completed_at": c.now().UTC().Format(time.RFC3339),
+			"output": checkRunOutput{Title: title, Summary: summary}})
+	return err
 }
 
 // CheckRunsAt lists check runs with name at the exact commit sha.
 func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name string) ([]CheckRun, error) {
-	return nil, errors.ErrUnsupported
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	var runs []CheckRun
+	for page := 1; ; page++ {
+		path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/check-runs?check_name=" + url.QueryEscape(name) + "&filter=all&per_page=100&page=" + strconv.Itoa(page)
+		body, _, _, err := c.readConditionalRepositoryJSON(ctx, token, path, owner+"/"+repo, "")
+		if err != nil {
+			return nil, err
+		}
+		var answer struct {
+			Total int `json:"total_count"`
+			Runs  []struct {
+				ID         int64  `json:"id"`
+				Name       string `json:"name"`
+				HeadSHA    string `json:"head_sha"`
+				ExternalID string `json:"external_id"`
+				Status     string `json:"status"`
+				Conclusion string `json:"conclusion"`
+			} `json:"check_runs"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil {
+			return nil, err
+		}
+		for _, run := range answer.Runs {
+			if run.ID <= 0 || run.HeadSHA != sha || run.Name != name {
+				return nil, fmt.Errorf("check runs at %s: GitHub answered another check or commit", sha)
+			}
+			runs = append(runs, CheckRun{ID: run.ID, Name: run.Name, HeadSHA: run.HeadSHA, ExternalID: run.ExternalID, Status: run.Status, Conclusion: run.Conclusion})
+		}
+		if len(runs) >= answer.Total {
+			return runs, nil
+		}
+		if len(answer.Runs) == 0 {
+			return nil, fmt.Errorf("incomplete check-run listing at %s", sha)
+		}
+	}
+}
+
+// DispatchWorkflow starts the required CI workflow with its durable merge-bot intent.
+func (c *Client) DispatchWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusNoContent,
+		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-intent": intent}})
+	return err
+}
+
+// CancelWorkflowRun stops an extra run of a durable CI intent. An already-ended run is harmless.
+func (c *Client) CancelWorkflowRun(ctx context.Context, token, owner, repo string, run int64) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(run, 10)+"/cancel", http.StatusAccepted, nil)
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == http.StatusConflict {
+		return nil
+	}
+	return err
 }
 
 // writeRepositoryJSON sends payload as JSON to path with method under the token's installation
@@ -120,9 +196,13 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 // *RateLimitError, recorded as every REST call's is (request), and any other status an error
 // naming it.
 func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
+	var encoded []byte
+	if payload != nil {
+		var err error
+		encoded, err = json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
+		}
 	}
 	target := c.base + path
 	body, status, header, err := c.request(ctx, c.TokenScope(token), method, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(encoded), responseLimit)
