@@ -135,7 +135,7 @@ jobs:
       - name: Run the reached envoy script harnesses with Bazel
         uses: ./.github/actions/bazel-test
         with:
-          workflow: .github/workflows/ci-job-envoy-go-checks.yaml
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-checks

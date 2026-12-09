@@ -562,15 +562,24 @@ def path_lines(value) -> list:
     return [line.strip() for line in str(value).splitlines() if line.strip()]
 
 
+# The actions that restore a cache entry, and those that save one: actions/cache restores, and
+# registers a post-job save. Every reader of restores and saves below takes its action from these.
+RESTORE_ACTIONS = ("actions/cache/restore", "actions/cache")
+SAVE_ACTIONS = ("actions/cache/save", "actions/cache")
+
+
 def job_cache_steps(job: dict, action: str) -> list:
-    """Every cache restore/save of one job, including actions/cache's post-job save."""
+    """Every cache step of one job that restores (`restore`, RESTORE_ACTIONS) or saves (`save`,
+    SAVE_ACTIONS), as (its family, its with:); actions/cache is one of each."""
+    actions = RESTORE_ACTIONS if action == "restore" else SAVE_ACTIONS
     return [(cache_family(str((step.get("with") or {}).get("key", ""))), step.get("with") or {})
             for step in ((job or {}).get("steps") or [])
-            if str((step or {}).get("uses", "")).split("@")[0] in (f"actions/cache/{action}", "actions/cache")]
+            if str((step or {}).get("uses", "")).split("@")[0] in actions]
 
 
 def cache_steps(document: dict, action: str) -> list:
-    """Every actions/cache/<action> step of a workflow, as (its job, its family, its with:)."""
+    """Every step of a workflow that restores or saves, as job_cache_steps reads `action`, as (its
+    job, its family, its with:)."""
     return [(job_id, family, given)
             for job_id, job in (document.get("jobs") or {}).items()
             for family, given in job_cache_steps(job or {}, action)]
@@ -608,31 +617,40 @@ def cache_action_dirs() -> set[str]:
     return {
         action_path.rsplit("/", 1)[0]
         for action_path, action in local_actions().items()
-        if any(str((inner or {}).get("uses", "")).split("@")[0] in ("actions/cache", "actions/cache/restore", "actions/cache/save")
+        if any(str((inner or {}).get("uses", "")).split("@")[0] in RESTORE_ACTIONS + SAVE_ACTIONS
                for inner in ((action.get("runs") or {}).get("steps") or []))
     }
 
 
+def save_key(step: dict, steps: list) -> str | None:
+    """The key a save (SAVE_ACTIONS) among `steps` writes: its own key's text, or under
+    `steps.<id>.outputs.cache-primary-key` (COMPUTED_KEY) the key of the actions/cache/restore of
+    `steps` with that id, the one cache action whose outputs hold cache-primary-key (actions/cache
+    declares cache-hit alone); None where no such step is, as for another job's output."""
+    key = str((step.get("with") or {}).get("key", "")).strip()
+    named = COMPUTED_KEY.fullmatch(key)
+    if not named:
+        return key
+    restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
+                    and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
+    return None if restore is None else str((restore.get("with") or {}).get("key", "")).strip()
+
+
 def save_families(steps: list, where: str) -> tuple:
-    """(The families the actions/cache/save steps among `steps` write, the saves among them whose
-    family cannot be read), for one job or one composite action, `where` naming it. A save under
-    `steps.<id>.outputs.cache-primary-key` writes the family of the actions/cache/restore of those
-    steps with that id; one that names no such step (another job's output, or a step that is no
-    restore) cannot be read, nor can a key whose text starts with an expression. A key's
-    hashFiles() is read like any other expression after the family's text."""
+    """(The families the saves (SAVE_ACTIONS) among `steps` write, the saves among them whose
+    family cannot be read), for one job or one composite action, `where` naming it. A save's key is
+    save_key's; one under a computed key that names no actions/cache/restore of those steps cannot
+    be read, nor can a key whose text starts with an expression. A key's hashFiles() is read like
+    any other expression after the family's text."""
     families, unread = set(), []
     for step in steps:
-        if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/save":
+        if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
             continue
-        key = str((step.get("with") or {}).get("key", "")).strip()
-        named = COMPUTED_KEY.fullmatch(key)
-        if named:
-            restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
-                            and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
-            if restore is None:
-                unread.append(f"the save of {where} under `{key}`, which names no actions/cache/restore of its steps")
-                continue
-            key = str((restore.get("with") or {}).get("key", "")).strip()
+        key = save_key(step, steps)
+        if key is None:
+            unread.append(f"the save of {where} under `{str((step.get('with') or {}).get('key', '')).strip()}`, "
+                          f"which names no actions/cache/restore of its steps")
+            continue
         family = cache_family(key)
         if family:
             families.add(family)
@@ -860,9 +878,9 @@ def cache_relevant(step: dict, path: str, values: dict, *, by_matrix: bool = Tru
     if used.removeprefix("./").rstrip("/") in cache_action_dirs():
         return True
     action_name = used.split("@")[0]
-    if action_name == "actions/cache/save":
+    if action_name in SAVE_ACTIONS:
         return True
-    if action_name in ("actions/cache/restore", "actions/cache"):
+    if action_name in RESTORE_ACTIONS:
         key = resolved(str((step.get("with") or {}).get("key", "")), values)
         return (path in CACHE_WORKFLOWS or bool(cache_family(key))
                 or by_matrix and any(MATRIX_READ.search(body) for body in EMBEDDED.findall(key)))
@@ -945,7 +963,7 @@ def action_restores(documents: dict) -> dict:
             action_path, action = actions[used]
             values = input_values(action, call)
             for step in ((action.get("runs") or {}).get("steps") or []):
-                if (str((step or {}).get("uses", "")).split("@")[0] not in ("actions/cache/restore", "actions/cache")
+                if (str((step or {}).get("uses", "")).split("@")[0] not in RESTORE_ACTIONS
                         or not cache_condition_runs(step, values)):
                     continue
                 given = step.get("with") or {}
@@ -970,7 +988,7 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
     for _, job_id, job in cache_jobs({where: caches}):
         steps = job.get("steps") or []
         for step in steps:
-            if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/save":
+            if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
                 continue
             given = step.get("with") or {}
             key = str(given.get("key", "")).rstrip()
@@ -980,16 +998,15 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
                                              f"so the entry can land under a key no restore asks for; save under "
                                              f"the key the lookup computed, `${{{{ steps.<id>.outputs.cache-primary-key }}}}`"))
                 continue
-            named = COMPUTED_KEY.fullmatch(key.strip())
-            if named:
-                restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
-                                and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
-                if restore is None:
-                    problems.append(error(where, f"job {job_id} saves under `{key}`, but no "
-                                                 f"actions/cache/restore of that job has the id {named.group(1)}, "
-                                                 f"so nothing says which key the entry lands under"))
-                    continue
-                key = str((restore.get("with") or {}).get("key", "")).rstrip()
+            computed = key
+            key = save_key(step, steps)
+            if key is None:
+                problems.append(error(where, f"job {job_id} saves under `{computed}`, but no "
+                                             f"actions/cache/restore of that job has the id "
+                                             f"{COMPUTED_KEY.fullmatch(computed.strip()).group(1)}, "
+                                             f"so nothing says which key the entry lands under"))
+                continue
+            key = key.rstrip()
             saves.append((job_id, cache_family(key), key, given))
     return saves
 
@@ -1053,7 +1070,11 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     path under runner.temp, github.workspace or ~ (RUNNER_REWRITTEN): the runner gives the
     container job's steps those as other paths than the saving job's, so the entry's version or
     the directory it unpacks into differs, and the restore never brings back what the fill saved.
-    Setup-bazel's shared caches use the same absolute path in bare and container jobs."""
+    Setup-bazel's shared caches use the same absolute path in bare and container jobs.
+
+    Outside the fill workflows, a save of the Bazel disk cache (bazel-disk) must admit only a pull
+    request from this repository, and a save whose key cannot be read is refused, since it may be
+    one (check_pr_disk_cache_saves)."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -1151,6 +1172,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                                  f"(.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel)"))
     read = restores.keys() | read_by_actions.keys()
     check_action_restores(saves, {family: calls for family, calls in action_calls.items() if family in read}, problems)
+    check_pr_disk_cache_saves(problems)
     for where, caches in fills.items():
         refilled = {family for _, family, key, _ in per_file[where] if key.endswith(COMMIT_SUFFIX)}
         check_fill_restores(where, caches, refilled, problems)
@@ -1176,13 +1198,15 @@ def serves(key: str, restored: dict) -> bool:
 
 
 def check_pr_disk_cache_saves(problems: list) -> None:
-    """Outside the shared fills, Bazel disk saves belong only to same-repository pull requests.
+    """Outside the fill workflows, Bazel disk saves belong only to same-repository pull requests.
 
     Evaluate the actual condition with the shared Actions reader. Same-repository equality
     (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of this
     repository saves even if the base repository itself is a fork, while fork PRs, deleted forks
-    (null head repo), non-PR events and unmodelled contexts are refused. A post-job `actions/cache`
-    save is checked alongside `actions/cache/save`, including computed keys."""
+    (null head repo), non-PR events and unmodelled contexts are refused. Every save (SAVE_ACTIONS,
+    so actions/cache's post-job save too) of a composite action or of a workflow's job is read,
+    under the key save_key gives it; a save whose key it cannot resolve (a computed key that names
+    no actions/cache/restore of its steps) is refused, since it may save bazel-disk."""
     holders = [(path, action.get("runs") or {}, input_values(action, {}))
                for path, action in local_actions().items()]
     holders += [(path, job or {}, {}) for path, workflow in directory_workflows().items()
@@ -1190,14 +1214,15 @@ def check_pr_disk_cache_saves(problems: list) -> None:
     for path, holder, inputs in holders:
         steps = holder.get("steps") or []
         for step in steps:
-            if str((step or {}).get("uses", "")).split("@")[0] not in ("actions/cache/save", "actions/cache"):
+            if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
                 continue
-            key = str((step.get("with") or {}).get("key", "")).strip()
-            named = COMPUTED_KEY.fullmatch(key)
-            if named:
-                restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
-                                and str((s or {}).get("uses", "")).split("@")[0] in ("actions/cache/restore", "actions/cache")), None)
-                key = str((restore.get("with") or {}).get("key", "")).strip() if restore is not None else ""
+            key = save_key(step, steps)
+            if key is None:
+                problems.append(error(path, f"a cache save under `{str((step.get('with') or {}).get('key', '')).strip()}` "
+                                            f"names no actions/cache/restore of its steps, so this check cannot "
+                                            f"read its key, and it may save the Bazel disk cache outside its shared "
+                                            f"fill; save under the key text or the key of a restore of the same steps"))
+                continue
             if cache_family(key) != "bazel-disk":
                 continue
             try:
@@ -1232,7 +1257,6 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
     left to name it. A call of a family a fill workflow saves whose key or paths still read an
     input (INPUT_READ) is refused, since this check cannot say which entry it asks for, and no save
     is held to it; the calls of a family no fill workflow saves are not read here."""
-    check_pr_disk_cache_saves(problems)
     for family, found in calls.items():
         filled = [(where, job_id, key, given) for where, job_id, saved, key, given in saves if saved == family]
         if not filled:

@@ -123,7 +123,7 @@ jobs:
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
-          workflow: .github/workflows/ci-job-envoy-infra-go.yaml
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-infra-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
@@ -199,7 +199,7 @@ jobs:
       - name: Vet and race-test envoy-infra
         uses: ./.github/actions/bazel-test
         with:
-          workflow: .github/workflows/ci-job-envoy-infra-go.yaml
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-build

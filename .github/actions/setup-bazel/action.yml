@@ -15,10 +15,11 @@ description: >-
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
   It restores both from the Actions cache: neither where `restore-cache` is 'false', and the
   shared repository cache alone where `restore-disk-cache` is 'false'. The repository cache is
-  saved by .github/workflows/ci-caches.yaml into main's shared scope. A pull request from this
-  repository also saves its own per-job disk cache after the job succeeds; GitHub scopes that
-  entry to the pull request, never to main or another pull request. Forks and merge groups
-  restore only. Main's fill is unchanged. Bazel still runs on every invocation and decides which
+  saved by .github/workflows/ci-caches.yaml into main's shared scope, and each job's disk cache
+  there too. A pull request from this repository also saves its own per-job disk cache after the
+  job succeeds; GitHub scopes that entry to the pull request, never to main or another pull
+  request, and ci.yaml's bazel-disk-superseded deletes the entries its newer saves supersede.
+  Forks and merge groups restore only. Bazel still runs on every invocation and decides which
   builds and sandboxed test results have matching inputs; external tests always execute.
 inputs:
   job:

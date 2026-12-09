@@ -353,13 +353,16 @@ HISTORICAL_JOB_NAMES = {
 }
 SKIP_COUNTER_STEP = "Test the database skip counter"
 # The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
-# .github/actions/bazel-test wrote for the pg-stat unit's one target; and now the events it writes
+# .github/actions/bazel-test wrote for the pg-stat unit's one target; then the events it wrote
 # for api_pg_stat_test in the race-impossible unit, which runs the job's four targets in one
-# bazel test. The older names stay for the runs that wrote them.
+# bazel test; and now that file under the name of its first run, shard and attempt (-1-0-1), which
+# bazel-test gives each executed result's events. The older names stay for the runs that wrote
+# them.
 PG_STAT_INVOCATIONS = (
     "race-impossible-internal-dispatch-api-pg-stat",
     "bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
     "bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
+    "bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1",
 )
 PG_STAT_PACKAGE = "internal/dispatch/api"
 # The name of a Go job's artifact, by its job id.
@@ -1393,10 +1396,13 @@ def json_events(path: Path):
 
 
 def bazel_cache_evidence(artifact: Path) -> dict:
-    """Read observed BEP results, never replayed logs, to account for a job with no new CPU rows.
+    """Read observed BEP results, never replayed logs, to account for a job's executed and reused
+    Go results.
 
-    The pre-execution ledger names every invocation. Require a complete BEP event graph, every
-    selected target, and every Go summary/result, so missing evidence cannot look like reuse."""
+    The pre-execution ledger names every invocation, and each invocation's executed.jsonl names
+    the events file of each executed result by its BEP id. Require a complete BEP event graph,
+    every selected target, every Go summary/result, and the events of every executed result, so
+    missing evidence cannot look like reuse."""
     root = artifact / "bazel"
     if not root.exists():
         return {}
@@ -1408,8 +1414,8 @@ def bazel_cache_evidence(artifact: Path) -> dict:
             raise ValueError("missing or duplicate invocation in the pre-execution ledger")
         for name in names:
             directory = root / name
-            invocation = json.loads((directory / "invocation.json").read_text())
-            unit, leg = invocation["unit"], invocation["leg"]
+            files = {json.dumps(record["id"], sort_keys=True): record["events"]
+                     for record in map(json.loads, (directory / "executed.jsonl").read_text().splitlines())}
             selected = {line.strip() for line in (directory / "targets.txt").read_text().splitlines() if line.strip()}
             events = [json.loads(line) for line in (directory / "bep.json").read_text().splitlines()]
             identities = [json.dumps(event["id"], sort_keys=True) for event in events]
@@ -1432,21 +1438,20 @@ def bazel_cache_evidence(artifact: Path) -> dict:
                 summaries = [event["testSummary"] for event in events
                              if event["id"].get("testSummary", {}).get("label") == label]
                 if (not results or not summaries
-                        or any(summary.get("overallStatus") != "PASSED" for summary in summaries)
+                        or any(summary.get("overallStatus") != BAZEL_PASSED for summary in summaries)
                         or sum(summary.get("totalRunCount", 0) for summary in summaries) != len(results)):
                     raise ValueError(f"{name}: missing Go results or summaries for {label}")
                 for event in results:
                     result, identity = event["testResult"], event["id"]["testResult"]
                     if result.get("cachedLocally") is True or result.get("executionInfo", {}).get("cachedRemotely") is True:
-                        if result.get("status") != "PASSED":
+                        if result.get("status") != BAZEL_PASSED:
                             raise ValueError(f"{name}: non-passing cached result for {label}")
                         reused += 1
                     else:
                         executed += 1
-                        package, target = label.split("//", 1)[1].split(":", 1)
-                        filename = (f"bazel-{unit}-{leg}-{package.replace('/', '-')}-{target}-"
-                                    f"{identity.get('run', 1)}-{identity.get('shard', 0)}-{identity.get('attempt', 1)}.jsonl")
-                        if not any(isinstance(row.get("Package"), str) for row in json_events(artifact / filename)):
+                        events_file = files.get(json.dumps(identity, sort_keys=True))
+                        if events_file is None or not any(
+                                isinstance(row.get("Package"), str) for row in json_events(artifact / events_file)):
                             raise ValueError(f"{name}: no execution events for {label}")
         return {"reused": reused, "executed": executed,
                 "all_reused": reused > 0 and executed == 0 and not list(artifact.glob("*.jsonl"))}
@@ -1454,8 +1459,9 @@ def bazel_cache_evidence(artifact: Path) -> dict:
         return {"why": f"Bazel execution/reuse evidence: {error}"}
 
 
-def fetch(run: int, job: int, scratch: Path, *, inspect=None) -> dict:
-    """Read the downloaded CPU rows and optionally the caller's artifact data.
+def fetch(run: int, job: int, scratch: Path, *, inspect=None, bazel: bool = False) -> dict:
+    """Read the downloaded CPU rows and optionally the caller's artifact data, and with `bazel` the
+    artifact's Bazel execution and reuse evidence (bazel_cache_evidence).
     Remove the artifact as soon as the readers return."""
     name = ARTIFACT.format(job)
     into = scratch / name
@@ -1466,7 +1472,9 @@ def fetch(run: int, job: int, scratch: Path, *, inspect=None) -> dict:
                 return {"why": f"no artifact {name}"}
             return {"why": f"gh run download {run} -R {REPO} -n {name} exited {code}: {last_line(err)}"}
         rows, bad = read_rows(into / "cpu")
-        found: dict = {"rows": rows, "bad": bad, "bazel": bazel_cache_evidence(into)}
+        found: dict = {"rows": rows, "bad": bad}
+        if bazel:
+            found["bazel"] = bazel_cache_evidence(into)
         if inspect is not None:
             found["inspection"] = inspect(into, rows)
         return found
@@ -1554,11 +1562,11 @@ def print_cpu_invocations(title: str, rows: list["InvocationRow"]) -> None:
 
 
 def fetch_cpu_packages(run: int, entry: dict, scratch: Path, _module: str) -> dict:
-    return fetch(run, entry["id"], scratch)
+    return fetch(run, entry["id"], scratch, bazel=True)
 
 
 def fetch_cpu_invocations(run: int, entry: dict, scratch: Path, module: str) -> dict:
-    return fetch(run, entry["id"], scratch,
+    return fetch(run, entry["id"], scratch, bazel=True,
                  inspect=lambda path, rows: read_cpu_invocations(path, rows, entry, module))
 
 
@@ -1606,11 +1614,13 @@ def cpu_command(args: argparse.Namespace) -> int:
                 found = {"why": str(error)}
             why = no_rows(found, e["id"])
             reuse = found.get("bazel", {})
-            if why is not None and "why" not in found and not found["rows"] and not found["bad"]:
-                if reuse.get("all_reused"):
-                    why = None
-                elif reuse.get("why"):
-                    why = reuse["why"]
+            # A bazel/ directory's evidence decides wherever it fails: an executed result with no
+            # events fails a job that has rows too. Complete all-reused evidence explains no rows.
+            if "why" not in found and reuse.get("why"):
+                why = reuse["why"]
+            elif why is not None and "why" not in found and not found["rows"] and not found["bad"] \
+                    and reuse.get("all_reused"):
+                why = None
             if why is not None:
                 summary.append([e["name"], str(e["id"])] + ["-"] * 6 + [UNKNOWN, "-", f"UNKNOWN: {why}", attempt])
                 failed.append(f"{title}: UNKNOWN: {why}")
@@ -1681,16 +1691,16 @@ def coverage_command(args: argparse.Namespace) -> int:
             if e["job"] is None:
                 summary.append([e["name"], "-"] + ["-"] * 5 + ["absent", attempt])
                 continue
-            found = fetch(args.run, e["id"], Path(scratch), inspect=lambda path, _: event_packages(path))
+            found = fetch(args.run, e["id"], Path(scratch), bazel=True,
+                          inspect=lambda path, _: event_packages(path))
             why = found.get("why")
             reuse = found.get("bazel", {})
             if why is None:
                 files, bad_lines, packages = found["inspection"]
-                if not files:
-                    if reuse.get("why"):
-                        why = reuse["why"]
-                    elif not reuse.get("all_reused"):
-                        why = f"no events: no *.jsonl beside the cpu/ of artifact {ARTIFACT.format(e['id'])}"
+                if reuse.get("why"):
+                    why = reuse["why"]
+                elif not files and not reuse.get("all_reused"):
+                    why = f"no events: no *.jsonl beside the cpu/ of artifact {ARTIFACT.format(e['id'])}"
             if why is not None:
                 summary.append([e["name"], str(e["id"])] + ["-"] * 5 + [f"UNKNOWN: {why}", attempt])
                 failed.append(f"{e['name']} ({e['id']}): UNKNOWN: {why}")

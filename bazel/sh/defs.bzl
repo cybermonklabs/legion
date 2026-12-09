@@ -117,20 +117,18 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
         **kwargs
     )
 
-def job_steps_test(name, data, tags = [], **kwargs):
+def job_steps_test(name, data, **kwargs):
     """//.github/ci/jobs:<job>_steps: the step files of the job of ci.yaml named <job>.
 
     Args:
       name: <ci.yaml job id>_steps, the id as ci.yaml writes it.
       data: each local action the job's steps use (its filegroup of what it reads), each script
         the steps run, and each file those read in turn.
-      tags: optional Bazel tags.
       **kwargs: passed to sh_test.
     """
     sh_test(
         name = name,
         srcs = ["//bazel/sh:job-steps.sh"],
         data = data + ["//:bazel_pins"],
-        tags = test_tags(tags),
         **kwargs
     )

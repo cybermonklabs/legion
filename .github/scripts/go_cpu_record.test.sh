@@ -891,6 +891,36 @@ read_with "$work/c4" coverage --run "$run1" --root "$module"
 check "without alone's events, coverage exits 1" "$(is "$status" 1)"
 check "printing alone UNKNOWN, and naming it alone on stderr" "$(is "$(pick 'coverage: run' "job=$alone" verdict)|$err" "UNKNOWN: no events: no *.jsonl beside the cpu/ of artifact go-test-events-$alone_job|go_cpu_record.py coverage: $alone ($alone_job): UNKNOWN: no events: no *.jsonl beside the cpu/ of artifact go-test-events-$alone_job")"
 
+echo "case C5: a bazel/ directory's evidence decides cpu and coverage where the job has rows and events too"
+# bazel_ledger <dir> <executed.jsonl line or empty>: a copy of run 46131638614's fixture whose leg 5
+# artifact holds one Bazel invocation that executed one Go test target, and whose executed.jsonl
+# names that result's events file by its BEP id, or names none.
+bazel_ledger() {
+  local leg_dir label=//packages/envoy/internal/x:x_test
+  cp -R "$work/run1" "$1"
+  leg_dir="$1/artifacts/go-test-events-$leg5_job/bazel/envoy-go-legs-1"
+  mkdir -p "$leg_dir"
+  jq -nc '{name: "envoy-go-legs-1"}' > "$1/artifacts/go-test-events-$leg5_job/bazel/invocations.jsonl"
+  echo "$label" > "$leg_dir/targets.txt"
+  jq -nc --arg label "$label" \
+    '{id: {targetConfigured: {label: $label}}, configured: {targetKind: "go_test rule"}},
+     {id: {testResult: {label: $label, run: 1, attempt: 1}}, testResult: {status: "PASSED"}},
+     {id: {testSummary: {label: $label}}, testSummary: {overallStatus: "PASSED", totalRunCount: 1}},
+     {id: {buildFinished: {}}, finished: {overallSuccess: true}, lastMessage: true}' > "$leg_dir/bep.json"
+  printf '%s' "$2" > "$leg_dir/executed.jsonl"
+}
+bazel_ledger "$work/c5" '{"id":{"label":"//packages/envoy/internal/x:x_test","run":1,"attempt":1},"events":"database-skips-3q1NYF.jsonl"}'
+read_with "$work/c5" cpu --run "$run1" --root "$module"
+check "the control: an executed result whose events file executed.jsonl names, cpu exits 0 and leg 5 agrees" "$(is "$status:$(pick 'cpu: run' "job=$leg5" verdict)" 0:agrees)"
+read_with "$work/c5" coverage --run "$run1" --root "$module"
+check "and coverage exits 0 with leg 5 covered" "$(is "$status:$(pick 'coverage: run' "job=$leg5" verdict)" 0:covered)"
+bazel_ledger "$work/c5-missing" ''
+missing_why="Bazel execution/reuse evidence: envoy-go-legs-1: no execution events for //packages/envoy/internal/x:x_test"
+read_with "$work/c5-missing" cpu --run "$run1" --root "$module"
+check "an executed result executed.jsonl names no events file for: cpu exits 1, leg 5 UNKNOWN though it has rows" "$(is "$status:$(pick 'cpu: run' "job=$leg5" verdict)" "1:UNKNOWN: $missing_why")"
+read_with "$work/c5-missing" coverage --run "$run1" --root "$module"
+check "and coverage exits 1, leg 5 UNKNOWN though it has events" "$(is "$status:$(pick 'coverage: run' "job=$leg5" verdict)" "1:UNKNOWN: $missing_why")"
+
 echo "case F6: factors refuses a --root that holds no module, as cpu and coverage do, and prints no cause"
 # A --root that is not the module's directory (the repository's root, say) gives no package a
 # Postgres verdict, so every Postgres and other package ratio would be UNKNOWN and the rule would
@@ -1390,9 +1420,11 @@ rt_refuses 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row' --runs 91
 mv "$work/removed-pg-stat" "$race_art/cpu/$((rt_start+5))-900.json"
 mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl"
 # A Bazel run's pg-stat events are the file bazel-test writes for api_pg_stat_test: in the
-# race-impossible unit now, which runs the job's four targets in one bazel test, and in a unit of
-# its own (pg-stat) before. The race job's probe declares that name: it reads on the same service.
-for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
+# race-impossible unit now, under its first run, shard and attempt (-1-0-1); in that unit with no
+# such suffix before; and in a unit of its own (pg-stat) before that. The race job's probe declares
+# that name: it reads on the same service.
+for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1 \
+  bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
   bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test; do
   mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
   cp "$race_art/pg/services.tsv" "$work/stat-services"

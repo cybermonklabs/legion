@@ -1151,13 +1151,18 @@ done
 STUB
 chmod +x "$action_bin/bazel"
 action_root=$(repo action-step)
+# The step hashes the calling workflow (its `workflow` input, the caller's
+# job.workflow_file_path) and the two pin files into the test runtime identity.
+for pins in ci-images ci-tools; do
+  [ -s "$action_root/.github/$pins.yaml" ] || echo "# $pins fixture" > "$action_root/.github/$pins.yaml"
+done
 # run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download>]]: the step for
 # daemon-go/legs (three legs, in the router above) on that leg, with RUNNER_TEMP at <run dir>,
 # list-only 'false' and the download step's outcome success unless given; sets action_status,
 # action_out (its output), ran (the targets bazel test was handed) and labels (the labels output it
 # wrote, empty if none).
 run_action_step() {
-  local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success}
+  local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success} workflow=${WORKFLOW_FILE:-.github/workflows/ci.yaml}
   : > "$run/ran.log"
   : > "$run/ran.txt"
   : > "$run/output"
@@ -1166,7 +1171,7 @@ run_action_step() {
     env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
-      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test \
+      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test WORKFLOW_FILE="$workflow" \
       GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
@@ -1260,5 +1265,8 @@ run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
+WORKFLOW_FILE=.github/workflows/no-such.yaml run_action_step "$run" "$SUCCEEDED" 1
+check "a step whose workflow names no file: exit 1, naming it, and running nothing" \
+  "$(is "$action_status/$(contains "$action_out" "::error::bazel-test: workflow must name a non-empty file: .github/workflows/no-such.yaml")/$ran" 1/true/)"
 
 summary "bazel/bazel-select.sh"

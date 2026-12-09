@@ -123,7 +123,7 @@ jobs:
       - name: Race-test cmd/listener
         uses: ./.github/actions/bazel-test
         with:
-          workflow: .github/workflows/ci-job-envoy-go-race.yaml
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: listener
@@ -241,7 +241,7 @@ jobs:
       - name: Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc
         uses: ./.github/actions/bazel-test
         with:
-          workflow: .github/workflows/ci-job-envoy-go-race.yaml
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: packages
@@ -345,7 +345,7 @@ jobs:
       - name: Race-test internal/dispatch/store
         uses: ./.github/actions/bazel-test
         with:
-          workflow: .github/workflows/ci-job-envoy-go-race.yaml
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: store
@@ -450,7 +450,7 @@ jobs:
       - name: Run the forced-order tests on the hooked nats-server
         uses: ./.github/actions/bazel-test
         with:
-          workflow: .github/workflows/ci-job-envoy-go-race.yaml
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order

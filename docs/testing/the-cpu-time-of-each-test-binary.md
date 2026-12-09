@@ -6,7 +6,7 @@ The job keeps the rows in its artifact `go-test-events-<job id>`, in the directo
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
 The `coverage` command reads only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
 Bazel cache hits do not start the wrapper and contribute no execution events or CPU rows.
-Their raw BEP files and pre-execution invocation ledger are kept under `bazel/` beside `cpu/`.
+Their raw BEP files and pre-execution invocation ledger are kept under `bazel/` beside `cpu/`, with each invocation's `executed.jsonl`, which names the events file of each result that invocation executed by the result's BEP id.
 The reader accepts zero new events and rows only when complete BEP evidence accounts for every selected target and proves every Go result was reused.
 It reports those results as reused, not as binaries that ran with zero CPU.
 

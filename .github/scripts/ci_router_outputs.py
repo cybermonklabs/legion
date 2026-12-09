@@ -44,9 +44,8 @@ fetches main's history to find it; and the `plan` step and the Bazel steps after
 whether each job and step runs, here and under --steps, --jobs and --ci-jobs. It evaluates the
 subset of GitHub's expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
-`github.sha`, `github.run_id`, `github.run_attempt`, `github.repository`,
-`github.event.pull_request.number`, `github.event.pull_request.draft` (false),
-`github.event.pull_request.base.sha`, `github.event.pull_request.head.repo.full_name`,
+`github.sha`, `github.run_id`, `github.run_attempt`, `github.event.pull_request.number`,
+`github.event.pull_request.draft` (false), `github.event.pull_request.base.sha`,
 `github.event.merge_group.base_sha`, `runner.temp` (the runner's temporary directory,
 /home/runner/work/_temp), `inputs.<name>` (a workflow_dispatch input this workflow declares, and
 under --steps and --jobs an input of the called workflow), `vars.<name>` (a repository variable,
@@ -54,7 +53,9 @@ read as unset), `steps.<id>.outputs.<name>`, `steps.<id>.outputs`
 and `steps.<id>.outcome`, and under --steps, --jobs, --ci-jobs and --verdict-event
 `needs.changes.result`, `needs.changes.outputs.<name>` and `needs.changes`, and under the first
 three any other job's result and outputs, read as a job that succeeded and wrote
-none; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
+none; `github.repository` and `github.event.pull_request.head.repo.full_name` only where a caller's
+context supplies them, as ci_workflow_rules.py's check_pr_disk_cache_saves does, and the router's
+own context does not, so it refuses a read of either; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
 `toJSON`, `fromJSON` and `format`; and the status functions `always()`, `success()`, `failure()`
 and `cancelled()` with no argument, read as on a run where every step and job before succeeded.
 `&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
