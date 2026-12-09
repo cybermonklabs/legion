@@ -10,7 +10,12 @@ import type {
   SendWatch,
   StoredSend,
 } from "./live-conversation-browser";
-import { failureStatus, type Report, sendWatchProblems } from "./live-conversation-check";
+import {
+  bindingProblems,
+  failureStatus,
+  type Report,
+  sendWatchProblems,
+} from "./live-conversation-check";
 import {
   blocks,
   type Fields,
@@ -104,19 +109,26 @@ type Held = {
   close: () => Promise<void>;
 };
 
+/** Starts a turn whose foreground Bash call holds on FIFO `gate` and then replies `reply`. With
+ *  `newerFirst`, Oh My Pi's prompt also asks it to answer first a newer request delivered after
+ *  the call is interrupted. */
 async function holdTurn(
   runner: Runner,
   view: ConversationPage,
   gate: string,
   output: string,
-  reply: string
+  reply: string,
+  newerFirst = false
 ): Promise<Held> {
   const { signal } = view;
   const { path, handle } = await holdGate(join(runner.runtime.home, "cwd"), gate);
   const command = `read -r _ < ./${gate}; printf ${output}`;
+  const newer = newerFirst
+    ? " If the call is interrupted and a newer request is delivered after it, answer that newer request first."
+    : "";
   const message =
     runner.label === "pi"
-      ? `Call the bash tool once with exact command \`${command}\`. Do not reply before it returns. Then reply ${reply} only.`
+      ? `Call the bash tool once with exact command \`${command}\`. Do not reply before it returns. Then reply ${reply} only.${newer}`
       : `Use Bash once in the foreground (run_in_background false) with \`${command}\`. Wait for it to finish, then reply ${reply}. Do not run another tool.`;
   const after = (await runner.journal.read()).length;
   const completion = new AbortController();
@@ -237,7 +249,7 @@ async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise
 }
 
 /** A Send pressed in the live view, and what its row did until the stored read drew its message:
- *  one element, its place at the thread's end, the focus and the reader's place, all kept. */
+ *  one element at the place it was drawn, the focus and the reader's place, all kept. */
 type Pressed = {
   stored: StoredSend;
   binding?: SendBinding;
@@ -263,11 +275,7 @@ async function press(
   if (bound !== undefined && "error" in bound) throw bound.error;
   const binding = bound?.value;
   const failures = baseline ? [] : sendWatchProblems(watch, false);
-  if (binding !== undefined) {
-    if (!binding.sameElement) failures.push("another element stood for the Send before it bound");
-    if (!binding.last) failures.push("the Send left the end of the thread before it bound");
-    if (!binding.focusKept) failures.push("the focus moved before the Send bound");
-  }
+  if (binding !== undefined) failures.push(...bindingProblems(binding, watch.order));
   return { stored, ...(binding && { binding }), watch, failures };
 }
 
@@ -413,7 +421,7 @@ async function laterAside(
       });
       const command = `read -r _ < ./${name}; printf ${prefix}-SECOND`;
       second = { command, release: () => gate.handle.writeFile("release\n", { signal }) };
-      steer = `Call the bash tool once with exact command \`${command}\`. Do not reply before it returns.`;
+      steer = `Call the bash tool once with exact command \`${command}\`. In that same message, also give any reply an Aside asks of you.`;
       await sendRpc(runner.runtime, { message: steer, type: "steer" }, "response", signal);
       await piQueued(runner, view, "the steer in Pi's steering queue", (state) =>
         steeringQueue(state).includes(steer)
@@ -559,12 +567,15 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
   let restarted = false;
   let held: Held | undefined;
   try {
+    // The Send's card comes after the restart interrupts the held call, so Oh My Pi's prompt asks
+    // it to answer that newer request before the held turn's own reply.
     held = await holdTurn(
       runner,
       view,
       "local-order-case2",
       `${prefix}-HELD`,
-      `${prefix}-HELD-ACK`
+      `${prefix}-HELD-ACK`,
+      true
     );
     const heldLine = held.call.line;
     const waitsBefore = await bridgeWaits(runner);

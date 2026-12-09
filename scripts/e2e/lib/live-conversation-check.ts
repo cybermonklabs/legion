@@ -11,6 +11,8 @@ import type {
   ConversationPage,
   ReaderPlace,
   Row,
+  SendBinding,
+  SendOrder,
   SendWatch,
   StoredSend,
   Wire,
@@ -844,6 +846,28 @@ export function unreportedFailures(
           },
         ]
   );
+}
+
+/**
+ * What a pending Send's row did up to the record that set its `data-dispatch-turn` to its stored
+ * message (`SendOrder.turn`): it must have stayed the element drawn at the press, at the index it
+ * was drawn at (`SendOrder.drawn`), with the focus in the composer or the Send row (`binding`, the
+ * first poll that found it bound). A row drawn after that record, its own turn's among them, is no
+ * part of this, so where the poll found the Send decides nothing.
+ */
+export function bindingProblems(binding: SendBinding, order: SendOrder): string[] {
+  const failures: string[] = [];
+  const { drawn, turn } = order;
+  if (!binding.sameElement || turn?.sameElement === false) {
+    failures.push("another element stood for the Send before it bound");
+  }
+  if (drawn === null || turn === null) {
+    failures.push("no record of the Send's own element bound it to its stored message");
+  } else if (turn.index !== drawn.index) {
+    failures.push("the Send moved from the place it was drawn at before it bound");
+  }
+  if (!binding.focusKept) failures.push("the focus moved before the Send bound");
+  return failures;
 }
 
 /**

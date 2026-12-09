@@ -69,6 +69,8 @@ It samples the reader's place in a task after the second animation frame's layou
 A row is unchecked if it arrived before that baseline, or if its window changed before the sample.
 Ending the watch records pending insertions and waits for their samples.
 It reads the final place in a task after the second animation frame's layout and ResizeObserver phase.
+The watch's observer also takes each change of a row's `data-dispatch-turn`, with the value it replaced, and numbers every record in the order the observer is handed them.
+Those numbers carry no time; the Send-order cases read where the Send stood at the record that bound it from them ([`lib/live-conversation-send-order.ts`](./lib/live-conversation-send-order.md#liblive-conversation-send-orderts)).
 `report.json`'s `sendWatch` contains:
 
 - `readerTarget` and whether the view could scroll.
@@ -76,6 +78,9 @@ It reads the final place in a task after the second animation frame's layout and
 - `baselines`: each window's anchor id, top and bottom offsets, `scrollTop`, and distance from the live end.
 
 - Each insertion's place and `finalPlace`.
+
+- `order`: how many records and batches the observer was handed, `drawn` (the batch that first drew the Send, and the Send's index once it applied), and `turn` (the first record that set the Send's `data-dispatch-turn` to `dispatch:<id>`, with the row's id, whether it is the Send's own element, the replaced and set values, and the row's index once its batch applied).
+  Each insertion's `record`, `batch` and `turnOrder` say whether its record came before or after that one.
 
 - `rowsAboveSend` and `rowsAboveSendWhileScrolled`: the above-Send insertions recorded and checked, respectively.
 

@@ -498,24 +498,27 @@ ordering defects proved. Exit 2: invalid proof.`);
   ) {
     failures.push("No row was drawn above a pending Send while the reader was scrolled up");
   }
-  // The merge base's own web sends the history support probe, and its Dispatch answers 409 for a
-  // session with no history responder, which Chromium logs as a console error at the probe's
-  // address. A reference run may hold those errors and still record its rows, but the address
-  // alone excuses none: every browser error must be at the probe's address, the probe's 409
-  // answers must be exactly as many as those errors, every other answer to the probe must be a
-  // 2xx, and no probe request may have failed, whether or not Chromium logged it. A probe answered
-  // 400, 403 or 500, a failed probe, a page error or any other error leaves
-  // the reference invalid, and every other run stays invalid on any browser error.
+  // An older web sends the history support probe, and a Dispatch answers 409 for a session with no
+  // history responder, which Chromium logs as a console error at the probe's address. That 409 is
+  // the no-history answer two runs witness: a reference run, which still records its rows, and the
+  // baseline of --codex-history alone, whose `main` reads no page. Either may hold those errors,
+  // but the address alone excuses none: every browser error must be at the probe's address, the
+  // probe's 409 answers must be exactly as many as those errors, every other answer to the probe
+  // must be a 2xx, and no probe request may have failed, whether or not Chromium logged it. A probe
+  // answered 400, 403 or 500, a failed probe, a page error or any other error leaves the run
+  // invalid, and every other run, each head run among them, stays invalid on any browser error.
   const probeRefusals = historyProbeResponses.filter(({ status }) => status === 409).length;
-  const referenceErrorsExcused =
+  const probeErrorsExcused =
     browserErrors.length === historyProbeErrors.length &&
     historyProbeErrors.length === probeRefusals &&
     historyProbeFailures.length === 0 &&
     historyProbeResponses.every(({ status }) => status === 409 || (status >= 200 && status < 300));
+  const historyControl =
+    values.baseline === true && codexSteps.length === 1 && codexSteps[0] === "codex-history";
   const valid =
     cases.length > 0 &&
     cases.every((item) => item.failures.length === 0) &&
-    (label === "reference" ? referenceErrorsExcused : browserErrors.length === 0) &&
+    (label === "reference" || historyControl ? probeErrorsExcused : browserErrors.length === 0) &&
     failures.length === 0;
   const verdict = !valid
     ? "invalid proof"

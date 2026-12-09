@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import type { Row, Wire } from "./live-conversation-browser";
+import type { Row, SendBinding, SendOrder, Wire } from "./live-conversation-browser";
 import {
   assess,
+  bindingProblems,
   type Check,
   drawnBelowReplay,
   drawnLines,
@@ -720,4 +721,54 @@ test("A person's input quoted by a separate event, which an older web draws as a
   );
   expect(problems(doubled, "shown")).toContain("2 matching rendered rows, expected one");
   expect(problems(doubled, "shown")).toContain("duplicate wire identities");
+});
+
+test("A pending Send binds at the place it was drawn, and a replaced or moved one is refused", () => {
+  const sendId = "send:case-3";
+  // Claude Code's case 3 as the live run drew it: the Send drawn last at index 30 of 31 rows,
+  // bound by a record of its own element at that index, then its own turn's two rows below it.
+  const drawn = { record: 0, batch: 0, index: 30, rows: 31 };
+  const turn = {
+    record: 2,
+    batch: 1,
+    rowId: sendId,
+    sameElement: true,
+    from: null,
+    to: "dispatch:stored-send",
+    index: 30,
+    rows: 31,
+  };
+  const order: SendOrder = { records: 5, batches: 3, drawn, turn };
+  // The first poll found it bound after those two rows came: not the last row, the same element.
+  const polled: SendBinding = {
+    sendId,
+    sameElement: true,
+    index: 30,
+    rows: 33,
+    focusKept: true,
+    held: true,
+  };
+  expect(bindingProblems(polled, order)).toEqual([]);
+  // Oh My Pi's case 3: a row came above it after it bound, and the poll found it one place down.
+  expect(bindingProblems({ ...polled, index: 31, rows: 32 }, order)).toEqual([]);
+
+  const moved = "the Send moved from the place it was drawn at before it bound";
+  const replaced = "another element stood for the Send before it bound";
+  // A row drawn above it before it bound moved it.
+  expect(bindingProblems(polled, { ...order, turn: { ...turn, index: 31, rows: 32 } })).toEqual([
+    moved,
+  ]);
+  // Another element under the Send's id bound in its place, or stood for it at the poll.
+  expect(bindingProblems(polled, { ...order, turn: { ...turn, sameElement: false } })).toEqual([
+    replaced,
+  ]);
+  expect(bindingProblems({ ...polled, sameElement: false }, order)).toEqual([replaced]);
+  // A replacement drawn already bound leaves no record of the Send's own element binding it.
+  expect(bindingProblems({ ...polled, sameElement: false }, { ...order, turn: null })).toEqual([
+    replaced,
+    "no record of the Send's own element bound it to its stored message",
+  ]);
+  expect(bindingProblems({ ...polled, focusKept: false }, order)).toEqual([
+    "the focus moved before the Send bound",
+  ]);
 });

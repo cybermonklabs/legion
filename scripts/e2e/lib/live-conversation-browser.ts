@@ -47,17 +47,17 @@ export type HeldAnswer = {
   readonly drop: () => Promise<void>;
 };
 /**
- * The pending Send at the moment the stored read drew its message (`data-dispatch-turn`), with
- * no write of it still out unless `held` was asked: whether the element was the one drawn at the
- * press, where it stood among the thread's rows, and whether the focus stayed in the composer or
- * the Send row.
+ * The pending Send when a poll first found the stored read had drawn its message
+ * (`data-dispatch-turn`), with no write of it still out unless `held` was asked: whether the
+ * element was the one drawn at the press, where it stood among the thread's rows at that poll, and
+ * whether the focus stayed in the composer or the Send row. Rows can come after the record that
+ * bound it and before that poll, so where the Send stood when it bound is `SendOrder.turn`'s.
  */
 export type SendBinding = {
   sendId: string;
   sameElement: boolean;
   index: number;
   rows: number;
-  last: boolean;
   focusKept: boolean;
   held: boolean;
 };
@@ -94,6 +94,52 @@ type Insertion = {
   window: SendWindow | null;
   anchorTop: number | null;
   scrollTop: number | null;
+  /**
+   * The number of the record that first added the row in its batch (`SendOrder`), that batch's
+   * number, and whether that record came before or after `SendOrder.turn`, or null where no record
+   * set the Send's `data-dispatch-turn` before the watch ended.
+   */
+  record?: number;
+  batch?: number;
+  turnOrder?: "before" | "after" | null;
+};
+/**
+ * The first record that set the watched Send's `data-dispatch-turn` to a `dispatch:` identity: the
+ * row it changed, by `data-message-id`, whether that row is the element drawn for the Send, the
+ * value it replaced and the value it set, and the row's index among the thread's rows and their
+ * count, read once its batch had applied. A record holds the replaced value alone: the value set
+ * is the replaced value of the row's next record in the batch, or, for its last, the row's value
+ * when the batch is read.
+ */
+type TurnChange = {
+  record: number;
+  batch: number;
+  rowId: string;
+  sameElement: boolean;
+  from: string | null;
+  to: string;
+  index: number;
+  rows: number;
+};
+/**
+ * The order of the MutationRecords a Send watch's observer was handed, both row insertions and
+ * changes of a row's `data-dispatch-turn`. A record's number is its place in that one sequence,
+ * and a batch's its place among the observer's callbacks and the stop's `takeRecords`, each from
+ * 0. Records keep their order within a batch, so the numbers order an insertion against an
+ * attribute change of the same batch. No record carries a time. `drawn` and `turn` place the Send
+ * at the record that bound it (`bindingProblems`, live-conversation-check.ts).
+ */
+export type SendOrder = {
+  records: number;
+  batches: number;
+  /**
+   * The batch that first drew the watched Send, the number of its record of the Send (null where
+   * an earlier batch added it), and the Send's index among the thread's rows and their count, read
+   * once that batch had applied.
+   */
+  drawn: { record: number | null; batch: number; index: number; rows: number } | null;
+  /** Null where no record set the Send's `data-dispatch-turn` before the watch ended. */
+  turn: TurnChange | null;
 };
 export type SendWatch = {
   readerTarget: ReaderTarget;
@@ -103,6 +149,7 @@ export type SendWatch = {
   insertions: Insertion[];
   /** The reader's place once the last insertion's resize and frame work has run. */
   finalPlace: { window: SendWindow | null; anchorTop: number | null; scrollTop: number | null };
+  order: SendOrder;
 };
 type SendWatchWindow = Window & {
   __liveConversationSendWatch?: {
@@ -383,12 +430,15 @@ export class ConversationPage {
             row.getAttribute("data-message-id")
           )
         );
+        // The observer's records numbered as it is handed them (`SendOrder`).
+        const order: SendOrder = { records: 0, batches: 0, drawn: null, turn: null };
         const record: Omit<SendWatch, "finalPlace"> = {
           readerTarget: reader,
           sendId: null,
           canScroll: false,
           baselines: { "before-land": null, "after-land": null },
           insertions: [],
+          order,
         };
         const anchors: Record<SendWindow, Element | null> = {
           "before-land": null,
@@ -492,15 +542,8 @@ export class ConversationPage {
           );
           return laidOut.promise;
         };
-        const onRows = (mutations: MutationRecord[]) => {
-          const added = new Set<Element>();
-          for (const mutation of mutations) {
-            for (const node of mutation.addedNodes) {
-              if (!(node instanceof Element)) continue;
-              if (node.matches("[data-message-id]")) added.add(node);
-              for (const row of node.querySelectorAll("[data-message-id]")) added.add(row);
-            }
-          }
+        // The rows one batch added, each with the number of the record that first added it.
+        const onInserted = (added: Map<Element, number>, batch: number) => {
           if (added.size === 0) return;
           const shown =
             record.sendId === null
@@ -520,7 +563,7 @@ export class ConversationPage {
           );
           const at = windowNow();
           const rows: Insertion[] = [];
-          for (const row of added) {
+          for (const [row, seq] of added) {
             if (!viewport.contains(row)) continue;
             const insertion: Insertion = {
               id: row.getAttribute("data-message-id") ?? "",
@@ -532,6 +575,8 @@ export class ConversationPage {
               window: null,
               anchorTop: null,
               scrollTop: null,
+              record: seq,
+              batch,
             };
             record.insertions.push(insertion);
             rows.push(insertion);
@@ -550,6 +595,73 @@ export class ConversationPage {
           }
           // The rows drawn with the Send were recorded before the reader moved.
           if (drawn) placeReader("before-land");
+        };
+        // Once the batch's rows were handled as above: the batch that first drew the Send, and the
+        // first record that set its `data-dispatch-turn` to a stored message (`SendOrder`). It
+        // reads the DOM and moves nothing.
+        const noteOrder = (
+          added: Map<Element, number>,
+          changes: [MutationRecord, number][],
+          batch: number
+        ) => {
+          if (order.drawn === null && sendRow !== null) {
+            const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
+            order.drawn = {
+              record: added.get(sendRow) ?? null,
+              batch,
+              index: rows.indexOf(sendRow),
+              rows: rows.length,
+            };
+          }
+          if (order.turn !== null) return;
+          for (const [index, [change, seq]] of changes.entries()) {
+            const row = change.target;
+            if (!(row instanceof Element)) continue;
+            const id = row.getAttribute("data-message-id") ?? "";
+            const watched =
+              row === sendRow ||
+              (record.sendId === null
+                ? id.startsWith("send:") && !existing.has(id)
+                : id === record.sendId);
+            if (!watched) continue;
+            // A record holds the replaced value alone: the value it set is the one the row's next
+            // record in this batch replaced, or, for its last, the row's value now.
+            const next = changes.slice(index + 1).find(([later]) => later.target === row);
+            const to = next ? next[0].oldValue : row.getAttribute("data-dispatch-turn");
+            if (to === null || to === change.oldValue || !to.startsWith("dispatch:")) continue;
+            const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
+            order.turn = {
+              record: seq,
+              batch,
+              rowId: id,
+              sameElement: row === sendRow,
+              from: change.oldValue,
+              to,
+              index: rows.indexOf(row),
+              rows: rows.length,
+            };
+            return;
+          }
+        };
+        // Every record gets its number before the rows' handling, which ends at once for a batch
+        // that adds no row, such as one of `data-dispatch-turn` changes alone.
+        const onRows = (mutations: MutationRecord[]) => {
+          if (mutations.length === 0) return;
+          const batch = order.batches++;
+          const added = new Map<Element, number>();
+          const changes: [MutationRecord, number][] = [];
+          for (const mutation of mutations) {
+            const seq = order.records++;
+            if (mutation.type === "attributes") changes.push([mutation, seq]);
+            for (const node of mutation.addedNodes) {
+              if (!(node instanceof Element)) continue;
+              for (const row of [node, ...node.querySelectorAll("[data-message-id]")]) {
+                if (row.matches("[data-message-id]") && !added.has(row)) added.set(row, seq);
+              }
+            }
+          }
+          onInserted(added, batch);
+          noteOrder(added, changes, batch);
         };
         const observer = new MutationObserver(onRows);
         // After the land the page takes the reader to the live end by design; place them again.
@@ -591,13 +703,11 @@ export class ConversationPage {
             const stillHeld = shown.hasAttribute("data-send-held");
             if (stillHeld && !held) return null;
             const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
-            const index = rows.indexOf(shown);
             return {
               sendId: record.sendId,
               sameElement: shown === sendRow,
-              index,
+              index: rows.indexOf(shown),
               rows: rows.length,
-              last: index === rows.length - 1,
               focusKept: Boolean(
                 document
                   .querySelector('[data-testid="agent-composer"]')
@@ -616,7 +726,14 @@ export class ConversationPage {
           },
         };
         host.__liveConversationSendWatch = state;
-        observer.observe(viewport, { subtree: true, childList: true });
+        // `data-dispatch-turn` changes, with the value each replaced, feed only `SendOrder`.
+        observer.observe(viewport, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["data-dispatch-turn"],
+          attributeOldValue: true,
+        });
         viewport.addEventListener("scroll", onScroll, { passive: true });
       },
       { url, reader }
@@ -758,6 +875,13 @@ export class ConversationPage {
       // A resize or frame callback queued after the last insertion can still move the reader.
       await state.afterLayout();
       const finalPlace = state.place();
+      // Where each recorded row's record stands against `SendOrder.turn`.
+      const turn = state.record.order.turn;
+      for (const insertion of state.record.insertions) {
+        if (insertion.record === undefined) continue;
+        insertion.turnOrder = null;
+        if (turn) insertion.turnOrder = insertion.record < turn.record ? "before" : "after";
+      }
       delete host.__liveConversationSendWatch;
       viewport.scrollTop = viewport.scrollHeight;
       return { ...state.record, finalPlace };
