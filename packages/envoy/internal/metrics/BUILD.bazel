@@ -7,10 +7,14 @@ go_library(
         "float.go",
         "max.go",
         "metrics.go",
+        "process_identity.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/clock"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/id",
+    ],
 )
 
 go_test(
@@ -20,6 +24,7 @@ go_test(
         "float_test.go",
         "max_test.go",
         "metrics_test.go",
+        "process_identity_test.go",
         "stalled_scrape_test.go",
     ],
     embed = [":metrics"],
