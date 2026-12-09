@@ -1795,9 +1795,6 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		row = phaseHandoff{}.onto(now)
 		row.StepTask, row.StepPlace = w.Task, place.Position
 		row.Reviews = nil
-		if token != "" && w.Stored {
-			row.ReviewedHead = ""
-		}
 	}
 	if token != "" && w.Stored {
 		row.Issue, row.Role = issue.Key, role

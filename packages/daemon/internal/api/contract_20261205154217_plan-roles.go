@@ -5,13 +5,14 @@ package api
 // whose `type` and `model` are the role's type and model and whose text is its prompt, and a step
 // of a task names that role as it names any other; it refuses (`PLAN_REFUSED`) a role whose name or
 // type the step record cannot hold, a name the deployment or Legion holds already, a name Legion
-// gives a second or later agent of another role, under Kubernetes an agent whose physical slot
-// name does not end in a letter or digit or whose slot volume duplicates an operator pod volume,
-// and under tmux a name of the issue that would take the path of
-// the GitHub directory the tmux runtime keeps for another agent beside its files, a model the
-// deployment does not list, a key whose steps name roles of two models or two harnesses, a step of
-// the key owner on a model that is not the owner's, and a later version that changes a role a step
-// of the running task names, each with its reason. `GET /legion/v1/state`'s `settings` answers
+// gives a second or later agent of another role, a role whose second or later agent Legion would
+// name as a role of the deployment, a model the deployment does not list, a key whose
+// steps name roles of two models or two harnesses, a step of the key owner on a model that is not
+// the owner's, a later version that changes a role a step of the running task names, under
+// Kubernetes an agent whose physical slot name does not end in a letter or digit, under Kubernetes
+// an agent whose slot volume duplicates an operator pod volume, and under tmux a name of the issue
+// that would take the path of the GitHub directory the tmux runtime keeps for another agent beside
+// its files. Each refusal gives its reason. `GET /legion/v1/state`'s `settings` answers
 // `models`, the models a role of a plan may name (`models` of `legion.yaml`, then each model a role
 // of `roles` names that it lacks), absent while there is none. `POST /legion/v1/claims/compact`
 // answers 500 `RECORD_UNAVAILABLE`

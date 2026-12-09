@@ -92,7 +92,7 @@ func otherReviewForRound(issue record.Issue, at phase.Phase, stored *record.Stor
 // recordReview writes head as the commit the review of row's worker read: into the row's history
 // under that worker (record.RecordReview) and as the row's own commit. An issue whose key names no
 // claim (recordsSteps) has no worker to file it under, and no entry of it reads the history, so
-// it keeps only the row's own commit, as before the history.
+// it keeps only the row's own commit.
 func recordReview(issue record.Issue, row *record.PhaseRow, head string) error {
 	if !recordsSteps(issue) {
 		row.ReviewedHead = head
