@@ -115,7 +115,9 @@
 # OUTSIDE_PEER_AGENT_FILES names (default `config.yml models.yml agent.db`) out of
 # OUTSIDE_PEER_AGENT_DIR (default ~/.omp/agent), and the variables OUTSIDE_PEER_ENV names; or
 # `probe`, a scripted peer for a local stack, only with OUTSIDE_ALLOW_HTTP=1, named
-# OUTSIDE_PEER_SESSION (default outside-e2e-peer-<random>). OUTSIDE_OWNER_REMOVE_COMMAND, a command
+# OUTSIDE_PEER_SESSION (default outside-e2e-peer-<random>). peer_prompt_draw_s, the whole seconds
+# the Oh My Pi peer's pane may take to draw the typed prompt before Enter (default 10; any other
+# value reads as 10). OUTSIDE_OWNER_REMOVE_COMMAND, a command
 # line that removes the test person from the project's access list as its owner, run with the
 # person and the project as its last two words, in place of T5's prompt (a harness that acts as the
 # owner's browser). Without that command, the all gate asks the owner on OUTSIDE_TTY (default

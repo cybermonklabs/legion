@@ -178,8 +178,10 @@ peer_start() {
   # How long the pane may take to show the whole typed prompt before Enter. See "Peer pane captures"
   # in outside-agent-acceptance.md: the pane held no word 0.25 s after the keys and all of it from
   # 0.5 s on. The 10 s bound stops a pane that never draws it. Enter is never sent before the prompt
-  # is drawn. A test sets peer_prompt_draw_s to make the bound short.
+  # is drawn. A test sets peer_prompt_draw_s to make the bound short; a value that is not whole
+  # seconds reads as 10.
   local prompt_draw_s=${peer_prompt_draw_s:-10}
+  case $prompt_draw_s in '' | *[!0-9]*) prompt_draw_s=10 ;; esac
   [ -z "$peer_problem" ] || return 0
   if [ "$peer_kind" = omp ]; then
     peer_dir="$work/outside-e2e-peer-$nonce"

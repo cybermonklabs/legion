@@ -156,7 +156,7 @@ jobs:
           - lane: harness
             reruns: 20
             slowest_seconds: 3882 # run 44963607247, round 3, stopped at 3,300 s and estimated (the notes)
-            other_steps_seconds: 229 # run 44709413418, round 1, whose zsh install is most of it
+            other_steps_seconds: 229 # run 44709413418, round 1, which still installed zsh: with that step, an upper bound for the job as it now runs
             deadline_seconds: 7800 # 2 x 3,882 = 7,764 s, up to the next whole minute
             step_minutes: 132 # 7,800 + 60 s kill-after + 60 s of slack = 7,920 s
             job_minutes: 140 # 132 + 2 x 229 s = 458 s, up to the next whole minute, 8

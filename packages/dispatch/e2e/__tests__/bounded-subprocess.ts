@@ -76,8 +76,8 @@
  * the job, and inside its limit, so the job reports the failure rather than losing it to a kill
  * from outside. The two rows that start seven `short` children one after another state 450 000 ms
  * (the first rows of `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
- * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
- * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
+ * `round-robin-proxy.test.ts`, each read from its lists through a spread): a hung child of either
+ * fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
  * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
  * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either.
  */

@@ -16,8 +16,8 @@ measurement beside the budgets:
 
 - `slowest_seconds`: the slowest test step of the lane's measured legs;
 - `other_steps_seconds`: the slowest the job's other steps took together in one leg (the job's
-  time minus its test step's), the checkout, Bun, the install, and for the harness lane zsh's
-  install and PostgreSQL's start;
+  time minus its test step's), the checkout, Bun, the install, and for the harness lane
+  PostgreSQL's start;
 - `deadline_seconds`: twice `slowest_seconds`, up to the next whole minute, the time at which the
   step's `timeout` stops the tool (the next section);
 - `step_minutes`: the deadline, the 60 s `timeout --kill-after` leaves the tool to report, and

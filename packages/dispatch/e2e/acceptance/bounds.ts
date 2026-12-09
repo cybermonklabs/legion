@@ -12,7 +12,7 @@ import {
   runBounded as runChild,
 } from "@legion/test-fixtures/bounded-run";
 
-export const bounds = Object.freeze({
+const bounds = Object.freeze({
   /** The web harness's `short` bound (60 s). See the readings in the head comment of
    *  `packages/dispatch/e2e/__tests__/bounded-subprocess.ts`. */
   short: 60_000,
