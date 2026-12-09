@@ -106,7 +106,15 @@ func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 	}
 }
 
-func TestAResumedReviewerUsesTheOrdinarySessionDirectory(t *testing.T) {
+// Every Oh My Pi resume a pane makes runs in the pane's launch directory, the reviewer's and every
+// other role's, while the directory the session was saved in still exists: the runtime's own
+// command (the omp launcher's innerCommand) follows `--resume=<file>` with `--resume-in-cwd`.
+// Measured on the pinned binary: a session whose header records another directory, which stays,
+// resumed by that command from the launch directory answers get_state from the launch directory.
+// The control runs the same command with `--resume-in-cwd` taken out and answers from the saved
+// directory, so a launch that stopped passing the flag fails here. Each run resumes a session file
+// of its own, so no run reads what an earlier one wrote.
+func TestAResumedOhMyPiPaneRunsInItsLaunchDirectory(t *testing.T) {
 	omp := testbin.OMP(t)
 	dir := t.TempDir()
 	home, recorded, launch := filepath.Join(dir, "home"), filepath.Join(dir, "recorded"), filepath.Join(dir, "launch")
@@ -126,51 +134,81 @@ func TestAResumedReviewerUsesTheOrdinarySessionDirectory(t *testing.T) {
 	}
 	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester} {
 		t.Run(string(role), func(t *testing.T) {
-			session := filepath.Join(t.TempDir(), "2000-01-01T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
-			const header = `{"type":"session","version":3,"id":"11111111-2222-4333-8444-555555555555","timestamp":"2000-01-01T00:00:00.000Z","cwd":%q}` + "\n"
-			if err := os.WriteFile(session, fmt.Appendf(nil, header, recorded), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			spec := runtime.SpawnSpec{Role: role, ResumeSessionFile: session}
-			command, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, Host{StateDir: dir}, prompt)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.CommandContext(testwait.Context(t), shell, "-c", "exec "+command)
-			cmd.Dir, cmd.Env = launch, testbin.OMPEnviron(home)
-			for i := 1; i < len(pairs); i += 2 {
-				cmd.Env = append(cmd.Env, pairs[i])
-			}
-			in, err := cmd.StdinPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer in.Close()
-			out, err := cmd.StdoutPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				_ = cmd.Process.Kill()
-				_ = cmd.Wait()
-			}()
-			if _, err := in.Write([]byte(`{"type":"get_state","id":"1"}` + "\n")); err != nil {
-				t.Fatal(err)
-			}
-			lines := bufio.NewScanner(out)
-			for lines.Scan() {
-				if line := lines.Text(); strings.Contains(line, `"command":"get_state"`) && strings.Contains(line, `"success":true`) {
-					cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cmd.Process.Pid))
-					if err != nil || cwd != recorded {
-						t.Fatalf("resumed %s cwd = %q, %v; want %s", role, cwd, err, recorded)
+			for _, tc := range []struct {
+				name, want string
+				flagged    bool
+			}{
+				{"the runtime's command", launch, true},
+				{"the control without --resume-in-cwd", recorded, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					session := filepath.Join(t.TempDir(), "2000-01-01T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
+					const header = `{"type":"session","version":3,"id":"11111111-2222-4333-8444-555555555555","timestamp":"2000-01-01T00:00:00.000Z","cwd":%q}` + "\n"
+					if err := os.WriteFile(session, fmt.Appendf(nil, header, recorded), 0o600); err != nil {
+						t.Fatal(err)
 					}
-					return
-				}
+					command, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(runtime.SpawnSpec{Role: role, ResumeSessionFile: session}, Host{StateDir: dir}, prompt)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resume := " --resume=" + shellprefix.Word(session)
+					if !strings.Contains(command, resume+" --resume-in-cwd ") {
+						t.Fatalf("the resume command %q does not follow%s with --resume-in-cwd", command, resume)
+					}
+					if !tc.flagged {
+						command = strings.Replace(command, resume+" --resume-in-cwd ", resume+" ", 1)
+					}
+					if got := resumedCwd(t, command, pairs, launch, testbin.OMPEnviron(home)); got != tc.want {
+						t.Errorf("resumed %s cwd = %q; want %s", role, got, tc.want)
+					}
+					if info, err := os.Stat(recorded); err != nil || !info.IsDir() {
+						t.Errorf("the saved directory %s after the resume: %v; want it still there, or the case proves nothing of a directory that exists", recorded, err)
+					}
+				})
 			}
-			t.Fatalf("resumed %s did not answer get_state: %v", role, lines.Err())
 		})
 	}
+}
+
+// resumedCwd runs command, a pane's Oh My Pi command, in dir under environ and the values of its
+// pane pairs, as tmux hands them to the pane, and answers the working directory /proc gives its
+// process once it has answered get_state.
+func resumedCwd(t *testing.T, command string, pairs []string, dir string, environ []string) string {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), shell, "-c", "exec "+command)
+	cmd.Dir, cmd.Env = dir, environ
+	for i := 1; i < len(pairs); i += 2 {
+		cmd.Env = append(cmd.Env, pairs[i])
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	if _, err := in.Write([]byte(`{"type":"get_state","id":"1"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(out)
+	for lines.Scan() {
+		if line := lines.Text(); strings.Contains(line, `"command":"get_state"`) && strings.Contains(line, `"success":true`) {
+			cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cmd.Process.Pid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return cwd
+		}
+	}
+	t.Fatalf("the resumed Oh My Pi did not answer get_state: %v", lines.Err())
+	return ""
 }

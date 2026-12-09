@@ -2,6 +2,7 @@
 
 Proves `c53-review-workspace`: a real reviewer starts in the ordinary writable issue workspace, uses normal development tools, and distinguishes recorded-commit evidence from local edits.
 The earlier restricted-reader proof does not satisfy this check.
+It also shows, with a real Oh My Pi in tmux and in an issue pod, that a resumed reviewer session runs in the issue workspace at the recorded commit while the directory it was recorded in still exists ([Resume in the launch directory](#resume-in-the-launch-directory)).
 This proof changes no App, credential, repository rule, service authorization or verdict-publication rule.
 
 ```sh
@@ -11,9 +12,10 @@ gh workflow run e2e.yaml --ref <branch> -f script=review-head-relaunch
 
 Run both at the same pushed head.
 The second script retains the whole-daemon stale-head delivery and relaunch proof; the first exercises the actual runtime tools.
-A local invocation on an eligible amd64 Linux host is `bash scripts/e2e/shared-review-kind.sh`.
+A local invocation on an eligible amd64 Linux host is `LEGION_OMP_PATH=<pinned omp> bash scripts/e2e/shared-review-kind.sh`.
 It needs Docker, Go, Git, Python 3, kubectl, curl, jq, zstd, tar with `--zstd`, and tmux.
-The existing `e2e.yaml` surface installs tmux and builds the branch head's worker image.
+It also needs `LEGION_OMP_PATH`, which names the Oh My Pi that `.omp-pin` names, an executable whose help lists `--resume-in-cwd`.
+The existing `e2e.yaml` surface installs tmux and that Oh My Pi, which it names to the script as `LEGION_OMP_PATH`, and builds the branch head's worker image.
 No strace packages, native-debugger capability, new workflow or privilege exception are needed.
 
 The script creates and deletes its own kind cluster through `lib/kind-sandbox.sh`, with Agent Sandbox and gVisor.
@@ -38,11 +40,12 @@ The test-owned agent resolves that session id itself through the normal `ResumeB
 The driver keeps its worker stream alive until the script's final `done` handshake, after every reviewer observation.
 Ending it earlier would prevent the resumed shim from starting its agent.
 
-The agents are stand-ins, not model sessions.
+The agents of the C53 rounds and controls are stand-ins, not model sessions.
 The pod stand-in records the real launch arguments and retains a test-owned session record before sleeping; it never connects to the placeholder session database.
 Initial-launch store answers and credentials are also stand-ins.
 The runtimes, role-init, workspace, worker image, Git wrapper, shell, Python, pdb and namespace boundaries are real.
 No native ptrace-debugger or real-model conversation proof is claimed.
+The resume-directory stages below run a real Oh My Pi instead, with no model request.
 
 ## Shared fixture and verifier
 
@@ -96,6 +99,77 @@ A normal round still fails on any nonzero external diff or missing marker, so th
 These controls alter only test-owned launch/tool/report behavior.
 They do not disable credentials, shared service authorization, sandbox controls or leak checks.
 
+## Resume in the launch directory
+
+Every Oh My Pi resume the runtime makes carries `--resume-in-cwd` right after the session it names.
+These stages show with a real Oh My Pi that a resumed reviewer session runs in `LEGION_WORKSPACE` at the recorded commit while the directory it was recorded in still exists.
+No stage sends a prompt, so no model is asked anything.
+No stage opens the database that `OMP_SESSION_SQL_DSN_FILE` names: each Oh My Pi keeps its sessions as files under a home of the proof's own, whose profile names one model at a port nothing listens on.
+
+Two recorded directories are used.
+The retired review clone is the path `workspace.ReviewLocation` names, where an earlier build kept the reviewer's own clone.
+The former workspace is the ordinary workspace path of another owner and repository for the same issue, `acme-former/gadgets`.
+
+### In tmux
+
+The subtest `real-omp-resume-directory` of `TestSharedReviewerInTmuxLive` runs the Oh My Pi that `LEGION_OMP_PATH` names in real worker-shim panes, with no stand-in.
+Each recorded directory gets a rig of its own, and the directory is a detached worktree at A that stays for the whole subtest.
+A real reviewer pane records the session there.
+For the retired clone, a launch prefix starts the pane's Oh My Pi in it; for the former workspace, the launch names the other repository, whose workspace it is.
+The agent's own `bash` command (`pwd -P; git rev-parse HEAD`) and `get_state`, sent over the worker stream, give its directory, HEAD and session, and `/proc` gives its cwd and command line.
+No registration is read, since a real Oh My Pi with no plugin makes none.
+The pane is then suspended, and each stage below resumes the pane before it.
+
+| Stage | Launch | Required |
+| :--- | :--- | :--- |
+| `control-without-resume-in-cwd` | the runtime's `Resume` by the recorded file, through a launch prefix that removes `--resume-in-cwd` from the command | The agent runs in the recorded directory, and its pane's command still holds the option. |
+| `resumed-by-file` | the runtime's `Resume` by the recorded file | The agent runs in `LEGION_WORKSPACE` at A in the recorded session, and its command line follows `--resume=<file>` with `--resume-in-cwd`. |
+| `resumed-by-id` | the runtime's `Resume` by the session's id, which the runtime resolves to the file | The same as `resumed-by-file`. |
+
+Every stage also requires that the recorded directory still exists.
+The control runs first, so it reads the session as it was recorded.
+The script requires each stage's line `PASS resume-directory <directory> <stage>:` in the tmux driver's log.
+
+### In the issue pod
+
+The stage `pod-resume-directory` runs the worker image's own Oh My Pi as the reviewer, through `scripts/e2e/testdata/shared-review/real-omp.sh`.
+The driver's agent wrapper runs it only for a launch whose `spec.Env` names it in `LEGION_E2E_REAL_OMP`; every other launch keeps the stand-in.
+The wrapper drops the two `--extension` plugin roots, since no daemon of this proof would take their registration, and keeps the runtime's own argument list beside it.
+Its home is in the fixture's directory under the reviewer's `TMPDIR`.
+
+As setup, which is not evidence, the implementer makes the former workspace on the volume with `git worktree add --detach` at A, and the evidence records whether that role could.
+The reviewer makes the retired clone's path under its own generation's cover of the reviews directory.
+The reviewer's role shell then records one session in each directory with the same wrapper, home and environment.
+Each stage is the runtime's `Resume` by the session's id with `ResumeByAgent`, the one resume form a pod with no session database can make.
+The driver waits for the resumed Oh My Pi to answer `get_state` on the worker stream before the script reads, as the reviewer, the agent's `/proc` cwd and command line and `git rev-parse HEAD` in its directory.
+
+| Stage | `--resume-in-cwd` | Required |
+| :--- | :--- | :--- |
+| `former-workspace-control` | removed by the wrapper | The agent runs in the former workspace, at A. |
+| `former-workspace` | passed on | The agent runs in `LEGION_WORKSPACE` at B, the recorded commit, with the option after the session. |
+| `retired-review-clone` | passed on | The agent runs in `LEGION_WORKSPACE` at B. |
+| `retired-review-clone-without-option` | removed by the wrapper | The agent runs in `LEGION_WORKSPACE` at B. |
+
+Every stage also requires that the runtime's argument list, as the wrapper kept it, holds `--resume-in-cwd` after the session, and that the former workspace is still at A.
+In the pod the retired clone's resume runs in the workspace with or without the option.
+Every role's role-init covers the reviews directory with an empty filesystem of its own generation, so no later reviewer can see the directory the session names, and the stages require that it does not.
+So the pod's negative control is the former workspace, and the tmux subtest runs both negative controls.
+
+### The unsupported route
+
+The stage `pod-unsupported-route` shows once what a resume does into a kept pod that cannot show its Oh My Pi takes the option.
+A runtime whose contract is one below the `review-shared-workspace` entry, and at or above the floor, makes a second issue pod, `REVIEW-2`, on a worker stream of its own, so that pod's template records a maker below the entry.
+The driver then restarts the daemon as a later release on another worker image would.
+That runtime and its stream end, so the pod's launchers and shims dial again, and a runtime with the daemon's own contracts listens at the same address, configured on the same image under another reference.
+It must read the pod as made below the entry on another image.
+Every reviewer launch of this stage runs the wrapper as a test double of an Oh My Pi that lacks the option: it exits on `--resume-in-cwd`.
+As setup, the reviewer records one session in the pod's workspace and one in its former workspace.
+
+For each of the two sessions, the runtime's `Resume` by its id must answer `runtime.ErrResumeDirectoryUnknown`, the error the supervisor answers with a fresh session of the cause `resume-directory-unknown`.
+It must start nothing: the reviewer's worker-stream connection, its agent's pid and its generation stay as they were.
+The kind driver runs no supervisor, so it then makes the Spawn that `startFresh` makes in its place itself: the same spec, with no resume field and `InPlaceOfResume` set.
+That fresh agent must answer `get_state` and run in the workspace at its HEAD, and neither its command line nor the runtime's argument list may name a resume or `--resume-in-cwd`.
+
 ## Launcher namespace regression
 
 The script compiles the launcher test binary on the hosted runner and runs these existing tests in the throwaway issue pod's namespace-capable roles container:
@@ -114,6 +188,11 @@ No new job, namespace exception or privilege is added, and these tests must not 
 
 `SHARED_REVIEW_EVIDENCE_DIR` defaults to a fresh directory under `TMPDIR` and is retained and printed.
 It holds the transcript, `source-revision`, worker image metadata, tmux positive/control observations and agent reports, pod fresh/resumed observations and session arguments, both driver logs, the launcher namespace log, `legion.yaml`, and the pod manifests.
+The resume-directory evidence is in three places.
+`tmux/resume-directory/<directory>/` holds one JSON file for the recording pane and for each stage, with the agent's `bash` answer, HEAD, session, `/proc` cwd and command line, its pane's command and whether the recorded directory was still there.
+`pod/resume-directory/` holds the directories and setup answers, whether the implementer could make the former workspace (`former-workspace-make`), whether the reviewer's mkdir of the retired clone reached the volume, and, for each stage, the driver's launch line, the agent's `/proc`, its HEAD, the runtime's argument list as the wrapper kept it, and the verdict.
+`pod/unsupported-route/` holds the second pod's JSON, its setup answers, and, for each session, the driver's refusal line with the error, the agent's `/proc` before and after the refusal, and the fresh agent's `/proc`, HEAD, argument list and verdict.
+The pod driver's log holds each launch line and the runtime's reading of the second pod's maker and image.
 On failure the cluster helper also retains cluster diagnostics.
 The final success line is `shared review kind e2e: PASS in <n>s (evidence: <dir>)`, exit 0, only after the final handshake and actual driver PASS lines.
 The separate `review-head-relaunch` result remains required at the same source revision.

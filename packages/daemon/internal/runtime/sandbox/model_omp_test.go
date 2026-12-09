@@ -58,10 +58,20 @@ func withPromptFile(t *testing.T, argv []string, text string) []string {
 	return argv
 }
 
-// Reviewer resumes follow the session's saved directory, as another role's do, and a fresh reviewer
-// starts in its launch directory. Each outcome is observed from the pinned Oh My Pi process rather
-// than its assembled argv.
-func TestASandboxReviewerUsesTheOrdinarySessionDirectory(t *testing.T) {
+// Every Oh My Pi resume a pod's launch sends runs in the launch directory, an issue pod role's
+// issue workspace, while the directory the session was saved in still exists, and a fresh launch
+// starts there too: agentArgv follows each resume form with --resume-in-cwd — `--resume=<file>`
+// of a launch that trades nothing, `--resume=<id>` of a claim that records no file
+// (ResumeSession, which ResumeByAgent has Oh My Pi resolve itself), and `--resume <id>` of a
+// launch that trades — and a fresh launch, with `--session-id <id>` or with no session word,
+// carries none. Measured on the pinned binary: a session the pinned binary saved in another
+// directory, which stays, under a `--session-id` agentArgv built, is resumed from the launch
+// directory by the argv agentArgv builds, and its bash command runs in the launch directory, as
+// /proc says too, for a reviewer in every form and for a tester by the file. Each reviewer
+// form's control runs that same argv with --resume-in-cwd taken out and answers from the saved
+// directory, so a launch that stopped passing the flag in any form fails here. Each resume reads
+// a session saved for it alone, so no run reads what an earlier one wrote.
+func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)
 	dir := t.TempDir()
@@ -76,65 +86,198 @@ func TestASandboxReviewerUsesTheOrdinarySessionDirectory(t *testing.T) {
 		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
 			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
 		"modelRoles:\n  default: operator/resume-test\n")
-	session := filepath.Join(dir, "2000-01-01T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
-	header := fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"11111111-2222-4333-8444-555555555555\",\"timestamp\":\"2000-01-01T00:00:00.000Z\",\"cwd\":%q}\n", recorded)
-	if err := os.WriteFile(session, []byte(header), 0o600); err != nil {
+	environ := testbin.OMPEnviron(home)
+	// The argv agentArgv builds for l, with the prompt file written, as the launcher writes it, and
+	// the image's two plugin roots pointed at paths that do not exist, as they do not on a CI
+	// runner: Oh My Pi says it cannot load them and starts without them, so a run in a Legion pod
+	// never loads the image's own plugins, which would try to register with no daemon there.
+	argv := func(t *testing.T, l launch) []string {
+		t.Helper()
+		args := withPromptFile(t, l.agentArgv([]string{omp}), "Review the fixture.\n")
+		for _, root := range []string{envoyPlugin, legionPlugin} {
+			at := slices.Index(args, root)
+			if at < 0 {
+				t.Fatalf("agentArgv %q names no %s", args, root)
+			}
+			args[at] = filepath.Join(dir, "absent-"+filepath.Base(root))
+		}
+		return args
+	}
+	sessions := 0
+	// save has the pinned binary save a session of a new id in the recorded directory, started by
+	// the argv of a fresh launch that trades (`--session-id <id>`), and answers the id and its file.
+	save := func(t *testing.T) (id, file string) {
+		t.Helper()
+		sessions++
+		id = fmt.Sprintf("11111111-2222-4333-8444-%012d", sessions)
+		saved := askOmp(t, argv(t, launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer}, omp: ompInputs{session: id}}), recorded, environ)
+		if saved.workingDir != recorded || saved.sessionID != id || saved.sessionFile == "" {
+			t.Fatalf("the saving run answered %+v; want session %s saved in %s", saved, id, recorded)
+		}
+		return id, saved.sessionFile
+	}
+	// Each form is resumed with agentArgv's argv, and each reviewer's form again in its control.
+	for _, tc := range []struct {
+		name       string
+		launch     func(id, file string) launch
+		words      func(id, file string) []string
+		controlled bool
+	}{
+		{"a reviewer by the file",
+			func(_, file string) launch {
+				return launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer, ResumeSessionFile: file}}
+			},
+			func(_, file string) []string { return []string{"--resume=" + file} }, true},
+		{"a tester by the file",
+			func(_, file string) launch {
+				return launch{spec: runtime.SpawnSpec{Role: claim.RoleTester, ResumeSessionFile: file}}
+			},
+			func(_, file string) []string { return []string{"--resume=" + file} }, false},
+		{"a reviewer by the id Oh My Pi resolves",
+			func(id, _ string) launch {
+				return launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer, ResumeSession: id, ResumeByAgent: true}}
+			},
+			func(id, _ string) []string { return []string{"--resume=" + id} }, true},
+		{"a reviewer by the id of a launch that trades",
+			func(id, file string) launch {
+				return launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer, ResumeSessionFile: file, ResumeSessionID: id}, omp: ompInputs{session: id, resume: true}}
+			},
+			func(id, _ string) []string { return []string{"--resume", id} }, true},
+	} {
+		controls := []bool{false}
+		if tc.controlled {
+			controls = append(controls, true)
+		}
+		for _, control := range controls {
+			name, want := tc.name, launchDir
+			if control {
+				name, want = tc.name+", the control without --resume-in-cwd", recorded
+			}
+			t.Run(name, func(t *testing.T) {
+				id, file := save(t)
+				args := argv(t, tc.launch(id, file))
+				flagged := append(tc.words(id, file), "--resume-in-cwd")
+				at := -1
+				for i := 0; i+len(flagged) <= len(args); i++ {
+					if slices.Equal(args[i:i+len(flagged)], flagged) {
+						at = i
+					}
+				}
+				if at < 0 {
+					t.Fatalf("agentArgv %q does not follow %q with --resume-in-cwd", args, tc.words(id, file))
+				}
+				if control {
+					args = slices.Delete(args, at+len(flagged)-1, at+len(flagged))
+				}
+				resumed := askOmp(t, args, launchDir, environ)
+				if resumed.workingDir != want || resumed.procDir != want {
+					t.Errorf("the resumed agent's bash ran in %q and /proc gives %q; want %s", resumed.workingDir, resumed.procDir, want)
+				}
+				if resumed.sessionID != id {
+					t.Errorf("the resumed agent runs session %q; want the saved %s", resumed.sessionID, id)
+				}
+				if info, err := os.Stat(recorded); err != nil || !info.IsDir() {
+					t.Errorf("the saved directory %s after the resume: %v; want it still there, or the case proves nothing of a directory that exists", recorded, err)
+				}
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		omp  ompInputs
+	}{
+		{"a fresh reviewer under an id the launch chose", ompInputs{session: "11111111-2222-4333-8444-999999999999"}},
+		{"a fresh reviewer with no session word", ompInputs{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := argv(t, launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer}, omp: tc.omp})
+			if slices.Contains(args, "--resume-in-cwd") {
+				t.Errorf("the fresh launch's agentArgv %q carries --resume-in-cwd; want none", args)
+			}
+			if fresh := askOmp(t, args, launchDir, environ); fresh.workingDir != launchDir || fresh.procDir != launchDir {
+				t.Errorf("the fresh agent's bash ran in %q and /proc gives %q; want %s", fresh.workingDir, fresh.procDir, launchDir)
+			}
+		})
+	}
+}
+
+// ompAnswer is what one Oh My Pi run answered: the directory its bash command ran in, the
+// directory /proc gave its process at that answer, and the session get_state names.
+type ompAnswer struct{ workingDir, procDir, sessionFile, sessionID string }
+
+// askOmp runs argv in dir under environ, sends it a bash command (`pwd -P`) and then get_state,
+// and closes its input once both are answered, so it ends as a pod's agent does when its shim
+// closes its input: what the bash command added to its session is written before it exits, and an
+// exit other than 0 fails the test. A bash command is no model request.
+func askOmp(t *testing.T, argv []string, dir string, environ []string) ompAnswer {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir, cmd.Env = dir, environ
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	run := func(t *testing.T, role claim.Role, resume bool) string {
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	lines := bufio.NewScanner(out)
+	lines.Buffer(nil, 16<<20)
+	type answer struct {
+		Type    string `json:"type"`
+		ID      string `json:"id"`
+		Success bool   `json:"success"`
+		Error   string `json:"error"`
+		Data    struct {
+			WorkingDir  string `json:"workingDir"`
+			SessionFile string `json:"sessionFile"`
+			SessionID   string `json:"sessionId"`
+		} `json:"data"`
+	}
+	ask := func(id, frame string) answer {
 		t.Helper()
-		spec := runtime.SpawnSpec{Role: role}
-		if resume {
-			spec.ResumeSessionFile = session
-		}
-		argv := withPromptFile(t, launch{spec: spec}.agentArgv([]string{omp}), "Review the fixture.\n")
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Dir, cmd.Env = launchDir, testbin.OMPEnviron(home)
-		in, err := cmd.StdinPipe()
-		if err != nil {
+		if _, err := in.Write([]byte(frame + "\n")); err != nil {
 			t.Fatal(err)
 		}
-		defer in.Close()
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}()
-		if _, err := in.Write([]byte(`{"type":"get_state","id":"1"}` + "\n")); err != nil {
-			t.Fatal(err)
-		}
-		lines := bufio.NewScanner(out)
 		for lines.Scan() {
-			if line := lines.Text(); strings.Contains(line, `"command":"get_state"`) && strings.Contains(line, `"success":true`) {
-				cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cmd.Process.Pid))
-				if err != nil {
-					t.Fatal(err)
+			var got answer
+			if json.Unmarshal(lines.Bytes(), &got) == nil && got.Type == "response" && got.ID == id {
+				if !got.Success {
+					t.Fatalf("omp %q refused %s: %s\nstderr: %s", argv, frame, got.Error, stderr.String())
 				}
-				return cwd
+				return got
 			}
 		}
-		t.Fatalf("Oh My Pi did not answer get_state: %v", lines.Err())
-		return ""
+		t.Fatalf("omp %q did not answer %s: %v\nstderr: %s", argv, frame, lines.Err(), stderr.String())
+		return answer{}
 	}
-
-	if got := run(t, claim.RoleTester, true); got != recorded {
-		t.Fatalf("resumed tester cwd = %q, want the saved directory %s", got, recorded)
+	var result ompAnswer
+	result.workingDir = ask("b1", `{"type":"bash","id":"b1","command":"pwd -P"}`).Data.WorkingDir
+	if result.procDir, err = os.Readlink(fmt.Sprintf("/proc/%d/cwd", cmd.Process.Pid)); err != nil {
+		t.Fatal(err)
 	}
-	if got := run(t, claim.RoleReviewer, true); got != recorded {
-		t.Errorf("resumed reviewer cwd = %q, want the saved directory %s", got, recorded)
+	state := ask("s1", `{"type":"get_state","id":"s1"}`)
+	result.sessionFile, result.sessionID = state.Data.SessionFile, state.Data.SessionID
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if got := run(t, claim.RoleReviewer, false); got != launchDir {
-		t.Errorf("fresh reviewer cwd = %q, want the launch directory %s", got, launchDir)
+	for lines.Scan() {
 	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("omp %q, its input closed: %v\nstderr: %s", argv, err, stderr.String())
+	}
+	return result
 }
 
 // requestSystem is the system text of one anthropic-messages request body: its `system` member,
