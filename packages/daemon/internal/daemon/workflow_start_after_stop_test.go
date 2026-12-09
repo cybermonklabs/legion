@@ -291,12 +291,12 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 	}
 }
 
-// A start of the workflow's own starts a worker the operator stopped. The repair that used to
-// undo an operator's `legion claims stop` passes over a retired claim now, and the repair of a
-// start that can no longer act ends the row that would have started it (admit's
-// resumeSlottedWorkers and finishFencedStarts), so what holds the stop could hold the issue's
-// role shut for good. It does not: every start the workflow makes of its own reaches the stopped
-// worker, in the session the claim kept, its workspace provisioned again and its budgets fresh.
+// A start of the workflow's own starts a worker the operator stopped. The repair of a slotted
+// worker passes over a retired claim, and the repair of a start that can no longer act ends the
+// row that would have started it (admit's resumeSlottedWorkers and finishFencedStarts), so what
+// holds the stop could hold the issue's role shut for good. It does not: every start the workflow
+// makes of its own reaches the stopped worker, in the session the claim kept, its workspace
+// provisioned again and its budgets fresh.
 //
 // There are four such starts, and each is a subtest with a daemon and a fixture of its own, since
 // the four need the issue in four different states. Each stops its worker over the operator's own
@@ -412,11 +412,12 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		// Deliver through the live daemon's intake so its admission alone re-admits the root.
 		// The root is already recorded on this repository, so preparation needs no Dispatch
 		// issue read: the event carries its status, sequence (6 > seeded LastDispatchSeq 5),
-		// labels and resolved repository, with no actor so the decoded fact matches applyFact's.
+		// labels and resolved repository, with no actor so the decoded fact carries no session,
+		// daemon or person actor.
 		event, err := json.Marshal(map[string]any{
 			"id": 6, "issue_key": root, "seq": 6, "type": "issue.updated", "notify": true,
 			"payload": map[string]any{"key": root, "status": "todo", "title": root, "rank": root,
-				"parent": nil, "labels": []string{"legion"}, "resolved_repo": startedAgainRepo},
+				"parent": nil, "labels": []string{dispatch.LegionLabel}, "resolved_repo": startedAgainRepo},
 		})
 		if err != nil {
 			t.Fatalf("encode the re-admission event: %v", err)
