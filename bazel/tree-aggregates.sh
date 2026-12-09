@@ -19,18 +19,22 @@
 #   binary embeds it), as `bazel query` lists them, sorted: it holds what the globs miss, the files
 #   those packages embed and the sources of every package of this repository they import. A step
 #   that type-checks or walks the directory's packages reads these files.
+# - `go_test_tree`, for each directory GO_TREES names: a filegroup of the go_test_files of the
+#   same packages as go_tree. A test whose host go commands load those packages holds go_test_tree
+#   beside go_tree: go reads each .go file's package clause, imports and build constraints, test
+#   files included.
 # A package added under such a directory is missing from its lists until this script runs again,
 # and .github/scripts/ci-bazel-jobs.test.sh's tree-aggregates-complete case fails until it does.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's two
 # queries.
 #
-# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's and
-#                                           go_tree_srcs' list into its BUILD.bazel
+# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's,
+#                                           go_tree_srcs' and go_test_tree's list into its BUILD.bazel
 #        bazel/tree-aggregates.sh --check   writes nothing, and fails naming each tree or
 #                                           context_tree whose list is not the packages under it,
-#                                           and each go_tree or go_tree_srcs whose list is not the
-#                                           packages, or the Go packages, under it outside a Go
-#                                           module of its own below it
+#                                           and each go_tree, go_tree_srcs or go_test_tree whose
+#                                           list is not the packages, or the Go packages, under it
+#                                           outside a Go module of its own below it
 # BAZEL names the Bazel command to run (default: bazel).
 set -euo pipefail
 
@@ -76,7 +80,8 @@ TREES=(
 
 # The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
 # packages/envoy, for lint's boundary step (//.github/ci/jobs:lint_boundary_steps), the docs site's
-# build (//docs/site:build), and the tests of internal/dispatch/api.
+# build (//docs/site:build), the tests of internal/dispatch/api, and the tests of cmd/listener
+# (go_tree and go_test_tree).
 GO_TREES=(
   packages/envoy
 )

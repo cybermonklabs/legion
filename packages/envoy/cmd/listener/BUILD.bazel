@@ -426,9 +426,15 @@ go_test(
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
-        # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-        # the callers of bus.WithCredentialWait.
-        "//packages/envoy:tree",  # keep
+        # TestTheListenerStartEndsAtTheCredentialBound walks every non-test Go file under
+        # packages/envoy, including its nested infra module, for WithCredentialWait and
+        # WithStartClock callers. go_tree covers this module, and infra:tree covers the nested one.
+        # The host go list and cmdtest builds also read dependency sources and test-file headers
+        # (go_tree and go_test_tree), and the workspace and module files (go_work).
+        "//:go_work",  # keep
+        "//packages/envoy:go_test_tree",  # keep
+        "//packages/envoy:go_tree",  # keep
+        "//packages/envoy/infra:tree",  # keep
     ],
     embed = [":listener_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

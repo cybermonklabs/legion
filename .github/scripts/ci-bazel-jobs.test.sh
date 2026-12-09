@@ -67,11 +67,12 @@
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
-#                              their context_files, each go_tree aggregate the go_files of every
-#                              package under its directory outside a Go module of its own below
-#                              it, and each go_tree_srcs the go_library targets there: the
-#                              script's --check mode passes, and the script with no argument
-#                              writes what they lack. The nested() of its program,
+#                              their context_files, each go_tree aggregate the go_files and each
+#                              go_test_tree aggregate the go_test_files of every package under its
+#                              directory outside a Go module of its own below it, and each
+#                              go_tree_srcs the go_library targets there: the script's --check
+#                              mode passes, and the script with no argument writes what they
+#                              lack. The nested() of its program,
 #                              bazel/tree_aggregates.py, which says whether a package is in a
 #                              Go module of its own below a directory, gives each of the ROWS of
 #                              the NESTED program below its answer over a scratch tree.
