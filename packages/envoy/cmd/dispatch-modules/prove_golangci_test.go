@@ -36,8 +36,7 @@ package main
 // The three golist files were captured by go1.27.3 linux/amd64 outside that image, with
 // GOTOOLCHAIN=local GOFLAGS= GOWORK=off, over the same module made again from this description.
 //
-// typecheck.json.out is copied from tools/quality/internal/tools/testdata/golangci/, where
-// TestGolangciTypecheckIsUnreadable reads it: what `GOWORK=off golangci-lint run --config
+// typecheck.json.out is what `GOWORK=off golangci-lint run --config
 // .golangci.yml --output.json.path typecheck.json.out --output.text.path stderr ./cmd/tidy` wrote,
 // with golangci-lint v2.15.0 and the repository's .golangci.yml, over a module example.com/capture
 // whose cmd/tidy/main.go holds `var count int = "three"`: one finding of the linter typecheck. It

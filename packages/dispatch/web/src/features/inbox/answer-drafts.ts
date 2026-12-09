@@ -30,6 +30,12 @@ export const useAnswerDraft = store.useDraft;
  *  ask's form addresses once a host draws the form for another ask (`useAskAnswerForm`). */
 export const setAnswerDraft = store.set;
 
+/** Drops an ask's draft once a write of its words lands, only while its text is still the text
+ *  sent: words the reader typed into the box since stay theirs (`clearReplyDraft`). */
+export function clearAnswerDraft(askId: string, sent: string): void {
+  if (store.read(askId).trim() === sent.trim()) store.set(askId, "");
+}
+
 /** Who is signed in now: another person's sign-in forgets every answer draft, since each is the
  *  person's who typed it (`DraftStore.signedIn`). */
 export const answerDraftsSignedIn = store.signedIn;
