@@ -947,6 +947,8 @@ go_test(
         "block_id_bound_test.go",
         "block_id_write_test.go",
         "block_index_deferral_test.go",
+        "block_index_owed_cache_test.go",
+        "block_index_owed_test.go",
         "block_links_test.go",
         "block_path_test.go",
         "block_pointer_links_test.go",
