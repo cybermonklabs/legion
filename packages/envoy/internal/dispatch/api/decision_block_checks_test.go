@@ -260,9 +260,7 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 }
 
 // startJSONRequest builds an authenticated request as alice on the test's goroutine, with ctx as
-// its context, and serves it on another goroutine. body is what newDispatchRequest takes: nil sends
-// an empty body, and any other value sends its JSON encoding. A nil map is such a value, since body
-// then holds the map's type, so it sends null.
+// its context, and serves it on another goroutine.
 func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
