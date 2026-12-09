@@ -1368,6 +1368,59 @@ test("the architect notice a resumed worker's reminder earns names what the work
   } finally {
     await after.close()
   }
+
+  // Restoring a record carrying a keyed reportNotBefore in the future keeps the worker reminder
+  // running without publishing before that deadline, then publishes under the same key once due.
+  const deferredKey = "22222222-2222-4222-8222-222222222222"
+  const deferred = await harness({
+    record: JSON.stringify({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: deferredKey,
+      reportNotBefore: Date.now() + 60_000,
+      lastMessage: "Paused by rate limit.",
+    }),
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+  })
+  try {
+    deferred.boot()
+    await waitFor(
+      async () => deferred.inbox.length === 1,
+      "the worker reminder before reportNotBefore",
+    )
+    expect(deferred.published).toEqual([])
+    expect(await deferred.record()).toMatchObject({
+      reported: false,
+      reportKey: deferredKey,
+    })
+  } finally {
+    await deferred.close()
+  }
+
+  const ready = await harness({
+    record: JSON.stringify({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: deferredKey,
+      reportNotBefore: Date.now() - 1_000,
+      lastMessage: "Paused by rate limit.",
+    }),
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+  })
+  try {
+    ready.boot()
+    await waitFor(
+      async () => ready.published.length === 1,
+      "the architect notice after reportNotBefore",
+    )
+    expect(ready.published[0]?.idempotencyKey).toBe(deferredKey)
+  } finally {
+    await ready.close()
+  }
 })
 
 test("a launcher that recreated nothing sends no notice and records no key", async () => {

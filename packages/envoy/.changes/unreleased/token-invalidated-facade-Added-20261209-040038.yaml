@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `cipherclient.TokenInvalidated` reports whether a response came through a `NewTokenTransport` that dropped the exact token it presented because of a complete 401 `BROKER_TOKEN_NOT_ACTIVE`. The transport records it on the response's request context under a private key, never in a header or body, and only on that refusal; the next request through the transport trades a fresh token. A transport made another way never reports it.
+time: 2026-12-09T04:00:38Z
+custom:
+  Issue: token-invalidated-facade

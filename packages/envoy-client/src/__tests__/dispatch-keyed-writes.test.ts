@@ -1560,6 +1560,7 @@ describe("DispatchClient's writes", () => {
       },
       stale: () => {
         stale = true;
+        return true;
       },
       secret: () => "live-token",
     };
@@ -1677,6 +1678,7 @@ describe("DispatchClient's writes", () => {
       headers: () => ({ Authorization: "DPoP live-token" }),
       stale: () => {
         stale += 1;
+        return true;
       },
       secret: () => "live-token",
     };
@@ -1840,7 +1842,7 @@ describe("DispatchClient's writes", () => {
         }
         return { Authorization: "DPoP live" };
       },
-      stale: () => {},
+      stale: () => true,
       secret: () => "live",
     };
     const { fetchImpl, sent } = scripted([refused(), json(posted, 201)]);
@@ -1868,7 +1870,7 @@ describe("DispatchClient's writes", () => {
         }
         return { Authorization: "DPoP live" };
       },
-      stale: () => {},
+      stale: () => true,
       secret: () => "live",
     };
     const { fetchImpl, sent } = scripted([json(posted, 201)]);
@@ -2409,6 +2411,7 @@ describe("a DispatchClient write as one call", () => {
       },
       stale: () => {
         seen.stale += 1;
+        return true;
       },
       secret: () => "secret",
     };

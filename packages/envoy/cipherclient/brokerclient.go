@@ -93,3 +93,10 @@ func NewDPoPTransport(key *ecdsa.PrivateKey, base http.RoundTripper) http.RoundT
 func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper {
 	return internal.NewTokenTransport(client, base)
 }
+
+// TokenInvalidated forwards to internal/cipherclient.TokenInvalidated: whether resp is a complete
+// coded 401 BROKER_TOKEN_NOT_ACTIVE refusal whose exact presented broker token NewTokenTransport
+// dropped so the next request trades again.
+func TokenInvalidated(resp *http.Response) bool {
+	return internal.TokenInvalidated(resp)
+}

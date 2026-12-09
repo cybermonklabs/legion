@@ -1,8 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { outage } from "@legion/contracts/http-status";
+import { outage, retryAfterMs } from "@legion/contracts/http-status";
 import type { LegionOwed } from "@legion/contracts/legion-api";
+import type { RequestCredential } from "@legion/envoy-client/bearer";
 import { messageFor } from "@legion/envoy-client/errors";
-import { EnvoyApiError } from "@legion/envoy-client/transport";
+import { createEnvoyClient, EnvoyApiError, type EnvoyFetch } from "@legion/envoy-client/transport";
 import type { OwedInput } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import {
@@ -46,11 +47,75 @@ export interface StallTellerLog extends StallWatchdogLog {
   readonly info: (message: string, context?: Record<string, unknown>) => void;
 }
 
+/** Minimal Envoy settings shape needed by the production notice and stall publisher factories. */
+export type StallPublisherEnvoy =
+  | { readonly enabled: false }
+  | {
+      readonly enabled: true;
+      readonly url: string;
+      readonly credential?: RequestCredential | undefined;
+    };
+
+/**
+ * Production factory for a stall notice's one-attempt (`retry: false`) Envoy publisher.
+ * Calls `beforeSend` immediately before HTTP, after any asynchronous credential acquisition,
+ * so a stale or expired notice never leaves after a credential wait.
+ */
+export function createStallPublisher(deps: {
+  readonly loadSettings: () => Promise<StallPublisherEnvoy>;
+  readonly fetch?: EnvoyFetch;
+}): (beforeSend: () => void) => Promise<EnvoyPublish | undefined> {
+  const fetchImpl = deps.fetch ?? fetch;
+  return async (beforeSend: () => void): Promise<EnvoyPublish | undefined> => {
+    const envoy = await deps.loadSettings();
+    if (!envoy.enabled) return undefined;
+    return createEnvoyClient({
+      baseUrl: envoy.url,
+      credential: envoy.credential,
+      retry: false,
+      fetch: (input, init) => {
+        beforeSend();
+        return fetchImpl(input, init);
+      },
+    }).publish;
+  };
+}
+
+/**
+ * Production factory for the Oh My Pi phase reminder's lazily cached Envoy publisher.
+ * Caches the resolved publisher promise; a failed settings read is dropped for the next attempt.
+ */
+export function createNoticePublisher(deps: {
+  readonly loadSettings: () => Promise<StallPublisherEnvoy>;
+  readonly fetch?: EnvoyFetch;
+}): () => Promise<EnvoyPublish | undefined> {
+  const fetchImpl = deps.fetch ?? fetch;
+  let cached: Promise<EnvoyPublish | undefined> | undefined;
+  return () => {
+    cached ??= deps
+      .loadSettings()
+      .then((envoy) =>
+        envoy.enabled
+          ? createEnvoyClient({
+              baseUrl: envoy.url,
+              credential: envoy.credential,
+              fetch: fetchImpl,
+            }).publish
+          : undefined
+      )
+      .catch((error: unknown) => {
+        cached = undefined;
+        throw error;
+      });
+    return cached;
+  };
+}
+
 /** The wait before a notice whose publish failed is first sent again, and the longest any wait
  * grows to: each failed attempt doubles the wait before the next, so a listener back within a
  * second is asked again a second later, and one that stays down is asked once a minute until
  * `RESEND_CAP_MS` ends the re-sends. A refusal for this session's send rate waits the seconds it
- * names instead (`rateLimitedSeconds`). */
+ * names instead (`rateLimitedWaitMs`), and any HTTP 429 waits no less than its `Retry-After`. */
 const RESEND_FIRST_WAIT_MS = 1_000;
 const RESEND_LONGEST_WAIT_MS = 60_000;
 
@@ -90,52 +155,56 @@ const CALL_ENDED = "legion: the stall notice is not sent again, because its tool
 const STOP_SUPERSEDES =
   "legion: the stall notice is not sent again, because the ladder's stop notice supersedes it";
 
+/** The wait an HTTP `Retry-After` header asks for at `now`, in milliseconds, or 0 where the answer
+ * carried none (`EnvoyApiError.retryAfterHeader` keeps it even where the body did not arrive). */
+function httpRetryAfterMs(error: EnvoyApiError, now: number): number {
+  if (error.retryAfterHeader === undefined) return 0;
+  return retryAfterMs(new Headers({ "Retry-After": error.retryAfterHeader }), now);
+}
+
 /**
- * The whole seconds the listener's refusal for this session's send rate names, or undefined for
- * any other failure. That refusal is the 429 `sender_rate_limited` (`refuseSenderRateLimited` in
+ * The wait a refusal for this session's send rate asks for, or undefined for any other failure.
+ * That refusal is the 429 `sender_rate_limited` (`refuseSenderRateLimited` in
  * `packages/envoy/cmd/listener/request_record.go`): this session sent past its send limit, the
  * listener stored nothing, and its body's `retry_after_seconds` names when it takes the next
- * message. The listener's other 429, for too many access tokens checked from one address
- * (`refuseBrokerToken` in `packages/envoy/cmd/listener/apiauth.go`), carries no such reason.
- * A body-read failure decides neither the refusal's reason nor its wait.
+ * message; a longer HTTP `Retry-After` wins. The listener's other 429, for too many access tokens
+ * checked from one address (`refuseBrokerToken` in `packages/envoy/cmd/listener/apiauth.go`),
+ * carries no such reason and is sent again after its backoff or its header, whichever is longer.
+ * A body-read failure decides neither the refusal's reason nor its body wait.
  */
-function rateLimitedSeconds(error: unknown): number | undefined {
+function rateLimitedWaitMs(error: unknown, now: number): number | undefined {
   if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
   if (error.details.status !== 429 || error.reason !== "sender_rate_limited") return undefined;
-  return error.retryAfterSeconds;
+  if (error.retryAfterSeconds === undefined) return undefined;
+  return Math.max(error.retryAfterSeconds * 1_000, httpRetryAfterMs(error, now));
 }
 
 /**
  * Whether a publish's failure is decided, so that sending the same notice again gets the same
- * answer: a 4xx is the listener's own refusal of it — 400 or 413 for the request, 403 for the
- * capability or the grant, 404 for a role with no live holder whose keep kept nothing under a rule
- * (`roleSend.noHolder` in `packages/envoy/cmd/listener/confirmed.go`; a keep that failed on NATS —
- * a full stream, a publish not answered, a connection down — is answered the bus-unavailable 503
- * instead, and is sent again), 409 for a message the stream refuses however often it is sent
- * (`streamRefusedPrefix` in `packages/envoy/cmd/listener/api.go`), and every 429 but the refusal
- * for this session's send rate that names its wait (`rateLimitedSeconds`): a 429 with another
- * reason, or with none, as the broker token check's is, is not sent again. 408 is the one 4xx
- * answer that says "later" rather than "no", so it is not decided, and nor is the refusal for the
- * send rate. Nor is anything else: a 5xx, 504 `delivery_failed` and 503 among them, a timeout, a
- * connection that failed, a 4xx whose body could not be read, a 2xx whose body did not parse,
- * a credential that could not be minted.
- * The status is read from the Envoy client's `EnvoyApiError`, which is what its `publish` throws
- * for every answer that is not a 2xx, never from an error's text: anything else thrown is no
- * answer of the listener's at all. It is read only once `rateLimitedSeconds` has answered
- * undefined (`attemptNotice`), so every 429 it is handed is decided; `outage` names the 408 and
- * the 429 as the two 4xx answers that say "later".
+ * answer: a 4xx other than a 408 and every 429 (which says "later"), and a 401
+ * `BROKER_TOKEN_NOT_ACTIVE` whose exact presentation a refreshable credential actually dropped
+ * (`EnvoyApiError.tokenInvalidated`, local metadata the client sets, never read from the answer).
+ * A fixed, absent or file-held credential, a generic 401, a 403, a 404 for a role with no live
+ * holder under a rule, and a 409 `stream_refused` are final. A 5xx, a 408, any 429, a timeout, a
+ * connection that failed, a 4xx whose body could not be read and a credential that could not be
+ * minted are not. The status is read from the Envoy client's `EnvoyApiError`, never from an
+ * error's text.
  */
 function refusedForGood(error: unknown): boolean {
   if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return false;
   const { status } = error.details;
-  return status === 429 || (status >= 400 && !outage(status));
+  if (status === 401 && error.code === "BROKER_TOKEN_NOT_ACTIVE" && error.tokenInvalidated) {
+    return false;
+  }
+  return status >= 400 && !outage(status);
 }
 
 /** An attempt that failed for a reason no rule decides, with its error: the listener's refusal
- * for this session's send rate, with the seconds it named, or any other. */
+ * for this session's send rate, with the wait it named, or any other (optionally floored by an
+ * HTTP 429 `Retry-After` header). */
 type NoticeFailure =
-  | { readonly kind: "rate-limited"; readonly retryAfterSeconds: number; readonly error: string }
-  | { readonly kind: "failed"; readonly error: string };
+  | { readonly kind: "rate-limited"; readonly waitMs: number; readonly error: string }
+  | { readonly kind: "failed"; readonly minWaitMs?: number; readonly error: string };
 
 /** What one attempt of a notice came to: the listener `stored` it; it left the owner `untold` by
  * an answer no re-send changes — the listener kept it for the owner's role, or refused it for good
@@ -224,15 +293,17 @@ export interface StallTellerDeps {
  * call publishes nothing whatever reaches it, and starts no second run of the re-sends below.
  *
  * **A publish no rule decides is sent again while the notice is still true.** A 5xx, a timeout, a
- * connection that failed, or the listener's refusal for this session's send rate (`refusedForGood`
- * names what is decided) leaves the owner untold, and nothing that reads this teller's answer will
- * send the notice later: the ladder goes on whatever it is told. So the teller sends the same
- * notice again — the same topic, message, payload and idempotency key — until an attempt is stored
- * or kept or the listener refuses it for good. The wait before each re-send is the listener's own
- * where it names one: its 429 `sender_rate_limited` says that this session sent past its send
- * limit, that nothing was stored, and the whole seconds until it takes the next message, and the
- * teller waits exactly that long (`rateLimitedSeconds`). After any other failure it waits a
- * second, then twice the last wait, up to a minute (`resendWaitMs`). Each failed attempt leaves one
+ * connection that failed, any 429, or a 401 `BROKER_TOKEN_NOT_ACTIVE` whose exact presentation the
+ * session's refreshable credential dropped (`refusedForGood` names what is decided) leaves the
+ * owner untold, and nothing that reads this teller's answer will send the notice later: the ladder
+ * goes on whatever it is told. So the teller sends the same notice again — the same topic, message,
+ * payload and idempotency key — until an attempt is stored or kept or the listener refuses it for
+ * good. The wait before each re-send is the longer of the failure's own wait and the listener's
+ * where it names one: a 429 `sender_rate_limited` says that this session sent past its send limit,
+ * that nothing was stored, and the whole seconds until it takes the next message, and any 429's
+ * `Retry-After` header names its wait, even where the body did not arrive (`rateLimitedWaitMs`).
+ * After any other failure it waits a second, then twice the last wait, up to a minute
+ * (`resendWaitMs`), and a 429 waits no less than its header. Each failed attempt leaves one
  * warning that names the wait before the next. The one key keeps that one message however many
  * attempts reach the listener. The re-sends run detached: the detector awaits the teller before
  * the step that frees the worker, and runs every overdue call in turn, so a re-send's wait here
@@ -260,8 +331,8 @@ export interface StallTellerDeps {
  * before HTTP starts, the guard checks the cap, currentness and claim again. These bounds hold
  * whatever the failures before them were.
  *
- * **What a rule decides is not sent again.** A publish the listener refuses (a 4xx, but for 408
- * and the refusal for the send rate), a publish it keeps for the owner's role while no live
+ * **What a rule decides is not sent again.** A publish the listener refuses (a 4xx, but for 408,
+ * any 429 and a broker-invalidated 401), a publish it keeps for the owner's role while no live
  * session holds it — kept, so not lost — a session with Envoy off or with nobody to tell, and a
  * notice whose claim ended or changed while the publisher was built or before a re-send, each
  * leave a line in the log and `ownerTold` false: the ladder goes on, because an owner that cannot
@@ -369,9 +440,9 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         });
         return { kind: "untold" };
       }
-      const retryAfterSeconds = rateLimitedSeconds(error);
-      if (retryAfterSeconds !== undefined) {
-        return { kind: "rate-limited", retryAfterSeconds, error: messageFor(error) };
+      const senderRateWaitMs = rateLimitedWaitMs(error, deps.now());
+      if (senderRateWaitMs !== undefined) {
+        return { kind: "rate-limited", waitMs: senderRateWaitMs, error: messageFor(error) };
       }
       if (refusedForGood(error)) {
         deps.log.warn("legion: the owner was not told about this session's stuck tool call", {
@@ -381,7 +452,15 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         });
         return { kind: "untold" };
       }
-      return { kind: "failed", error: messageFor(error) };
+      const minWaitMs =
+        error instanceof EnvoyApiError && error.details.status === 429
+          ? httpRetryAfterMs(error, deps.now())
+          : 0;
+      return {
+        kind: "failed",
+        ...(minWaitMs > 0 ? { minWaitMs } : {}),
+        error: messageFor(error),
+      };
     }
   };
 
@@ -432,7 +511,9 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     };
     for (let failed = 1; ; failed += 1) {
       const againInMs =
-        failure.kind === "rate-limited" ? failure.retryAfterSeconds * 1_000 : resendWaitMs(failed);
+        failure.kind === "rate-limited"
+          ? failure.waitMs
+          : Math.max(resendWaitMs(failed), failure.minWaitMs ?? 0);
       if (pastCap(failed, againInMs)) return;
       if (failure.kind === "rate-limited") {
         deps.log.warn(
@@ -440,7 +521,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
           {
             ...where,
             sends: failed,
-            retryAfterSeconds: failure.retryAfterSeconds,
+            retryAfterSeconds: Math.ceil(failure.waitMs / 1_000),
             error: failure.error,
           }
         );

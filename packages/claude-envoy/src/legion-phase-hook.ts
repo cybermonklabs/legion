@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { LegionOwed } from "@legion/contracts/legion-api"
+import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { messageFor } from "@legion/envoy-client/errors"
+import {
+  createEnvoyClient,
+  type EnvoyClient,
+  type EnvoyFetch,
+} from "@legion/envoy-client/transport"
 import type { ActivityInput, OwedInput } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
@@ -372,6 +378,25 @@ export function writePhaseStallRecord(
       error: messageFor(error),
     })
   }
+}
+
+/**
+ * Production factory for the Claude channel server's Envoy client used by its phase hook and tools.
+ * Preserves the server's stop gate and credential so tests and live proofs construct the exact
+ * production client.
+ */
+export function createChannelEnvoyClient(deps: {
+  readonly url: string
+  readonly credential?: RequestCredential | undefined
+  readonly fetch?: EnvoyFetch
+  readonly stopping?: () => boolean
+}): EnvoyClient {
+  return createEnvoyClient({
+    baseUrl: deps.url,
+    fetch: deps.fetch ?? globalThis.fetch,
+    credential: deps.credential,
+    ...(deps.stopping === undefined ? {} : { stopping: deps.stopping }),
+  })
 }
 
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {

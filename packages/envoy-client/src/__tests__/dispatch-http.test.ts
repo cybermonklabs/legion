@@ -1349,6 +1349,7 @@ describe("DispatchClient", () => {
       secret: () => (renewed ? liveToken : oldToken),
       stale: () => {
         renewed = true;
+        return true;
       },
     };
     const { fetchImpl, requests } = fakeFetch([
@@ -3199,6 +3200,7 @@ describe("a broker token Dispatch says is not live", () => {
       stale: (session, presented) => {
         stales.push(session);
         told.push(presented);
+        return true;
       },
       secret: () => tokens[stales.length] ?? "",
     };

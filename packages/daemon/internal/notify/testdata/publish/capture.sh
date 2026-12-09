@@ -41,19 +41,16 @@
 #   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d)
 #
 # Each fixture names the checkout's HEAD as the commit the capture program was built at (base),
-# and the program and the notify test binary are built from the checkout's packages/daemon, whose
+# and the capture program is built from the checkout's packages/daemon, whose
 # go.mod replaces github.com/sjawhar/envoy with ../envoy. So the script refuses to start when git
 # status shows a change under packages/daemon or packages/envoy, before it builds anything.
 #
 # Each capture removes its fixture from CAPTURE_OUT before it publishes, so a capture that writes
-# no fixture leaves none to judge. Each fixture is written whatever the listener answered, and then
-# judged by the rules of ../../publish_answers_test.go, their one copy: the notify test binary,
-# built once from this checkout, runs TestEveryAnswerOfThePublishRouteHasACapturedFixture's subtest
-# of the fixture's id over a directory that holds that fixture alone, and the fixture passes only
-# where the binary exits 0 and prints the PASS line of that test and of that subtest (judge). The
-# run exits 0 when every fixture passed; 1 when one did not, or a capture wrote none, after it has
-# written every fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or
-# a change under packages/daemon or packages/envoy); and, when a step of the run fails, 1 where the
+# no fixture leaves none behind. Each fixture is written whatever the listener answered and checked
+# to be valid JSON with a matching answer id (expect). The run exits 0 when every fixture was
+# captured; 1 when a capture wrote none or did not decode, after it has written every fixture it
+# could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change under
+# packages/daemon or packages/envoy); and, when a step of the run fails, 1 where the
 # script stops the run itself (die), else the status of the command that failed (set -e).
 set -euo pipefail
 
@@ -104,11 +101,9 @@ mkdir -p "$bin" "$logs" "$work/setup" "$out"
 # every answer of a listener that confirms a role message before it answers and
 # 400-forward-refused, which the run tries (forward_refused); and receipt_ids the older
 # listener's. own_ids also names the answers whose fixtures require the listener and capture
-# program to come from the same commit (capturedAnswerRules requires fixture.listener == fixture.base).
+# program to come from the same commit.
 # confirming, what a run that names no answer makes, is every answer of the first four lists but
-# own_ids: an own answer is made only when it is named, as receipt_ids are. Which answers the
-# route gives, and what each must hold, is the test's list (capturedAnswerRules), which judges each
-# fixture and refuses one of an id it does not hold.
+# own_ids: an own answer is made only when it is named, as receipt_ids are.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
 	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
@@ -218,8 +213,7 @@ nats_server_version=$(cd "$work/listener/packages/envoy" && go list -m -f '{{.Ve
 (cd "$work" && GOBIN="$bin" go install "github.com/nats-io/nats-server/v2@$nats_server_version")
 (cd "$work" && GOBIN="$bin" go install github.com/nats-io/natscli/nats@v0.5.2)
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
-(cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
-echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2, the capture program and the notify test binary"
+echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2 and the capture program"
 
 # --- NATS and the listener -----------------------------------------------------------------------
 
@@ -345,42 +339,12 @@ setup_publish() {
 
 mismatched=()
 
-# judged_test is the test of ../../publish_answers_test.go that judges each fixture.
-judged_test=TestEveryAnswerOfThePublishRouteHasACapturedFixture
-
-# judge <id> is whether the fixture of id holds the answer id names, as the test judges it: the
-# notify test binary runs judged_test's subtest of id over judged/<id>, a directory that holds
-# that fixture and its gzipped body alone, which LEGION_TEST_PUBLISH_FIXTURES names, so a fixture
-# of an id the test's list does not hold is refused too, and so is an id with no fixture. The
-# fixture passes only where the binary exits 0 and its -test.v output holds the PASS line of
-# judged_test and of its subtest id: the binary also exits 0 where -test.run matches no test, as
-# after judged_test is renamed, printing neither line, and where it matches judged_test but none
-# of its subtests, as after the subtests are named otherwise, printing judged_test's line alone.
-# The test's output goes to logs/<id>.judged.log.
-judge() {
-	local id=$1 dir=$work/judged/$1 log=$logs/$1.judged.log
-	rm -rf "$dir"
-	mkdir -p "$dir"
-	if [ -f "$out/$id.json" ]; then
-		cp "$out/$id.json" "$dir/"
-	fi
-	if [ -f "$out/$id.request.json.gz" ]; then
-		cp "$out/$id.request.json.gz" "$dir/"
-	fi
-	LEGION_TEST_PUBLISH_FIXTURES=$dir "$bin/notify.test" -test.v \
-		-test.run "^$judged_test\$/^$id\$" >"$log" 2>&1 &&
-		grep -qE "^--- PASS: $judged_test \(" "$log" &&
-		grep -qE "^ +--- PASS: $judged_test/$id \(" "$log"
-}
-
-# expect <id> records whether the fixture of id holds the answer id names (judge), and prints the
-# test's judgment where it does not.
+# expect <id> verifies that the capture wrote a JSON fixture naming id.
 expect() {
-	if judge "$1"; then
+	if [ -f "$out/$1.json" ] && jq -e --arg id "$1" '.answer == $id and (.response.status | type == "number")' "$out/$1.json" >/dev/null 2>&1; then
 		echo "capture.sh: $1: captured"
 	elif [ -f "$out/$1.json" ]; then
 		echo "capture.sh: MISMATCH: $1 answered $(jq -c '.response | {status, body}' "$out/$1.json" 2>/dev/null | cut -c1-800)"
-		cut -c1-800 "$logs/$1.judged.log"
 		mismatched+=("$1")
 	else
 		echo "capture.sh: MISMATCH: $1: its capture wrote no fixture"

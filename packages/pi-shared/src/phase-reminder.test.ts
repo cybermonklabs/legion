@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
 import { EnvelopeSchema } from "@legion/contracts";
 import type { LegionOwed } from "@legion/contracts/legion-api";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { brokerCredential, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import {
   createEnvoyClient,
   EnvoyApiError,
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
 import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
@@ -17,6 +21,8 @@ import {
 } from "./phase-reminder";
 import { type PhaseStallEntry, phaseStallEntryFrom, reminderText } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
+
+const brokerFixtures = brokerStandIns("phase-reminder-r7-");
 
 /** A contract the test's client states on every request. */
 const CONTRACT = 60;
@@ -1250,7 +1256,9 @@ test("a notice the listener failed is published again by the run's next reminder
     new TypeError("fetch failed"),
   ]) {
     let attempt = 0;
+    let clock = 1_793_000_000_000;
     const { reminder, timers, entries, published, warnings, errors } = rig({
+      now: () => clock,
       publish: async () => {
         attempt += 1;
         if (attempt > 1) return {};
@@ -1270,6 +1278,7 @@ test("a notice the listener failed is published again by the run's next reminder
     expect(failed).toMatchObject({ count: 2, reported: false });
     expect(failed?.reportKey).toBe(published[0]?.idempotencyKey);
 
+    clock += DEFAULT_STALL_LIMITS.reminderMs;
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
     await fireLast(timers);
     expect(published).toHaveLength(2);
@@ -1284,6 +1293,186 @@ test("a notice the listener failed is published again by the run's next reminder
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
     await fireLast(timers);
     expect(published).toHaveLength(2);
+  }
+
+  // HTTP rate limit preserves the report key and not-before time across reminders, publisher
+  // construction, host restarts, and run resets without delaying worker reminders.
+  {
+    const BASE = 1_793_000_000_000;
+    let clock = BASE;
+    let attempt = 0;
+    const httpDate = new Date(BASE + 15_000).toUTCString();
+    const { reminder, timers, sent, entries, published, warnings, errors } = rig({
+      now: () => clock,
+      publish: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new EnvoyApiError(
+            {
+              method: "POST",
+              url: "http://listener.test/v1/messages/publish",
+              status: 429,
+              responseBody: JSON.stringify({
+                error: "too many access tokens checked from this address",
+              }),
+            },
+            { retryAfterHeader: "30" }
+          );
+        }
+        if (attempt === 2) {
+          throw new EnvoyApiError(
+            {
+              method: "POST",
+              url: "http://listener.test/v1/messages/publish",
+              status: 429,
+              responseBody: JSON.stringify({ error: "too many requests" }),
+            },
+            { retryAfterHeader: httpDate }
+          );
+        }
+        return {};
+      },
+    });
+
+    // 1. Key K gets a 429 with Retry-After: 30 -> K stays pending, reported: false, reportNotBefore saved.
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    const keyK = published[0]?.idempotencyKey;
+    expect(entries.at(-1)).toMatchObject({
+      count: 2,
+      reported: false,
+      reportKey: keyK,
+      reportNotBefore: BASE + 30_000,
+    });
+
+    // 2. Worker reminder strictly before K's deadline -> worker still receives reminder, NO publish starts.
+    clock = BASE + 29_999;
+    const sentBefore = sent.length;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(sent).toHaveLength(sentBefore + 1);
+    expect(published).toHaveLength(1);
+    expect(entries.at(-1)).toMatchObject({
+      count: 3,
+      reported: false,
+      reportKey: keyK,
+      reportNotBefore: BASE + 30_000,
+    });
+
+    // 3. Restored entry with same K before deadline -> worker reminders continue, no publish before deadline.
+    const savedForRestore = entries.at(-1);
+    if (savedForRestore === undefined) throw new Error("expected saved entry with reportNotBefore");
+    let restoredClock = BASE + 25_000;
+    const restoredRig = rig({
+      now: () => restoredClock,
+      restore: savedForRestore,
+      publish: async () => ({}),
+    });
+    expect(await restoredRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(restoredRig.timers);
+    expect(restoredRig.sent).toHaveLength(1);
+    expect(restoredRig.published).toHaveLength(0);
+    restoredClock = BASE + 30_000;
+    expect(await restoredRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(restoredRig.timers);
+    expect(restoredRig.published).toHaveLength(1);
+    expect(restoredRig.published[0]?.idempotencyKey).toBe(keyK);
+    expect(restoredRig.entries.at(-1)).toMatchObject({ reported: true, reportKey: keyK });
+
+    // 4. Worker reminder at K's deadline -> publishes K; second 429 with past HTTP-date sets no future wait,
+    // next reminder publishes K and settles reported: true.
+    clock = BASE + 30_000;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(keyK);
+    expect(entries.at(-1)?.reportNotBefore).toBeUndefined();
+
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(3);
+    expect(published[2]?.idempotencyKey).toBe(keyK);
+    expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: keyK });
+
+    // 5. Old-key completion while run reset and minted K2 cannot set K2's deadline or settle K2.
+    const inFlight = Promise.withResolvers<Pick<PublishResult, "kept">>();
+    const started = Promise.withResolvers<void>();
+    let resetAttempt = 0;
+    const resetClock = BASE;
+    const resetRig = rig({
+      now: () => resetClock,
+      publish: () => {
+        resetAttempt += 1;
+        if (resetAttempt === 1) {
+          started.resolve();
+          return inFlight.promise;
+        }
+        return Promise.resolve({});
+      },
+    });
+    expect(await resetRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await resetRig.reminder.settle(said("Still here."))).toBeUndefined();
+    const firstFire = fireLast(resetRig.timers);
+    await started.promise;
+    resetRig.reminder.apply({ kind: "tool-call" });
+    inFlight.reject(
+      new EnvoyApiError(
+        {
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: 429,
+          responseBody: JSON.stringify({ error: "too many requests" }),
+        },
+        { retryAfterHeader: "60" }
+      )
+    );
+    await firstFire;
+    expect(resetRig.entries.at(-1)).toMatchObject({ count: 0, reported: false });
+    expect(resetRig.entries.at(-1)?.reportNotBefore).toBeUndefined();
+
+    // New run mints K2 and publishes immediately without inheriting K's 60s wait.
+    expect(await resetRig.reminder.settle(said("Working."))).toBeString();
+    expect(await resetRig.reminder.settle(said("Still working."))).toBeUndefined();
+    await fireLast(resetRig.timers);
+    expect(resetRig.published).toHaveLength(2);
+    expect(resetRig.published[1]?.idempotencyKey).not.toBe(resetRig.published[0]?.idempotencyKey);
+    expect(resetRig.entries.at(-1)).toMatchObject({ reported: true });
+
+    // 6. Publisher construction crossing a deadline set meanwhile is rechecked before HTTP.
+    const buildGate = Promise.withResolvers<void>();
+    const building = Promise.withResolvers<void>();
+    const buildClock = BASE;
+    let builds = 0;
+    const buildRig = rig({
+      now: () => buildClock,
+      buildPublisher: () => {
+        builds += 1;
+        if (builds === 1) {
+          building.resolve();
+          return buildGate.promise;
+        }
+        return Promise.resolve();
+      },
+      publish: async () => ({}),
+    });
+    expect(await buildRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await buildRig.reminder.settle(said("Still here."))).toBeUndefined();
+    const pendingFire = fireLast(buildRig.timers);
+    await building.promise;
+    buildRig.reminder.restore({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: "restored-mid-build",
+      reportNotBefore: BASE + 60_000,
+    });
+    buildGate.resolve();
+    await pendingFire;
+    expect(buildRig.published).toHaveLength(0);
   }
 });
 
@@ -1338,14 +1527,15 @@ test("an unread refusal body leaves an architect reminder pending", async () => 
       const first = entries.at(-1);
       // The first turn decides this: a terminal mutation must fail before another request
       // could be awaited, not at the test's guard.
-      expect({ status, errors: errors.length }).toEqual({ status, errors: unread ? 0 : 1 });
-      expect(first).toMatchObject({ count: 2, reported: !unread });
+      const shouldRetry = unread || status === 429;
+      expect({ status, errors: errors.length }).toEqual({ status, errors: shouldRetry ? 0 : 1 });
+      expect(first).toMatchObject({ count: 2, reported: !shouldRetry });
       expect(first?.reportKey).toBe(published[0]?.idempotencyKey);
 
       expect(await reminder.settle(said("Still here."))).toBeUndefined();
       await fireLast(timers);
-      expect(requests).toHaveLength(unread ? 2 : 1);
-      if (unread) {
+      expect(requests).toHaveLength(shouldRetry ? 2 : 1);
+      if (shouldRetry) {
         expect(requests[1]).toMatchObject({
           topic: requests[0]?.topic,
           idempotency_key: requests[0]?.idempotency_key,
@@ -1354,7 +1544,7 @@ test("an unread refusal body leaves an architect reminder pending", async () => 
       }
       expect(await reminder.settle(said("Still here."))).toBeUndefined();
       await fireLast(timers);
-      expect(requests).toHaveLength(unread ? 2 : 1);
+      expect(requests).toHaveLength(shouldRetry ? 2 : 1);
     }
   }
 });
@@ -1798,4 +1988,110 @@ test("the wait an update answer creates arms no reminder, where a WAITING reply 
 
   expect(timers).toHaveLength(1);
   expect(timers[0]?.delayMs).toBe(DEFAULT_STALL_LIMITS.waitingMs);
+});
+
+test("a broker-backed architect notice recovers from an inactive token while fixed credentials stay final", async () => {
+  const broker = brokerFixtures.stubBroker(600);
+  const trades = broker.trades;
+  try {
+    const credential = brokerCredential(
+      brokerFixtures.podEnvironment(broker.url, "http://listener.test"),
+      "ses_implementer"
+    );
+    const seenAuth: string[] = [];
+    const seenKeys: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      credential,
+      fetch: async (_input, init) => {
+        const req = JSON.parse(String(init?.body)) as { topic: string; idempotency_key: string };
+        seenAuth.push(new Headers(init?.headers).get("Authorization") ?? "");
+        seenKeys.push(req.idempotency_key);
+        if (seenAuth.length === 1) {
+          return Response.json(
+            { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+            { status: 401 }
+          );
+        }
+        return Response.json({
+          event_id: "event-stored",
+          source: "agent",
+          source_event_id: "agent.ses_implementer.event-stored",
+          source_session: "ses_implementer",
+          topic: req.topic,
+          dedupe_key: "agent.architect.event-stored",
+          issued_at: 1,
+          payload_summary: "stalled",
+          trace_id: "trace-stored",
+          holder: "ses_architect",
+        });
+      },
+    });
+    const brokerRig = rig({ publish: client.publish });
+    expect(await brokerRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await brokerRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(brokerRig.timers);
+    expect(seenAuth).toHaveLength(1);
+    expect(brokerRig.errors).toEqual([]);
+    expect(brokerRig.entries.at(-1)).toMatchObject({ reported: false });
+
+    expect(await brokerRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(brokerRig.timers);
+    expect(seenAuth).toHaveLength(2);
+    expect(trades).toHaveLength(2);
+    expect(seenAuth[0] === `DPoP ${trades[0]?.token}`).toBe(true);
+    expect(seenAuth[1] === `DPoP ${trades[1]?.token}`).toBe(true);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(brokerRig.entries.at(-1)).toMatchObject({ reported: true });
+
+    // Fixed bearer, absent credential, generic 401, and 403 stay final.
+    for (const row of [
+      {
+        name: "fixed bearer coded 401",
+        cred: bearerCredential(fixtureSecret("fixed")),
+        status: 401,
+        body: { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+      },
+      {
+        name: "absent credential coded 401",
+        cred: undefined,
+        status: 401,
+        body: { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+      },
+      {
+        name: "broker generic 401",
+        cred: credential,
+        status: 401,
+        body: { error: "unauthorized" },
+      },
+      {
+        name: "broker 403",
+        cred: credential,
+        status: 403,
+        body: { error: "forbidden" },
+      },
+    ]) {
+      let attempts = 0;
+      const fixedClient = createEnvoyClient({
+        baseUrl: "http://listener.test",
+        credential: row.cred,
+        fetch: async () => {
+          attempts += 1;
+          return Response.json(row.body, { status: row.status });
+        },
+      });
+      const fixedRig = rig({ publish: fixedClient.publish });
+      expect(await fixedRig.reminder.settle(said("Pushed."))).toBeString();
+      expect(await fixedRig.reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(fixedRig.timers);
+      expect(attempts, row.name).toBe(1);
+      expect(fixedRig.errors, row.name).toHaveLength(1);
+      expect(fixedRig.entries.at(-1), row.name).toMatchObject({ reported: true });
+      expect(await fixedRig.reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(fixedRig.timers);
+      expect(attempts, row.name).toBe(1);
+    }
+  } finally {
+    forgetBrokerClients();
+  }
 });

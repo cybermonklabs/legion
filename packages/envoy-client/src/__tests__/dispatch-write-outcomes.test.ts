@@ -951,7 +951,7 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
       }
       return { Authorization: "DPoP live" };
     },
-    stale: () => {},
+    stale: () => true,
     secret: () => "live",
   };
   const fetchImpl = async (_input: RequestInfo | URL, init: RequestInit = {}) => {

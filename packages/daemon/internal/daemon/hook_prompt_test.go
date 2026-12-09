@@ -104,22 +104,47 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 // retried.
 func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
 	// The row was made now, inside the hour the kept role message waits (keptRoleMessageEnded).
 	row.ID, row.CreatedAt = 64, time.Now()
-	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the implementer's topic: listener returned 409 Conflict: %w",
-		notify.ErrStreamRefused{Message: streamRefusal})}
+	streamErr := fmt.Errorf("publish notice to the implementer's topic: listener returned 409 Conflict: %w",
+		notify.ErrStreamRefused{Message: streamRefusal})
+	publisher := &outboxPublisher{err: streamErr}
 	logs := &syncBuffer{}
 	runner := &outbox{project: "legion", notices: publisher, log: jsonLogger(logs), now: time.Now}
 
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("the hook prompt the stream refused = %v, want the row ended", err)
+	err := runner.execute(ctx, row)
+	if !permanentRefusal(row, err) {
+		t.Fatalf("the hook prompt the stream refused = %v (permanent=%t), want *keptRoleMessageUndelivered so finishRefused posts the issue message", err, permanentRefusal(row, err))
 	}
 	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "hook": firedHook.Hook,
 		"role": string(claim.RoleImplementer), "count": float64(firedHook.Count)})
+
+	// End-to-end through the outbox: one ERROR line and the issue message naming status and code.
+	dbLogs := &syncBuffer{}
+	dbRunner, _, pool := hookRunner(t, &outboxPublisher{err: streamErr})
+	dbRunner.log = jsonLogger(dbLogs)
+	hookRowMadeAt(t, dbRunner, pool, firedHook, time.Now().Add(-time.Minute))
+	if err := dbRunner.RunOnce(ctx); err != nil {
+		t.Fatalf("drain the stream-refused hook prompt: %v", err)
+	}
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+		t.Fatalf("hook-prompt rows left = %d, want 0", left)
+	}
+	streamRefusedLine(t, dbLogs.String(), map[string]any{"issue": "LEGION-208", "hook": firedHook.Hook,
+		"role": string(claim.RoleImplementer), "count": float64(firedHook.Count)})
+	messages := issueMessages(t, pool)
+	if len(messages) != 1 {
+		t.Fatalf("issue messages = %d (%q), want 1 naming the stream refusal", len(messages), messages)
+	}
+	if !strings.Contains(messages[0], "409") || !strings.Contains(messages[0], listenerwire.CodeStreamRefused) || !strings.Contains(messages[0], firedHook.Prompt) {
+		t.Fatalf("issue message = %q, want status 409, code %s and the hook prompt words", messages[0], listenerwire.CodeStreamRefused)
+	}
+
 	cause := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"}
 	publisher.err = fmt.Errorf("publish notice to the implementer's topic: %w", cause)
-	if err := runner.execute(context.Background(), row); !errors.Is(err, cause) {
+	if err := runner.execute(ctx, row); !errors.Is(err, cause) || permanentRefusal(row, err) {
 		t.Fatalf("the hook prompt its holder did not confirm = %v, want the answer as a failure, retried", err)
 	}
 }
@@ -223,8 +248,8 @@ func TestAHookPromptRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHo
 			publisher.err = fmt.Errorf("publish to the implementer's topic: %w", tc.err)
 			err := runner.execute(ctx, row)
 			if tc.final {
-				if err != nil {
-					t.Fatalf("the hook prompt answered %v = %v, want the row ended: the listener refuses it however often it is sent", tc.err, err)
+				if !permanentRefusal(row, err) {
+					t.Fatalf("the hook prompt answered %v = %v, want *keptRoleMessageUndelivered (permanentRefusal) so finishRefused posts the issue message", tc.err, err)
 				}
 				return
 			}

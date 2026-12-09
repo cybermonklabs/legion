@@ -4,12 +4,27 @@ package cipherclient
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
+
+type tokenInvalidatedKey struct{}
+
+// TokenInvalidated reports whether resp is a complete coded 401 BROKER_TOKEN_NOT_ACTIVE refusal
+// whose exact presented broker token tokenTransport dropped so the next request trades again.
+// Only tokenTransport marks resp.Request's context on that refusal path; successful and ordinary
+// responses allocate no metadata, and a server response header or body cannot forge it.
+func TokenInvalidated(resp *http.Response) bool {
+	if resp == nil || resp.Request == nil {
+		return false
+	}
+	invalidated, _ := resp.Request.Context().Value(tokenInvalidatedKey{}).(bool)
+	return invalidated
+}
 
 // refusalReadLimit bounds what tokenTransport reads of a 401's body to find its code: a refusal is
 // one small JSON object, and whatever a longer body holds past this is handed on unread.
@@ -69,6 +84,11 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		t.client.Drop(token)
 		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
 			"url", presented.URL.Redacted(), "code", oauthwire.TokenNotActiveCode)
+		answered := resp.Request
+		if answered == nil {
+			answered = presented
+		}
+		resp.Request = answered.WithContext(context.WithValue(answered.Context(), tokenInvalidatedKey{}, true))
 	}
 	return resp, err
 }
@@ -76,11 +96,11 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // refusedAsNotActive reports whether resp's body is a refusal whose code is
 // oauthwire.TokenNotActiveCode, the code Dispatch and the Envoy listener answer a token the broker
 // does not know, revoked, or let expire. It
-// reads at most refusalReadLimit of the body and puts what it read back in front of the rest, so
-// whoever reads the answer reads all of it.
+// reads at most refusalReadLimit+1 bytes, requiring the entire body to fit, and puts what it read
+// back in front of the rest, so whoever reads the answer reads all of it.
 func refusedAsNotActive(resp *http.Response) bool {
 	body := resp.Body
-	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit))
+	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit+1))
 	resp.Body = struct {
 		io.Reader
 		io.Closer
@@ -88,5 +108,5 @@ func refusedAsNotActive(resp *http.Response) bool {
 	var answer struct {
 		Code string `json:"code"`
 	}
-	return err == nil && json.Unmarshal(read, &answer) == nil && answer.Code == oauthwire.TokenNotActiveCode
+	return err == nil && len(read) <= refusalReadLimit && json.Unmarshal(read, &answer) == nil && answer.Code == oauthwire.TokenNotActiveCode
 }

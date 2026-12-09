@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The outbox sends a role message again after any 429 of the Envoy listener, no earlier than the answer's `Retry-After` (delay-seconds or an HTTP date, kept even where the 429's body did not arrive), under the row's own key and on its own backoff where that is later. A 401 `BROKER_TOKEN_NOT_ACTIVE` is sent again, on the next permitted attempt and with a freshly traded token, only where the daemon's listener credential is the broker token transport that dropped the refused token; a fixed bearer or an absent credential, a generic 401 and a 403 still end the row. The Retry-After parser of the cipher client moved to `internal/httpwait`, which the notify publisher shares.
+time: 2026-12-09T04:00:38Z
+custom:
+  Issue: outbox-honors-retry-after

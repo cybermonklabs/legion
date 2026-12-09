@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
+import { retryAfterMs } from "@legion/contracts/http-status";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -234,23 +235,46 @@ function roleUnheld(error: unknown): boolean {
 /**
  * The listener's answer that refuses the notice however often it is sent, with the status and the
  * code its body names (its `code`, else its `reason`), or undefined for every other failure.
- * It is every 4xx but three: a 408 and the 429 `sender_rate_limited`, which say "later" rather
- * than "no", and the 404 of a role no live session holds (`roleUnheld`), which
- * keeps this reminder's own answer and which its one caller, `tellArchitect`, reads first. A 409
- * `stream_refused` is one: the stream refuses the notice itself however often it is sent. So is a
- * 400, a 401, a 403, any other 404 or 409, a 413, a 421, a 422, a 429 for anything but this
- * session's send rate, and a complete 4xx whose body is not the listener's JSON. A body-read
- * failure decides no refusal. The status is read from the Envoy client's `EnvoyApiError`, never
- * from an error's words.
+ * It is every 4xx but three: a 408 and every 429, which say "later" rather than "no", and the 404
+ * of a role no live session holds (`roleUnheld`), which keeps this reminder's own answer and which
+ * its one caller, `tellArchitect`, reads first. A 401 `BROKER_TOKEN_NOT_ACTIVE` whose exact
+ * presentation a refreshable credential actually dropped (`EnvoyApiError.tokenInvalidated`,
+ * local metadata the client sets, never read from the answer) is "later" too. A 409
+ * `stream_refused` is final: the stream refuses the notice itself however often it is sent. So is
+ * a 400, any other 401, a 403, any other 404 or 409, a 413, a 421, a 422, and a complete 4xx whose
+ * body is not the listener's JSON. A body-read failure decides no refusal. The status is read from
+ * the Envoy client's `EnvoyApiError`, never from an error's words.
  */
 function finalRefusal(
   error: unknown
 ): { readonly status: number; readonly code: string | undefined } | undefined {
   if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
   const { status } = error.details;
-  if (status < 400 || status >= 500 || status === 408) return undefined;
-  if (status === 429 && error.reason === "sender_rate_limited") return undefined;
+  if (status < 400 || status >= 500 || status === 408 || status === 429) return undefined;
+  if (status === 401 && error.code === "BROKER_TOKEN_NOT_ACTIVE" && error.tokenInvalidated) {
+    return undefined;
+  }
   return { status, code: error.code ?? error.reason };
+}
+
+/** How long a failed publish keeps its report key from being published again: the later of an
+ * HTTP 429's `Retry-After` (a delay or a date, which `EnvoyApiError.retryAfterHeader` keeps even
+ * where the body did not arrive) and the sender-rate body's `retry_after_seconds`; 0 for any other
+ * failure. */
+function rateLimitWaitMs(error: unknown, at: number): number {
+  if (!(error instanceof EnvoyApiError) || error.details.status !== 429) return 0;
+  const headerMs =
+    error.retryAfterHeader === undefined
+      ? 0
+      : retryAfterMs(new Headers({ "Retry-After": error.retryAfterHeader }), at);
+  const bodyMs =
+    !error.bodyReadFailed &&
+    error.reason === "sender_rate_limited" &&
+    error.retryAfterSeconds !== undefined &&
+    error.retryAfterSeconds > 0
+      ? error.retryAfterSeconds * 1_000
+      : 0;
+  return Math.max(headerMs, bodyMs);
 }
 
 /** What `claim` owes, asked through `readOwed` with the claim's own credential and bounded by
@@ -325,6 +349,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   let stall: PhaseStallState = { state: "active", count: 0 };
   let reported = false;
   let reportKey: string | undefined;
+  let reportNotBefore: number | undefined;
   /** Bumped by everything that makes an armed timer stale. */
   let generation = 0;
   let turnRunning = false;
@@ -368,6 +393,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     count: stall.count,
     reported,
     ...(reportKey === undefined ? {} : { reportKey }),
+    ...(reportKey !== undefined && reportNotBefore !== undefined ? { reportNotBefore } : {}),
     ...(lastMessage === "" ? {} : { lastMessage }),
   });
 
@@ -388,6 +414,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     if (stall.count === 0) {
       reported = false;
       reportKey = undefined;
+      reportNotBefore = undefined;
     }
     writeEntry();
     return step.remind === true;
@@ -456,6 +483,10 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * has not been told, and the listener has not refused the notice for good (`finalRefusal`). */
   const architectDue = (): boolean => !reported && stall.count >= deps.limits.architectAfter;
 
+  /** Whether the run's report key is waiting out a 429 `Retry-After`: its saved not-before time
+   * has not come. Worker reminders go on meanwhile; only the architect notice waits. */
+  const reportWaitActive = (): boolean => reportNotBefore !== undefined && now() < reportNotBefore;
+
   /**
    * D6: one Envoy message to the architect that owns this worker, when a delivered reminder
    * brought the count to the threshold. It names the work the daemon answered was owed, as the
@@ -468,16 +499,20 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * later reminder of the run publishes it again. A kept answer from a listener that names no
    * `keptUntil` clears it early, so the next attempt mints a new one (below). The key also names
    * the run an acceptance or a refusal belongs to: one that lands after the run ended settles
-   * nothing.
+   * nothing, and sets no wait for the next run's key.
+   *
+   * A 429 gives the key a not-before time (`reportNotBefore`, saved with the record so a relaunched
+   * host honors it): reminders before it still reach the worker and publish nothing, and the
+   * check is made again once the publisher is built. It adds no resend loop of its own.
    */
   const tellArchitect = async (work: string): Promise<void> => {
-    // A run whose claim has ended builds no publisher: its first build can run Envoy's token
-    // command, which would trade a broker token for a notice that is not sent.
-    if (deps.claim() === undefined) return;
-    // The worker's own turn may end the run, or its claim may end, while the publisher is built.
-    // What is read after it is the run as it stands, which may need no notice any more.
+    // A run whose claim has ended or whose report key is waiting out a 429 Retry-After builds no
+    // publisher and sends nothing, without delaying worker reminders.
+    if (deps.claim() === undefined || reportWaitActive()) return;
+    // The worker's own turn may end the run, its claim may end, or a deadline may be restored
+    // while the publisher is built. Recheck immediately before publishing.
     const publish = await deps.publisher();
-    if (!architectDue()) return;
+    if (!architectDue() || reportWaitActive()) return;
     const claim = deps.claim();
     if (claim === undefined) return;
     if (publish === undefined) {
@@ -488,6 +523,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       return;
     }
     reportKey ??= randomUUID();
+    if (reportNotBefore !== undefined && now() >= reportNotBefore) {
+      reportNotBefore = undefined;
+    }
     const key = reportKey;
     writeEntry();
     const reminders = stall.count;
@@ -522,6 +560,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // no architect: the key is cleared, so the next attempt mints a new one.
       if ("keyTaken" in answer) {
         reportKey = undefined;
+        reportNotBefore = undefined;
         writeEntry();
         deps.log.warn(
           "legion: another sender's message holds the architect notice's key; telling it again later",
@@ -543,10 +582,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // no time and answers a repeat inside its stream's duplicate window as the first copy, which
       // it may have dropped already: the key is cleared, so the next attempt mints a new one.
       if (answer.kept === true) {
+        reportNotBefore = undefined;
         if (answer.keptUntil === undefined) {
           reportKey = undefined;
-          writeEntry();
         }
+        writeEntry();
         deps.log.debug("legion: the listener kept the architect notice; telling it again later", {
           issue: claim.issue,
           reminders,
@@ -554,6 +594,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         return;
       }
       reported = true;
+      reportNotBefore = undefined;
       writeEntry();
     } catch (error) {
       if (roleUnheld(error)) {
@@ -582,15 +623,22 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         );
         if (reportKey === key) {
           reported = true;
+          reportNotBefore = undefined;
           writeEntry();
         }
         return;
       }
-      // Any other failure — a 5xx, a 504, a 408, a 429 for this session's send rate, a timeout, a
+      if (reportKey === key) {
+        const waitMs = rateLimitWaitMs(error, now());
+        reportNotBefore = waitMs > 0 ? now() + waitMs : undefined;
+        writeEntry();
+      }
+      // Any other failure — a 5xx, a 504, a 408, any 429, a broker-invalidated 401, a timeout, a
       // connection that failed — leaves `reported` false too, and the next delivered reminder of
-      // this run publishes again under the same key. This departs from the spec's "logged and
-      // dropped" on purpose: the one key makes the retry safe against a publish the listener did
-      // accept, and a listener that is failing is exactly when the architect most needs telling.
+      // this run publishes again under the same key (no earlier than reportNotBefore). This
+      // departs from the spec's "logged and dropped" on purpose: the one key makes the retry safe
+      // against a publish the listener did accept, and a listener that is failing is exactly when
+      // the architect most needs telling.
       deps.log.warn("legion: the architect was not told its worker is stalled", {
         issue: claim.issue,
         reminders,
@@ -758,6 +806,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // reminder times out as it always did.
       reported = entry?.reported ?? false;
       reportKey = entry?.reportKey;
+      reportNotBefore = entry?.reportKey === undefined ? undefined : entry.reportNotBefore;
       lastMessage = entry?.lastMessage ?? "";
       recorded = JSON.stringify(entryOf());
     },

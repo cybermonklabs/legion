@@ -1,4 +1,4 @@
 kind: Changed
 body: |-
-  A stall notice that the listener refuses with 429 `sender_rate_limited` is sent again in the background under one key after every wait the refusal names, with no refusal-count limit.
-  The teller uses its own `retry: false` client and stops on storage, keep, a final refusal, an ended or changed claim, an obsolete overdue notice, or the four-minute cap from its first attempt.
+  A stall notice that the listener refuses with any 429 is sent again in the background under one key, with no refusal-count limit. Sender-rate refusals wait the later of the body's `retry_after_seconds` and the HTTP `Retry-After`; other 429s wait their existing backoff or the header's floor, whichever is longer. A 401 `BROKER_TOKEN_NOT_ACTIVE` is sent again only when the session's refreshable broker credential dropped the exact token the listener refused; a fixed bearer, an absent credential, a generic 401 and a 403 stay final.
+  The teller uses its own `retry: false` client and stops on storage, keep, a final refusal, an ended or changed claim, an obsolete overdue notice, or the four-minute cap from its first attempt; a wait that would cross the cap ends the notice and never extends it.

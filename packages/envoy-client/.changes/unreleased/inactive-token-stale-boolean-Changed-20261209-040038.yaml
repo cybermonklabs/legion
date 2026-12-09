@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `RequestCredential.stale` now returns whether the credential actually dropped the exact presentation it was asked about. A credential with nothing to refresh answers false (the token-file credential) or has no hook (the bearer, airlock and approve-proxy credentials). The Envoy HTTP client calls it once after a complete 401 `BROKER_TOKEN_NOT_ACTIVE` and records the result on the thrown `EnvoyApiError` as the local flag `tokenInvalidated`; it is never read from the answer, so an incomplete 401 body, a generic 401 and a fixed credential never carry it. The client sends nothing again for it: the caller that owns the request sends it next, and the credential then trades a fresh token.
+  `EnvoyApiError.retryAfterHeader` keeps the response's raw `Retry-After` header, also where the 4xx body did not arrive (`bodyReadFailed`), so a caller can wait out a 429 whose body was cut.
+time: 2026-12-09T04:00:38Z
+custom:
+  Issue: inactive-token-stale-boolean

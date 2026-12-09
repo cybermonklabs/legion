@@ -714,6 +714,8 @@ go_test(
         "role_holders_queued_again_test.go",
         "role_holders_real_sessions_live_test.go",
         "role_prompt_rule_live_test.go",
+        "role_publishers_auth_live_test.go",
+        "role_publishers_live_test.go",
         "roleconfig_test.go",
         "root_hears_main_paths_test.go",
         "root_task_resting_test.go",

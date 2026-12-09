@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -49,7 +52,11 @@ type keptRoleMessage struct {
 	// refused is the Error line logged, with fields and the answer's status and code, when the
 	// listener refuses the message however often it is sent (notify.FinalRefusal, refusedForGood).
 	refused string
-	fields  []any
+	// refusalUndelivered returns *keptRoleMessageUndelivered on refusedForGood so executors that
+	// tell the issue (hookPrompt) post their issue message through finishRefused while keeping
+	// refusedForGood's single ERROR line.
+	refusalUndelivered bool
+	fields             []any
 }
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
@@ -162,12 +169,13 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     with no error, since the stream refuses it however often it is sent, until an operator
 //     changes the stream;
 //   - every other answer the listener gives the message however often it is sent
-//     (notify.FinalRefusal: a 4xx but a 408, a 429 sender_rate_limited and the 404s above, a 403
-//     capability or publish denial among them): the row ends undelivered, logging refused at
-//     Error with fields and the answer's status and code, with no error (refusedForGood);
-//   - every other failure (a 5xx, a 504, a transport error, a 408, a 429 sender_rate_limited): the
-//     error is returned, wrapped with the message's subject, and the row keeps its retry under its
-//     own key.
+//     (notify.FinalRefusal: a 4xx other than 408, 429, the 404s above, and a broker-invalidated
+//     401): the row ends undelivered, logging refused at Error with fields and the answer's
+//     status and code (refusedForGood), and returning *keptRoleMessageUndelivered where
+//     refusalUndelivered is set;
+//   - every other failure (a 5xx, a 504, a transport error, a 408, any 429, or a broker
+//     401 whose token was dropped): the error is returned, wrapped with the message's subject,
+//     and the row keeps its retry under its own key.
 //
 // The row is not held for a holder as an architect's notice is held, and it can reach a later
 // session than the one it was written for: for a role nobody claims, the listener hands a kept
@@ -229,7 +237,28 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
 	case r.refusedForGood(err, m.streamRefused, m.refused, m.fields...):
+		if m.refusalUndelivered {
+			return &keptRoleMessageUndelivered{
+				what:  m.what,
+				why:   keptRoleMessageRefusalWhy(err),
+				cause: err,
+			}, nil
+		}
 		return nil, nil
 	}
 	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)
+}
+
+func keptRoleMessageRefusalWhy(err error) string {
+	var stream notify.ErrStreamRefused
+	if errors.As(err, &stream) {
+		return fmt.Sprintf("the Envoy listener refused it with status %d and code %s", http.StatusConflict, listenerwire.CodeStreamRefused)
+	}
+	if refusal, final := notify.FinalRefusal(err); final {
+		if refusal.Code != "" {
+			return fmt.Sprintf("the Envoy listener refused it with status %d and code %s", refusal.Status, refusal.Code)
+		}
+		return fmt.Sprintf("the Envoy listener refused it with status %d", refusal.Status)
+	}
+	return "the Envoy listener refused it"
 }

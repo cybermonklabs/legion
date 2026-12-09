@@ -590,11 +590,12 @@ echo, repeat or `403` costs nothing only while the send has made no forward, sin
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
 message is.
 The clients show the refusal's sentence.
-The general Envoy client sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429.
-The Legion stall teller uses its own `retry: false` client, waits every `sender_rate_limited` delay and reuses one key.
-It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first.
-The phase reminder leaves this rate refusal pending and publishes under the same key at the run's next reminder.
-The daemon names no sender, so it does not receive this listener's sender-rate refusal
+The general Envoy client sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429 or a 401, and its error keeps a 429's `Retry-After` header even when the body did not arrive.
+The Legion stall teller uses its own `retry: false` client and sends every 429 again under one key. A sender-rate refusal waits the later of its body's `retry_after_seconds` and its `Retry-After` header; other 429s wait their existing backoff or the header's floor, whichever is longer.
+It sends a 401 `BROKER_TOKEN_NOT_ACTIVE` again only when the session's credential is a refreshable broker credential that dropped the exact token the listener refused; a fixed bearer, an absent credential, a generic 401 and a 403 stay final.
+It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first. A wait that would cross four minutes ends the notice; the cap is not extended.
+The phase reminder leaves every 429 and a recovered inactive-token 401 pending: it saves a not-before time for its report key in its record, which Oh My Pi's transcript entry and Claude Code's state file both restore, delays no worker reminder, and publishes under the same key at the first reminder at or after that time.
+The daemon's outbox sends a role message again under its row's key after the later of its backoff and the `Retry-After` header on any 429, and after a 401 `BROKER_TOKEN_NOT_ACTIVE` only where its listener credential is the broker token transport that dropped that token. It names no sender, so it does not receive this listener's sender-rate refusal
 ([The listener's sender limit](../README.md#the-listeners-sender-limit)).
 
 ## What the hub's VM runs

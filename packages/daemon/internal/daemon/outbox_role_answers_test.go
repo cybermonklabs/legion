@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -97,6 +97,18 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 			}
 		})
 	}
+	t.Run("broker_mode_401_broker_token_not_active", func(t *testing.T) {
+		t.Parallel()
+		runBrokerModeInactiveTokenRow(t)
+	})
+	t.Run("fixed_bearer_401_broker_token_not_active", func(t *testing.T) {
+		t.Parallel()
+		runFixedBearerInactiveTokenRow(t)
+	})
+	t.Run("429_retry_after_timing", func(t *testing.T) {
+		t.Parallel()
+		run429RetryAfterTimingRows(t)
+	})
 }
 
 // conflictConfirmPublishesNothing is why the second read of a conflicting head is no role
@@ -298,7 +310,7 @@ var roleAnswers = []roleAnswer{
 		body: jsonBody(`{"error":"request Host \"listener.internal.example\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS"}`)},
 	{name: "422", status: http.StatusUnprocessableEntity, end: endsWithOneError, namesStatus: true,
 		body: jsonBody(`{"error":"unprocessable entity"}`)},
-	{name: "429_token_check", status: http.StatusTooManyRequests, end: endsWithOneError, namesStatus: true, header: map[string]string{"Retry-After": "60"},
+	{name: "429_token_check", status: http.StatusTooManyRequests, end: sentAgain, header: map[string]string{"Retry-After": "60"},
 		body: jsonBody(`{"error":"too many access tokens checked from this address"}`)},
 	{name: "403_not_json", status: http.StatusForbidden, end: endsWithOneError, namesStatus: true, contentType: "text/html",
 		body: jsonBody("<html><head><title>403 Forbidden</title></head><body>403 Forbidden</body></html>")},
@@ -675,11 +687,19 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	drainAt(t, rig.runner, 0, "the row's first attempt")
 	first, _ := listener.answered()
 	queuedAfterFirst := outboxRowStands(t, rig.pool, id)
+	var hookMessages []string
+	if flow.kind == record.OutboxKindHookPrompt && end == endsWithOneError {
+		hookMessages = issueMessages(t, rig.pool)
+		// Remove only the follow-up architect notice queued by tellHookPromptUndelivered so the
+		// second drain strictly proves the finished hook_prompt row itself never publishes again.
+		if _, err := rig.pool.Exec(context.Background(), `delete from outbox where kind = $1`, string(record.OutboxKindNotice)); err != nil {
+			t.Fatalf("clear follow-up undelivered notice row: %v", err)
+		}
+	}
 	drainAt(t, rig.runner, 2*time.Minute, "the row's attempt after its backoff")
 	publishes, stray := listener.answered()
 	queuedAfterSecond := outboxRowStands(t, rig.pool, id)
 	errorLines := loggedLines(t, logs.String(), `"level":"ERROR"`)
-
 	if len(stray) != 0 {
 		t.Errorf("the listener was sent %q, which no row of %s sends", stray, flow.kind)
 	}
@@ -741,6 +761,20 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 				t.Errorf("%s: the ERROR line %v does not name the code %q", want, errorLines[0], name)
 			}
 		}
+		if flow.kind == record.OutboxKindHookPrompt {
+			if len(hookMessages) != 1 {
+				t.Errorf("%s: hook_prompt issue messages = %d (%q), want 1 naming the refusal", want, len(hookMessages), hookMessages)
+			} else {
+				if !strings.Contains(hookMessages[0], strconv.Itoa(answer.status)) {
+					t.Errorf("%s: hook_prompt issue message %q does not name status %d", want, hookMessages[0], answer.status)
+				}
+				for _, name := range answer.names {
+					if !strings.Contains(hookMessages[0], name) {
+						t.Errorf("%s: hook_prompt issue message %q does not name code %q", want, hookMessages[0], name)
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -764,4 +798,295 @@ func outboxRowStands(t *testing.T, pool *store.Pool, id int64) bool {
 		t.Fatalf("read outbox row %d: %v", id, err)
 	}
 	return rows == 1
+}
+
+func runBrokerModeInactiveTokenRow(t *testing.T) {
+	broker := newCredentialBroker(t, func(n int64) (int, map[string]any) {
+		minted := "daemon-token-" + strconv.FormatInt(n, 10)
+		return http.StatusOK, map[string]any{
+			"access_token": minted, "token_type": "DPoP", "expires_in": 3600,
+			"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+		}
+	})
+	var mu sync.Mutex
+	var publishes []listenerRequest
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"no claim","reason":"unclaimed"}`)
+			return
+		}
+		var req listenerwire.PublishRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		publishes = append(publishes, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
+		keys = append(keys, req.DedupeKey)
+		first := len(publishes) == 1
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if first {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"holder":"ses_live","holder_state":"live"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	cfg := listenerBrokerConfig(server.URL)
+	brokerClient, _, err := daemonBrokerClient(cfg, "role answers broker test", getenvOf(podIdentity(t, broker.url)), quietLogger())
+	if err != nil {
+		t.Fatalf("daemonBrokerClient: %v", err)
+	}
+	cred, err := listenerCredentialOf(t.Context(), cfg, "", brokerClient, quietLogger())
+	if err != nil {
+		t.Fatalf("listenerCredentialOf: %v", err)
+	}
+	logs := &syncBuffer{}
+	rig, issue, payload := noticeFlowRig(t, cred.publisher(server.URL), jsonLogger(logs))
+	var id int64
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
+		return err
+	}); err != nil {
+		t.Fatalf("enqueue broker 401 row: %v", err)
+	}
+	key := record.OutboxKey(id)
+
+	drainAt(t, rig.runner, 0, "first broker 401 attempt")
+	if !outboxRowStands(t, rig.pool, id) {
+		t.Fatalf("broker-mode coded 401 ended the row; want it queued for retry; logs: %s", logs.String())
+	}
+	for _, line := range loggedLines(t, logs.String(), `"level":"ERROR"`) {
+		if line["msg"] != "outbox row failed" {
+			t.Fatalf("unexpected final-refusal ERROR line on broker-mode coded 401: %v", line)
+		}
+	}
+
+	drainAt(t, rig.runner, 2*time.Minute, "second broker attempt after token drop")
+	if outboxRowStands(t, rig.pool, id) {
+		t.Fatalf("broker-mode row still queued after fresh token attempt; logs: %s", logs.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(publishes) != 2 {
+		t.Fatalf("publishes = %d, want 2", len(publishes))
+	}
+	if keys[0] != key || keys[1] != key {
+		t.Fatalf("keys = %q, want both %q", keys, key)
+	}
+	requireDPoP(t, server.URL, publishes[0], "daemon-token-0")
+	requireDPoP(t, server.URL, publishes[1], "daemon-token-1")
+}
+
+func runFixedBearerInactiveTokenRow(t *testing.T) {
+	var mu sync.Mutex
+	var publishes int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		publishes++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	cfg := config.Config{Project: "EXAMPLE", EnvoyURL: server.URL}
+	cred, err := listenerCredentialOf(t.Context(), cfg, "fixed-bearer-token", nil, quietLogger())
+	if err != nil {
+		t.Fatalf("listenerCredentialOf fixed bearer: %v", err)
+	}
+	logs := &syncBuffer{}
+	rig, issue, payload := noticeFlowRig(t, cred.publisher(server.URL), jsonLogger(logs))
+	var id int64
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
+		return err
+	}); err != nil {
+		t.Fatalf("enqueue fixed bearer 401 row: %v", err)
+	}
+
+	drainAt(t, rig.runner, 0, "first fixed-bearer 401 attempt")
+	if outboxRowStands(t, rig.pool, id) {
+		t.Fatalf("fixed-bearer coded 401 left the row queued; want final refusal")
+	}
+	drainAt(t, rig.runner, 2*time.Minute, "second drain after fixed-bearer final refusal")
+	mu.Lock()
+	got := publishes
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("fixed-bearer publishes = %d, want 1", got)
+	}
+	errorLines := loggedLines(t, logs.String(), `"level":"ERROR"`)
+	if len(errorLines) != 1 || !lineNames(errorLines[0], regexp.MustCompile(`\b401\b`)) || !lineNames(errorLines[0], regexp.MustCompile(`BROKER_TOKEN_NOT_ACTIVE`)) {
+		t.Fatalf("fixed-bearer ERROR lines = %v, want exactly 1 naming 401 and BROKER_TOKEN_NOT_ACTIVE", errorLines)
+	}
+}
+
+func run429RetryAfterTimingRows(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		header       func(now time.Time) string
+		body         string
+		cutBody      bool
+		preFailures  int
+		beforeOffset time.Duration
+		atOffset     time.Duration
+	}{
+		{
+			name:         "header longer than backoff",
+			header:       func(time.Time) string { return "60" },
+			body:         `{"error":"too many access tokens checked from this address"}`,
+			beforeOffset: 59 * time.Second,
+			atOffset:     60 * time.Second,
+		},
+		{
+			name:         "header shorter than backoff",
+			header:       func(time.Time) string { return "1" },
+			body:         `{"error":"too many access tokens checked from this address"}`,
+			preFailures:  2, // attempt 3 backoff is 4s (> 1s header)
+			beforeOffset: 3 * time.Second,
+			atOffset:     4 * time.Second,
+		},
+		{
+			name:         "http date header",
+			header:       func(now time.Time) string { return now.Add(40 * time.Second).UTC().Format(http.TimeFormat) },
+			body:         `{"error":"too many requests"}`,
+			beforeOffset: 39 * time.Second,
+			atOffset:     40 * time.Second,
+		},
+		{
+			name:         "missing header uses backoff",
+			header:       func(time.Time) string { return "" },
+			body:         `{"error":"too many requests"}`,
+			beforeOffset: 500 * time.Millisecond,
+			atOffset:     time.Second,
+		},
+		{
+			name:         "cut body preserves usable header",
+			header:       func(time.Time) string { return "45" },
+			body:         `{"error":"partial`,
+			cutBody:      true,
+			beforeOffset: 44 * time.Second,
+			atOffset:     45 * time.Second,
+		},
+		{
+			name:         "sender rate body only",
+			header:       func(time.Time) string { return "" },
+			body:         `{"error":"rate limited","reason":"sender_rate_limited","retry_after_seconds":20}`,
+			beforeOffset: 19 * time.Second,
+			atOffset:     20 * time.Second,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			baseNow := time.Now().UTC().Truncate(time.Second)
+			var mu sync.Mutex
+			var keys []string
+			attempt := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req listenerwire.PublishRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				keys = append(keys, req.DedupeKey)
+				attempt++
+				n := attempt
+				mu.Unlock()
+				if n <= tc.preFailures {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"error":"service unavailable"}`)
+					return
+				}
+				if n == tc.preFailures+1 {
+					w.Header().Set("Content-Type", "application/json")
+					if hdr := tc.header(baseNow); hdr != "" {
+						w.Header().Set("Retry-After", hdr)
+					}
+					if tc.cutBody {
+						w.Header().Set("Content-Length", "200")
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = io.WriteString(w, tc.body)
+						if f, ok := w.(http.Flusher); ok {
+							f.Flush()
+						}
+						if hj, ok := w.(http.Hijacker); ok {
+							if conn, _, err := hj.Hijack(); err == nil {
+								_ = conn.Close()
+							}
+						}
+						return
+					}
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"holder":"ses_live","holder_state":"live"}`)
+			}))
+			t.Cleanup(server.Close)
+
+			logs := &syncBuffer{}
+			rig, issue, payload := noticeFlowRig(t, notify.NewWithTransport(server.URL, server.Client().Transport), jsonLogger(logs))
+			var id int64
+			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, baseNow.Add(-5*time.Minute)))
+				return err
+			}); err != nil {
+				t.Fatalf("enqueue 429 timing row: %v", err)
+			}
+			key := record.OutboxKey(id)
+			drainAtTime := func(at time.Time, what string) {
+				rig.runner.now = func() time.Time { return at }
+				if err := rig.runner.RunOnce(t.Context()); err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
+			cur := baseNow.Add(-2 * time.Minute)
+			for i := range tc.preFailures {
+				drainAtTime(cur, fmt.Sprintf("pre-failure %d", i+1))
+				cur = cur.Add(time.Minute)
+			}
+			drainAtTime(baseNow, "429 attempt")
+			if !outboxRowStands(t, rig.pool, id) {
+				t.Fatalf("429 ended the row; want it queued")
+			}
+			drainAtTime(baseNow.Add(tc.beforeOffset), "drain strictly before permitted time")
+			mu.Lock()
+			beforeCount := len(keys)
+			mu.Unlock()
+			if beforeCount != tc.preFailures+1 {
+				t.Fatalf("publishes before permitted time = %d, want %d", beforeCount, tc.preFailures+1)
+			}
+			drainAtTime(baseNow.Add(tc.atOffset), "drain at permitted time")
+			if outboxRowStands(t, rig.pool, id) {
+				t.Fatalf("row still queued after permitted retry at +%s; logs: %s", tc.atOffset, logs.String())
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(keys) != tc.preFailures+2 {
+				t.Fatalf("publishes after permitted time = %d, want %d", len(keys), tc.preFailures+2)
+			}
+			for i, k := range keys {
+				if k != key {
+					t.Fatalf("publish %d key = %q, want %q", i+1, k, key)
+				}
+			}
+		})
+	}
 }

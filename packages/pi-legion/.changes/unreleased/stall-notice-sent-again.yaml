@@ -3,9 +3,11 @@ body: |-
   The stall notice to a stuck call's owner is sent again after a publish that failed for a reason
   no rule decides - a 5xx, a 408, an unread 4xx body, a timeout or a failed connection - under the same idempotency
   key, after a wait from 1 s doubling to 60 s, until the listener stores or keeps it or refuses it
-  with a 4xx, the 409 of a stream that refuses the message among them. A 429
-  `sender_rate_limited` is sent again after every wait it names, without a refusal-count limit;
-  any other 429 is final. A resend that tells the owner records the owner as told.
+  with a 4xx, the 409 of a stream that refuses the message among them. Every 429 is sent again
+  after the wait it names (the later of a `sender_rate_limited` body's seconds and its HTTP
+  `Retry-After`; other 429s wait their existing backoff or the header's floor, whichever is longer), without a refusal-count limit;
+  a 401 `BROKER_TOKEN_NOT_ACTIVE` is sent again only when the session's refreshable credential
+  dropped the refused token. A resend that tells the owner records the owner as told.
   The overdue notice's re-sends stop once its call has returned or its turn has ended, or
   once the ladder has stopped short, whose own notice supersedes it; the stop's notice is still
   sent again after its call ends. No attempt starts more than 4 minutes after the first, judged

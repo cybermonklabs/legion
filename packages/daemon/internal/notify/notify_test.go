@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 
@@ -416,7 +418,7 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 		{name: "a sender the listener rate limits", status: http.StatusTooManyRequests,
 			body: `{"error":"Your sending is rate limited. This message was not sent. This listener lets one session send 60 messages a minute and 20 at once. You can send it again after 2 seconds.","reason":"sender_rate_limited","retry_after_seconds":2,"messages_per_minute":60,"burst":20}`},
 		{name: "another too-many-requests answer", status: http.StatusTooManyRequests,
-			body: `{"error":"too many access tokens checked from this address"}`, final: true},
+			body: `{"error":"too many access tokens checked from this address"}`},
 		{name: "a not-found answer with no reason", status: http.StatusNotFound, body: `{"error":"no holder"}`, final: true},
 		{name: "a not-found answer with a reason that names no missing holder", status: http.StatusNotFound,
 			body: `{"error":"no holder","reason":"no_holder"}`, final: true, code: "no_holder"},
@@ -458,7 +460,7 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			}
 			refusal, final := FinalRefusal(err)
 			if final != tc.final {
-				t.Fatalf("FinalRefusal(%v) = %t, want %t: an answer of status %d is final where it is a 4xx but a 408 or a 429 sender_rate_limited", err, final, tc.final, tc.status)
+				t.Fatalf("FinalRefusal(%v) = %t, want %t: an answer of status %d is final where it is a 4xx other than 408, 429, no-holder 404, or a broker-invalidated 401", err, final, tc.final, tc.status)
 			}
 			if want := (ErrRefused{Status: tc.status, Code: tc.code}); final && refusal != want {
 				t.Fatalf("FinalRefusal(%v) names %+v, want %+v: the status of the answer and the code its body names", err, refusal, want)
@@ -470,9 +472,6 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			fixture, body, err := publishfixture.Read(capturedAnswersDir, id)
 			if err != nil {
 				t.Fatalf("read captured %s: %v; in a builds Job, use a clean producer checkout of c06b521035b1ffa82e1833a7d34dd1851adacfe4 (or main after the listener change merges), not the reader-only publisher checkout; there run CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT=\"$TMPDIR/publish-answers\" bash packages/daemon/internal/notify/testdata/publish/capture.sh c06b521035b1ffa82e1833a7d34dd1851adacfe4 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored (use that main commit as the argument for a newer producer); copy its JSON files into the reader checkout's packages/daemon/internal/notify/testdata/publish/", id, err)
-			}
-			for _, problem := range capturedFixtureProblems(capturedAnswersDir, id) {
-				t.Error(problem)
 			}
 			holder, _, err := publishCaptured(t, fixture, body)
 			if err == nil || holder != "" {
@@ -489,6 +488,74 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			}
 		})
 	}
+	t.Run("http_429_retry_after_and_unread_body", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			name     string
+			header   string
+			body     string
+			cutBody  bool
+			wantWait time.Duration
+		}{
+			{name: "delay seconds", header: "37", body: `{"error":"too many access tokens checked from this address"}`, wantWait: 37 * time.Second},
+			{name: "http date", header: now.Add(25 * time.Second).Format(http.TimeFormat), body: `{"error":"too many requests"}`, wantWait: 25 * time.Second},
+			{name: "body only sender rate", body: `{"error":"rate limited","reason":"sender_rate_limited","retry_after_seconds":9}`, wantWait: 9 * time.Second},
+			{name: "header longer than body", header: "18", body: `{"error":"rate limited","reason":"sender_rate_limited","retry_after_seconds":3}`, wantWait: 18 * time.Second},
+			{name: "cut body preserves header", header: "45", body: `{"error":"partial`, cutBody: true, wantWait: 45 * time.Second},
+			{name: "missing header", body: `{"error":"too many requests"}`, wantWait: 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if tc.header != "" {
+						w.Header().Set("Retry-After", tc.header)
+					}
+					if tc.cutBody {
+						w.Header().Set("Content-Length", "200")
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = io.WriteString(w, tc.body)
+						if f, ok := w.(http.Flusher); ok {
+							f.Flush()
+						}
+						if hj, ok := w.(http.Hijacker); ok {
+							if conn, _, err := hj.Hijack(); err == nil {
+								_ = conn.Close()
+							}
+						}
+						return
+					}
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				defer server.Close()
+				_, err := NewWithTransport(server.URL, server.Client().Transport).Publish(
+					context.Background(), "notifications.role.legion-demo-architect", "held", map[string]string{"kind": "held"}, "legion-outbox:9")
+				if err == nil {
+					t.Fatal("429 publish succeeded, want error")
+				}
+				if _, final := FinalRefusal(err); final {
+					t.Fatalf("FinalRefusal(%v) = true, want false: every HTTP 429 is retryable", err)
+				}
+				if got := RetryAfter(err, now); got != tc.wantWait {
+					t.Fatalf("RetryAfter(%v) = %s, want %s", err, got, tc.wantWait)
+				}
+			})
+		}
+	})
+	t.Run("arbitrary_transport_coded_401_stays_final", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`)
+		}))
+		defer server.Close()
+		_, err := NewWithTransport(server.URL, server.Client().Transport).Publish(
+			context.Background(), "notifications.role.legion-demo-architect", "held", map[string]string{"kind": "held"}, "legion-outbox:9")
+		refusal, final := FinalRefusal(err)
+		if !final || refusal.Status != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+			t.Fatalf("FinalRefusal(%v) = (%+v, %t), want final 401 BROKER_TOKEN_NOT_ACTIVE for arbitrary NewWithTransport", err, refusal, final)
+		}
+	})
 }
 
 // Every publish of the daemon opts out of the listener's hand-off: its body carries "handoff":

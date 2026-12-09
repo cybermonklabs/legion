@@ -25,13 +25,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/httpwait"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
@@ -383,25 +382,9 @@ func unansweredLogin(ctx context.Context, err error) error {
 func rateLimitWait(status int, header http.Header, now time.Time) time.Duration {
 	switch status {
 	case http.StatusTooManyRequests:
-		return retryAfterValue(header, now)
+		return httpwait.RetryAfter(header, now)
 	case http.StatusServiceUnavailable:
-		return min(retryAfterValue(header, now), maxRetryAfter)
-	}
-	return 0
-}
-
-// retryAfterValue is the wait header's Retry-After names at now, as rateLimitWait reads it.
-func retryAfterValue(header http.Header, now time.Time) time.Duration {
-	value := strings.TrimSpace(header.Get("Retry-After"))
-	// ParseUint takes digits alone, no sign; ErrRange is a number of them past uint64's range.
-	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
-		if seconds > uint64(math.MaxInt64/time.Second) {
-			return math.MaxInt64
-		}
-		return time.Duration(seconds) * time.Second
-	}
-	if at, err := http.ParseTime(value); err == nil {
-		return max(at.Sub(now), 0)
+		return min(httpwait.RetryAfter(header, now), maxRetryAfter)
 	}
 	return 0
 }

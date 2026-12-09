@@ -16,10 +16,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
+	"github.com/sjawhar/legion/daemon/internal/httpwait"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -182,6 +184,9 @@ func (e ErrStreamRefused) Error() string {
 type ErrRefused struct {
 	Status int
 	Code   string
+	// TokenInvalidated is true only when cipherclient.NewTokenTransport dropped its exact
+	// presented broker token on a complete coded 401 BROKER_TOKEN_NOT_ACTIVE refusal.
+	TokenInvalidated bool
 }
 
 func (e ErrRefused) Error() string {
@@ -191,35 +196,68 @@ func (e ErrRefused) Error() string {
 	return fmt.Sprintf("refused with status %d and code %s", e.Status, e.Code)
 }
 
+// ErrRetryAfter carries the listener's Retry-After floor for an HTTP 429 answer (its raw HTTP
+// Retry-After header and any sender_rate_limited body retry_after_seconds), preserved even when
+// the response body could not be read.
+type ErrRetryAfter struct {
+	Header      string
+	BodySeconds int
+}
+
+func (e ErrRetryAfter) Error() string {
+	if e.Header != "" {
+		return "retry after " + e.Header
+	}
+	return fmt.Sprintf("retry after %ds", e.BodySeconds)
+}
+
+// RetryAfter returns the wait named by a listener 429 refusal at now, parsing HTTP Retry-After
+// through internal/httpwait and keeping compatibility with body-only sender_rate_limited waits.
+func RetryAfter(err error, now time.Time) time.Duration {
+	var ra ErrRetryAfter
+	if !errors.As(err, &ra) {
+		return 0
+	}
+	wait := httpwait.ParseRetryAfter(ra.Header, now)
+	if ra.BodySeconds > 0 {
+		if bodyWait := time.Duration(ra.BodySeconds) * time.Second; bodyWait > wait {
+			wait = bodyWait
+		}
+	}
+	return wait
+}
+
 // ReasonSenderRateLimited is the reason of the listener's 429 to a publish whose sending session
 // has spent its count (listenerwire.SenderRateLimited): it names the seconds after which the same
 // message is taken, so it is no final refusal.
 const ReasonSenderRateLimited = "sender_rate_limited"
 
+// CodeBrokerTokenNotActive is the listener's 401 code for a broker access token that the broker
+// no longer holds live.
+const CodeBrokerTokenNotActive = "BROKER_TOKEN_NOT_ACTIVE"
+
 // FinalRefusal is the one rule of the daemon for which answers of the listener end a role message
 // for good, and returns the refusal it read, whose status and code the ERROR line that ends the
-// row names. It is final where err carries the listener's answer (ErrRefused)
-// with a 4xx status, a 409 stream_refused (ErrStreamRefused) among them, but for three: a 408, a
-// 429 sender_rate_limited (ReasonSenderRateLimited), and the 404 that says no live session holds
-// the role and nothing was kept (ErrNoHolder: the role unclaimed or its holder lapsed, which since
-// cybermonklabs/legion#5412 also answers a publish that names no source session;
-// ErrHolderUnresponsive: its lapsed holder only unresponsive). Each of those three keeps the
-// caller's own answer to it, a send again or a wait for the role's next holder. A 5xx, a 504
-// delivery_failed or receipt_timeout (ErrNotDelivered), a 3xx, a transport error and an answer
-// whose body could not be read are no final refusal either: the same message sent again under the
-// same key can be stored. Every other 4xx is final: the listener answers the same message the same
-// way however often it is sent, until a person or an operator changes something (a 400, the 401 of
-// a bearer or a broker token the listener does not take, a 403 capability or publish denial, a 404
-// that names no missing holder, any other 409, a 413, a 421, a 422, a 429 that is not
-// sender_rate_limited, and a 4xx whose body is not the listener's JSON). The outages are
-// httpoutage.Is's (a 5xx, a 408 and a 429), a 429 among them only where it is sender_rate_limited.
+// row names. It is final where err carries the listener's answer (ErrRefused) with a 4xx status,
+// a 409 stream_refused (ErrStreamRefused) among them, except:
+//   - an HTTP outage status (httpoutage.Is: any 5xx, 408, and every 429);
+//   - the 404 that says no live session holds the role and nothing was kept (ErrNoHolder,
+//     ErrHolderUnresponsive);
+//   - a complete 401 BROKER_TOKEN_NOT_ACTIVE whose exact presented broker token was actually
+//     dropped by cipherclient.NewTokenTransport (TokenInvalidated).
+//
+// Fixed-token, plain-transport, and absent-credential 401s, generic 401s, 403s, and all other
+// 4xx refusals remain final. A transport error or an answer whose body could not be read carries
+// no ErrRefused and is not final.
 func FinalRefusal(err error) (ErrRefused, bool) {
 	var refused ErrRefused
 	if !errors.As(err, &refused) || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
 		return ErrRefused{}, false
 	}
-	if refused.Status < http.StatusBadRequest ||
-		(httpoutage.Is(refused.Status) && (refused.Status != http.StatusTooManyRequests || refused.Code == ReasonSenderRateLimited)) {
+	if refused.Status < http.StatusBadRequest || httpoutage.Is(refused.Status) {
+		return ErrRefused{}, false
+	}
+	if refused.Status == http.StatusUnauthorized && refused.Code == CodeBrokerTokenNotActive && refused.TokenInvalidated {
 		return ErrRefused{}, false
 	}
 	return refused, true
@@ -392,14 +430,36 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	if keep && response.StatusCode == http.StatusAccepted {
 		return published{kept: true}, nil
 	}
+	rawRetryAfter := strings.TrimSpace(response.Header.Get("Retry-After"))
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr != nil {
 		// Part of a refusal is no refusal: which one it was, a role nobody holds among them,
-		// is unknown, so it is the failure a request that never got its answer is.
-		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		// is unknown, so it is the failure a request that never got its answer is. Preserve any
+		// 429 Retry-After header floor even when the body could not be read.
+		unread := unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		if response.StatusCode == http.StatusTooManyRequests && rawRetryAfter != "" {
+			return published{}, fmt.Errorf("%w (%w)", unread, ErrRetryAfter{Header: rawRetryAfter})
+		}
+		return published{}, unread
 	}
+	code := answerCode(answered)
+	tokenInvalidated := response.StatusCode == http.StatusUnauthorized &&
+		code == CodeBrokerTokenNotActive &&
+		cipherclient.TokenInvalidated(response)
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s (%w)", topic, response.Status, excerpt(answered, cut),
-		ErrRefused{Status: response.StatusCode, Code: answerCode(answered)})
+		ErrRefused{Status: response.StatusCode, Code: code, TokenInvalidated: tokenInvalidated})
+	if response.StatusCode == http.StatusTooManyRequests {
+		var bodySeconds int
+		if code == ReasonSenderRateLimited {
+			var limited listenerwire.SenderRateLimited
+			if json.Unmarshal(answered, &limited) == nil && limited.RetryAfterSeconds > 0 {
+				bodySeconds = limited.RetryAfterSeconds
+			}
+		}
+		if rawRetryAfter != "" || bodySeconds > 0 {
+			refusal = fmt.Errorf("%w (%w)", refusal, ErrRetryAfter{Header: rawRetryAfter, BodySeconds: bodySeconds})
+		}
+	}
 	return published{}, publishRefusal(response.StatusCode, answered, refusal)
 }
 

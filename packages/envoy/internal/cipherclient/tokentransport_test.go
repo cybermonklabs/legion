@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -62,6 +63,77 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 	if trades := len(broker.Requests()); trades != 2 {
 		t.Fatalf("the client traded %d times, want 2: once for each token", trades)
+	}
+}
+
+// TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals verifies that TokenInvalidated is true
+// only when tokenTransport dropped its exact presented token on a complete coded 401
+// BROKER_TOKEN_NOT_ACTIVE, never on 200, plain 401, 403, truncated 401, or a non-token transport.
+func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
+	t.Parallel()
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
+	})
+	const notActive = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       string
+		cutBody    bool
+		usePlain   bool
+		wantMarked bool
+	}{
+		{name: "broker coded 401", status: http.StatusUnauthorized, body: notActive, wantMarked: true},
+		{name: "broker plain 401", status: http.StatusUnauthorized, body: `{"error":"unauthorized"}`, wantMarked: false},
+		{name: "broker 403", status: http.StatusForbidden, body: `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"forbidden"}`, wantMarked: false},
+		{name: "broker 200", status: http.StatusOK, body: `{"ok":true}`, wantMarked: false},
+		{name: "broker truncated 401", status: http.StatusUnauthorized, body: `{"code":"BROKER_TOKEN_NOT_ACTIVE"`, cutBody: true, wantMarked: false},
+		{name: "oversized complete JSON prefix", status: http.StatusUnauthorized, body: notActive + strings.Repeat(" ", refusalReadLimit), wantMarked: false},
+		{name: "plain transport coded 401", status: http.StatusUnauthorized, body: notActive, usePlain: true, wantMarked: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if tc.cutBody {
+					w.Header().Set("Content-Length", "200")
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
+					if hj, ok := w.(http.Hijacker); ok {
+						if conn, _, err := hj.Hijack(); err == nil {
+							_ = conn.Close()
+						}
+					}
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			var rt http.RoundTripper = ownTransport(t)
+			if !tc.usePlain {
+				client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt = NewTokenTransport(client, ownTransport(t))
+			}
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server+"/v1/messages/publish", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := (&http.Client{Transport: rt}).Do(req)
+			if err != nil {
+				t.Fatalf("request failed: %v", err)
+			}
+			defer resp.Body.Close()
+			_, _ = io.ReadAll(resp.Body)
+			if got := TokenInvalidated(resp); got != tc.wantMarked {
+				t.Fatalf("TokenInvalidated(resp) = %t, want %t", got, tc.wantMarked)
+			}
+		})
 	}
 }
 

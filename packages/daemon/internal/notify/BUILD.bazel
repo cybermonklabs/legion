@@ -1,18 +1,15 @@
-# The listenerwire test of packages/envoy runs go list -deps -export over this package, so that
-# package's go_srcs (//packages/envoy/listenerwire:commands_go_srcs), which its go_test holds in
-# its data, holds this library's sources, and the library is visible to it.
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "notify",
     srcs = ["notify.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/notify",
-    visibility = [
-        "//packages/daemon:__subpackages__",
-        "//packages/envoy/listenerwire:__pkg__",  # keep
-    ],
+    visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/httpwait",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],
@@ -40,4 +37,13 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
     ],
+)
+
+# The captured listener answer packages/pi-shared/src/legion-claim-core.test.ts reads as the 409 to a
+# claim whose write the stream refused. Gazelle does not see a runtime file read, so pi-shared's
+# test data names it.
+# keep
+exports_files(
+    ["testdata/publish/409-stream-refused.json"],
+    visibility = ["//packages/pi-shared:__pkg__"],
 )

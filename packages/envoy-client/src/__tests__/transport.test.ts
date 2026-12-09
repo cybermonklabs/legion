@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import {
   BUS_UNANSWERED_PREFIX,
   type Envelope,
@@ -17,10 +19,12 @@ import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-int
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
+import { brokerCredential } from "../broker-credential";
 import { createConsumerDelivery, type RelayReply } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { fileTokenCredential } from "../file-token-credential";
 import {
   type InboundOutageKind,
   inboundUnavailable,
@@ -48,6 +52,7 @@ import {
   type RoleInfo,
   roleHeldBy,
 } from "../transport";
+import { brokerStandIns } from "./broker-stand-ins";
 
 /** The listener's bearer in the redirect cases, made for this run so no line holds a credential. */
 const REDIRECT_TOKEN = fixtureSecret("listener");
@@ -3591,4 +3596,210 @@ describe("an envelope that carries the role field", () => {
       before
     );
   });
+});
+const authStandIns = brokerStandIns("transport-r7-");
+
+test("an inactive token is dropped only by its own refreshable credential", async () => {
+  const broker = authStandIns.stubBroker(600);
+  const env = authStandIns.podEnvironment(broker.url, "http://listener.test");
+  const credential = brokerCredential(env, "ses_sender");
+
+  // 1. Refreshable broker credential on complete coded 401: drops exact presentation,
+  // throws EnvoyApiError with tokenInvalidated=true after ONE HTTP request (no hidden resend),
+  // and the next caller-owned attempt trades a fresh token.
+  const authSeen: string[] = [];
+  const brokerClient = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    credential,
+    fetch: async (_input, init) => {
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      authSeen.push(auth);
+      if (authSeen.length === 1) {
+        return Response.json(
+          { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+          { status: 401 }
+        );
+      }
+      return Response.json({
+        event_id: "evt-ok",
+        source: "agent",
+        source_event_id: "agent.ses_sender.evt-ok",
+        source_session: "ses_sender",
+        topic: "notifications.role.architect",
+        dedupe_key: "publish.k1",
+        issued_at: 1,
+        payload_summary: "hello",
+        trace_id: "t1",
+        holder: "ses_architect",
+      });
+    },
+  });
+
+  const firstErr: unknown = await brokerClient
+    .publish({
+      sourceSessionID: "ses_sender",
+      topic: "notifications.role.architect",
+      message: "hello",
+      idempotencyKey: "k1",
+    })
+    .catch((thrown: unknown) => thrown);
+  expect(authSeen).toHaveLength(1);
+  expect(broker.trades).toHaveLength(1);
+  expect(firstErr).toBeInstanceOf(EnvoyApiError);
+  expect(firstErr).toMatchObject({
+    details: { status: 401 },
+    code: "BROKER_TOKEN_NOT_ACTIVE",
+    tokenInvalidated: true,
+  });
+
+  await brokerClient.publish({
+    sourceSessionID: "ses_sender",
+    topic: "notifications.role.architect",
+    message: "hello",
+    idempotencyKey: "k1",
+  });
+  expect(authSeen).toHaveLength(2);
+  expect(broker.trades).toHaveLength(2);
+  expect(authSeen[0]).toBe(`DPoP ${broker.trades[0]?.token}`);
+  expect(authSeen[1]).toBe(`DPoP ${broker.trades[1]?.token}`);
+  expect(authSeen[1]).not.toBe(authSeen[0]);
+
+  // 2. Generic 401 and unread 401 body must NOT drop the broker token or set tokenInvalidated.
+  for (const cut of [false, true]) {
+    const tradesBefore = broker.trades.length;
+    const c = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      credential,
+      fetch: async () => {
+        if (!cut) return Response.json({ error: "unauthorized" }, { status: 401 });
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new TypeError("body lost"));
+            },
+          }),
+          { status: 401 }
+        );
+      },
+    });
+    const err: unknown = await c
+      .publish({
+        sourceSessionID: "ses_sender",
+        topic: "notifications.role.architect",
+        message: "hello",
+      })
+      .catch((thrown: unknown) => thrown);
+    expect(err).toBeInstanceOf(EnvoyApiError);
+    expect(err).toMatchObject({
+      details: { status: 401 },
+      bodyReadFailed: cut,
+      tokenInvalidated: false,
+    });
+    // Token was not dropped: next headers() reuses the existing trade without trading again.
+    const afterHeaders = await credential.headers(
+      "POST",
+      "http://listener.test/v1/messages/publish",
+      "ses_sender"
+    );
+    expect(broker.trades).toHaveLength(tradesBefore);
+    expect(afterHeaders.Authorization).toBe(`DPoP ${broker.trades[tradesBefore - 1]?.token}`);
+  }
+
+  // 3. Fixed bearer, absent credential, and file-token credential never confer tokenInvalidated.
+  const keyDir = authStandIns.tempDir();
+  const tokenFile = path.join(keyDir, "token");
+  const keyFile = path.join(keyDir, "key.pem");
+  writeFileSync(tokenFile, `${fixtureSecret("filetok")}\n`);
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
+  const brokenToken = fixtureSecret("broken");
+  const nonRefreshing: readonly (RequestCredential | undefined)[] = [
+    bearerCredential(fixtureSecret("fixed")),
+    undefined,
+    fileTokenCredential({ tokenFile, keyFile }, "http://listener.test"),
+    {
+      scheme: "DPoP",
+      headers: () => ({ Authorization: `DPoP ${brokenToken}` }),
+      stale: () => {
+        throw new Error("this credential cannot invalidate its presentation");
+      },
+      secret: () => brokenToken,
+    },
+  ];
+  for (const cred of nonRefreshing) {
+    let calls = 0;
+    const c = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      credential: cred,
+      fetch: async () => {
+        calls += 1;
+        return Response.json(
+          { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+          { status: 401 }
+        );
+      },
+    });
+    const err: unknown = await c
+      .publish({
+        sourceSessionID: "ses_sender",
+        topic: "notifications.role.architect",
+        message: "hello",
+      })
+      .catch((thrown: unknown) => thrown);
+    expect(calls).toBe(1);
+    expect(err).toBeInstanceOf(EnvoyApiError);
+    expect(err).toMatchObject({
+      details: { status: 401 },
+      code: "BROKER_TOKEN_NOT_ACTIVE",
+      tokenInvalidated: false,
+    });
+  }
+});
+
+test("an HTTP rate limit keeps Retry-After even when its body is unread", async () => {
+  const httpDate = "Wed, 09 Dec 2026 12:34:56 GMT";
+  for (const tc of [
+    { header: "42", unread: false },
+    { header: httpDate, unread: false },
+    { header: "17", unread: true },
+    { header: httpDate, unread: true },
+    { header: undefined, unread: true },
+  ]) {
+    let calls = 0;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      fetch: async () => {
+        calls += 1;
+        const headers = tc.header === undefined ? undefined : { "Retry-After": tc.header };
+        if (!tc.unread) {
+          return Response.json(
+            { error: "too many access tokens checked from this address" },
+            { status: 429, headers }
+          );
+        }
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new TypeError("body lost"));
+            },
+          }),
+          { status: 429, headers }
+        );
+      },
+    });
+    const error: unknown = await client
+      .publish({
+        sourceSessionID: "ses_sender",
+        topic: "notifications.role.architect",
+        message: "hello",
+      })
+      .catch((thrown: unknown) => thrown);
+    expect(calls).toBe(1);
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    expect(error).toMatchObject({
+      details: { status: 429 },
+      bodyReadFailed: tc.unread,
+      retryAfterHeader: tc.header,
+    });
+  }
 });

@@ -2,12 +2,17 @@ kind: Fixed
 body: |-
   The phase reminder's notice to a stalled worker's architect is no longer published again at every
   later reminder of the run once the Envoy listener refuses it however often it is sent - every 4xx
-  but a 408, a 429 `sender_rate_limited` and the 404 of a role no live session holds, the 409
+  but a 408, any 429 and the 404 of a role no live session holds, the 409
   `stream_refused` among them: the run's notice is settled with one ERROR line,
   `legion: the listener refused the architect notice; it is not published again`, naming the
   answer's status and code. A 4xx whose body could not be read is not a final refusal or a
   no-holder answer: the notice stays pending and the run's next reminder publishes it under the
-  same key, until an acceptance settles it or a complete refusal decides it.
+  same key, until an acceptance settles it or a complete refusal decides it. A 429 keeps the
+  run's key and a not-before time (`reportNotBefore`, saved with the reminder's transcript entry
+  and restored with it): reminders to the worker are not delayed, and the notice is published
+  again at the first reminder at or after the answer's `Retry-After`. A 401
+  `BROKER_TOKEN_NOT_ACTIVE` whose token the session's refreshable credential dropped is pending
+  the same way.
 time: 2026-12-07T22:35:18Z
 custom:
   Issue: phase-reminder-final-refusal

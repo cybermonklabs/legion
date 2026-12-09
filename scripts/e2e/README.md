@@ -149,6 +149,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [production-check-look-id.sh](docs/production-check-look-id.md)
 
+## [role-publishers-retry.sh](docs/role-publishers-retry.md)
+
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
 ## [delivery-rank.sh](docs/delivery-rank.md)

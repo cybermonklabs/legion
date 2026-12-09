@@ -919,7 +919,13 @@ export class EnvoyApiError extends Error {
   /** Whether reading a 4xx response body failed. Its status remains available, but autonomous
    * publishers cannot decide the message's outcome from a body they did not receive. */
   readonly bodyReadFailed: boolean;
-
+  /** The response's raw HTTP `Retry-After` header when present and non-empty, preserved even when
+   * reading the response body failed. Local transport metadata, never read from server JSON. */
+  readonly retryAfterHeader: string | undefined;
+  /** Whether this client's refreshable credential invalidated (or already superseded) the exact
+   * presentation refused by a complete coded `401 BROKER_TOKEN_NOT_ACTIVE`. Local transport
+   * metadata, never read from server JSON. */
+  readonly tokenInvalidated: boolean;
   /**
    * `details.responseBody` is the answer's body as it came, which the readers of a refusal's
    * fields parse (a role's holder, `phase-reminder.ts`'s reason). The message names it only where
@@ -945,6 +951,8 @@ export class EnvoyApiError extends Error {
       readonly redirectTo?: string | undefined;
       readonly afterUnanswered?: boolean;
       readonly bodyReadFailed?: boolean;
+      readonly retryAfterHeader?: string | undefined;
+      readonly tokenInvalidated?: boolean;
     } = {}
   ) {
     let parsed: z.infer<typeof ErrorWireSchema> | undefined;
@@ -982,6 +990,8 @@ export class EnvoyApiError extends Error {
     this.refused = parsed?.refused;
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
     this.bodyReadFailed = shown.bodyReadFailed ?? false;
+    this.retryAfterHeader = shown.retryAfterHeader;
+    this.tokenInvalidated = shown.tokenInvalidated ?? false;
   }
 }
 
@@ -1222,7 +1232,12 @@ type RequestOptions = {
  *  reached a route of the listener, and why (`RequestOptions.onNotSent`); or nothing sent,
  *  because the stop gate refused the attempt (`STOP_GATE`). */
 type AttemptOutcome =
-  | { readonly response: Response; readonly body: string; readonly bodyReadFailed?: true }
+  | {
+      readonly response: Response;
+      readonly body: string;
+      readonly bodyReadFailed?: true;
+      readonly presented?: Readonly<Record<string, string>>;
+    }
   | { readonly unanswered: unknown }
   | { readonly notSent: unknown }
   | { readonly stopping: true };
@@ -1305,12 +1320,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // second, as a credential that could not mint at all does.
     const deadline = AbortSignal.timeout(deadlineMs);
     const waited = credentialDeadline(deadline, deadlineMs);
+    let presented: Readonly<Record<string, string>> | undefined;
     try {
       const headers = new Headers(init.headers);
       // Awaited only when the credential answers with a promise. A bearer answers at once, and
       // an awaited microtask here would let whatever the caller does next — the plugin's NATS
       // drain at shutdown — start before this request leaves.
-      let presented: Readonly<Record<string, string>> | undefined;
       try {
         const ready = credential?.headers(init.method ?? "GET", url, actingSession, waited);
         presented = ready instanceof Promise ? await ready : ready;
@@ -1359,13 +1374,18 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // and request count, with a local marker for publishers that must decide whether to retry.
     // Any other answer whose body does not arrive is no answer.
     try {
-      return { response, body: await response.text() };
+      return {
+        response,
+        body: await response.text(),
+        ...(presented === undefined ? {} : { presented }),
+      };
     } catch (error) {
       if (response.status >= 400 && response.status < 500) {
         return {
           response,
           body: `(its body did not arrive: ${errorClass(error)})`,
           bodyReadFailed: true,
+          ...(presented === undefined ? {} : { presented }),
         };
       }
       return { unanswered: noAnswer(init.method, url, error) };
@@ -1432,6 +1452,33 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         // tokens this client presents, and a redirect, which is never followed (`attemptOnce`),
         // by the origin it pointed at (`EnvoyApiError`).
         const redacted = tokens();
+        const rawRetryAfter = response.headers.get("Retry-After")?.trim();
+        const retryAfterHeader =
+          rawRetryAfter === undefined || rawRetryAfter === "" ? undefined : rawRetryAfter;
+        let tokenInvalidated = false;
+        if (
+          response.status === 401 &&
+          outcome.bodyReadFailed !== true &&
+          outcome.presented !== undefined &&
+          credential?.stale !== undefined
+        ) {
+          let parsedCode: string | undefined;
+          try {
+            const parsed = ErrorWireSchema.safeParse(JSON.parse(body));
+            if (parsed.success) parsedCode = parsed.data.code;
+          } catch {
+            // Non-JSON 401 is never a coded inactive-token refusal.
+          }
+          if (parsedCode === "BROKER_TOKEN_NOT_ACTIVE") {
+            try {
+              tokenInvalidated =
+                credential.stale(options.actingSession, outcome.presented) === true;
+            } catch {
+              // A failed invalidator supplies no refresh evidence. Preserve the coded HTTP
+              // refusal rather than turn it into an untyped error a publisher would retry.
+            }
+          }
+        }
         const error = new EnvoyApiError(
           {
             method: init.method ?? "GET",
@@ -1444,6 +1491,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             redirectTo: redirectOrigin(response, url, redacted),
             afterUnanswered: unanswered,
             bodyReadFailed: outcome.bodyReadFailed === true,
+            retryAfterHeader,
+            tokenInvalidated,
           }
         );
         // An attempt answered with a 5xx or a 408 is sent again (`mayHaveReachedServer`). The
@@ -1451,9 +1500,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         // forwarded the whole request. Such an attempt may have reached the listener, which may
         // have acted on it (`onUnanswered`), except the listener's 503 that says nothing was sent
         // (`notSent`), which is sent again under the same key but is no attempt the listener may
-        // have acted on. A 429 is not sent again: the listener's 429 is `sender_rate_limited`, its
-        // answer to this message, whose sentence the agent reads to decide when to send it again.
-        // Any other 4xx is its answer too.
+        // have acted on. A 429 or a 401 is returned without an HTTP resend; the owning autonomous
+        // publisher decides whether it can retry, and owns that retry's key, wait and stop gates.
         if (!mayHaveReachedServer(response.status)) throw error;
         if (!error.notSent) {
           unanswered = true;

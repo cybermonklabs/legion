@@ -11,7 +11,6 @@ import {
   sessionDispatchSettings,
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
-import { createEnvoyClient } from "@legion/envoy-client/transport";
 import {
   createFailureLogGate,
   createLegionDaemonClient,
@@ -28,7 +27,6 @@ import {
 } from "@legion/pi-shared/interface";
 import {
   createPhaseReminder,
-  type EnvoyPublish,
   OWED_READ_BOUND_MS,
   ompReminderSender,
 } from "@legion/pi-shared/phase-reminder";
@@ -87,7 +85,11 @@ import { controllerProcess, daemonLaunchedController } from "../src/slack-channe
 import { createStallAborter } from "../src/stall-abort";
 import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
-import { createStallTeller } from "../src/stall-teller";
+import {
+  createNoticePublisher,
+  createStallPublisher,
+  createStallTeller,
+} from "../src/stall-teller";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
@@ -293,45 +295,18 @@ export default function legionExtension(pi: PiApi): void {
   // at load: the reminder's thresholds, and the stall watch's grace over a call's own declared
   // deadline, its bound for a call no deadline judges, and the gap between its steps.
   const limits = stallLimits(process.env, logger, process.env.LEGION_ROLE);
-  // The phase reminder's Envoy listener, built lazily and once. Envoy off leaves it undefined,
-  // so the reminder keeps coming without a notice. A failed build is dropped for the next notice.
-  let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
-  const publisher = (): Promise<EnvoyPublish | undefined> => {
-    noticePublisher ??= sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
-      cwd: process.cwd(),
-      nats: false,
-      session: currentSessionID,
-    })
-      .then((envoy) =>
-        envoy.enabled
-          ? createEnvoyClient({ baseUrl: envoy.url, credential: envoy.credential, fetch }).publish
-          : undefined
-      )
-      .catch((error: unknown) => {
-        noticePublisher = undefined;
-        throw error;
-      });
-    return noticePublisher;
-  };
-  // A stall notice has its own one-attempt client. Its request guard runs after the credential
-  // wait, immediately before HTTP, so no stale or expired notice leaves during that wait.
-  const stallPublisher = async (beforeSend: () => void): Promise<EnvoyPublish | undefined> => {
-    const envoy = await sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
+  const loadEnvoySettings = () =>
+    sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
       cwd: process.cwd(),
       nats: false,
       session: currentSessionID,
     });
-    if (!envoy.enabled) return undefined;
-    return createEnvoyClient({
-      baseUrl: envoy.url,
-      credential: envoy.credential,
-      retry: false,
-      fetch: (input, init) => {
-        beforeSend();
-        return fetch(input, init);
-      },
-    }).publish;
-  };
+  // The phase reminder's Envoy listener, built lazily and once. Envoy off leaves it undefined,
+  // so the reminder keeps coming without a notice. A failed build is dropped for the next notice.
+  const publisher = createNoticePublisher({ loadSettings: loadEnvoySettings, fetch });
+  // A stall notice has its own one-attempt client. Its request guard runs after the credential
+  // wait, immediately before HTTP, so no stale or expired notice leaves during that wait.
+  const stallPublisher = createStallPublisher({ loadSettings: loadEnvoySettings, fetch });
   const phaseReminder = createPhaseReminder({
     // Sends the reminder and returns nothing: Oh My Pi's `pi.sendMessage` resolves only once the
     // reminder's turn ends, and the architect's notice at the threshold must not wait for it.

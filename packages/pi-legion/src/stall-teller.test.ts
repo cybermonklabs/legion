@@ -6,7 +6,8 @@ import {
   type LegionState,
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
-import type { RequestCredential } from "@legion/envoy-client/bearer";
+import { bearerCredential, type RequestCredential } from "@legion/envoy-client/bearer";
+import { brokerCredential, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import {
   createEnvoyClient,
   EnvoyApiError,
@@ -24,7 +25,9 @@ import {
   type StallWatchdog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
+import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
 import { callOf, claimOf, evidenceOf, MINUTE, SECOND, START } from "../test/stall-fixtures";
 import type { LegionSessionKind } from "./classify";
 import {
@@ -35,8 +38,9 @@ import {
 } from "./stall-evidence";
 // The import below is this file's merge-base check: on the merge base there is no
 // `./stall-teller`, so every test here fails to resolve rather than passing vacuously.
-import { createStallTeller, type StallTellerDeps } from "./stall-teller";
+import { createStallPublisher, createStallTeller, type StallTellerDeps } from "./stall-teller";
 
+const brokerFixtures = brokerStandIns("stall-teller-r7-");
 // ---------------------------------------------------------------------------------------------
 // The telling: who hears, and how often.
 // ---------------------------------------------------------------------------------------------
@@ -684,10 +688,6 @@ test("a 4xx refusal is final, and only a failure no rule decides is sent again",
         "envoy: the message bus stream refused the message, and refuses it however often it is " +
         "sent: nats: API error: code=400 err_code=10054 description=message size exceeds maximum allowed",
     },
-    // A 429 that is not the refusal for this session's send rate: the listener's 429 for too many
-    // access tokens checked from one address (`refuseBrokerToken`,
-    // `packages/envoy/cmd/listener/apiauth.go`) carries no `sender_rate_limited` reason.
-    { status: 429, error: "too many access tokens checked from this address" },
   ]) {
     const rig = tellerRig();
     rig.failures.push(listenerAnswered(body.status, body));
@@ -713,6 +713,7 @@ test("a 4xx refusal is final, and only a failure no rule decides is sent again",
     listenerAnswered(503, { error: BROKER_DOWN }),
     listenerAnswered(504, { error: "no forward the stream stored", reason: "delivery_failed" }),
     listenerAnswered(408, { error: "request timeout" }),
+    listenerAnswered(429, { error: "too many access tokens checked from this address" }),
     new DOMException("The operation timed out.", "TimeoutError"),
     new Error(UNREACHABLE),
     new Error('listener returned 404 Not Found: {"reason":"unclaimed"}'),
@@ -998,6 +999,26 @@ test("a re-send whose wait ends past four minutes is not made, whatever the wait
     ]);
     expect(limited.published).toHaveLength(5);
     expect(limited.waits.map((wait) => wait.ms / SECOND)).toEqual(seconds);
+    // A 429 whose Retry-After crosses four minutes ends under the cap without sending early.
+    const longWaitRig = tellerRig({ now: () => START });
+    longWaitRig.failures.push(
+      new EnvoyApiError(
+        {
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: 429,
+          responseBody: JSON.stringify({
+            error: "too many access tokens checked from this address",
+          }),
+        },
+        { retryAfterHeader: "250" }
+      )
+    );
+    await notice.tell(longWaitRig.teller);
+    await settled();
+    expect(longWaitRig.published).toHaveLength(1);
+    expect(longWaitRig.waits).toEqual([]);
+    expect(longWaitRig.warnings.filter((line) => line.message === capMessage)).toHaveLength(1);
     await settled();
     expect(limited.published).toHaveLength(5);
     expect(limited.waits).toHaveLength(5);
@@ -1168,29 +1189,164 @@ test("a notice refused for the send rate with a 503 among the refusals keeps its
   });
 });
 
-test("a 429 rate limited for another reason is not sent again", async () => {
-  for (const refusal of [
-    // A refusal whose reason is not the sender's rate starts no resend, whatever wait it names.
-    listenerAnswered(429, {
-      error: "too many requests",
-      reason: "rate_limited",
-      retry_after_seconds: 2,
-    }),
-    // The listener's 429 for too many access tokens checked from one address, as it writes it.
-    listenerAnswered(429, { error: "too many access tokens checked from this address" }),
+test("a notice with any HTTP 429 is sent again after its named wait and then stored", async () => {
+  const httpDate = new Date(START + 12 * SECOND).toUTCString();
+  for (const scenario of [
+    {
+      name: "token-check 429 with delay-seconds header",
+      response: () =>
+        Response.json(
+          { error: "too many access tokens checked from this address" },
+          { status: 429, headers: { "Retry-After": "5" } }
+        ),
+      wantWaitMs: 5 * SECOND,
+    },
+    {
+      name: "other 429 with missing header uses backoff",
+      response: () =>
+        Response.json({ error: "too many requests", reason: "rate_limited" }, { status: 429 }),
+      wantWaitMs: 1 * SECOND,
+    },
+    {
+      name: "other 429 with HTTP-date header",
+      response: () =>
+        Response.json(
+          { error: "too many requests" },
+          { status: 429, headers: { "Retry-After": httpDate } }
+        ),
+      wantWaitMs: 12 * SECOND,
+    },
+    {
+      name: "body-only sender_rate_limited stays compatible",
+      response: () =>
+        Response.json(
+          { error: "rate limited", reason: "sender_rate_limited", retry_after_seconds: 3 },
+          { status: 429 }
+        ),
+      wantWaitMs: 3 * SECOND,
+    },
+    {
+      name: "sender_rate_limited honors longer HTTP Retry-After header",
+      response: () =>
+        Response.json(
+          { error: "rate limited", reason: "sender_rate_limited", retry_after_seconds: 2 },
+          { status: 429, headers: { "Retry-After": "10" } }
+        ),
+      wantWaitMs: 10 * SECOND,
+    },
+    {
+      name: "cut 429 body with usable Retry-After header",
+      response: () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new TypeError("body lost"));
+            },
+          }),
+          { status: 429, headers: { "Retry-After": "7" } }
+        ),
+      wantWaitMs: 7 * SECOND,
+    },
   ]) {
-    const rig = tellerRig({ waits: "at-once" });
-    rig.failures.push(refusal);
-    expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
+    let clock = START;
+    const requests: { readonly topic: string; readonly idempotency_key: string }[] = [];
+    const rig = tellerRig({
+      now: () => clock,
+      publisher: async (beforeSend) =>
+        createEnvoyClient({
+          baseUrl: "http://listener.test",
+          retry: false,
+          fetch: async (_input, init) => {
+            beforeSend();
+            const req = JSON.parse(String(init?.body)) as (typeof requests)[number];
+            requests.push(req);
+            if (requests.length === 1) return scenario.response();
+            return Response.json(storedAnswer(req.topic));
+          },
+        }).publish,
+    });
+    expect(await rig.teller.tellOverdue(evidenceOf()), scenario.name).toEqual({
       evidenceWritten: true,
       ownerTold: false,
     });
     await settled();
+    expect(requests, scenario.name).toHaveLength(1);
+    expect(
+      rig.waits.map((w) => w.ms),
+      scenario.name
+    ).toEqual([scenario.wantWaitMs]);
 
-    expect(rig.published).toHaveLength(1);
+    clock += scenario.wantWaitMs;
+    rig.waits[0]?.end();
+    await settled();
+    expect(requests, scenario.name).toHaveLength(2);
+    expect(requests[1], scenario.name).toEqual(requests[0]);
+    expect(await rig.teller.tellOverdue(evidenceOf()), scenario.name).toEqual({
+      evidenceWritten: true,
+      ownerTold: true,
+    });
+  }
+
+  // A 429 wait crossing four minutes ends under the existing cap without extending it or sending early.
+  {
+    const requests: unknown[] = [];
+    const rig = tellerRig({
+      now: () => START,
+      publisher: async (beforeSend) =>
+        createEnvoyClient({
+          baseUrl: "http://listener.test",
+          retry: false,
+          fetch: async (_input, init) => {
+            beforeSend();
+            requests.push(JSON.parse(String(init?.body)));
+            return Response.json(
+              { error: "too many access tokens checked from this address" },
+              { status: 429, headers: { "Retry-After": "250" } }
+            );
+          },
+        }).publish,
+    });
+    await rig.teller.tellOverdue(evidenceOf());
+    await settled();
+    expect(requests).toHaveLength(1);
     expect(rig.waits).toEqual([]);
-    expect(rig.warnings.map((line) => line.message)).toContain(
-      "legion: the owner was not told about this session's stuck tool call"
+    expect(rig.warnings.map((w) => w.message)).toContain(
+      "legion: the stall notice is not sent again, because its re-sends reached their cap"
+    );
+  }
+
+  // A call that ends during a 429 wait ends stale without sending again.
+  {
+    let open: readonly StallCall[] = [callOf()];
+    let clock = START;
+    const requests: unknown[] = [];
+    const rig = tellerRig({
+      now: () => clock,
+      openCalls: () => open,
+      publisher: async (beforeSend) =>
+        createEnvoyClient({
+          baseUrl: "http://listener.test",
+          retry: false,
+          fetch: async (_input, init) => {
+            beforeSend();
+            requests.push(JSON.parse(String(init?.body)));
+            return Response.json(
+              { error: "too many access tokens checked from this address" },
+              { status: 429, headers: { "Retry-After": "5" } }
+            );
+          },
+        }).publish,
+    });
+    await rig.teller.tellOverdue(evidenceOf());
+    await settled();
+    expect(rig.waits.map((w) => w.ms)).toEqual([5 * SECOND]);
+    open = [];
+    clock += 5 * SECOND;
+    rig.waits[0]?.end();
+    await settled();
+    expect(requests).toHaveLength(1);
+    expect(rig.infos.map((i) => i.message)).toContain(
+      "legion: the stall notice is not sent again, because its tool call has ended"
     );
   }
 });
@@ -1253,11 +1409,13 @@ test("an unread refusal body does not finish a stall notice", async () => {
       expect(requests).toHaveLength(1);
       // Check the scheduled retry before awaiting it: a terminal classification fails here,
       // rather than waiting for a request that the teller will never make.
+      // Every HTTP 429 retries (complete or unread); complete 404 and 409 stay final.
+      const shouldRetry = unread || status === 429;
       expect({ status, waits: rig.waits.map((wait) => wait.ms) }).toEqual({
         status,
-        waits: unread ? [1_000] : [],
+        waits: shouldRetry ? [1_000] : [],
       });
-      if (!unread) {
+      if (!shouldRetry) {
         expect(rig.warnings.map((line) => line.message)).toContain(
           "legion: the owner was not told about this session's stuck tool call"
         );
@@ -1373,6 +1531,168 @@ test("a credential wait cannot start an expired or obsolete notice request", asy
     const said = [...rig.warnings, ...rig.infos].map((line) => line.message);
     expect(said.filter((message) => stops.includes(message))).toEqual([row.stop]);
     expect(rig[row.level].map((line) => line.message)).toContain(row.stop);
+  }
+});
+
+test("the production notice client checks its guard after credential acquisition", async () => {
+  const events: string[] = [];
+  let blockSend = false;
+  let fetchCalls = 0;
+  const credential: RequestCredential = {
+    scheme: "DPoP",
+    headers: async () => {
+      events.push("credential");
+      return { Authorization: "DPoP tok-1", DPoP: "proof-1" };
+    },
+    secret: () => "tok-1",
+  };
+  const factory = createStallPublisher({
+    loadSettings: async () => ({
+      enabled: true,
+      url: "http://listener.test",
+      credential,
+    }),
+    fetch: async () => {
+      events.push("http");
+      fetchCalls += 1;
+      return Response.json({ error: "busy" }, { status: 503 });
+    },
+  });
+
+  // 1. Guard runs after credential acquisition and before HTTP, and client uses retry: false (1 HTTP attempt on 503).
+  const publish = await factory(() => {
+    events.push("beforeSend");
+    if (blockSend) throw new Error("notice expired during credential wait");
+  });
+  if (publish === undefined) throw new Error("expected production stall publisher");
+  await expect(
+    publish({
+      topic: "notifications.role.legion-architect",
+      message: "stalled",
+      payload: "{}",
+      idempotencyKey: "k-factory-1",
+      sourceSessionID: "ses_worker",
+    })
+  ).rejects.toBeInstanceOf(EnvoyApiError);
+  expect(events).toEqual(["credential", "beforeSend", "http"]);
+  expect(fetchCalls).toBe(1);
+
+  // 2. When beforeSend throws after credential acquisition, zero HTTP requests leave.
+  events.length = 0;
+  blockSend = true;
+  await expect(
+    publish({
+      topic: "notifications.role.legion-architect",
+      message: "stalled",
+      payload: "{}",
+      idempotencyKey: "k-factory-2",
+      sourceSessionID: "ses_worker",
+    })
+  ).rejects.toThrow();
+  expect(events).toEqual(["credential", "beforeSend"]);
+  expect(fetchCalls).toBe(1);
+});
+
+test("a broker-backed stall notice recovers from an inactive token while fixed credentials stay final", async () => {
+  const broker = brokerFixtures.stubBroker(600);
+  const trades = broker.trades;
+  try {
+    const credential = brokerCredential(
+      brokerFixtures.podEnvironment(broker.url, "http://listener.test"),
+      "ses_worker"
+    );
+    const seenAuth: string[] = [];
+    const seenKeys: string[] = [];
+    const brokerRig = tellerRig({
+      waits: "at-once",
+      publisher: createStallPublisher({
+        loadSettings: async () => ({ enabled: true, url: "http://listener.test", credential }),
+        fetch: async (_input, init) => {
+          const req = JSON.parse(String(init?.body)) as { topic: string; idempotency_key: string };
+          seenAuth.push(new Headers(init?.headers).get("Authorization") ?? "");
+          seenKeys.push(req.idempotency_key);
+          if (seenAuth.length === 1) {
+            return Response.json(
+              { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+              { status: 401 }
+            );
+          }
+          return Response.json(storedAnswer(req.topic));
+        },
+      }),
+    });
+    expect(await brokerRig.teller.tellOverdue(evidenceOf())).toEqual({
+      evidenceWritten: true,
+      ownerTold: false,
+    });
+    expect(brokerRig.waits.map((wait) => wait.ms)).toEqual([SECOND]);
+    await until(
+      "the broker-backed notice is stored with a replacement token",
+      async () => (await brokerRig.teller.tellOverdue(evidenceOf())).ownerTold
+    );
+    expect(seenAuth).toHaveLength(2);
+    expect(trades).toHaveLength(2);
+    expect(seenAuth[0] === `DPoP ${trades[0]?.token}`).toBe(true);
+    expect(seenAuth[1] === `DPoP ${trades[1]?.token}`).toBe(true);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(await brokerRig.teller.tellOverdue(evidenceOf())).toEqual({
+      evidenceWritten: true,
+      ownerTold: true,
+    });
+
+    // Fixed bearer, absent credential, generic 401, and 403 stay final.
+    for (const row of [
+      {
+        name: "fixed bearer coded 401",
+        cred: bearerCredential(fixtureSecret("fixed")),
+        status: 401,
+        body: { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+      },
+      {
+        name: "absent credential coded 401",
+        cred: undefined,
+        status: 401,
+        body: { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+      },
+      {
+        name: "broker generic 401",
+        cred: credential,
+        status: 401,
+        body: { error: "unauthorized" },
+      },
+      {
+        name: "broker 403",
+        cred: credential,
+        status: 403,
+        body: { error: "forbidden" },
+      },
+    ]) {
+      let attempts = 0;
+      const fixedRig = tellerRig({
+        waits: "at-once",
+        publisher: createStallPublisher({
+          loadSettings: async () => ({
+            enabled: true,
+            url: "http://listener.test",
+            credential: row.cred,
+          }),
+          fetch: async () => {
+            attempts += 1;
+            return Response.json(row.body, { status: row.status });
+          },
+        }),
+      });
+      await fixedRig.teller.tellOverdue(evidenceOf());
+      await settled();
+      expect(attempts, row.name).toBe(1);
+      expect(fixedRig.waits, row.name).toEqual([]);
+      expect(
+        fixedRig.warnings.map((w) => w.message),
+        row.name
+      ).toContain("legion: the owner was not told about this session's stuck tool call");
+    }
+  } finally {
+    forgetBrokerClients();
   }
 });
 

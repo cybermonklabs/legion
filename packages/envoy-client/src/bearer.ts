@@ -91,17 +91,18 @@ export interface RequestCredential {
   /**
    * Tells the credential that the server said the token it presented for `session` (the same
    * argument `headers` takes, and nothing for the credential the caller was built with) is not
-   * live, so that token is never presented again: Dispatch answers `401 BROKER_TOKEN_NOT_ACTIVE`
-   * for a broker token the broker no longer holds live, such as one a person's revoke ended before
-   * it lapsed, and a caller that is told so presents again once (`DispatchClient`'s `#send`).
+   * live, so that token is never presented again: Dispatch and the Envoy listener answer
+   * `401 BROKER_TOKEN_NOT_ACTIVE` for a broker token the broker no longer holds live, such as one
+   * a person's revoke ended before it lapsed.
    * `presented` is the very object of `headers`' answer the dead token went out in: where given,
    * the credential drops that token alone, from the session it was presented for, and keeps a
-   * token it traded since and the token of a session its caller moved to in between. The next
-   * `headers` presents the token the credential holds now, and trades where it holds none. A
-   * broker credential has its client drop the token. A bearer has none: it holds no other token
-   * to present.
+   * token it traded since and the token of a session its caller moved to in between. Returns
+   * `true` only when this refreshable credential actually invalidated (or already superseded)
+   * that exact presentation so a subsequent `headers` call will not reuse it; `false` when the
+   * presentation is unrecognized or this credential cannot drop and trade a fresh token. A bearer
+   * has no hook: it holds no other token to present.
    */
-  stale?(session?: string, presented?: Readonly<Record<string, string>>): void;
+  stale?(session?: string, presented?: Readonly<Record<string, string>>): boolean;
   /**
    * The identity a presentation was made as, for `presented`, the very object one of `headers`'
    * answers was, where the credential can present as more than one: a broker credential follows

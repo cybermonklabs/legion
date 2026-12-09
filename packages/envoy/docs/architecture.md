@@ -304,12 +304,13 @@ holds `reason: "sender_rate_limited"`, `retry_after_seconds` (the same seconds),
 This message was not sent. This listener lets one session send <rate> messages a minute and
 <burst> at once. You can send it again after <seconds> seconds.` with the values filled in. Where
 a value in the sentence is 1 its noun is singular: `1 message a minute`, `after 1 second`.
-The general Envoy client (`packages/envoy-client/src/transport.ts`) sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429.
-The Legion stall teller (`packages/pi-legion/src/stall-teller.ts`) uses its own `retry: false` client, waits every `sender_rate_limited` delay and reuses one key.
-It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first.
-The phase reminder leaves this rate refusal pending and publishes under the same key at the run's next reminder.
-The daemon names no sender, so it does not receive this listener's sender-rate refusal.
-This is not the 429 of the broker token check, `too many access tokens checked from this address`, whose log line's reason is `rate_limited`.
+The general Envoy client (`packages/envoy-client/src/transport.ts`) sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429 or a 401, and its error keeps a 429's `Retry-After` header even when the body did not arrive.
+The Legion stall teller (`packages/pi-legion/src/stall-teller.ts`) uses its own `retry: false` client and sends every 429 again under one key. A sender-rate refusal waits the later of its body's `retry_after_seconds` and its `Retry-After` header; other 429s wait their existing backoff or the header's floor, whichever is longer.
+It sends a 401 `BROKER_TOKEN_NOT_ACTIVE` again only when the session's credential is a refreshable broker credential that dropped the exact token the listener refused; a fixed bearer, an absent credential, a generic 401 and a 403 stay final.
+It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first. A wait that would cross four minutes ends the notice; the cap is not extended.
+The phase reminder leaves every 429 and a recovered inactive-token 401 pending: it saves a not-before time for its report key (`reportNotBefore`) in its record, which Oh My Pi's transcript entry and Claude Code's state file both restore, delays no worker reminder, and publishes under the same key at the first reminder at or after that time.
+The daemon's outbox sends a role message again under its row's key after the later of its backoff and the `Retry-After` header on any 429, and after a 401 `BROKER_TOKEN_NOT_ACTIVE` only where its listener credential is the broker token transport that dropped that token. It names no sender, so it does not receive this listener's sender-rate refusal.
+The 429 of the broker token check, `too many access tokens checked from this address`, whose log line's reason is `rate_limited`, names its wait only in its `Retry-After` header.
 
 A counted message costs its sender one where the route stores it, may have stored it or reports
 a wake for it, whatever it answers (`senderCharge`). So a send to a target with no entry costs

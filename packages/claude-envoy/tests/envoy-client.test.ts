@@ -185,7 +185,7 @@ function waitingCredential(words: string, ready: () => string | undefined = () =
         signal?.addEventListener("abort", () => reject(new Error(words)), { once: true })
         return promise
       },
-      stale: () => {},
+      stale: () => false,
       secret: () => "",
     },
   }

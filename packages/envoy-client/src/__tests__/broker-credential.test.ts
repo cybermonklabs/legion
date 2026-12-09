@@ -761,8 +761,12 @@ test("stale() for a presentation drops that presentation's token alone, never th
   session = "session-two";
   const two = await credential.headers("GET", url);
   expect(broker.trades).toHaveLength(2);
+  // An unrecognized headers object is never treated as a valid exact presentation and drops nothing.
+  expect(credential.stale?.(undefined, { Authorization: deadOne.Authorization })).toBe(false);
+  expect((await credential.headers("GET", url)).Authorization).toBe(two.Authorization);
+  expect(broker.trades).toHaveLength(2);
 
-  credential.stale?.(undefined, deadOne);
+  expect(credential.stale?.(undefined, deadOne)).toBe(true);
   // The session the host is on now keeps its token: no trade.
   expect((await credential.headers("GET", url)).Authorization).toBe(two.Authorization);
   expect(broker.trades).toHaveLength(2);
@@ -773,9 +777,10 @@ test("stale() for a presentation drops that presentation's token alone, never th
   );
   expect(broker.trades).toHaveLength(3);
 
-  // A presentation told stale after its client traded a fresher token leaves the fresher one.
+  // A presentation told stale after its client traded a fresher token leaves the fresher one,
+  // and still reports true because that dead presentation is no longer reusable.
   const fresher = await credential.headers("GET", url);
-  credential.stale?.(undefined, deadOne);
+  expect(credential.stale?.(undefined, deadOne)).toBe(true);
   expect((await credential.headers("GET", url)).Authorization).toBe(fresher.Authorization);
   expect(broker.trades).toHaveLength(3);
 });

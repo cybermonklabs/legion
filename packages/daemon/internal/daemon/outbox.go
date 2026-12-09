@@ -501,9 +501,9 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 // the answer's status and code and the error, for every other final refusal. For every other
 // answer it logs nothing and says false, and the executor gives that answer its own end: a 404
 // that says no live session holds the role keeps the executor's own answer to it, and a 5xx, a
-// 504, a transport error, a 408 and a 429 sender_rate_limited are sent again under the row's own
-// key on its backoff. Every executor that publishes a role message (the notice, the role message,
-// the conflict notice, the kept role messages, the update ask, the controller notice, and the
+// 504, a transport error, a 408, any 429 and a broker-invalidated 401 are sent again under the
+// row's own key on its backoff (and any Retry-After floor). Every executor that publishes a role
+// message (the notice, the role message, the conflict notice, the kept role messages, the update
 // merge-queue removal and merge-forward message) ends its row on it.
 func (r *outbox) refusedForGood(err error, streamRefused, refused string, fields ...any) bool {
 	var stream notify.ErrStreamRefused
@@ -1016,9 +1016,18 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
+	listenerWait := notify.RetryAfter(cause, now)
+	if listenerWait > delay {
+		delay = listenerWait
+	}
 	nextAt := now.Add(delay)
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
+		if listenerWait > 0 {
+			if floor := now.Add(listenerWait); floor.After(nextAt) {
+				nextAt = floor
+			}
+		}
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
 	return r.retryAt(ctx, row, nextAt, cause)
@@ -3009,10 +3018,11 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
 		what: "the hook prompt", subject: "the " + payload.Hook + " hook's prompt for " + row.Issue,
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
-		kept:          "outbox hook prompt finished: the listener keeps it for the role's next holder",
-		streamRefused: "outbox hook prompt finished undelivered: the message bus stream refused the prompt",
-		refused:       "outbox hook prompt finished undelivered: the listener refuses it however often it is sent",
-		fields:        []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
+		kept:               "outbox hook prompt finished: the listener keeps it for the role's next holder",
+		streamRefused:      "outbox hook prompt finished undelivered: the message bus stream refused the prompt",
+		refused:            "outbox hook prompt finished undelivered: the listener refuses it however often it is sent",
+		refusalUndelivered: true,
+		fields:             []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
 	})
 	if ended != nil {
 		return ended

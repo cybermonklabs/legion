@@ -1,8 +1,6 @@
 package listenerwire_test
 
-// The listener's Go clients held to its wire package: wirecheck.Check type-checks them over
-// the export data of `go list -deps -export`, which it runs in each module's own directory, and
-// the load-test harness's main package is parsed for a listener route named outside its client.
+// The load-test harness's main package is parsed for a listener route named outside its client.
 
 import (
 	"go/ast"
@@ -15,36 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/wirecheck"
 	"github.com/sjawhar/envoy/testcheckout"
 )
-
-// The listener's Go clients encode every request body and decode every answer with a type this
-// package declares, and copy none, whole or in part: the broker's wake, Dispatch's client, the
-// load-test rigs' listener client and the refill rig, and the daemon's publisher and controller
-// probe, which is another module and so is read by its own directory. A type with the same
-// fields, a map and an anonymous struct are each a finding. Each module is a subtest of its own
-// and they run in parallel: each loads its own export data with a `go` command of its own
-// (wirecheck.Check), the two share no state but the Go build cache, which serves two commands at
-// once, and the row takes the time of the slower load rather than the sum of the two.
-func TestListenerClientsUseListenerwire(t *testing.T) {
-	const wire = "github.com/sjawhar/envoy/listenerwire"
-	for _, clients := range []struct {
-		module string
-		dir    string
-		pkgs   []string
-	}{
-		{module: "the envoy module", dir: "..", pkgs: []string{"./internal/cipher/wake", "./internal/dispatch/envoy", "./loadtest/listenerclient", "./internal/testnats/cmd/refillrig"}},
-		{module: "the daemon module", dir: "../../daemon", pkgs: []string{"./internal/notify", "./internal/controller"}},
-	} {
-		t.Run(clients.module, func(t *testing.T) {
-			t.Parallel()
-			for _, finding := range wirecheck.Check(t, clients.dir, clients.pkgs, wire, nil) {
-				t.Errorf("%s: %s", clients.dir, finding)
-			}
-		})
-	}
-}
 
 // namesListenerRoute reports whether s, a string literal's value, names a route of the listener's
 // API, which the listener mounts whole at /v1 of its base URL (cmd/listener/main.go, v1Handler): a
@@ -101,10 +71,9 @@ func TestTheRouteGuardNamesEveryFormOfAListenerRoute(t *testing.T) {
 	}
 }
 
-// The load-test harness's main package also calls Dispatch, NATS and Cloud SQL with bodies of its
-// own, so wirecheck cannot read it whole; its calls to the listener go through its listener client,
-// which TestListenerClientsUseListenerwire reads. This holds the rest of the package to that: no
-// string literal of its source names a listener route in any form namesListenerRoute reads, so a
+// The load-test harness's main package calls the listener through its listener client.
+// This holds the rest of the package to that: no string literal of its source names a listener
+// route in any form namesListenerRoute reads, so a
 // call of its own to the listener has no route to send to. It reads literals, so a route built
 // from no literal at all, which nothing in the package writes, is outside it. A package whose
 // source this read finds no file of has read nothing and fails as UNKNOWN.

@@ -2074,13 +2074,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly order?: "envoy.ts" | "legion.ts";
       /** The session manager's `ensureOnDisk`: a publish that succeeds at once, unless given. */
       readonly ensureOnDisk?: () => Promise<void>;
+      /** Threshold for architect notification; 99 by default to keep mocked panes quiet. */
+      readonly architectAfter?: number;
+      /** Additional HTTP route handler for listener/daemon routes. */
+      readonly extraRoutes?: (
+        url: URL,
+        body: unknown,
+        init: RequestInit | undefined
+      ) => Response | Promise<Response> | undefined;
     }) => {
       let owed = options.owed ?? owesWork;
-      // Nothing in these panes reaches the architect: the notice a run of reminders earns is the
-      // real binary's case (extensions/legion-phase-stall-omp.test.ts), so the threshold is put
-      // out of every mocked pane's reach and the reminding itself is what is measured here.
-      process.env.LEGION_STALL_ARCHITECT_AFTER = "99";
-      // The pane's workspace is a jj repository, as an issue workspace is: `handoff_complete`
+      process.env.LEGION_STALL_ARCHITECT_AFTER = String(options.architectAfter ?? 99);
       // finds the commit it reports there with PATH's jj. REPO-43 stands at retro, a phase that
       // writes no handoff, so the commit is the one the workspace stands on.
       const workspace = await createJjWorkspace();
@@ -2126,7 +2130,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         asyncJobs: options.asyncJobs,
         order: options.order,
         ensureOnDisk: options.ensureOnDisk,
-        extraRoutes: (url, _body, init) => {
+        extraRoutes: (url, body, init) => {
+          const custom = options.extraRoutes?.(url, body, init);
+          if (custom !== undefined) return custom;
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             return Response.json(state.issues["REPO-43"]);
           }
@@ -3879,6 +3885,51 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await fires(resumedCounting);
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
+
+      // A resumed worker whose restored transcript entry carries a keyed reportNotBefore in the
+      // future keeps sending worker reminders without publishing to the architect before that time.
+      const futurePublishes: unknown[] = [];
+      const futureKey = "11111111-1111-4111-8111-111111111111";
+      const futureBranch = [
+        {
+          type: "custom",
+          customType: PHASE_STALL_ENTRY,
+          data: {
+            state: "active",
+            count: 2,
+            reported: false,
+            reportKey: futureKey,
+            reportNotBefore: Date.now() + 60_000,
+            lastMessage: "Still waiting on rate limit.",
+          },
+        },
+      ];
+      const resumedDeferred = await bootStalling({
+        branch: futureBranch,
+        architectAfter: 2,
+        extraRoutes: (url, body) => {
+          if (url.pathname === "/v1/messages/publish") {
+            futurePublishes.push(body);
+            return Response.json({
+              event_id: "evt-1",
+              source: "agent",
+              source_event_id: "agent.ses_stall.evt-1",
+              source_session: "ses_stall",
+              topic: "notifications.role.legion-omp-repo-42-architect",
+              dedupe_key: "publish.k",
+              issued_at: 1,
+              payload_summary: "stalled",
+              trace_id: "t-1",
+              holder: "ses_arch",
+            });
+          }
+          return undefined;
+        },
+      });
+      expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
+      await fires(resumedDeferred);
+      expect(steered(resumedDeferred)).toEqual([steeredReminder(STALL_REMINDER)]);
+      expect(futurePublishes).toEqual([]);
     });
 
     test("a sub-architect is never reminded", async () => {
