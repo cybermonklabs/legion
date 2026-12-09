@@ -2001,7 +2001,7 @@ STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:lint_boundary_steps",
         "packages/envoy/.golangci-boundaries.yml",
-        "lint's boundary step runs `golangci-lint run -c .golangci-boundaries.yml` in packages/envoy",
+        "lint's boundary step runs `golangci-lint run -c .golangci-boundaries.yml` in packages/envoy twice, untagged and with `--build-tags testhooks`",
     ),
     (
         "//.github/ci/jobs:lint_boundary_steps",

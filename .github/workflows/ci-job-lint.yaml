@@ -538,7 +538,16 @@ jobs:
           go run ./cmd/dispatch-modules $mode || status=1
           go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
           patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
-          if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+          # Two runs of one lint over the same patterns: the untagged run reads the production
+          # build, the !testhooks twins among it, and the run with testhooks reads the test hooks'
+          # files, which only that tag builds.
+          if [ -n "$patterns" ]; then
+            "$golangci" run -c .golangci-boundaries.yml $patterns || status=1
+            "$golangci" run -c .golangci-boundaries.yml --build-tags testhooks $patterns || status=1
+          else
+            echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"
+            status=1
+          fi
           exit "$status"
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job

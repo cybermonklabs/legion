@@ -1,9 +1,13 @@
 # golangci-lint's configuration for the boundaries of this module's code. The lint job's step
 # "Dispatch reaches Envoy through public packages" (.github/workflows/ci-job-lint.yaml) runs it from
 # this directory, with the golangci-lint that GolangciVersion in
-# tools/quality/internal/tools/golangci.go pins:
+# tools/quality/internal/tools/golangci.go pins, twice over the same patterns: untagged, which reads
+# the production build and its !testhooks twins, and with testhooks, which reads the test hooks'
+# files:
 #
-#   golangci-lint run -c .golangci-boundaries.yml $(go run ./cmd/dispatch-modules patterns)
+#   patterns=$(go run ./cmd/dispatch-modules patterns)
+#   golangci-lint run -c .golangci-boundaries.yml $patterns
+#   golangci-lint run -c .golangci-boundaries.yml --build-tags testhooks $patterns
 #
 # Any finding fails the step, and with it the lint job (.github/ci-notes/ci.md, "Dispatch reaches
 # Envoy through public packages"). The root .golangci.yml is the quality report's, which only

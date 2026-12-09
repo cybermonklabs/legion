@@ -1872,15 +1872,19 @@ its pin (a FAILED row), or when a path has no class or one the table does not ho
 check is read by Legion's daemon, which wakes the pull request's roles on "`<head>` failed
 quality-report", so a role sees a tool that could not read the change as it sees any failed
 check. It is neutral when a row is PARTIAL and none is FAILED: the tool ran, and the change holds
-files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that the
-default build tags leave out); the row keeps the counts of what it read, and the summary names
-each file it did not, so the row is neither clean nor failed. golangci-lint loads packages under
-the default build tags, so the report first asks go list which packages of the change those tags
-load (`tools/quality/internal/tools/golangci.go#golangciInventory`), and runs go list and the
-linter alike with the caller's `GOFLAGS` cleared. The linter exits 7 on a package whose every Go
-file a build constraint leaves out, so the report leaves such a package out of the linter's
-packages and names its changed files with the rest, also where a changed go.mod, go.sum, go.work
-or go.work.sum selects the whole module. A side left with no package to lint while it holds
+files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that its
+module's build tags leave out); the row keeps the counts of what it read, and the summary names each
+file it did not, so the row is neither clean nor failed. golangci-lint loads the packages of
+`packages/envoy` under the build tag `testhooks`, which that module's tests and vet pass, and those
+of every other module under the default build tags, since those modules test against Envoy's
+production build (`tools/quality/internal/tools/golangci.go#golangciTags`). So in `packages/envoy` a
+changed `!testhooks` twin is a file the linter does not read. The report first asks go list which
+packages of the change those tags load
+(`tools/quality/internal/tools/golangci.go#golangciInventory`), and runs go list and the linter
+alike with the same tags and with the caller's `GOFLAGS` cleared. The linter exits 7 on a package
+whose every Go file a build constraint leaves out, so the report leaves such a package out of the
+linter's packages and names its changed files with the rest, also where a changed go.mod, go.sum,
+go.work or go.work.sum selects the whole module. A side left with no package to lint while it holds
 changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or
 one the linter cannot type-check. GitHub and the daemon count neutral as passed. Otherwise it is
 success. A new finding never fails it. The report writes the
@@ -1929,7 +1933,8 @@ The step reads golangci-lint's version from `tools/quality/internal/tools/golang
 It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, where `<goversion>` is `go env GOVERSION` read outside the repository with `GOWORK=off` and an empty `GOFLAGS`, the same context used for the install and the quality report (`tools/quality/internal/tools/golangci.go#golangciInstall`).
 The quality report later runs that binary from the directory under its cache (`tools/quality/internal/run/env.go#DefaultCache`) and installs it only where no binary is there, so a pull-request run builds golangci-lint once.
 
-Next, the step runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then three commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"`, and the installed `golangci-lint` with `-c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
+Next, the step runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then four commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"`, and the installed `golangci-lint` with `-c .golangci-boundaries.yml` twice over the patterns that `go run ./cmd/dispatch-modules patterns` prints, untagged and then with `--build-tags testhooks`.
+The untagged run reads the production build, the `!testhooks` twins among it, and the tagged run reads the files of the test hooks, which only `testhooks` builds (`packages/envoy/cmd/dispatch/README.md`).
 It records each of those commands' statuses and fails at its end when any failed, so one run shows every failure; where `patterns` fails or prints nothing, the step prints an `::error` and does not run the lint.
 A failure of the version read, the install or the mode script fails the step before those commands run.
 

@@ -61,7 +61,8 @@ held the report behind the Bazel steps would cover only the readers named today,
 ## Why the boundary step ends before the quality report starts
 
 The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint into
-`$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, then runs it.
+`$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, then runs it, one run after
+another: for `prove`, and twice for the lint, untagged and with `--build-tags testhooks`.
 It reads `<goversion>` with `go env GOVERSION` and runs `go install` in a staging directory outside
 the repository, both with `GOWORK=off` and an empty `GOFLAGS`.
 This matches the quality report's cache key and Go context
