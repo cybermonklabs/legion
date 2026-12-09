@@ -182,8 +182,8 @@ jobs:
         # carried to hold it, plus the longest single ladder of the Dockerfile it builds, since a
         # build runs its fetches one after another and pays a fault window once, through the first
         # fetch that meets it: the `go mod download` that packages/daemon/docker/worker.Dockerfile
-        # runs in its `go` stage, 5 x 900 + 150 = 4650 s, above its 600 s ladders,
-        # 5 x 600 + 150 = 3150 s each. 1800 + 4650 = 6450 s -> 108 min.
+        # runs in its `go` stage, 5 x (900 + 5) + 150 = 4675 s, above its 600 s ladders,
+        # 5 x (600 + 5) + 150 = 3175 s each. 1800 + 4675 = 6475 s -> 108 min.
         # Its floor: 7-day max 1278 s (job 143490939701) + ladder 429.5 s -> 29 min, above the 27
         # min other work 179 s (run 47321750565) leaves.
         timeout-minutes: 29

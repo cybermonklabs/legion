@@ -112,8 +112,8 @@ the job's other measured work (and `STEP_TIMEOUT_MINUTES` where it reaches
 
 In `docker`, each build step's own retry arithmetic adds its measured build maximum (234 s for the
 smoke build over runs 43834530574 to 43983059481; 25 s for the publish build in job 141248134998)
-to the longest single ladder of packages/envoy/docker/Dockerfile, 5 x 600 + 150 = 3150 s:
-`234 + 3150 = 3384 s -> 57 min` and `25 + 3150 = 3175 s -> 53 min`. Both fit inside `docker`'s
+to the longest single ladder of packages/envoy/docker/Dockerfile, 5 x (600 + 5) + 150 = 3175 s:
+`234 + 3175 = 3409 s -> 57 min` and `25 + 3175 = 3200 s -> 54 min`. Both fit inside `docker`'s
 80-minute limit less its other measured work.
 
 `release_build` keeps `main`'s 10-minute limit. Its longest measured run, 436 s, leaves 2 minutes for

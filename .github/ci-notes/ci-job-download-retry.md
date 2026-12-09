@@ -40,8 +40,11 @@ download-retry-images-worker jobs holds its build to has three terms.
 
 The first is the price the key holding that build puts on it where the image is built for real:
 its measured build time plus the longest single ladder of the Dockerfile it builds, the two terms
-that key's price comment carries. A build that runs past the price its own key puts on it still
-fails.
+that key's price comment carries. A ladder of the inline `retry()` is priced
+`5 x (<bound> + 5) + 150 s`: five attempts, each sent TERM at its bound and KILL five seconds
+later if TERM did not end it, and the 150 s of sleeps between them
+(packages/daemon/docker/worker.Dockerfile, THE INLINE retry()). A build that runs past the price
+its own key puts on it still fails.
 
 The second is the probe's 20 s. None of those keys holds the probe, which is this rig's own:
 `report` measures a build from the moment its proxy started, and the probe's two requests are
@@ -83,10 +86,10 @@ images jobs as the third term above says:
 - The worker image: the key of `.github/workflows/worker-image.yaml#build` job, which holds
   that build and no other fetch but the ci-ok report: 1800 s, the 30 minutes the job carried,
   which holds its build, plus the `go mod download` that packages/daemon/docker/worker.Dockerfile
-  runs in its `go` stage, 5 x 900 + 150 = 4650 s. That key names no measured build of its own, so
-  its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 74 inline
-  retries in 24 RUN lines: 49 in 22, and the 25 curls of two more (mise's tarball, and the notices
-  stage's 17 reads and 7 HEAD checks).
+  runs in its `go` stage, 5 x (900 + 5) + 150 = 4675 s. That key names no measured build of its
+  own, so its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 74
+  inline retries in 24 RUN lines: 49 in 22, and the 25 curls of two more (mise's tarball, and the
+  notices stage's 17 reads and 7 HEAD checks).
   The recorded calls other than the four tar-stage calls took 337.0 s in job 138409597020, 338 s rounded up: the go-modules
   download's four, 133.2 s; the plugin workspace install's one, 56.8 s; the runtime-base RUN's apt
   and pgdg calls, 45.9 s; the three other `apt-get update` calls' three each, 64.2 s; the
@@ -108,10 +111,10 @@ images jobs as the third term above says:
   The git fetch failed on a CONNECT 504 in 0.046 s in a gVisor pod.
   These are allowances, not measurements of the new stage.
   Their charge is `4 x 4 x 46 + 2 x 4 x 1 = 744 s`, making the failed-attempt term 1098 s.
-  1800 + 4650 + 20 + 74 x 150 + 1098 = 18668 s.
+  1800 + 4675 + 20 + 74 x 150 + 1098 = 18693 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
   names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
-  download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s each. Its six
+  download` that packages/envoy/docker/Dockerfile runs, at 5 x (600 + 5) + 150 = 3175 s each. Its six
   retried calls are in five RUN lines (`apk add --no-cache git`, `apt-get update` and `apt-get
   install`, `bun install`, the go-licenses install and `go mod download`). The failed attempts of
   five of them took 139.7 s in job 138409597173, 140 s rounded up: the `bun install`'s one, 108.5
@@ -119,17 +122,17 @@ images jobs as the third term above says:
   three, 21.5 s; `go mod download`'s three, 9.3 s; and the go-licenses install's four, 0.5 s. Its
   `apk add` is charged four failed attempts of 1 s each (as the worker tar stage's `apk add`
   above), adding 4 s for 144 s in all.
-  203 + 3150 + 20 + 6 x 150 + 144 = 4417 s.
+  203 + 3175 + 20 + 6 x 150 + 144 = 4442 s.
 - The held-port image: the same key, whose comment names this build's 11 s in the same job, plus
   the `go mod download` that packages/envoy/infra/host/heldportwrapper/Dockerfile runs in its
-  wrapper stage, 5 x 600 + 150 = 3150 s. Its two retried calls are in two RUN lines (`apk add
+  wrapper stage, 5 x (600 + 5) + 150 = 3175 s. Its two retried calls are in two RUN lines (`apk add
   --no-cache git` and `go mod download`): `go mod download`'s four failed attempts took 28.7 s, 29
   s rounded up, and `apk add` is charged four failed attempts of 1 s each, 4 s, for 33 s in all.
-  11 + 3150 + 20 + 2 x 150 + 33 = 3514 s.
+  11 + 3175 + 20 + 2 x 150 + 33 = 3539 s.
 - The browser image: 71 s, the largest cold "Build and push" step in runs 42429205771,
   45386202309 and 45689869465, plus the `apt-get install` of the package set in
   .github/docker/browser.Dockerfile,
-  5 x 300 + 150 = 1650 s, above the signing key's and the index read's 750 s each.
+  5 x (300 + 5) + 150 = 1675 s, above the signing key's and the index read's 775 s each.
   Its final stage makes three retried calls, the signing key, `apt-get update` and `apt-get install`.
   Their failed attempts took 21.3 s, 22 s rounded up: the update's three, 21.2 s, and the key's
   three, 0.2 s.
@@ -138,7 +141,7 @@ images jobs as the third term above says:
   of 22 s, rounded above the final stage's recorded aggregate.
   The key and git each get four failed attempts of 1 s, as for the worker stage.
   Their charge is `2 x 4 x 22 + 2 x 4 x 1 = 184 s`, making the failed-attempt term 206 s.
-  Seven calls across three RUN lines give 71 + 1650 + 20 + 7 x 150 + 206 = 2997 s.
+  Seven calls across three RUN lines give 71 + 1675 + 20 + 7 x 150 + 206 = 3022 s.
 
 The builds do not fit one job. With its 300 s of base image pulls, the 900 s smoke build and about
 200 s of checkout, bypass clearing and rig steps, one job holding the Envoy, held-port, browser
@@ -188,8 +191,8 @@ download-retry-images-apk builds the Envoy and held-port images with `--hosts al
 alone, as the legs of one matrix (`envoy-apk` and `heldport-apk`, shown as
 download-retry-images-envoy-apk and download-retry-images-heldport-apk). Each leg is a runner job
 of its own: `envoy-apk` builds packages/envoy/docker/Dockerfile with G = 190 s and report budget
-4417 s, and `heldport-apk` builds the smoke image unproxied and then builds
-packages/envoy/infra/host/heldportwrapper/Dockerfile with G = 290 s and report budget 3514 s.
+4442 s, and `heldport-apk` builds the smoke image unproxied and then builds
+packages/envoy/infra/host/heldportwrapper/Dockerfile with G = 290 s and report budget 3539 s.
 
 Neither the `envoy` nor the `heldport` run of download-retry-images lists `alpinelinux.org`: in
 both Dockerfiles `apk add --no-cache git` runs first in the Go build stage, so listing
@@ -360,7 +363,8 @@ which redirects to launchpadlibrarian.net, then tries
 `https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}` and
 `https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}`, in that order.
 Each address goes through the canonical `retry 65`: curl has a 15 s connect timeout and a
-60 s transfer limit, inside the retry's 65 s per-attempt bound.
+60 s transfer limit, inside the retry's 65 s per-attempt bound, at which `timeout` sends TERM,
+and KILL five seconds later if TERM did not end curl.
 And Oh My Pi's model catalog, which images job 138228770096 showed passing (round 62):
 api.commandcode.ai (commandcode.ai), api.kilo.ai (kilo.ai), api.venice.ai (venice.ai),
 catalog.stencil.so (stencil.so), coding-intl.dashscope.aliyuncs.com (aliyuncs.com),
@@ -458,7 +462,7 @@ stage's go-licenses install decides proxy.golang.org first, at 5.8 s in outage 1
 go-get hosts from 156.9 s), so none is faulted. An Envoy run that listed storage.googleapis.com and
 those go-get hosts alone would open its outage at the download's first request there and fault it.
 INFRA-1310's architect ruled at 07:29Z on 2026-11-25 that the arm adds no such run: it would run
-every lane for about two hours more and add its build's 4417 s to download-retry-images' key, to
+every lane for about two hours more and add its build's 4442 s to download-retry-images' key, to
 prove the inline `retry()` that other RUN lines prove under fault, the same `go mod download` among
 them in the held-port image's wrapper stage and the worker image's go-modules stage. In
 run 45383555145 (job 138409597173, at fbcc6647), a window per host faulted each Envoy host from

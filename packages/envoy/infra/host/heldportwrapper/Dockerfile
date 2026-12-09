@@ -27,7 +27,8 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # version pin: Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update, and the base image's digest is the pin.
 # The fetch retries on this file's canonical loop, five attempts, the fifth starting 150 s after
-# the first; this base's busybox carries the `timeout` the loop bounds an attempt with. 420 s an
+# the first; this base's busybox carries the `timeout`, its `-k` too, with which the loop sends an
+# attempt TERM at its bound and KILL five seconds later. 420 s an
 # attempt, as the go-base stage of packages/daemon/docker/worker.Dockerfile gives its own
 # `apk add`: under `--no-cache` each attempt reads Alpine's index from its CDN again and then
 # fetches git's packages, so a retry also retries the index read. Both network RUNs of this file
@@ -35,7 +36,7 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # copy (THE INLINE retry()): apk's pattern here, go's for the module download below.
 # hadolint ignore=DL3018
 RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -55,7 +56,7 @@ COPY packages/envoy /src/packages/envoy
 # stays bare. Both stay in this one layer: the wrapper's sources are already copied in above, so a
 # layer of its own would be rebuilt by every source change anyway.
 RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \

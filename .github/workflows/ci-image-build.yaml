@@ -215,9 +215,9 @@ jobs:
 
       # Measured build: 250 s (run 46662415000, job 142704689659), above the two native
       # pgvector-textsearch legs' 45 and 50 s (jobs 142704637544 and 142704637533).
-      # The browser's longest single fetch ladder is apt-get install: 5 x 300 + 150 = 1650 s,
-      # above its key and index ladders' 750 s each; its RUN fetches are serial, so one fault
-      # window is paid once. Own arithmetic: 250 + 1650 = 1900 s -> 32 min.
+      # The browser's longest single fetch ladder is apt-get install: 5 x (300 + 5) + 150 = 1675 s,
+      # above its key and index ladders' 775 s each; its RUN fetches are serial, so one fault
+      # window is paid once. Own arithmetic: 250 + 1675 = 1925 s -> 33 min.
       # Cut to fit: other work 53 s (run 47105859696) leaves 6 min inside the 7-minute job.
       # No run has measured this combined recipe, so it has no floor (the Budgets note).
       - name: Build and push

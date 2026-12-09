@@ -57,7 +57,7 @@ ARG PGDG_KEY_SHA256
 # The local checksum check remains outside the retry.
 # hadolint ignore=DL3008
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -83,7 +83,7 @@ WORKDIR /src/pg_textsearch
 # worker.Dockerfile records the same shallow fetch's 0.75 s gVisor measurement and 60 s bound.
 # Checkout and compilation stay outside the retry.
 RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -137,15 +137,16 @@ ARG RUNNER_UID=1001
 # they never reach the pushed image.
 # Its three fetches retry in the one inline loop every network RUN of this repository's
 # Dockerfiles opens with (packages/daemon/docker/worker.Dockerfile describes it above its first
-# copy, THE INLINE retry()), on the bounds packages/daemon/docker/worker.Dockerfile writes: 120 s
-# for the signing key, one small file, and for the index read, 300 s for the package set, and the
+# copy, THE INLINE retry(): TERM at an attempt's bound, KILL five seconds later), on the bounds
+# packages/daemon/docker/worker.Dockerfile writes: 120 s for the signing key, one small file, and
+# for the index read, 300 s for the package set, and the
 # index read carries apt's error-mode option, so a failed index fails the attempt rather than
 # warning past it. Its `permanent` pattern holds curl's and apt-get's answers no retry changes, so
 # a 404 of the key or of a package ends the RUN at that attempt. The key's URL and the
 # repository's are each set once and both fetched and named from that one variable, so a fetch
 # that exhausts its attempts names what it failed on (dispatch://INFRA-1545, round 37).
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \

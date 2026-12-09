@@ -128,7 +128,7 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # Untagged tests run NATS in process. Only the natslive job needs its server images.
       - name: Pull test container images
-        # Retry arithmetic: 1 image(s) x 450 s (.github/actions/pull-test-images) -> 8 min.
+        # Retry arithmetic: 1 image(s) at 5 x (60 + 5) + 150 = 475 s each (.github/actions/pull-test-images) -> 8 min.
         timeout-minutes: 8 # fits: other 1023 s (run 47473133660) leaves 27m
         uses: ./.github/actions/pull-test-images
         with:
@@ -811,8 +811,8 @@ jobs:
       # internal/bus) and of the listener's refusal of it start, and tests3.Image, pulled first for
       # the reason the action gives.
       - name: Pull test container images
-        # Retry arithmetic: 5 image(s) x 450 s (.github/actions/pull-test-images) -> 38 min.
-        timeout-minutes: 38 # fits: other 222 s (run 47450933848) leaves 56m
+        # Retry arithmetic: 5 image(s) at 5 x (60 + 5) + 150 = 475 s each, 2375 s (.github/actions/pull-test-images) -> 40 min.
+        timeout-minutes: 40 # fits: other 222 s (run 47450933848) leaves 56m
         uses: ./.github/actions/pull-test-images
         with:
           consts: |

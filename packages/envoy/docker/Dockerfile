@@ -76,10 +76,11 @@ COPY docs/site/package.json docs/site/package.json
 # dependency the root lockfile pins for the four workspaces the filters below name, tens of
 # megabytes of tarballs, so an attempt gets 600 s. Each network RUN of this file opens with the
 # inline retry() packages/daemon/docker/worker.Dockerfile describes above its first copy (THE
-# INLINE retry()), with its own `permanent` pattern for the tools it runs: Bun's here, apk's for
-# git, go's for the module downloads, apt-get's for the runtime's packages.
+# INLINE retry(): TERM at an attempt's bound, KILL five seconds later), with its own `permanent`
+# pattern for the tools it runs: Bun's here, apk's for git, go's for the module downloads,
+# apt-get's for the runtime's packages.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -121,13 +122,14 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # version pin: Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update, and the base image's digest is the pin.
 # The fetch retries on this file's canonical loop, five attempts, the fifth starting 150 s after
-# the first; this base's busybox carries the `timeout` the loop bounds an attempt with. 420 s an
+# the first; this base's busybox carries the `timeout`, its `-k` too, with which the loop sends an
+# attempt TERM at its bound and KILL five seconds later. 420 s an
 # attempt, as the go-base stage of packages/daemon/docker/worker.Dockerfile gives its own
 # `apk add`: under `--no-cache` each attempt reads Alpine's index from its CDN again and then
 # fetches git's packages, so a retry also retries the index read.
 # hadolint ignore=DL3018
 RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -143,7 +145,7 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 # download to separate out, so the retry wraps the script: 600 s an attempt, one module tree
 # fetched from the proxy and compiled.
 RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -155,7 +157,7 @@ COPY packages/envoy/go.mod packages/envoy/go.sum ./
 # of module zips from the proxy: 600 s an attempt. The builds that follow read this cache and
 # download nothing, so they stay bare.
 RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -228,7 +230,7 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # (.github/scripts/check-download-retry.sh's rule 5). groupadd, useradd, mkdir and chown fetch
 # nothing and stay bare.
 RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \

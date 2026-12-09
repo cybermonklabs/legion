@@ -396,9 +396,16 @@ WORKDIR /repo
 # THE INLINE retry(), the same text in every network RUN of this file and of
 # packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile and
 # .github/docker/browser.Dockerfile (.github/scripts/ci-retry.test.sh extracts each copy and
-# drives it): five attempts of the command under `timeout <bound>`, the fifth starting 150 s after
-# the first, so a transient fault is retried at R1's floor (dispatch://INFRA-1545) and a
-# persistent one fails the RUN after the fifth. Each attempt's standard error goes to a file and
+# drives it): five attempts of the command under `timeout -k 5 <bound>`, the fifth starting 150 s
+# after the first, so a transient fault is retried at R1's floor (dispatch://INFRA-1545) and a
+# persistent one fails the RUN after the fifth. Each attempt gets TERM at its bound, measured from
+# its own start, and KILL five seconds later if TERM did not end the command, the grace
+# .github/scripts/ci-retry.sh's retry_fetch gives, so a command that ignores TERM still ends its
+# attempt and the next one starts; a ladder's worst case is 5 x (<bound> + 5) + 150 s. The Debian
+# stages' GNU timeout exits 137 when its KILL fires. The Alpine stages' BusyBox timeout (1.37.0 in
+# both Alpine bases here; its coreutils/timeout.c reads `-k`) execs the command in its own
+# process, so the command's death by KILL reads 137 too. retry() counts any non-zero status as a
+# failed attempt. Each attempt's standard error goes to a file and
 # is copied out when the attempt ends; where a line of it matches the RUN's `permanent` pattern,
 # an answer no retry changes, that attempt is the last: it prints `retry: <what>: attempt <i> of
 # 5 failed with an answer no retry changes (exit <s>)` and returns that status. Each RUN's
@@ -417,7 +424,7 @@ WORKDIR /repo
 # install.sh writes under CLOUDSDK_CORE_VERBOSITY=debug (the gcloud RUN of the toolchain stage).
 # hadolint ignore=DL3008
 RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -474,12 +481,13 @@ COPY docs/site/package.json docs/site/package.json
 # install in the worker-image / build jobs of the seven days to 2026-12-07 took 354.5 s and
 # printed no registry warning (job 144415399322), a slow download that a bound must not cut.
 # One cut attempt at the workspace install and one at the plugins' install, with their first
-# waits, cost 450 + 10 + 60 + 10 = 530 s. The longest build with no cache in those seven days
-# took 729 s (job 143203236313), and the job's other steps took at most 349 s (job 142372557631).
-# In all, 530 + 729 + 349 = 1,608 s, under the job's 30 minutes, 1,800 s.
+# waits, cost at most (450 + 5) + 10 + (60 + 5) + 10 = 540 s, each cut with its five-second kill
+# grace. The longest build with no cache in those seven days took 729 s (job 143203236313), and
+# the job's other steps took at most 349 s (job 142372557631).
+# In all, 540 + 729 + 349 = 1,618 s, under the job's 30 minutes, 1,800 s.
 # The two frozen installs below are small, and each says what its own bound is.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -517,7 +525,7 @@ COPY packages/daemon/docker/omp-plugins/patches patches
 # (jobs 144415399322 and 143686996269). A cut at 60 s puts a new attempt in place of that wait:
 # in job 143681420883 the attempt after a cut finished in 0.7 s.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -545,7 +553,7 @@ COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegr
 # and printed no registry warning (job 143725202614), a working download that a cut would throw
 # away. The copy out of node_modules and the two version reads touch no network and stay bare.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -639,7 +647,7 @@ ARG GH_STACK_TOOL
 # and the index read carries this file's error-mode option.
 # hadolint ignore=DL3008
 RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -651,8 +659,9 @@ RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
 # The one fetch here goes through the file's inline retry(), as the RUN after this one fetches:
 # curl -f makes one request an attempt, with no --retry of its own, and an HTTP error fails that
 # attempt. 5 attempts, with waits of 10, 20, 40 and 80 s between them, each bounded by `timeout`
-# at 130 s: curl's own 120-second --max-time, for a release archive of a few tens of megabytes,
-# and 10 s more. A 401, 403, 404 or 410 ends the attempts at once, an answer no retry changes
+# at 130 s, curl's own 120-second --max-time, for a release archive of a few tens of megabytes,
+# and 10 s more: TERM there, and KILL five seconds later if TERM did not end curl. A 401, 403,
+# 404 or 410 ends the attempts at once, an answer no retry changes
 # (root R1, dispatch://INFRA-1310/spec#b-6bdd4a97-9689-4377-a29a-a0e889a60c1b); every other
 # failure, a 5xx, a 408, a 429, a drop or a timeout, is tried again. curl -f writes no error body,
 # so none reaches the file the checksum then reads. The checksum, the
@@ -662,7 +671,7 @@ RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
 # CI, CONTINUOUS_INTEGRATION, BUILD_NUMBER or RUN_ID variable as CI. So CI=true keeps the version
 # print local and the RUN fetches nothing past the curl (dispatch://INFRA-1545, round 68).
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -711,7 +720,7 @@ ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -816,13 +825,14 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # the ARG block): Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update. The base image's digest is the pin.
 # The fetch retries on the file's canonical loop, five attempts, the fifth starting 150 s after the
-# first; this base's busybox carries the `timeout` the loop bounds an attempt with. 420 s an
+# first; this base's busybox carries the `timeout`, its `-k` too, with which the loop sends an
+# attempt TERM at its bound and KILL five seconds later. 420 s an
 # attempt is this file's two apt bounds together, 120 s for an index read and 300 s for a package
 # set, because under `--no-cache` this one call is both: each attempt reads Alpine's index from
 # its CDN again and then fetches git's packages, so a retry also retries the index read.
 # hadolint ignore=DL3018
 RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -841,7 +851,7 @@ COPY scripts/go-third-party-notices.sh /usr/local/bin/
 # download to separate out, so the retry wraps the script: 600 s an attempt, one module tree
 # fetched from the proxy and compiled.
 RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -857,7 +867,7 @@ ARG GOPLS_VERSION
 # gopls downloads and builds in one act too, so the retry wraps it on the same 600 s bound; `env`
 # carries the two variables, since the retry runs its argument list as a command. `mkdir` is local.
 RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -911,7 +921,7 @@ RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools
 # gets 900 s — the longest bound in the file. The `find` and the `rm` that trim the cache are local
 # and bare, and so is every build below, which reads this cache and fetches nothing.
 RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1045,7 +1055,7 @@ ARG GO_SHA256
 # and the index read carries this file's error-mode option.
 # hadolint ignore=DL3008
 RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1064,7 +1074,7 @@ COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker
 # a fetch that exhausts its attempts names the URL it failed on, and the name cannot drift from
 # what the line fetches (dispatch://INFRA-1865, folded into dispatch://INFRA-1545).
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^npm (ERR!|error) code (E401|E403|E404|E410|EINTEGRITY)$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1179,7 +1189,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^DEBUG: https://dl\.google\.com:443 "GET /dl/cloudsdk/channels/rapid/components-2\.json HTTP/1\.1" (401|403|404|410) [0-9]+$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1243,7 +1253,7 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
     permanent='^  cause: (HTTP status client error \((401|403|404|410) [^)]*\) for url \(|Because [^ ]+ was not found in the package registry)'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1280,7 +1290,7 @@ ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # The checksum remains outside the retry, before any index signed by that key is read.
 # hadolint ignore=DL3008
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1307,7 +1317,7 @@ WORKDIR /src/pg_textsearch
 # The pinned shallow fetch produced a 2364 KiB pack in 0.75 s in a gVisor pod.
 # Each attempt gets 60 s. Checkout and compilation stay outside the retry.
 RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1354,10 +1364,11 @@ RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]
 # --retry of its own: each address's attempts are the file's canonical loop, so one mechanism
 # retries each download, and fetch() tries the next address once the loop gives an address up,
 # at its fifth failed attempt or at the first answer no retry changes (a 401, 403, 404 or 410).
-# A file's three addresses take at most 3 x (5 x 65 + 150) = 1425 s where each keeps failing,
-# within the 4650 s ladder of the go stage's `go mod download` that sizes worker-image.yaml's
-# build step; the stage's three files, 4275 s, pass that step's 29 minutes, whose limit then
-# stops the build, as it stops any sustained outage (.github/ci-budgets.md#the-budgets-note).
+# A file's three addresses take at most 3 x (5 x (65 + 5) + 150) = 1500 s where each keeps
+# failing, within the 4675 s ladder of the go stage's `go mod download` that sizes
+# worker-image.yaml's build step; the stage's three files, 4500 s, pass that step's 29 minutes,
+# whose limit then stops the build, as it stops any sustained outage
+# (.github/ci-budgets.md#the-budgets-note).
 # The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
 # cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
 # must not stay in a layer.
@@ -1390,8 +1401,9 @@ RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]
 # CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
 # The stage's three fetching RUNs retry on the file's canonical loop, five attempts, the fifth
-# starting 150 s after the first; the base's busybox carries the `timeout` the loop bounds an
-# attempt with. The `apk add` takes 420 s an attempt, as go-base's does and for its reason: under
+# starting 150 s after the first; the base's busybox carries the `timeout`, its `-k` too, with
+# which the loop sends an attempt TERM at its bound and KILL five seconds later. The `apk add`
+# takes 420 s an attempt, as go-base's does and for its reason: under
 # `--no-cache` each attempt reads Alpine's index again and then fetches the packages. Each of the
 # three downloads, musl's release and Ubuntu's two source files, tries its addresses in turn,
 # each through the loop at 65 s an attempt, curl's own 60-second --max-time and 5 s more, and the
@@ -1400,7 +1412,7 @@ RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
 RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1414,7 +1426,7 @@ RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
 ARG MUSL_VERSION
 ARG MUSL_SHA256
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1459,7 +1471,7 @@ ARG TAR_ORIG_SHA256
 ARG TAR_DEBIAN_SHA256
 ARG UBUNTU_SNAPSHOT
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1748,7 +1760,7 @@ ARG PGDG_KEY_SHA256
 # error-mode option.
 # hadolint ignore=DL3008
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -1870,13 +1882,14 @@ COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 # For those calls, curl -f makes one request per attempt, without curl's own --retry.
 # Five attempts use waits of 10, 20, 40 and 80 s; each is bounded by timeout at 70 s:
 # curl's 60-second --max-time for a small LICENSE file or HEAD response, plus 10 s.
+# timeout sends TERM there, and KILL five seconds later if TERM did not end curl.
 # A 401, 403, 404 or 410 ends that ladder immediately. Other failures, including 5xx,
 # 408, 429, a dropped connection or a timeout, are retried. curl -f writes no error
 # body, and a failed fetch removes its partial file, so none reaches a notices file.
 # The three direct Bazel HEAD checks below use curl's own short retry instead;
 # they are outside this inline retry contract.
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -2075,7 +2088,7 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
     --mount=type=bind,from=toolchain,source=/opt/node,target=/opt/node \
     --mount=type=bind,source=packages/daemon/docker/webkit-launch.mjs,target=/tmp/webkit-launch.mjs \
     permanent='^Error: Download failed: server returned code (401|403|404|410) body '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
@@ -2529,7 +2542,7 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # for a failure that never comes, which is why .github/scripts/check-download-retry.sh's rule 7
 # refuses one around `mise x`. Every other command here reads the image.
 RUN permanent='^Error: Server answered with HTTP (401|403|404|410) when performing the request to '; \
-  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \

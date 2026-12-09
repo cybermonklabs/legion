@@ -740,12 +740,12 @@ jobs:
         id: report-envoy
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 203 + 3150 + 20 + 6 x 150 + 144 = 4417 s: ci-job-envoy-smoke.yaml's figures, the probe's 20 s, and its six retried calls' sleeps and failed attempts.
+        # 203 + 3175 + 20 + 6 x 150 + 144 = 4442 s: ci-job-envoy-smoke.yaml's figures, the probe's 20 s, and its six retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 4417 s = 203 + 3150 s (ci-job-envoy-smoke.yaml) + 20 s (probe) + 6 x 150 + 144 s (six retried calls' sleeps and failed attempts)"
+          echo "download-retry: budget 4442 s = 203 + 3175 s (ci-job-envoy-smoke.yaml) + 20 s (probe) + 6 x 150 + 144 s (six retried calls' sleeps and failed attempts)"
           .github/scripts/download-retry-proof.sh report envoy \
             --what "the Envoy image (packages/envoy/docker/Dockerfile)" \
-            --outcome ${{ steps.envoy-build.outcome }} --attempts 5 --floor 0 --budget 4417
+            --outcome ${{ steps.envoy-build.outcome }} --attempts 5 --floor 0 --budget 4442
 
       # Held-port image: Go proxy and direct module hosts; G = 290 s.
       # alpinelinux.org is omitted here so apk add does not open outage 1 ahead of go mod download;
@@ -770,12 +770,12 @@ jobs:
         id: report-heldport
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 11 + 3150 + 20 + 2 x 150 + 33 = 3514 s: ci-job-envoy-smoke.yaml's figures, the probe's 20 s, and its two retried calls' sleeps and failed attempts.
+        # 11 + 3175 + 20 + 2 x 150 + 33 = 3539 s: ci-job-envoy-smoke.yaml's figures, the probe's 20 s, and its two retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 3514 s = 11 + 3150 s (ci-job-envoy-smoke.yaml) + 20 s (probe) + 2 x 150 + 33 s (two retried calls' sleeps and failed attempts)"
+          echo "download-retry: budget 3539 s = 11 + 3175 s (ci-job-envoy-smoke.yaml) + 20 s (probe) + 2 x 150 + 33 s (two retried calls' sleeps and failed attempts)"
           .github/scripts/download-retry-proof.sh report heldport \
             --what "the held-port image (packages/envoy/infra/host/heldportwrapper/Dockerfile)" \
-            --outcome ${{ steps.heldport-build.outcome }} --attempts 5 --floor 0 --budget 3514
+            --outcome ${{ steps.heldport-build.outcome }} --attempts 5 --floor 0 --budget 3539
 
       # Browser image, run 1: github.com alone for textsearch-build's pg_textsearch git fetch; G = 380 s.
       # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
@@ -797,12 +797,12 @@ jobs:
         id: report-browser
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 71 + 1650 + 20 + 7 x 150 + 206 = 2997 s: cold build, longest ladder, probe and seven calls' fault allowance.
+        # 71 + 1675 + 20 + 7 x 150 + 206 = 3022 s: cold build, longest ladder, probe and seven calls' fault allowance.
         run: |
-          echo "download-retry: budget 2997 s = 71 s of measured cold build + 1650 s for the Dockerfile's longest ladder + 20 s for the probe + 7 x 150 s of sleeps + 206 s of failed-attempt allowance, derived in ci-job-download-retry.md"
+          echo "download-retry: budget 3022 s = 71 s of measured cold build + 1675 s for the Dockerfile's longest ladder + 20 s for the probe + 7 x 150 s of sleeps + 206 s of failed-attempt allowance, derived in ci-job-download-retry.md"
           .github/scripts/download-retry-proof.sh report browser \
             --what "the browser image (.github/docker/browser.Dockerfile)" \
-            --outcome ${{ steps.browser-build.outcome }} --attempts 5 --floor 0 --budget 2997
+            --outcome ${{ steps.browser-build.outcome }} --attempts 5 --floor 0 --budget 3022
 
       # Browser image, run 2: apt hosts alone so apt-get update opens outage 1; G = 380 s.
       # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
@@ -824,12 +824,12 @@ jobs:
         id: report-browser-apt
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 71 + 1650 + 20 + 7 x 150 + 206 = 2997 s: cold build, longest ladder, probe and seven calls' fault allowance.
+        # 71 + 1675 + 20 + 7 x 150 + 206 = 3022 s: cold build, longest ladder, probe and seven calls' fault allowance.
         run: |
-          echo "download-retry: budget 2997 s = 71 s of measured cold build + 1650 s for the Dockerfile's longest ladder + 20 s for the probe + 7 x 150 s of sleeps + 206 s of failed-attempt allowance, derived in ci-job-download-retry.md"
+          echo "download-retry: budget 3022 s = 71 s of measured cold build + 1675 s for the Dockerfile's longest ladder + 20 s for the probe + 7 x 150 s of sleeps + 206 s of failed-attempt allowance, derived in ci-job-download-retry.md"
           .github/scripts/download-retry-proof.sh report browser-apt \
             --what "the browser image (.github/docker/browser.Dockerfile), the apt hosts alone" \
-            --outcome ${{ steps.browser-apt-build.outcome }} --attempts 5 --floor 0 --budget 2997
+            --outcome ${{ steps.browser-apt-build.outcome }} --attempts 5 --floor 0 --budget 3022
 
       - name: Leave no proxy behind the ci-ok report
         if: always()
@@ -882,13 +882,13 @@ jobs:
             file: packages/envoy/docker/Dockerfile
             what: "the Envoy image (packages/envoy/docker/Dockerfile), alpinelinux.org alone"
             gap: 190
-            budget: 4417
+            budget: 4442
             needs_smoke: false
           - run: heldport-apk
             file: packages/envoy/infra/host/heldportwrapper/Dockerfile
             what: "the held-port image (packages/envoy/infra/host/heldportwrapper/Dockerfile), alpinelinux.org alone"
             gap: 290
-            budget: 3514
+            budget: 3539
             needs_smoke: true
     steps:
       - name: Clear the proxy bypass this runner image may carry
@@ -1052,12 +1052,12 @@ jobs:
         id: report-worker
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 1800 + 4650 + 20 + 74 x 150 + 1098 = 18668 s: build key, longest ladder, probe and 74 calls' fault allowance.
+        # 1800 + 4675 + 20 + 74 x 150 + 1098 = 18693 s: build key, longest ladder, probe and 74 calls' fault allowance.
         run: |
-          echo "download-retry: budget 18668 s = 1800 s for the build + 4650 s for its longest ladder + 20 s for the probe + 74 x 150 s of sleeps + 1098 s of failed-attempt allowance, derived in ci-job-download-retry.md"
+          echo "download-retry: budget 18693 s = 1800 s for the build + 4675 s for its longest ladder + 20 s for the probe + 74 x 150 s of sleeps + 1098 s of failed-attempt allowance, derived in ci-job-download-retry.md"
           .github/scripts/download-retry-proof.sh report ${{ matrix.run }} \
             --what "the worker image (packages/daemon/docker/worker.Dockerfile)" \
-            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 18668
+            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 18693
 
       - name: Leave no proxy behind the ci-ok report
         if: always()
