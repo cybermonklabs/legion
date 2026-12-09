@@ -1875,6 +1875,187 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 	}
 }
 
+// A counted containing merge supplies a reassessment's after_merge target, not its identity.
+// Reversed ancestry supplies neither that target nor a counted recovery read.
+// The carried failure and phase work remain until a fresh read follows the assessment's pass.
+// Boot reissues the same assessment and target with a new look ID, not a new check or generation.
+func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		counted bool
+	}{
+		{name: "a counted containing merge", counted: true},
+		{name: "reversed ancestry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			recorded := rig.issue(waitRoot).Merge
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			mustTake(t, "the original production failure", rig.report(waitRoot, 1, "fail", "the outside fault still stands", nil))
+			failed := rig.check(waitRoot)
+			rig.started(waitRoot, changeGeneration, 1)
+			firstStep(t, rig.pool, rig.engine, waitRoot)
+			rig.stands(waitRoot, phase.Planning, "in_progress")
+			active := rig.issue(waitRoot)
+			planner := issuePhaseRow(t, rig, waitRoot, claim.RolePlanner)
+			carried := rig.stored(waitRoot).NextChange
+			defects := rig.defectRows(waitRoot)
+			if failed.Open() || failed.Outcome != record.CheckDefect || failed.Generation != waitGeneration ||
+				active.Merge != recorded || active.NextChangeFollows != recorded.Number ||
+				carried == nil || carried.Generation != changeGeneration || len(carried.Reasons) != 1 ||
+				len(defects) != 1 || defects[0].kind != record.DefectKindProduction ||
+				defects[0].generation != waitGeneration || defects[0].carriedBy != changeGeneration {
+				t.Fatalf("the production failure did not start a bound retained-merge change: issue %+v, check %+v, carry %+v, defects %+v",
+					active, failed, carried, defects)
+			}
+			reason := carried.Reasons[0]
+			if reason.ID != defects[0].id || reason.Head != recorded.SHA || reason.Text != "the outside fault still stands" ||
+				reason.Kind != record.DefectKindProduction || reason.Role != claim.RoleTester || reason.Since.IsZero() {
+				t.Fatalf("the change lost its production failure's identity: %+v", reason)
+			}
+			assertActive := func() {
+				t.Helper()
+				got := rig.issue(waitRoot)
+				if got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != 1 ||
+					got.NextChangeFollows != recorded.Number || got.Merge != recorded ||
+					got.Phase != active.Phase || got.Status != active.Status || got.TreeRun() != active.TreeRun() ||
+					!reflect.DeepEqual(got.ChildrenWait, active.ChildrenWait) ||
+					!reflect.DeepEqual(issuePhaseRow(t, rig, waitRoot, claim.RolePlanner), planner) ||
+					!reflect.DeepEqual(rig.stored(waitRoot).NextChange, carried) ||
+					!reflect.DeepEqual(rig.defectRows(waitRoot), defects) {
+					t.Fatalf("unproved recovery changed the retained merge, carried failure or active work: %+v", got)
+				}
+			}
+			after := noResult("c-after", waitLaterMerge)
+			branch := noResult("c-default", waitRootMerge)
+			branch.When = dispatch.CheckDefaultBranch
+			proof := record.MergeAncestry{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}
+			answer := answerOf(waitRoot, nil, after, branch)
+			answer.MergeAncestry = []record.MergeAncestry{proof}
+			target := waitLaterMerge
+			if !tc.counted {
+				answer.MergeAncestry[0].RecordedMerge, answer.MergeAncestry[0].BasisMerge = waitLaterMerge, waitRootMerge
+				target = waitRootMerge
+			}
+			rig.readAt(waitRoot, changeGeneration, answer)
+			assertActive()
+			if got := rig.stored(waitRoot).Unread == nil; got != tc.counted {
+				t.Fatalf("the containing-merge read counted = %t, want %t", got, tc.counted)
+			}
+			mustTake(t, "the later production result", rig.fact(intake.DispatchResultChanged{
+				Key: waitRoot, Seq: 1, Check: "c-after", Verdict: "pass", Commit: waitLaterMerge,
+			}))
+			assessment := rig.check(waitRoot)
+			current := rig.issue(waitRoot)
+			if !assessment.Open() || !assessment.LookOpen || assessment.Looks != 1 ||
+				assessment.Generation != changeGeneration || assessment.OpenedGeneration != changeGeneration ||
+				assessment.Repo != recorded.Repo || assessment.Number != recorded.Number || assessment.MergeSHA != recorded.SHA ||
+				!assessment.OpenedAt.After(reason.Since) || assessment.OpenedAt.Equal(failed.OpenedAt) ||
+				assessment.RelookSeq != 1 || !assessment.Reassesses(current) ||
+				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
+				t.Fatalf("the containing-merge reassessment lost its current retained-merge/failure binding: %+v", assessment)
+			}
+			starts := rig.lookStarts(waitRoot)
+			if len(starts) != 2 {
+				t.Fatalf("the reassessment starts = %+v, want the original look and one current assessment", starts)
+			}
+			start := starts[1]
+			if start.Generation != changeGeneration || start.CheckLook != assessment.Looks ||
+				!start.CheckOpenedAt.Equal(assessment.OpenedAt) || start.LookID == "" ||
+				start.LookID != assessment.CurrentLookID() || start.LookID == starts[0].LookID ||
+				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
+				t.Fatalf("the reassessment's delivered look lost its current identity: %+v", start)
+			}
+			if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, recorded.SHA)) ||
+				!strings.Contains(start.Task, "Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+target+".") ||
+				!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+recorded.SHA+".") ||
+				strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge) != tc.counted {
+				t.Fatalf("the reassessment did not separate its counted after_merge target from its recorded/default_branch identity: %s", start.Task)
+			}
+			assertActive()
+
+			// Reuse the normal-look boot fixture: only the current look's ID is missing.
+			beforeBoot := start
+			missingID := assessment
+			missingID.LookID, missingID.LookIDLook, missingID.LookIDOpenedAt = "", 0, time.Time{}
+			putProductionCheck(t, rig.pool, missingID)
+			looks, generations := repairOpenChecks(t, rig.pool, rig.engine)
+			starts = rig.lookStarts(waitRoot)
+			if looks != 1 || generations != 0 || len(starts) != 3 || !starts[2].LookReissue {
+				t.Fatalf("reassessment boot reissue = %d looks, %d generations, starts %+v; want the same current look reissued once", looks, generations, starts)
+			}
+			repaired := rig.check(waitRoot)
+			want := assessment
+			want.LookID, want.LookIDLook, want.LookIDOpenedAt = repaired.LookID, repaired.LookIDLook, repaired.LookIDOpenedAt
+			if repaired.CurrentLookID() == "" || repaired.CurrentLookID() == beforeBoot.LookID || !reflect.DeepEqual(repaired, want) {
+				t.Fatalf("boot changed the reassessment's recorded check identity or state: got %+v, want %+v with a new look ID", repaired, assessment)
+			}
+			assessment, current, start = repaired, rig.issue(waitRoot), starts[2]
+			if start.Generation != changeGeneration || start.CheckLook != assessment.Looks ||
+				!start.CheckOpenedAt.Equal(assessment.OpenedAt) || start.LookID != assessment.CurrentLookID() ||
+				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) ||
+				record.LookHolds(&current, &assessment, supervise.CheckLook{Look: beforeBoot.CheckLook, OpenedAt: beforeBoot.CheckOpenedAt}, beforeBoot.LookID) ||
+				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
+				t.Fatalf("boot did not preserve the reassessment's current generation, failure binding and new look fence: %+v", start)
+			}
+			if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, recorded.SHA)) ||
+				!strings.Contains(start.Task, "Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+target+".") ||
+				!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+recorded.SHA+".") ||
+				strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge) != tc.counted {
+				t.Fatalf("boot changed the reassessment's counted target or recorded/default_branch identity: %s", start.Task)
+			}
+			assertActive()
+
+			// Passing results alone cannot replace the current production assessment.
+			answer.Results.Checks[0] = passing("c-after", waitLaterMerge)
+			branch = passing("c-default", waitRootMerge)
+			branch.When = dispatch.CheckDefaultBranch
+			answer.Results.Checks[1] = branch
+			rig.readAt(waitRoot, changeGeneration, answer)
+			assertActive()
+			if got := rig.check(waitRoot); !reflect.DeepEqual(got, assessment) || len(rig.lookStarts(waitRoot)) != 3 {
+				t.Fatalf("a results read replaced or duplicated the current assessment: %+v", got)
+			}
+			mustTake(t, "the current assessment's recovery report", rig.report(waitRoot, 1, "pass", "the outside fault has cleared", nil))
+			passed := rig.check(waitRoot)
+			if passed.Open() || passed.LookOpen || passed.Outcome != record.CheckRecorded ||
+				!passed.OpenedAt.Equal(assessment.OpenedAt) || passed.Generation != changeGeneration ||
+				passed.Repo != recorded.Repo || passed.Number != recorded.Number || passed.MergeSHA != recorded.SHA ||
+				passed.CurrentLookID() != start.LookID || !passed.ClosedAt.After(assessment.OpenedAt) {
+				t.Fatalf("the recovery report did not close its own retained-merge assessment: %+v", passed)
+			}
+			assertActive()
+			if !tc.counted {
+				rig.readAt(waitRoot, changeGeneration, answer)
+				assertActive()
+				if rig.stored(waitRoot).Unread == nil {
+					t.Fatal("reversed ancestry supplied a counted recovery read")
+				}
+			}
+			answer.MergeAncestry = []record.MergeAncestry{proof}
+			rig.readAt(waitRoot, changeGeneration, answer)
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			ended := rig.issue(waitRoot)
+			if ended.Generation != changeGeneration || ended.NextChange != 0 || ended.NextChanges != 1 ||
+				ended.NextChangeFollows != recorded.Number || ended.Merge != recorded {
+				t.Fatalf("fresh containing-merge recovery rewrote the retained merge or change identity: %+v", ended)
+			}
+			if wait := rig.stored(waitRoot); wait.Ended == nil || wait.Ended.Generation != changeGeneration || wait.Ended.PullRequest != 0 || wait.NextChange != nil {
+				t.Fatalf("fresh containing-merge recovery did not end the no-PR change: %+v", wait)
+			}
+			if got := rig.check(waitRoot); !reflect.DeepEqual(got, passed) || len(rig.lookStarts(waitRoot)) != 3 {
+				t.Fatalf("ending the no-PR change replaced or duplicated its passed assessment: %+v", got)
+			}
+			if got := readNamedCheck(t, rig, failed); !reflect.DeepEqual(got, failed) {
+				t.Fatalf("the recovery rewrote the original failed check: %+v", got)
+			}
+		})
+	}
+}
+
 // A corrective merge replaces only the assessment of the merge this generation followed.
 // Its real failed/not_run outcome remains evidence, but cannot block or start work after M2.
 // Other checks of this generation still each need their own pass.

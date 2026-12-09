@@ -33,16 +33,16 @@
 -- store recorded and the destination release does not hold, newest release first; newest means the
 -- newest to reach main, not the largest migration stamp. This release reached main after every
 -- other release whose way back a rollback runs, so this way back runs first, before
--- 20261207001429_production_check_of_each_merge's and every older one. It touches only
--- production_checks.result_floor and this migration's version row, which no other way back reads
--- or writes. The release before needs neither the drop nor the delete, since it never names the
--- column: the delete is what makes the version the store reports, its highest recorded row
--- (store.SchemaVersionTx), that release's own again, and both are owed to the roll-forward, which
--- then runs this file again and adds the column again at 0. What the drop costs is the floors:
--- after the roll-forward each check reads 0, unknown, so a result recorded before the newest
--- closing report of its merge and delivered after the roll-forward may request one assessment, and
--- that assessment's own closing report writes a floor again. Each statement runs again with no
--- error.
+-- 20261206053940_sign_off_wake's, then 20261207052802_status_write_ids', then every older one. It
+-- touches only production_checks.result_floor and this migration's version row, which no other way
+-- back reads or writes. The release before needs neither the drop nor the delete, since it never
+-- names the column: the delete is what makes the version the store reports, its highest recorded
+-- row (store.SchemaVersionTx), that release's own again, and both are owed to the roll-forward,
+-- which then runs this file again and adds the column again at 0. What the drop costs is the
+-- floors: after the roll-forward each check reads 0, unknown, so a result recorded before the
+-- newest closing report of its merge and delivered after the roll-forward may request one
+-- assessment, and that assessment's own closing report writes a floor again. Each statement runs
+-- again with no error.
 --
 -- begin;
 -- alter table production_checks drop column if exists result_floor;

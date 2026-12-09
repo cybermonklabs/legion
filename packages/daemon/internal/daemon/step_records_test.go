@@ -320,28 +320,6 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest release first, as the guide gives them (docs/kubernetes.md): first
-	// the result floor's, which drops only that column and its version row; then the sign-off wake's,
-	// which strips afterSignOff and clears marks and obligations, leaving its columns; then the
-	// status-write identities', which gives this project's queued next-change-todo rows the kind
-	// ordinary, leaving its table and version row; then the three that mark a release's claims by
-	// their tokens, key a pod resume by its claim and mark a claim's step suspension
-	// (rollBackClaimTokens); then the production check of each merge's,
-	// which restores one check per issue and strips openedAt from the bound rows it keeps; then the
-	// claim launch failure times', which strips readmission and pacing keys and drops its claims,
-	// issues and plan_tasks columns; then the release holds', which deletes its version row alone;
-	// then the starting time's, which drops claims.starting_since, which nothing below reads; then
-	// the stacked merge snapshots', which deletes only its version row, then the tree run's, which
-	// writes step_run_witness back as the step records' release wrote it, so the witness the step
-	// records' way back keeps below is that release's; then the delivery branch's, which takes
-	// branch off each queued start and drops a column of pending_task_deliveries, then the step
-	// wait's two, which drop columns of plan_tasks alone, which nothing below reads, then the held
-	// task's, which takes planTask off each queued start, then the claim session agent's, which takes
-	// the key agent off each queued supervise row and drops claims.session_agent and
-	// claim_agent_from_steps, which nothing below reads before the roll forward adds them again. None
-	// touches a phases row, a count of starts or a step record. The outbox that the two ways back
-	// after them must leave as they find it is read after them all. The cap prompt's way back, after
-	// the starting time's, is not run here.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other

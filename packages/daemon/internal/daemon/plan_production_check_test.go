@@ -683,7 +683,7 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 	}
 	checks.awaitCloseRead(r.key, "merge M", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 	tester := r.worker(claim.RoleTester)
-	opened, id := checks.lookOf(tester, 1, stepRecordsWait)
+	opened, id, _ := checks.lookOf(tester, 1, stepRecordsWait)
 	return r, checks, tester, opened, id
 }
 
@@ -701,7 +701,7 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	result := checks.record("pass", doneByChecksMergeCommit)
 	at := checks.awaitResultFact(result)
 	checks.awaitCloseRead(r.key, "the retained merge's assessment", at, eachPasses(doneByChecksCheck))
-	opening, id = checks.lookOf(tester, 1, stepRecordsWait)
+	opening, id, _ = checks.lookOf(tester, 1, stepRecordsWait)
 	wake := time.Now().Add(time.Hour)
 	checks.reportLook(tester, opening, 1, id, "pending", &wake)
 	tester.endTurn()
@@ -796,7 +796,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			result := checks.record("pass", doneByChecksMergeCommit)
 			at := checks.awaitResultFact(result)
 			checks.awaitCloseRead(r.key, "the assessment's opening result", at, eachPasses(doneByChecksCheck))
-			opened, lookID := checks.lookOf(tester, 1, stepRecordsWait)
+			opened, lookID, _ := checks.lookOf(tester, 1, stepRecordsWait)
 			work := checks.issueRow(r.key)
 			plan := r.storedPlan(r.key, work.Generation)
 			hold.hold(r.key, record.OutboxKindCloseRead)
@@ -894,7 +894,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 					t.Fatalf("a concurrent event consumed while open reopened on replay: before %+v, after %+v", closed, current)
 				}
 			} else {
-				reopened, nextID := checks.lookOf(tester, 2, stepRecordsWait)
+				reopened, nextID, _ := checks.lookOf(tester, 2, stepRecordsWait)
 				if !reopened.Equal(opened) {
 					t.Fatal("the concurrent result lost the assessment's opening")
 				}
@@ -919,7 +919,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			result = checks.record("pass", doneByChecksMergeCommit)
 			at = checks.awaitResultFact(result)
 			checks.awaitCloseRead(r.key, "a pass still contradicts the concurrent failure", at, productionConflict(doneByChecksCheck))
-			recovered, recoveryID := checks.lookOf(tester, nextLook, stepRecordsWait)
+			recovered, recoveryID, _ := checks.lookOf(tester, nextLook, stepRecordsWait)
 			at = retractProductionResults(t, checks, concurrent)
 			checks.awaitCloseRead(r.key, "the concurrent failure is retracted", at, eachPasses(doneByChecksCheck))
 			checks.reportLook(tester, recovered, nextLook, recoveryID, "pass", nil)
@@ -1069,7 +1069,7 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 		checks.awaitCloseRead(r.key, label, at, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 	}
 	replay(legacyResult, "an older zero-floor failure retains the unfenced trigger")
-	opened, id := checks.lookOf(tester, 1, stepRecordsWait)
+	opened, id, _ := checks.lookOf(tester, 1, stepRecordsWait)
 	current := readProductionCheck(t, r.st.Pool(), r.records, r.key)
 	if current.ResultFloor != 0 || current.Generation != work.Generation || current.RelookSeq != productionResultEvent(t, checks, legacyResult).Seq {
 		t.Fatalf("the legacy trigger invented ordering: %+v", current)
@@ -1091,7 +1091,7 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	}
 	later := checks.record("pass", doneByChecksMergeCommit)
 	checks.awaitResultFact(later)
-	opened, id = checks.lookOf(tester, 2, stepRecordsWait)
+	opened, id, _ = checks.lookOf(tester, 2, stepRecordsWait)
 	recovery := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
 	recoveredAt := checks.awaitResultFact(recovery)
 	checks.awaitCloseRead(r.key, "a pass still contradicts the legacy failures", recoveredAt, productionConflict("c-sibling"))
