@@ -1021,12 +1021,9 @@ def bun_words(checkout, directory, command):
 def bounded_bun_words(command):
     """The words after a leading `bun test`, optionally wrapped in a shell, exec and timeout."""
     try:
-        if command[:2] in (["bash", "-c"], ["sh", "-c"]) and len(command) == 3:
-            words = shlex.split(command[2])
-            if len(words) == 1:
-                words = shlex.split(words[0])
-        else:
-            words = list(command)
+        words = [token for word in command for token in shlex.split(word)]
+        if words[:2] in (["bash", "-c"], ["sh", "-c"]) and len(words) >= 3:
+            words = shlex.split(words[2])
     except ValueError:
         return None
     for at, word in enumerate(words):
