@@ -446,6 +446,10 @@ An explicit omission at a cut is no such source.
 If neither source exists, the request omits only that unsafe list and still carries the current list, the omission notice or the failure line.
 The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
 
+A person's Dispatch message (a Send, an Aside or a direct message) is in a request's list only once the session has taken it into its conversation.
+While the host still holds it unwritten, or while the request carries the card or turn that took it as its new input, the list that request adds leaves it out by its Dispatch id, never by its words.
+The first request after the session's reply to it whose read shows it adds a list that holds it, and every other item of the list stays as read.
+
 A request adds an answers message after its last message when its read gives a list or the
 failure line and the request holds no answers message. Otherwise it adds one only when the read
 shows a change against the newest answers message it holds: a new item, new words in one, or an

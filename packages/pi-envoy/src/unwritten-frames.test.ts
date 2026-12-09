@@ -73,6 +73,8 @@ function harness() {
   // The notice records the transcript of the session they were made on got, in order.
   const noticeRecords: { session: string; id: string; content?: string; handed?: true }[] = [];
   const recordFailures: string[] = [];
+  // Each person's Dispatch message the host was told a written message took, in order.
+  const taken: { sessionID: string; messageID: string; message: unknown }[] = [];
   const frames = new UnwrittenFrames({
     sessionID: () => state.session,
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
@@ -95,6 +97,7 @@ function harness() {
       notices.push(content);
     },
     matchTurn: () => state.matched,
+    taken: (sessionID, messageID, message) => taken.push({ sessionID, messageID, message }),
     turnWithdrawn: (sessionID, messageID) => withdrawn.push([sessionID, messageID]),
     handBackFailed: (identity, error) =>
       handBackFailures.push(`${identity.event_id}: ${(error as Error).message}`),
@@ -135,6 +138,7 @@ function harness() {
     noticeFailures,
     noticeRecords,
     recordFailures,
+    taken,
     claim,
     claimState,
   };
@@ -745,6 +749,51 @@ describe("a person's turn handed to the host", () => {
     expect(withdrawn).toEqual([]);
     expect(text.became).toEqual(["settled"]);
     expect(typed.became).toEqual(["settled"]);
+  });
+});
+
+describe("the message that takes a person's Dispatch message", () => {
+  test("is told for a written card that delivers one and for a matched turn, before the claim settles", async () => {
+    const { frames, state, taken, claim } = harness();
+    const card = dispatchFrame(1);
+    const notice = dispatchFrame(2);
+    const turn = dispatchFrame(3);
+    // How many messages the host had been told of as each watched claim settled.
+    const toldAtSettle: number[] = [];
+    const watched = (identity: DedupeIdentity): DeliveryClaim => {
+      const held = claim(identity);
+      return {
+        settle: () => {
+          toldAtSettle.push(taken.length);
+          held.settle();
+        },
+        release: () => held.release(),
+      };
+    };
+    frames.sendCard("s1", "card", "card", card, watched(card), "message-1");
+    // A card that delivers no Dispatch message, as a peer's or a notification's.
+    frames.sendCard("s1", "notice", "card", notice, claim(notice));
+    frames.awaitTurn("message-2", {
+      sessionID: "s1",
+      identity: turn,
+      claim: watched(turn),
+      via: "typed",
+    });
+
+    const cardMessage = { ...writtenCard({ event_id: "event-1" }), role: "custom", timestamp: 5 };
+    await frames.written(cardMessage);
+    await frames.written(writtenCard({ event_id: "event-2" }));
+    state.matched = "message-2";
+    const turnMessage = { role: "user", content: "hello", timestamp: 6 };
+    await frames.written(turnMessage);
+    // A write the turns noted match, once the turn is no longer waiting, takes nothing.
+    await frames.written({ role: "user", content: "hello", timestamp: 7 });
+
+    expect(taken).toEqual([
+      { sessionID: "s1", messageID: "message-1", message: cardMessage },
+      { sessionID: "s1", messageID: "message-2", message: turnMessage },
+    ]);
+    expect(toldAtSettle).toEqual([1, 2]);
   });
 });
 

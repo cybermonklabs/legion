@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The list of what people wrote to the session in the last 72 hours, which every model request
+  carries, holds a person's Dispatch message (a Send, an Aside or a direct message) only once the
+  session has taken it into its conversation. A message the host still holds unwritten, or whose
+  card or turn the request carries as its new input, is left out of that request's list by its
+  Dispatch id, so the model no longer reads it twice or before it arrives; the request after the
+  session's reply lists it. Every other item, and every list sent before, stays as it was.
+time: 2026-12-09T17:56:30Z
+custom:
+  Issue: LINUX-3327

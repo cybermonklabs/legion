@@ -532,8 +532,9 @@ export interface ReadSessionAnswersOptions {
   readonly includeSnapshot?: boolean;
 }
 
-/** A list's structured source and render settings. Hosts can remove a withdrawn message by
- *  identity and render the remaining items without editing people's text or changing the cache. */
+/** A list's structured source and render settings. Hosts remove a message by identity and render
+ *  the remaining items (`sessionAnswersWithoutMessages`) without editing people's text or changing
+ *  the cache. */
 export interface SessionAnswersSnapshot {
   readonly items: readonly SessionAnswer[];
   readonly options: RenderSessionAnswersOptions & { readonly now: number };
@@ -576,6 +577,68 @@ export interface SessionAnswersRead {
    *  when none renders and an empty source for an explicit omission, so the host can distinguish
    *  an empty or omitted list from a missing cache. */
   readonly snapshot?: SessionAnswersSnapshot;
+}
+
+/** A read as `sessionAnswersWithoutMessages` takes it: any host's shape of a read, of which it
+ *  reads the text, the words and window start, why the read failed, and the structured source. */
+export interface SessionAnswersFilterable {
+  readonly text: string | undefined;
+  readonly words?: readonly string[] | undefined;
+  readonly since?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly snapshot?: SessionAnswersSnapshot | undefined;
+}
+
+/**
+ * `read` without the message items whose Dispatch ids `messageIds` names, rendered again from its
+ * snapshot with the snapshot's own options: a message Stop withdrew, or one the session has not
+ * taken into its conversation yet. Only `message` items are matched, by id and never by words, so
+ * an answer, a comment, or another message with the same words keeps its place. The left-out line
+ * counts one item fewer for each item removed, unless an item of the snapshot has left the window
+ * already: then every item the server left out has too, and none is counted. `words` and `since`
+ * are the remaining items' (`sessionAnswersWindow`). When no item is left to render, a read that
+ * failed (`reason`) gives the failure line, except against a Dispatch with no answers route
+ * (`withoutCommand`), whose line would send the agent to a command that cannot read it; any other
+ * read gives no text. `read` itself when it has no snapshot or its snapshot holds no such item.
+ * Every host that carries the list filters through this, so the rule is one rule.
+ */
+export function sessionAnswersWithoutMessages<Read extends SessionAnswersFilterable>(
+  read: Read,
+  messageIds: ReadonlySet<string>
+): Read {
+  const snapshot = read.snapshot;
+  if (snapshot === undefined || messageIds.size === 0) return read;
+  let items: SessionAnswer[] | undefined;
+  for (const [index, item] of snapshot.items.entries()) {
+    if (item.kind === "message" && messageIds.has(item.id)) {
+      items ??= snapshot.items.slice(0, index);
+    } else {
+      items?.push(item);
+    }
+  }
+  if (items === undefined) return read;
+  const removed = snapshot.items.length - items.length;
+  const inWindow = sessionAnswersWithinWindow(snapshot.items, snapshot.options.now);
+  // The renderer already knows the server-omitted tail expired if any original item did.
+  // Removing that item must not make the older tail count again.
+  const tailExpired = inWindow.length !== snapshot.items.length;
+  const options = {
+    ...snapshot.options,
+    total: tailExpired
+      ? items.length
+      : Math.max(0, (snapshot.options.total ?? snapshot.items.length) - removed),
+  };
+  const rendered = renderSessionAnswers(items, options);
+  return {
+    ...read,
+    text:
+      rendered.text ??
+      (read.reason === undefined || options.withoutCommand === true
+        ? undefined
+        : sessionAnswersFailureLine(read.reason)),
+    ...sessionAnswersWindow(items, options.now),
+    snapshot: { items, options, shown: rendered.shown },
+  };
 }
 
 /** Tests only: the file each wait below appends `{ armedMs, endedBy }` to, one JSON line each, so

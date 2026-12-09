@@ -1,16 +1,15 @@
 import {
   decodeSessionAnswerWord,
   isSessionAnswersText,
-  renderSessionAnswers,
   SESSION_ANSWERS_MARKER,
   type SessionAnswersRead,
   type SessionAnswersSnapshot,
   sessionAnswersChanged,
   sessionAnswersFailureLine,
   sessionAnswersWindow,
-  sessionAnswersWithinWindow,
+  sessionAnswersWithoutMessages,
 } from "@legion/envoy-client/session-answers";
-import { leadingText, userTextMessage } from "./context-message";
+import { leadingText, messageKey, userTextMessage } from "./context-message";
 import { customEntries } from "./custom-entries";
 import { withdrawnMessages } from "./stop-withdrawn";
 
@@ -52,16 +51,6 @@ function hostText(message: unknown, role: string): string | undefined {
 function endsWithSessionAnswers(messages: readonly unknown[]): boolean {
   const text = leadingText(messages.at(-1), "user");
   return text !== undefined && isSessionAnswersText(text);
-}
-
-/** A context message as matching reads it: its role and timestamp, and a tool result's call id,
- *  since the tool results of one round can share a timestamp. */
-function messageKey(message: unknown): string {
-  if (typeof message !== "object" || message === null) return "";
-  const role = "role" in message ? String(message.role) : "";
-  const timestamp = "timestamp" in message ? String(message.timestamp) : "";
-  const call = "toolCallId" in message ? `#${String(message.toolCallId)}` : "";
-  return `${role}@${timestamp}${call}`;
 }
 
 /**
@@ -237,9 +226,11 @@ decidingGlobal[DECIDING_KEY] = deciding;
  *  cache gives the sentence its read line names (`placedLegacy`), as that copy's renderer wrote it,
  *  ending with a full stop, `?` or `!`; whether Dispatch answered the read (`source: "fresh"`
  *  or `"omitted"`, or an older copy's list with no read line), which ends the session's failure
- *  episode (`episodes`); and whether that answer was an explicit omission at a cut
+ *  episode (`episodes`); whether that answer was an explicit omission at a cut
  *  (`source: "omitted"`), whose empty snapshot is no structured source for an affected legacy
- *  list after Stop (`safeSent`). */
+ *  list after Stop (`safeSent`); and the list's structured source (`snapshot`), from which the
+ *  request renders it again without a message Stop withdrew or the session has not taken
+ *  (`decide`). */
 export interface CarriedAnswers {
   readonly text: string | undefined;
   readonly words?: readonly string[] | undefined;
@@ -466,47 +457,6 @@ function isAnswersSent(data: unknown): data is AnswersSent {
   );
 }
 
-/** A structured list with only Stop-withdrawn message items removed. All other kinds and ids,
- *  including a person's identical words on another item, retain their normal rendering. */
-function withoutWithdrawn(
-  carried: CarriedAnswers | undefined,
-  withdrawn: ReadonlySet<string>
-): CarriedAnswers | undefined {
-  const snapshot = carried?.snapshot;
-  if (snapshot === undefined || withdrawn.size === 0) return carried;
-  let items: SessionAnswersSnapshot["items"][number][] | undefined;
-  for (const [index, item] of snapshot.items.entries()) {
-    if (item.kind === "message" && withdrawn.has(item.id)) {
-      items ??= snapshot.items.slice(0, index);
-    } else {
-      items?.push(item);
-    }
-  }
-  if (items === undefined) return carried;
-  const removed = snapshot.items.length - items.length;
-  const inWindow = sessionAnswersWithinWindow(snapshot.items, snapshot.options.now);
-  // The renderer already knows the server-omitted tail expired if any original item did.
-  // Removing that item must not make the older tail count again.
-  const tailExpired = inWindow.length !== snapshot.items.length;
-  const options = {
-    ...snapshot.options,
-    total: tailExpired
-      ? items.length
-      : Math.max(0, (snapshot.options.total ?? snapshot.items.length) - removed),
-  };
-  const rendered = renderSessionAnswers(items, options);
-  return {
-    ...carried,
-    text:
-      rendered.text ??
-      (carried?.reason === undefined || options.withoutCommand === true
-        ? undefined
-        : sessionAnswersFailureLine(carried.reason)),
-    ...sessionAnswersWindow(items, options.now),
-    snapshot: { items, options, shown: rendered.shown },
-  };
-}
-
 /** Whether a record actually showed a withdrawn message, or an older record's comparison words
  *  name one when no shown identities were recorded. */
 function hasWithdrawnWord(sent: AnswersSent, withdrawn: ReadonlySet<string>): boolean {
@@ -552,15 +502,15 @@ function safeSent(
     };
   }
   if (!hasWithdrawnWord(sent, withdrawn)) return sent;
-  const filtered = withoutWithdrawn(
+  const filtered = sessionAnswersWithoutMessages(
     { text: sent.blocks[0], words: sent.words, snapshot: sent.snapshot },
     withdrawn
   );
   return {
     after: sent.after,
-    blocks: [filtered?.text ?? SESSION_ANSWERS_NO_ITEM, ...sent.blocks.slice(1)],
-    words: filtered?.words,
-    snapshot: filtered?.snapshot,
+    blocks: [filtered.text ?? SESSION_ANSWERS_NO_ITEM, ...sent.blocks.slice(1)],
+    words: filtered.words,
+    snapshot: filtered.snapshot,
   };
 }
 
@@ -758,8 +708,11 @@ function withAnswersSent(
  *  `compacting`, else through the rule over the answers messages the branch `entries` record
  *  (`withAnswersSent`), the only path that calls `entries`. `withSessionAnswers` hands it the
  *  branch read again after the read, once every earlier request of the session has decided
- *  (`decidedInTurn`); `placedLegacy`, which awaits nothing, the branch as it is. A result is added
- *  to `decided`, so no other copy of this extension decides the request again. */
+ *  (`decidedInTurn`); `placedLegacy`, which awaits nothing, the branch as it is. The read goes
+ *  on without the message items Stop withdrew, and a list goes on without the people's messages
+ *  the session has not taken into its conversation (`request.untaken`), read here, after the
+ *  read; the answers messages sent before keep their bytes (`rebuilt` filters by Stop alone). A
+ *  result is added to `decided`, so no other copy of this extension decides the request again. */
 function decide(
   messages: readonly unknown[],
   entries: () => readonly unknown[],
@@ -784,13 +737,19 @@ function decide(
       ...sessionAnswersWindow(carried.snapshot.items, carried.snapshot.options.now),
     };
   }
-  const safe = withoutWithdrawn(current, withdrawn);
+  const safe =
+    current === undefined ? undefined : sessionAnswersWithoutMessages(current, withdrawn);
+  const untaken = request.untaken?.(messages);
+  const shown =
+    untaken !== undefined && untaken.size > 0 && safe?.text !== undefined && isList(safe.text)
+      ? sessionAnswersWithoutMessages(safe, untaken)
+      : safe;
   const result = compacting
-    ? whileCompacting(messages, safe, request)
+    ? whileCompacting(messages, shown, request)
     : withAnswersSent(
         messages,
         branch,
-        safe,
+        shown,
         request,
         withdrawn,
         omittedLegacy && withdrawn.size > 0
@@ -822,11 +781,19 @@ export interface SessionAnswersRequest {
   readonly compacting: () => boolean;
   /** This request's read (`carriedAnswers`): the list or the failure line, a read with no text
    *  that still gives its words or structured snapshot, or undefined when it gave none. A read
-   *  with text is appended when it shows something the newest answers message sent did not;
-   *  a read with no text appends the "no item" list when its words show that the newest list
-   *  includes an item withdrawn inside the window; any other read appends nothing
-   *  (`withAnswersSent`). */
+   *  with text is appended when it shows something the newest answers message sent did not, a
+   *  list without the messages `untaken` names; a read with no text appends the "no item" list
+   *  when its words show that the newest list includes an item withdrawn inside the window; any
+   *  other read appends nothing (`withAnswersSent`). */
   readonly read: () => Promise<CarriedAnswers | undefined>;
+  /** The Dispatch ids of the people's messages (a Send, an Aside, a direct message) the session
+   *  has not taken into its conversation, for a request that carries `messages`: each one the
+   *  host still holds unwritten, and each one a message of the request's new input took
+   *  (`untakenMessages`). The list the request appends leaves those message items out, so the
+   *  model never reads a person's message in the list before, or beside, the message that takes
+   *  it. Read when the request decides, after its read, so a frame that arrived while the read was
+   *  in flight is left out too. Unset: none. */
+  readonly untaken?: (messages: readonly unknown[]) => ReadonlySet<string>;
   /** Records in the session the answers message this request appends after its last message
    *  (`ANSWERS_SENT_ENTRY`), so every later request of the session, in this process or in one
    *  that resumed the session, rebuilds it where it went with the bytes it carried. Called at
@@ -874,6 +841,14 @@ export interface SessionAnswersRequest {
  * branch moved away from, leaves the request and the comparison, so the next read with text goes
  * after the last message. The first failed read of a failure episode is told to
  * `request.readFailed`, which the extension logs, and not again until a read answers.
+ *
+ * A list the request appends holds a person's Dispatch message (a Send, an Aside, a direct
+ * message) only once the session has taken that message into its conversation: one the host
+ * still holds unwritten, or that a message of the request's new input (after its last reply)
+ * took, is left out by its Dispatch id (`request.untaken`), and its words with it, so the request
+ * after the session's reply, whose read shows it, appends a list that holds it. A failure line,
+ * and a list that holds no such message, go on as read, and the answers messages sent before
+ * keep their bytes.
  *
  * The branch is read before the read, for where the request ends (`branchPosition`), and again
  * after it, for the answers messages sent, once every earlier request of the session has decided
@@ -1024,10 +999,12 @@ async function decidedInTurn(
  * does, and the next failure an older copy's list names is told again. An older copy's failure
  * line names no reason here and ends no episode.
  *
- * Without a Stop withdrawal it decides at once, with no await, from the branch as it is, and
- * takes no place in the session's read order (`deciding`). After Stop it discards the rendered
- * list and uses this copy's ordered read path. If that read has no structured source, and an
- * explicit omission at a cut is none (`decidedInTurn`), the discarded list follows the same
+ * Without a Stop withdrawal, and with every person's message taken (`request.untaken`), it
+ * decides at once, with no await, from the branch as it is, and takes no place in the session's
+ * read order (`deciding`). After Stop, or while the session has not taken a person's message,
+ * it discards the rendered list, which has no structured source to leave that message out of,
+ * and uses this copy's ordered read path. If that read has no structured source, and an explicit
+ * omission at a cut is none (`decidedInTurn`), a list discarded after Stop follows the same
  * warning and failure fallback as an unsafe recorded list.
  */
 function placedLegacy(
@@ -1043,9 +1020,13 @@ function placedLegacy(
     typeof last === "object" && last !== null && "timestamp" in last && last.timestamp === 0;
   if (text === undefined || !added) return undefined;
   // An older copy's rendered list has no structured source. Read through this copy rather than
-  // accept it as a read when a local Stop could have withdrawn one of its messages.
-  if (withdrawnMessages(request.withdrawals?.() ?? request.branch() ?? []).size > 0) {
-    const clean = messages.slice(0, -1);
+  // accept it as a read when a local Stop could have withdrawn one of its messages, or it could
+  // show a person's message the session has not taken.
+  const clean = messages.slice(0, -1);
+  if (
+    withdrawnMessages(request.withdrawals?.() ?? request.branch() ?? []).size > 0 ||
+    (request.untaken?.(clean).size ?? 0) > 0
+  ) {
     return withAnswersContext(clean, request, unsafeLegacy || isList(text)).then(
       (result) => result ?? clean
     );
@@ -1058,5 +1039,5 @@ function placedLegacy(
     reason,
     answered: reason === undefined && isList(text),
   };
-  return decide(messages.slice(0, -1), () => request.branch() ?? [], carried, request, compacting);
+  return decide(clean, () => request.branch() ?? [], carried, request, compacting);
 }

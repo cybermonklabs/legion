@@ -10,6 +10,7 @@ import {
   SESSION_ANSWERS_MARKER,
   SESSION_ANSWERS_WINDOW_MS,
   sessionAnswersFailureLine,
+  sessionAnswersWindow,
   sessionAnswersWords,
 } from "@legion/envoy-client/session-answers";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
@@ -1760,4 +1761,129 @@ test("the shared Stop reader tolerates incomplete entries and a later tagged use
     data: { messageIds: ["first"] },
   });
   expect([...withdrawnMessages(entries)]).toEqual(["second", "first"]);
+});
+
+// A person's Dispatch message the session has not taken into its conversation: one the host holds
+// unwritten, or one the request carries as its new input (`request.untaken`). The list a request
+// appends leaves it out by its Dispatch id, and holds it on the first request after it is taken.
+const TAKE_NOW = Date.parse("2026-10-27T12:00:00.000Z");
+const waitingSend: SessionAnswer = {
+  ...ITEM,
+  id: "message-waiting",
+  at: "2026-10-27T11:30:00.000Z",
+  text: "Also check the docs.",
+};
+const takenSend: SessionAnswer = {
+  ...ITEM,
+  id: "message-taken",
+  at: "2026-10-27T11:00:00.000Z",
+  text: "Keep the old name.",
+};
+const threadComment: SessionAnswer = {
+  ...ITEM,
+  kind: "comment",
+  relation: "replied_in_a_comment_thread",
+  id: "comment-1",
+  at: "2026-10-27T10:30:00.000Z",
+  text: "Ship it.",
+};
+
+/** A read Dispatch answered with `items` at `TAKE_NOW`, as `carriedAnswers` hands it on: the
+ *  list, its words and window, and its structured source. */
+function answeredWith(...items: SessionAnswer[]): CarriedAnswers {
+  const options = { now: TAKE_NOW };
+  const rendered = renderSessionAnswers(items, options);
+  return {
+    text: rendered.text,
+    ...sessionAnswersWindow(items, TAKE_NOW),
+    answered: true,
+    omittedAtCut: false,
+    snapshot: { items, options, shown: rendered.shown },
+  };
+}
+
+/** The list `items` render to at `TAKE_NOW`. */
+function listText(...items: SessionAnswer[]): string {
+  const { text } = renderSessionAnswers(items, { now: TAKE_NOW });
+  if (text === undefined) throw new Error("the items render no list");
+  return text;
+}
+
+test("a person's message the session has not taken leaves the list a request appends, and the request after its take appends one that holds it", async () => {
+  const session = {};
+  const all = [waitingSend, takenSend, threadComment];
+  const read = async () => answeredWith(...all);
+
+  const first = await withSessionAnswers([skill, ask], {
+    ...requestOf(read, branchOf(ask), session),
+    untaken: () => new Set([waitingSend.id]),
+  });
+  const without = listText(takenSend, threadComment);
+  expect(first).toEqual([skill, ask, listOf(without)]);
+  expect(JSON.stringify(first)).not.toContain(waitingSend.text);
+  expect(recordedFor(session)).toEqual([
+    expect.objectContaining({
+      blocks: [without, REPLACES],
+      words: sessionAnswersWords([takenSend, threadComment]),
+    }),
+  ]);
+
+  // The session took the Send as a turn of its own and replied.
+  const turn = { role: "user", content: [{ type: "text", text: waitingSend.text }], timestamp: 7 };
+  const answer = {
+    role: "assistant",
+    content: [{ type: "text", text: "Checked the docs." }],
+    stopReason: "stop",
+    timestamp: 8,
+  };
+  expect(
+    await withSessionAnswers([skill, ask, turn, answer], {
+      ...requestOf(read, branchOf(ask, turn, answer), session),
+      untaken: () => new Set(),
+    })
+  ).toEqual([skill, ask, listOf(without), turn, answer, listOf(listText(...all))]);
+});
+
+test("a read whose only item the session has not taken appends nothing on a session that sent no list", async () => {
+  const read = async () => answeredWith(waitingSend);
+  expect(
+    await withSessionAnswers([skill, ask], {
+      ...requestOf(read, branchOf(ask)),
+      untaken: () => new Set([waitingSend.id]),
+    })
+  ).toBeUndefined();
+});
+
+test("a failure line, and a list that holds no message the session has not taken, go on as read", async () => {
+  const untaken = () => new Set([waitingSend.id]);
+  const reason = "Dispatch did not answer within 800 ms";
+  expect(
+    await withSessionAnswers([skill, ask], {
+      ...requestOf(async () => failedRead(reason), branchOf(ask)),
+      untaken,
+    })
+  ).toEqual([skill, ask, sent(sessionAnswersFailureLine(reason))]);
+  // Only a message item is matched: a comment under the same id stays.
+  const sameId = { ...threadComment, id: waitingSend.id };
+  expect(
+    await withSessionAnswers([skill, ask], {
+      ...requestOf(async () => answeredWith(takenSend, sameId), branchOf(ask)),
+      untaken,
+    })
+  ).toEqual([skill, ask, listOf(listText(takenSend, sameId))]);
+});
+
+test("an older copy's list is read through this copy while the session has not taken a person's message", async () => {
+  let reads = 0;
+  const read = async () => {
+    reads += 1;
+    return answeredWith(waitingSend, takenSend);
+  };
+  expect(
+    await withSessionAnswers([skill, ask, olderList], {
+      ...requestOf(read, branchOf(ask)),
+      untaken: () => new Set([waitingSend.id]),
+    })
+  ).toEqual([skill, ask, listOf(listText(takenSend))]);
+  expect(reads).toBe(1);
 });

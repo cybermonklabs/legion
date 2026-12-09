@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `sessionAnswersWithoutMessages` in `@legion/envoy-client/session-answers` renders a read's list
+  again from its structured snapshot without the message items a set of Dispatch ids names, with
+  the read's own options, words and window, and the failure line when a failed read is left with
+  nothing to show. Hosts use it for a message Stop withdrew and for one the session has not taken
+  into its conversation yet, so every host leaves a message out by the same rule.
+time: 2026-12-09T17:56:30Z
+custom:
+    Issue: LINUX-3327

@@ -333,6 +333,7 @@ import {
   shellCommandShutdownReport,
   shellCommandWithheldReport,
 } from "../src/typed-shell";
+import { awaitingTake, messageWritten, untakenMessages } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
 import {
@@ -1921,6 +1922,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     },
     matchTurn: (message) => matchInjectedUserTurn(sessionID, message),
+    // The card or the person's turn the host wrote takes their Dispatch message into the
+    // conversation; the list of what people wrote holds it out while that message is new input.
+    taken: messageWritten,
     turnWithdrawn: (turnSessionID, messageID) => {
       dropInjectedUserTurn(turnSessionID, messageID);
       typedPictures.withdraw(messageID);
@@ -2831,7 +2835,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return settleMovedBtw(owner, relayed, replyToMovedBtw(session, btw, btwFile));
       }
     }
-    const held = rendered.skip ? undefined : delivered.claim(identity);
+    // A person's Dispatch message waits to be taken into the conversation from the claim of its
+    // frame until the host is done with the frame (`awaitingTake`), and the list of what people
+    // wrote leaves it out meanwhile. Every later use of the claim goes through that record.
+    const claimed = rendered.skip ? undefined : delivered.claim(identity);
+    const held =
+      claimed === undefined || rendered.delivery?.resource !== "message"
+        ? claimed
+        : awaitingTake(owner.sessionID, rendered.delivery.id, claimed);
     const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
     // An in-memory claim cannot see a frame written before this process restored the transcript.
     const repeat =
@@ -7061,6 +7072,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const knownAnswersSession =
         sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
       let answersBranch = branchForAnswers(knownAnswersSession);
+      // The session whose list the request reads, once its read resolved it: the one whose
+      // people's messages not yet taken into its conversation the list leaves out.
+      let answersSession = knownAnswersSession;
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
         // is on another session than `id`, whose branch is not this request's, and the request
@@ -7089,10 +7103,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         },
         read: async () => {
           const session = await replyAddress(context, id);
+          answersSession = session;
           if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
           return sessionAnswersText(session);
         },
         withdrawals: () => answersBranch?.(),
+        untaken: (requestMessages) => untakenMessages(answersSession, requestMessages),
         legacyOmitted: () =>
           logger.warn(
             "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list, the omission notice or the failure line.",
