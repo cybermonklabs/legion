@@ -103,6 +103,7 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
     dispatch: async () => client,
     append: (_session, type, data) => {
       if (type === NATIVE_WRITE_RECEIPT_ENTRY) records.push(data);
+      return true;
     },
     outcomeSaved: () => true,
     commandRunning: () => false,
@@ -136,7 +137,7 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
     handled: () => true,
     handoffEnds: frameEnded.promise,
     canRecover: () => receipts.recoverable(address),
-    retireReservation: () => receipts.cancel(address),
+    retireReservation: () => receipts.retire(address),
     warn: (refusal) => {
       warnings.push(refusal);
     },
@@ -192,6 +193,7 @@ test("a restored legacy native row is not a Stop candidate or withdrawable while
     dispatch: async () => client,
     append: (_session, type, data) => {
       if (type === NATIVE_WRITE_RECEIPT_ENTRY) records.push(data);
+      return true;
     },
     outcomeSaved: () => true,
     commandRunning: () => false,
@@ -247,6 +249,7 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
       dispatch: async () => undefined,
       append: (_session, type, data) => {
         if (type === NATIVE_WRITE_RECEIPT_ENTRY) records.push(data);
+        return true;
       },
       outcomeSaved: () => true,
       commandRunning: () => false,
@@ -319,7 +322,7 @@ test("a flush answers once the owed withdrawal of an attempt whose unaccepted pa
   const receipts = new NativeWriteReceipts({
     env: { DISPATCH_STATE_DIR: stateRoots() },
     dispatch: async () => client,
-    append: () => undefined,
+    append: () => false,
     outcomeSaved: () => true,
     commandRunning: () => false,
     answerWithdrawal: async (_session, delivery) => {
@@ -346,7 +349,7 @@ test("a flush answers once the owed withdrawal of an attempt whose unaccepted pa
     handled: () => true,
     handoffEnds: Promise.resolve(),
     canRecover: () => receipts.recoverable(address),
-    retireReservation: () => receipts.cancel(address),
+    retireReservation: () => receipts.retire(address),
     withdrawals: receipts.withdrawals(address),
     warn: (refusal) => {
       warnings.push(refusal);
@@ -402,6 +405,7 @@ test("a withdrawal a restart finished is asked of Dispatch by no later restart",
       dispatch: async () => client,
       append: (_session, type, data) => {
         entries.push(customEntry(type, data));
+        return true;
       },
       outcomeSaved: () => true,
       commandRunning: () => false,
@@ -444,7 +448,7 @@ test("Stop candidates include only this session's restored reservations and acce
   const receipts = new NativeWriteReceipts({
     env: { DISPATCH_STATE_DIR: stateRoots() },
     dispatch: async () => undefined,
-    append: () => undefined,
+    append: () => false,
     outcomeSaved: () => true,
     commandRunning: () => false,
     answerWithdrawal: async () => undefined,
@@ -502,6 +506,7 @@ test.each([false, true])(
       append: (_session: string, type: string, data: unknown) => {
         if (failAppend) throw new Error("the transcript append failed");
         entries.push(customEntry(type, data));
+        return true;
       },
       outcomeSaved: () => true,
       commandRunning: () => false,
@@ -539,7 +544,10 @@ test("leaving a session restores its live reserved and accepted Stop candidates,
   const receipts = new NativeWriteReceipts({
     env: { DISPATCH_STATE_DIR: stateRoots() },
     dispatch: async () => undefined,
-    append: (_session, type, data) => entries.push(customEntry(type, data)),
+    append: (_session, type, data) => {
+      entries.push(customEntry(type, data));
+      return true;
+    },
     outcomeSaved: () => true,
     commandRunning: () => false,
     answerWithdrawal: async () => undefined,
@@ -588,7 +596,7 @@ test("many completed receipts retain late-frame evidence while live native candi
           confirmations.push(attempt);
         },
       }) as unknown as DispatchClient,
-    append: () => undefined,
+    append: () => false,
     outcomeSaved: () => true,
     commandRunning: () => false,
     answerWithdrawal: async () => {
@@ -642,7 +650,7 @@ test("a failed acceptance save keeps its native candidate and unfinished write r
           confirmations++;
         },
       }) as unknown as DispatchClient,
-    append: () => undefined,
+    append: () => false,
     outcomeSaved: () => true,
     commandRunning: () => false,
     answerWithdrawal: async () => undefined,
@@ -671,4 +679,109 @@ test("a failed acceptance save keeps its native candidate and unfinished write r
   await actOnAttempt(handledAttemptKey(MESSAGE, 1), () => undefined);
   expect(confirmations).toBe(1);
   expect(warnings).toEqual([]);
+});
+
+/** The reservation of the Send's first attempt, and Dispatch's acceptance of it, as a session's
+ *  transcript records them. */
+const firstReservation = customEntry(WRITE_RESERVATION_ENTRY, {
+  message_id: MESSAGE,
+  attempt: 1,
+  requested: true,
+});
+const firstAcceptance = customEntry(NATIVE_WRITE_RECEIPT_ENTRY, {
+  session_id: SESSION,
+  message_id: MESSAGE,
+  attempt: 1,
+  state: "accepted",
+});
+
+// A frame keeps its card only once no restart can recover the reservation behind it (`retire`):
+// the private record or the session's own transcript holds the cancellation. An append to a
+// transcript the host does not have open writes nothing and answers false, as one that throws
+// does. Where neither store takes the record, the retirement throws the private record's failure
+// and leaves the receipt as it was: still recoverable and still the message's one native
+// candidate, so the next frame recovers it rather than reading it retired. Where either store
+// takes it, a restart that reads both finds nothing to recover.
+test("a retirement that neither the private record nor the session's own transcript takes throws and keeps the reservation, and one that either takes holds across a restart", () => {
+  const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const blocked = () => ({ DISPATCH_STATE_DIR: `${import.meta.path}/not-a-directory` });
+  /** Receipts whose transcript is `transcript`: the entries an append adds to, one the host does
+   *  not have open, or one whose append throws. */
+  const receipts = (
+    env: { readonly DISPATCH_STATE_DIR: string },
+    transcript: unknown[] | "closed" | "refusing"
+  ) =>
+    new NativeWriteReceipts({
+      env,
+      dispatch: async () => undefined,
+      append: (_session, type, data) => {
+        if (transcript === "closed") return false;
+        if (transcript === "refusing") throw new Error("the session file could not be written");
+        transcript.push(customEntry(type, data));
+        return true;
+      },
+      outcomeSaved: () => true,
+      commandRunning: () => false,
+      answerWithdrawal: async () => undefined,
+      warn: () => undefined,
+    });
+  for (const transcript of ["closed", "refusing"] as const) {
+    const neither = receipts(blocked(), transcript);
+    neither.restore(SESSION, [firstReservation, firstAcceptance], []);
+    expect(() => neither.retire(address)).toThrow(/ENOTDIR/);
+    expect(neither.recoverable(address)).toBe(true);
+    // Still the message's one accepted candidate: its native row is evidence of the write.
+    neither.seenMessage(SESSION, MESSAGE);
+    expect(neither.written(address)).toBe(true);
+  }
+  // The transcript alone, with the private record refused.
+  const entries: unknown[] = [firstReservation];
+  const transcriptOnly = receipts(blocked(), entries);
+  transcriptOnly.restore(SESSION, [...entries], []);
+  transcriptOnly.retire(address);
+  expect(transcriptOnly.recoverable(address)).toBe(false);
+  const afterTranscript = receipts(blocked(), []);
+  afterTranscript.restore(SESSION, [...entries], []);
+  expect(afterTranscript.recoverable(address)).toBe(false);
+  // The private record alone, with the transcript closed or refusing the append.
+  for (const transcript of ["closed", "refusing"] as const) {
+    const env = { DISPATCH_STATE_DIR: stateRoots() };
+    const privateOnly = receipts(env, transcript);
+    privateOnly.restore(SESSION, [firstReservation], []);
+    privateOnly.retire(address);
+    expect(privateOnly.recoverable(address)).toBe(false);
+    const afterPrivate = receipts(env, []);
+    afterPrivate.restore(SESSION, [firstReservation], []);
+    expect(afterPrivate.recoverable(address)).toBe(false);
+  }
+});
+
+// A command that ran and wrote nothing natively cancels its reservation at once (`cancel`),
+// whatever the stores take: no native row of the message confirms a write the command never made.
+// Its saved command outcome, not this record, keeps the command from running again. A
+// cancellation neither store took is written by the next flush, and a restart then finds nothing
+// to recover.
+test("a command's cancellation counts at once, and the next flush writes the record neither store took", () => {
+  const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const env = { DISPATCH_STATE_DIR: `${import.meta.path}/not-a-directory` };
+  const options = {
+    env,
+    dispatch: async () => undefined,
+    append: () => false,
+    outcomeSaved: () => true,
+    commandRunning: () => false,
+    answerWithdrawal: async () => undefined,
+    warn: () => undefined,
+  };
+  const receipts = new NativeWriteReceipts(options);
+  receipts.restore(SESSION, [firstReservation, firstAcceptance], []);
+  receipts.cancel(address);
+  expect(receipts.recoverable(address)).toBe(false);
+  receipts.seenMessage(SESSION, MESSAGE);
+  expect(receipts.written(address)).toBe(false);
+  env.DISPATCH_STATE_DIR = stateRoots();
+  receipts.flush();
+  const restarted = new NativeWriteReceipts(options);
+  restarted.restore(SESSION, [firstReservation, firstAcceptance], []);
+  expect(restarted.recoverable(address)).toBe(false);
 });

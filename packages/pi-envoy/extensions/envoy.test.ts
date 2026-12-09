@@ -2112,6 +2112,82 @@ describe("the live view's stop", () => {
     }
   );
 
+  // A Send past the 100-input bound is refused with a reply on its attempt, posted as one action on
+  // the attempt's owner. Here another action holds the attempt while that post waits, and meanwhile
+  // a Stop withdraws the Send, a reservation this session restored: the post's action reads the
+  // saved withdrawal and posts nothing, the frame goes back to the listener, and the Send gets the
+  // Stop's error reply alone, since the Stop's answer names the 100 queued inputs first.
+  test("a refusal at the 100-input bound that waits behind another action on its attempt posts nothing once a Stop withdrew the Send", async () => {
+    const host = createQueuedInputHost();
+    const slug = "bound-refusal-after-stop";
+    const restored = queuedMessageID(500);
+    const key = handledAttemptKey(restored, 1);
+    const storedBody = "This stored message is model input, not a shell command.";
+    const reading = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    let holding: Promise<void> | undefined;
+    const { accepts, agent, delivered, emit, replies } = await bootStop(slug, {
+      ...host,
+      idle: () => false,
+      accept: () => ({ accepted: true }),
+      entries: [
+        {
+          type: "custom",
+          customType: HANDLED_ATTEMPT_ENTRY,
+          data: { message_id: restored, attempt: 1 },
+        },
+        {
+          type: "custom",
+          customType: WRITE_RESERVATION_ENTRY,
+          data: { message_id: restored, attempt: 1, requested: true },
+        },
+      ],
+      // Dispatch's read of the shell-looking frame's message: another action takes the Send's
+      // attempt while the read is out, and holds it until the row lets it go.
+      dispatch: (url) => {
+        if (url.pathname !== `/api/v1/messages/${restored}`) return undefined;
+        holding = actOnAttempt(key, () => released.promise);
+        reading.resolve();
+        return Response.json({ message: { id: restored, body: storedBody }, replies: [] });
+      },
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+    const inbox = `_INBOX.${slug}`;
+    try {
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `${slug}-${index}`, { messageID }));
+      }
+      await settled("100 queued model inputs", delivered(100));
+      agent.push(
+        directDispatchEnvelope("steer", slug, {
+          body: "!printf 'Only the frame looks like a shell.'",
+          messageID: restored,
+        }),
+        inbox
+      );
+      await settled("the read of the frame's stored message", reading.promise);
+      await settle();
+      expect(replies).toEqual([]);
+      await interrupt(turnId, `${slug}-stop`);
+      await emit("agent_end");
+      expect(answers(`${slug}-stop`)).toEqual([{ ...stopped, withdrawn: ids }]);
+    } finally {
+      released.resolve();
+      await holding;
+    }
+    await until("the frame at the bound to settle", () =>
+      relayAnswers(inbox).some((answer) => answer !== "received")
+    );
+    await until("the Stop's error reply", () => replies.length > 0);
+    await actOnAttempt(key, () => undefined);
+    expect(replies).toEqual([{ ...stopWithdrewReply, path: `/api/v1/messages/${restored}/reply` }]);
+    expect(relayAnswers(inbox)).toEqual(["received", "nak"]);
+    expect(accepts).toHaveLength(100);
+  });
+
   test("skills and prompt-producing slash inputs consume withdrawal slots and are named by Stop", async () => {
     const body = (index: number) =>
       index % 2 === 0 ? "/skill:review inspect this input" : "/review-template inspect this input";
@@ -6551,6 +6627,111 @@ describe("envoy OMP extension", () => {
 
   test("a returned shell waits off the handoff and returns whole if its session moves again", () =>
     checkReturnedShellWait(true));
+
+  // A Stop's withdrawal an earlier process saved names a Send whose `!` command that process
+  // recorded pending and never launched. After the restart the withdrawal's recovery holds the
+  // attempt while Dispatch answers it, and the returned frame's launch waits for the attempt's
+  // owner behind it. When its turn comes the launch reads the saved withdrawal and runs nothing:
+  // the Send gets the Stop's error reply alone, and no command record says the shell launched.
+  test("a restored pending shell command whose Send a saved Stop withdrawal names runs nothing when its launch waits behind that withdrawal's recovery", async () => {
+    const cwd = makeCommandDirectory();
+    const slug = "withdrawn-pending-shell";
+    const body = "!touch ran";
+    const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+    const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+    const recovering = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    const { agent, context, fixture, replies } = await bootDirectSession(slug, {
+      cwd,
+      sendUserInput: async () => ({ handled: "prompt" }),
+      entries: [
+        {
+          type: "custom",
+          customType: HANDLED_ATTEMPT_ENTRY,
+          data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+        },
+        {
+          type: "custom",
+          customType: WRITE_RESERVATION_ENTRY,
+          data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+        },
+        {
+          type: "custom",
+          customType: NATIVE_WRITE_RECEIPT_ENTRY,
+          data: { ...address, state: "withdrawn" },
+        },
+        {
+          type: "custom",
+          customType: COMMAND_RECEIPT_ENTRY,
+          data: {
+            ...address,
+            state: "pending",
+            body,
+            confirmed_at_ms: Date.now(),
+            mode: "steer",
+          },
+        },
+      ],
+      dispatch: async (url, init) => {
+        if (!url.pathname.endsWith("/recover")) return undefined;
+        recovering.resolve();
+        await recovered.promise;
+        // Dispatch holds the attempt accepted and unsettled, so the Stop's answer is owed.
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer"),
+              accepted_as: "user_turn",
+              body,
+              write_receipt: "pending",
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    const inbox = `_INBOX.${slug}`;
+    const answers = (subject: string) =>
+      natsState.published
+        .filter((published) => published.subject === subject)
+        .map(({ data }) => new TextDecoder().decode(data));
+    try {
+      await settled("the withdrawal's recovery to reach Dispatch", recovering.promise);
+      agent.push(directDispatchEnvelope("steer", slug, { body }), inbox);
+      await settle();
+      expect(existsSync(join(cwd, "ran"))).toBe(false);
+      expect(replies).toEqual([]);
+    } finally {
+      recovered.resolve();
+    }
+    await until("the returned frame to settle", () =>
+      answers(inbox).some((answer) => answer !== "received")
+    );
+    await actOnAttempt(key, () => undefined);
+    expect(existsSync(join(cwd, "ran"))).toBe(false);
+    expect(replies).toEqual([
+      {
+        path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+        body: {
+          actor: { id: "ses_delivery", kind: "session" },
+          attempt: 1,
+          error:
+            "Oh My Pi did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.",
+        },
+      },
+    ]);
+    expect(answers(inbox)).toEqual(["received", "done"]);
+    expect(
+      fixture.entries.filter(
+        ({ customType, data }) =>
+          customType === COMMAND_RECEIPT_ENTRY &&
+          typeof data === "object" &&
+          data !== null &&
+          "state" in data &&
+          (data.state === "shell-launching" || data.state === "shell-started")
+      )
+    ).toEqual([]);
+    await fixture.handlers.get("session_shutdown")?.({}, context);
+  });
 
   test("reports and stores not_sent for a restored pending slash command", async () => {
     const slug = "restored-pending-slash";
@@ -21318,6 +21499,199 @@ console.log(JSON.stringify(args));
         ]);
       });
     }
+
+    // A card stands for a person's Send only once no restart can recover the reservation behind
+    // it, so Pi shows one only once its private record or the session's own transcript holds that
+    // reservation's retirement. A file cannot be renamed over a directory, so a directory at the
+    // attempt's private record refuses the record, and the transcript refuses it where its appends
+    // of the retirement throw.
+    describe("the retirement behind a card", () => {
+      /** The direct Send's first attempt's private record, under this row's state root. */
+      const privateRecord = () =>
+        join(
+          sessionDirectory(process.env, "ses_delivery"),
+          "native-write-receipts",
+          createHash("sha256").update(handledAttemptKey(DIRECT_MESSAGE_ID, 1)).digest("hex")
+        );
+      const refusePrivateRecord = () =>
+        mkdirSync(join(privateRecord(), "blocked"), { recursive: true });
+      /** Makes the session's transcript refuse every record of a retirement, the cancelled receipt
+       *  and the reservation's end, and take every other entry; the call it returns makes the
+       *  transcript take them again. */
+      const refuseTranscript = (fixture: PiFixture): (() => void) => {
+        const push = fixture.entries.push;
+        const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+          const retiring = entries.some(
+            ({ customType, data }) =>
+              customType === NATIVE_WRITE_RECEIPT_ENTRY ||
+              (customType === WRITE_RESERVATION_ENTRY &&
+                typeof data === "object" &&
+                data !== null &&
+                "requested" in data &&
+                data.requested === false)
+          );
+          if (retiring) throw new Error("the session file could not be written");
+          return push.apply(fixture.entries, entries);
+        });
+        return () => append.mockRestore();
+      };
+      const relayed = (subject: string): string[] =>
+        natsState.published
+          .filter((published) => published.subject === subject)
+          .map(({ data }) => new TextDecoder().decode(data));
+      /** Dispatch's recovery route, which refuses every recovery with `code`, recording the message
+       *  each one named in `recoveries`. */
+      function recoveryRefused(recoveries: string[], code: string) {
+        return (url: URL, init?: RequestInit) => {
+          if (!url.pathname.endsWith("/recover")) return undefined;
+          recoveries.push(url.pathname.split("/").at(-4) ?? "");
+          return keyedLayer(() => Response.json({ code, error: "refused" }, { status: 409 }), {
+            judged: () => true,
+          })(url, init);
+        };
+      }
+
+      // The first accept meets Dispatch's token check, which keeps the card, but neither store
+      // takes the retirement: the frame shows no card and goes back to the listener. The
+      // redelivery finds the reservation still there and recovers it: Dispatch holds no
+      // acceptance, and its token check refuses the accept that follows, so the frame goes back
+      // again. A restart that reads what was written recovers the reservation once more, and the
+      // Send becomes one user turn, never both a card and a turn.
+      test("a card whose retirement neither store takes is not shown, and the Send becomes one user turn after a restart", async () => {
+        const slug = "card-retirement-refused";
+        const recoveries: string[] = [];
+        const route = recoveryRefused(recoveries, "RECOVER_NO_ACCEPTANCE");
+        refusePrivateRecord();
+        const first = await bootDirectSession(slug, {
+          accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
+          dispatch: route,
+        });
+        const takeAgain = refuseTranscript(first.fixture);
+        try {
+          for (const pass of ["first", "again"]) {
+            const inbox = `_INBOX.${slug}.${pass}`;
+            first.agent.push(directDispatchEnvelope("steer", `${slug}-${pass}`), inbox);
+            await until(
+              `the ${pass} frame to go back to the listener, or to show its card`,
+              () => relayed(inbox).includes("nak") || first.fixture.deliveries.length > 0
+            );
+            expect(first.fixture.deliveries).toEqual([]);
+            expect(relayed(inbox)).toEqual(["received", "nak"]);
+          }
+        } finally {
+          takeAgain();
+        }
+        expect(recoveries).toEqual([DIRECT_MESSAGE_ID]);
+        expect(first.fixture.userMessages).toEqual([]);
+
+        rmSync(privateRecord(), { recursive: true });
+        const restarted = await bootDirectSession(`${slug}-restarted`, {
+          accept: () => ({ accepted: true, writeReceipt: "pending" }),
+          dispatch: route,
+          entries: [...first.fixture.entries],
+        });
+        restarted.agent.push(directDispatchEnvelope("steer", `${slug}-restarted`));
+        await restarted.delivered(1);
+        expect(recoveries).toEqual([DIRECT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
+        expect(restarted.fixture.userMessages).toEqual([
+          { content: DIRECT_MESSAGE_BODY, options: {} },
+        ]);
+        expect(restarted.fixture.deliveries).toEqual([]);
+        expect(first.fixture.deliveries).toEqual([]);
+      });
+
+      // A reservation a restart left is recovered by its frame, and Dispatch refuses the recovery
+      // for good, which keeps the frame's card even where the reservation's retirement fails
+      // (`recoverAttempt`). While neither store takes that retirement, the frame shows no card and
+      // goes back to the listener; once the private record takes it, the next frame shows the one
+      // card, and a frame after that is a card with no recovery.
+      test("a final refusal of a reservation's recovery shows no card until its retirement is written, then one card, and recovers no more", async () => {
+        const slug = "card-recovery-refused";
+        const recoveries: string[] = [];
+        const session = await bootDirectSession(slug, {
+          dispatch: recoveryRefused(recoveries, "ACCEPT_STALE"),
+          entries: [
+            {
+              type: "custom",
+              customType: HANDLED_ATTEMPT_ENTRY,
+              data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+            },
+            {
+              type: "custom",
+              customType: WRITE_RESERVATION_ENTRY,
+              data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+            },
+          ],
+        });
+        refusePrivateRecord();
+        const takeAgain = refuseTranscript(session.fixture);
+        const inbox = `_INBOX.${slug}`;
+        try {
+          session.agent.push(directDispatchEnvelope("steer", slug), inbox);
+          await until(
+            "the frame to go back to the listener, or to show its card",
+            () => relayed(inbox).includes("nak") || session.fixture.deliveries.length > 0
+          );
+          expect(session.fixture.deliveries).toEqual([]);
+          expect(relayed(inbox)).toEqual(["received", "nak"]);
+        } finally {
+          takeAgain();
+        }
+        rmSync(privateRecord(), { recursive: true });
+        session.agent.push(directDispatchEnvelope("steer", `${slug}-written`));
+        await session.delivered(1);
+        session.agent.push(directDispatchEnvelope("steer", `${slug}-later`));
+        await session.delivered(2);
+        expect(recoveries).toEqual([DIRECT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
+        expect(session.accepts).toEqual([]);
+        expect(session.fixture.userMessages).toEqual([]);
+        expect(session.fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
+          "envoy-message",
+          "envoy-message",
+        ]);
+      });
+
+      // Either store alone holds the retirement: the card shows at once, and a restart that reads
+      // the private record and the transcript recovers nothing of the reservation, so a later frame
+      // of the attempt is a card with no request.
+      for (const refused of ["private record", "transcript"] as const) {
+        const taker = refused === "transcript" ? "private record" : "transcript";
+        test(`a card whose retirement only the ${taker} takes shows once, and a restart recovers nothing of it`, async () => {
+          const slug = `card-retirement-${taker.replace(" ", "-")}-only`;
+          const recoveries: string[] = [];
+          const route = recoveryRefused(recoveries, "RECOVER_NO_ACCEPTANCE");
+          if (refused === "private record") refusePrivateRecord();
+          const first = await bootDirectSession(slug, {
+            accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
+            dispatch: route,
+          });
+          const takeAgain =
+            refused === "transcript" ? refuseTranscript(first.fixture) : () => undefined;
+          try {
+            first.agent.push(directDispatchEnvelope("steer", slug));
+            await first.delivered(1);
+          } finally {
+            takeAgain();
+          }
+          const restarted = await bootDirectSession(`${slug}-restarted`, {
+            accept: () => ({ accepted: true, writeReceipt: "pending" }),
+            dispatch: route,
+            entries: [...first.fixture.entries],
+          });
+          restarted.agent.push(directDispatchEnvelope("steer", `${slug}-restarted`));
+          await restarted.delivered(1);
+          expect(first.fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
+            "envoy-message",
+          ]);
+          expect(recoveries).toEqual([]);
+          expect(restarted.accepts).toEqual([]);
+          expect(restarted.fixture.userMessages).toEqual([]);
+          expect(restarted.fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
+            "envoy-message",
+          ]);
+        });
+      }
+    });
 
     // Every other frame keeps its envelope without costing a Dispatch call: an issue message and a
     // comment mention reply on the issue, a session's message is no person's, and a frame naming a
