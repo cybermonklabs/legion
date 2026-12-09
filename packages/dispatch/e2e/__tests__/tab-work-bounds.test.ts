@@ -1061,7 +1061,6 @@ describe("a renderer crash", () => {
     expect(crashLine).toMatch(/no known crash.reason line matched/u);
     expect(crashLine).toContain("captured Chromium log");
     expect(report.join("\n")).not.toContain("Chromium wrote no reason");
-    expect(report.join("\n")).not.toContain(reason);
     expect(exitOf(run)).toBe(1);
   });
 

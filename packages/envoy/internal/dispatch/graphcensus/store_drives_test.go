@@ -1,7 +1,5 @@
 package graphcensus
 
-//ci:builds packages/envoy ./cmd/dispatch-seed seedRunDrives cmdtest.BuildCommand . in ../../../cmd/dispatch-seed, whose binary TestTheSizingCountsEveryTupleTheWritersAppend runs in scale and counts modes
-
 import (
 	"context"
 	"encoding/json"

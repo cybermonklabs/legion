@@ -108,6 +108,7 @@ go_test(
         "main_test.go",
         "memory_test.go",
         "next_change_start_test.go",
+        "next_change_write_test.go",
         "operator_tree_test.go",
         "owed_start_test.go",
         "owner_status_write_test.go",
@@ -187,7 +188,7 @@ go_test(
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     embed = [":admit"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -222,6 +223,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/workflow",
         "//packages/envoy/testparallel",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
