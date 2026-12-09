@@ -733,6 +733,16 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 	return append([]bus.ConnectOption{answeredRequests(t)}, options...)
 }
 
+// sessionConsumerAckWait puts the server's acknowledgement wait past the test binary's deadline:
+// an hour beyond the shared give-up, which is 30 s before that deadline, or untilGiveUp's far-future
+// span under -timeout 0. The two-day floor keeps it distinct from the cold socket row's 24 h
+// nakRowAckWait, even when an unusual test deadline would otherwise give exactly that value.
+// That row's server update must remain distinguishable from a consumer created again by the rig.
+func sessionConsumerAckWait(t testing.TB) time.Duration {
+	t.Helper()
+	return max(48*time.Hour, untilGiveUp(t)+time.Hour)
+}
+
 // heldClient is answeredClient with the client's own bounds held to the give-up as well, for a bus
 // client whose calls a row needs answered: each runs on a clock nothing moves before the shared
 // give-up, where on the machine's clock a loaded runner could pass it and fail a correct row.
@@ -761,6 +771,11 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 // whose server stays live never calls itself stalled because a loaded machine delayed the
 // server's heartbeats, since a restart at the ack floor sends a session its unanswered frames again
 // and a row that counts each frame once would fail.
+// The server's own acknowledgement wait is past the binary's deadline
+// (bus.WithSessionConsumerAckWait, sessionConsumerAckWait), including after a consumer's settings
+// change or it is created again. Holding the relay's receipt clock or a pull's stall does not hold
+// that server timer: without the option an unanswered message could be delivered again on a loaded
+// machine and add a frame to an exact-once or stream-order count.
 //
 // options apply after these, and an option replaces an earlier one of its kind. A row that needs
 // a client's own bound to end passes bus.WithClock(clock.Real()); one that needs a stored publish
@@ -775,6 +790,7 @@ func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption 
 		bus.WithWindowClock(heldBoundsToTheGiveUp(t)),
 		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
 		bus.WithPullClock(clocktest.New(time.Now())),
+		bus.WithSessionConsumerAckWait(sessionConsumerAckWait(t)),
 	}, options...)...)
 }
 

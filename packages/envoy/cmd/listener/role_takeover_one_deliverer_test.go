@@ -572,11 +572,10 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 				if n := heard.countMark(frame.mark); n != 0 {
 					t.Errorf("the session %s, which does not hold role %s, received %q %d times, want none: it received %v", sessionID, role, frame, n, heard.allMarks())
 				}
-				// The holder answers each frame done at once, so its consumer sends a frame again
-				// only after its ack wait (bus.SessionConsumerAckWait, 60s) passes with no
-				// acknowledgement: a second frame here is a second copy forwarded, which the
-				// copy's message id rules out, and it would have reached the holder before the
-				// role message stored after the frames did.
+				// The rig keeps the server's ack wait past the test binary's deadline
+				// (heldClient, sessionConsumerAckWait), so a second frame here is a second copy
+				// forwarded, which the copy's message id rules out. It would have reached the
+				// holder before the role message stored after the frames did.
 				if n := heardHolder.countMark(frame.mark); n != 1 {
 					t.Errorf("the holder %s received %q %d times, want once: it received %v", holder, frame, n, heardHolder.allMarks())
 				}
@@ -640,10 +639,10 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 		}
 		for _, frame := range frames {
 			t.Run("case: "+frame.shape, func(t *testing.T) {
-				// The session answers each frame done at once, so its consumer sends a frame
-				// again only after its ack wait (bus.SessionConsumerAckWait, 60s) passes with no
-				// acknowledgement, and these counts are read once it has acknowledged every frame
-				// (awaitAckedThrough), after which it sends none again.
+				// The rig keeps the server's ack wait past the test binary's deadline
+				// (heldClient, sessionConsumerAckWait), so it sends no frame again while a done
+				// acknowledgement waits. These counts are read once it has acknowledged every
+				// frame (awaitAckedThrough), after which it sends none again.
 				if n := heard.countMark(frame.mark); n != 1 {
 					t.Errorf("the session %s received %q %d times, want once: it received %v", sessionID, frame, n, heard.allMarks())
 				}

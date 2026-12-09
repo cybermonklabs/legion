@@ -504,6 +504,110 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	}
 }
 
+// A positive client override is the policy of every consumer transition: creation, repair of
+// drifted settings, a filter update, a restart that keeps the consumer and one that recreates it.
+// The latter still hands back the unacked message at its floor. The wait is past the binary's
+// deadline, so only the explicit restart can deliver that message again while the row runs.
+func TestASessionConsumerKeepsItsAckWaitOverrideAcrossUpdatesAndRecreation(t *testing.T) {
+	t.Parallel()
+	owner, _ := sessionConsumersOnStream(t)
+	wantAckWait := pastTheDeadline(t)
+	consumers, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil,
+		answered(t, WithSessionConsumerAckWait(time.Second), WithSessionConsumerAckWait(wantAckWait))...)
+	if err != nil {
+		t.Fatalf("connect session consumers with an ack wait override: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	ctx := testwait.Context(t)
+	const session = "ses_ack_wait_override"
+	agent := contracts.LegacyAgentSubject(session)
+	subjects := []string{agent}
+	streamID := streamIDOf(t, consumers)
+	checkAckWait := func(transition string) *jetstream.ConsumerInfo {
+		t.Helper()
+		info := consumerInfo(t, consumers, session)
+		if info.Config.AckWait != wantAckWait {
+			t.Errorf("after %s: the consumer of %s carries an ack wait of %s, want the client's override %s",
+				transition, session, info.Config.AckWait, wantAckWait)
+		}
+		return info
+	}
+	start, err := consumers.Ensure(ctx, session, subjects, 0)
+	if want := (SessionConsumerStart{Created: true, StartSeq: 1, StreamID: streamID}); err != nil || start != want {
+		t.Fatalf("create with the ack wait override = %+v, %v; want %+v", start, err, want)
+	}
+	created := checkAckWait("creation")
+
+	// Drift only the server's ack wait. KeepListed must leave this consumer to the settings
+	// repair, and Ensure must restore the client's policy even though its filters did not change.
+	config := created.Config
+	config.AckWait = wantAckWait + time.Hour
+	drifted, err := consumers.upsert(ctx, created.Name, config, "update")
+	if err != nil {
+		t.Fatalf("change the server's ack wait: %v", err)
+	}
+	if _, kept, err := consumers.KeepListed(ctx, session, subjects, drifted); err != nil || kept {
+		t.Fatalf("KeepListed of a consumer with a drifted ack wait = %t, %v; want it left to the settings repair", kept, err)
+	}
+	start, err = consumers.Ensure(ctx, session, subjects, 0)
+	if want := (SessionConsumerStart{Updated: true, StartSeq: 1}); err != nil || start != want {
+		t.Fatalf("repair the ack wait = %+v, %v; want %+v", start, err, want)
+	}
+	repaired := checkAckWait("settings repair")
+	if !repaired.Created.Equal(created.Created) {
+		t.Fatalf("settings repair created the consumer again at %s, want the one created at %s kept", repaired.Created, created.Created)
+	}
+
+	subjects = append(subjects, "notifications.github.o.r.>")
+	if err := consumers.UpdateFilter(ctx, session, subjects); err != nil {
+		t.Fatalf("update the filters with the ack wait override: %v", err)
+	}
+	filtered := checkAckWait("filter update")
+	if want := SessionConsumerFilters(subjects); !slices.Equal(filtered.Config.FilterSubjects, want) || !filtered.Created.Equal(created.Created) {
+		t.Fatalf("filter update = %v, created at %s; want %v on the consumer created at %s",
+			filtered.Config.FilterSubjects, filtered.Created, want, created.Created)
+	}
+
+	subjects = append(subjects, "notifications.team.>")
+	start, err = consumers.RestartAtFloor(ctx, session, subjects)
+	if want := (SessionConsumerStart{StartSeq: 1, StreamID: streamID}); err != nil || start != want {
+		t.Fatalf("restart with nothing awaiting an ack = %+v, %v; want %+v kept", start, err, want)
+	}
+	kept := checkAckWait("restart that kept the consumer")
+	if want := SessionConsumerFilters(subjects); !slices.Equal(kept.Config.FilterSubjects, want) || !kept.Created.Equal(created.Created) {
+		t.Fatalf("kept consumer = %v, created at %s; want %v on the consumer created at %s",
+			kept.Config.FilterSubjects, kept.Created, want, created.Created)
+	}
+	listed, err := consumers.ListSessionConsumers(ctx)
+	if err != nil {
+		t.Fatalf("list the consumer carrying the override: %v", err)
+	}
+	if start, ok, err := consumers.KeepListed(ctx, session, subjects, listed[session]); err != nil || !ok || start != (SessionConsumerStart{StartSeq: 1, StreamID: streamID}) {
+		t.Fatalf("KeepListed with the ack wait override = %+v, %t, %v; want the consumer kept at 1", start, ok, err)
+	}
+
+	held := publishStored(t, owner, agent, "held across recreation")
+	pull := pullSession(t, consumers, session)
+	if msg := next(t, pull); msg.StreamSeq != held || msg.Delivered != 1 {
+		t.Fatalf("before recreation got seq %d delivery %d, want seq %d delivery 1", msg.StreamSeq, msg.Delivered, held)
+	}
+	pull.Stop()
+	waitForAckPending(t, consumers, session, 1)
+	waitForStoredState(t, owner, session)
+	start, err = consumers.RestartAtFloor(ctx, session, subjects)
+	if want := (SessionConsumerStart{Created: true, StartSeq: held, StreamID: streamID, AckFloor: held - 1}); err != nil || start != want {
+		t.Fatalf("restart with an unacked message = %+v, %v; want %+v created again", start, err, want)
+	}
+	recreated := checkAckWait("recreation")
+	if recreated.Created.Equal(created.Created) {
+		t.Fatalf("the consumer created at %s was kept, want it created again", created.Created)
+	}
+	again := pullSession(t, consumers, session)
+	if msg := next(t, again); msg.StreamSeq != held || msg.Delivered != 1 {
+		t.Fatalf("after recreation got seq %d delivery %d, want seq %d delivery 1 on the new consumer", msg.StreamSeq, msg.Delivered, held)
+	}
+}
+
 // A new consumer delivers what the stream stores from its creation on, and a restart at its floor
 // delivers nothing the stream held before it, never the stream from sequence 1: not when it has
 // delivered nothing, not when its first delivery is still unacked, and not once everything it

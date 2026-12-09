@@ -165,9 +165,8 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // answer (cmd/listener sessionDelivery.refused), not as a consumer it could not make.
 type SessionConsumers struct {
 	client *Client
-	// ackWait is SessionConsumerAckWait. The tests' helpers set it past the test binary's deadline,
-	// so the ack wait delivers nothing again while a test runs, and a test that waits out a
-	// redelivery shortens it.
+	// ackWait is WithSessionConsumerAckWait's positive override, otherwise SessionConsumerAckWait.
+	// Tests keep it past their deadline unless redelivery on the server's ack wait is the subject.
 	ackWait time.Duration
 	// inactiveThreshold is the threshold the connection was opened with
 	// (ConnectSessionConsumers), SessionConsumerInactiveThreshold where that was zero or negative,
@@ -227,6 +226,15 @@ type SessionConsumers struct {
 	streamReading bool
 }
 
+// WithSessionConsumerAckWait replaces the server's wait for each session message's acknowledgement,
+// SessionConsumerAckWait, for consumers this client's SessionConsumers creates or updates, including
+// a restart at the ack floor. A value of zero or less keeps the production wait. Tests of programs
+// over this package put a wait they need never to fire past their deadline; a test of redelivery
+// may set its own wait. No deployment sets it, and no caller outside a test may.
+func WithSessionConsumerAckWait(wait time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.sessionConsumerAckWait = wait })
+}
+
 // ConnectSessionConsumers opens SessionConsumers on a Client of its own, named
 // "envoy-session-consumers" unless options name it: it connects as Connect does, as the NATS user,
 // through the proxy and under the remote-NATS rule the environment names, reconnects forever, and
@@ -283,7 +291,7 @@ func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, log
 func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger *slog.Logger) *SessionConsumers {
 	return &SessionConsumers{
 		client:            client,
-		ackWait:           SessionConsumerAckWait,
+		ackWait:           cmp.Or(max(client.sessionConsumerAckWait, 0), SessionConsumerAckWait),
 		maxAckPending:     SessionConsumerMaxAckPending,
 		inactiveThreshold: cmp.Or(max(inactiveThreshold, 0), SessionConsumerInactiveThreshold),
 		pullExpires:       sessionPullExpires,

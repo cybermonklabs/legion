@@ -47,6 +47,7 @@ type connectOpts struct {
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
+	sessionConsumerAckWait      time.Duration
 	subjectsRefreshClock        clock.Clock
 	keptBuckets                 []string
 	publishAcknowledgementClock AcknowledgementClock
@@ -939,6 +940,9 @@ type Client struct {
 	// and times its stall by (WithPullClock; nil is the real clock, SessionConsumers.pullClock). It
 	// is set before the client connects and never changed.
 	pullClock clock.Clock
+	// sessionConsumerAckWait is WithSessionConsumerAckWait's override, zero or less for
+	// SessionConsumerAckWait. It is set before the client connects and never changed.
+	sessionConsumerAckWait time.Duration
 	// subjectsRefreshClock is the clock the client arms each period of its reads of the deployed
 	// subjects on (WithStreamSubjectsRefreshClock; clock.Real by default), read through
 	// ownSubjectsRefreshClock. It is set before the client connects and never changed.
@@ -1214,6 +1218,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		rereadClock:                 opts.rereadClock,
 		overlapClock:                opts.overlapClock,
 		pullClock:                   opts.pullClock,
+		sessionConsumerAckWait:      opts.sessionConsumerAckWait,
 		subjectsRefreshClock:        opts.subjectsRefreshClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
