@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Wake kinds, the vocabulary of a recorded resume's kind: the seven ways a released pod comes
+// Wake kinds, the vocabulary of a recorded resume's kind: the eight ways a released pod comes
 // back. WakeDelivery is a delivery the daemon already had for a role of the
 // pod — a phase start, a task, a backward move, a notice, a phase-ended message, a merge forward's
 // message, a production check's look, a slot resume; WakeChecks is a CI settlement on the head of
@@ -26,7 +26,9 @@ import (
 // the Envoy listener sees, a message published to a role topic of the pod, one sent to the agent
 // subject of a released session and one published on a topic a released session follows;
 // WakeBackstop is the stored backstop a release armed; WakePause is the launch a project's pause
-// owed a role it stopped, held until the resume (store's PodRecords.TakePodWake).
+// owed a role it stopped, held until the resume (store's PodRecords.TakePodWake); WakeWaitTime is
+// the time of a worker's declared wait coming due (workflow's waitDue), whose start carries the
+// wait's id (record.SuperviseRequest.WaitID).
 //
 // They are records rather than the rule's own, because the rule that names a wake (workflow) and
 // the store that files it under this word are different packages, and one vocabulary is what

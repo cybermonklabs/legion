@@ -41,7 +41,9 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // (ClearReleasedForWait), and the first sweep after that applies this same fact under the same id,
 // which then writes the start row and the notice, since SilenceBound reads the configured bound
 // again. Such a worker's architect is told of the silence by the wait notice instead
-// (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
+// (workerSilentWaiting), once it is past WaitSilenceBound. A worker whose stored run holds a
+// declared wait that still stands (phaseWorkerReading.waits) leaves the fact unspent too and writes
+// nothing, so the same fact repairs it once the wait ends. Every other refusal spends the fact.
 //
 // A silence of an architect's claim is an owner's (ownerSilent): no worker is started for it, and
 // what it can owe is the acceptance of the owner's its issue stands in.
@@ -52,6 +54,9 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
 	if err != nil || read == nil {
 		return intake.Result{}, err
+	}
+	if read.waits {
+		return intake.Result{Unspent: true}, nil
 	}
 	issue, now := read.scope.issue, e.now()
 	current := read.scope.workPhase()
@@ -154,10 +159,17 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if !found {
 		return nil, nil
 	}
+	// A declared wait the worker's run still holds (record.WaitEndCause answers no cause) explains
+	// its quiet. Its end comes with no step of the worker's to move the fact's id (the session's
+	// news, its time, new work queued), so the fact is left unspent, and the same fact applies once
+	// the wait has ended.
 	if entry.Wait != nil && entry.Wait.EndedAt == nil {
 		cause, err := record.WaitEndCause(ctx, e.store, tx, *issue, entry)
-		if err != nil || cause == "" {
+		if err != nil {
 			return nil, err
+		}
+		if cause == "" {
+			return &phaseWorkerReading{waits: true}, nil
 		}
 	}
 	// The root is the issue as recorded where the issue is its own root; the worker's step is read
@@ -199,13 +211,15 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 
 // phaseWorkerReading is what phaseWorkerRecord answers: scope is the scope of the worker's step's
 // task, whose copy of the issue is the issue every reader of the worker reads, and entry the open
-// run of that step, whose entry the repair weighs the claim against.
+// run of that step, whose entry the repair weighs the claim against. waits says the open run holds
+// a declared wait that still stands, and then nothing else is read.
 type phaseWorkerReading struct {
 	scope TaskScope
 	root  record.Issue
 	gate  record.TreeGate
 	run   record.RoleRun
 	entry record.Run
+	waits bool
 }
 
 // repairSilence writes the start row that sends the silent worker its work again and the
@@ -318,6 +332,9 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
 	if err != nil || read == nil {
 		return intake.Result{}, err
+	}
+	if read.waits {
+		return intake.Result{Unspent: true}, nil
 	}
 	issue, now := read.scope.issue, e.now()
 	current := read.scope.workPhase()
