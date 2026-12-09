@@ -384,6 +384,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			case "KnownSessionRefreshes":
 				r.stamp.Advance(25 * time.Hour)
 				if strings.HasPrefix(row.name, "beaten") {
+					replacedChunks := kvchunktest.HeadLayout(t, r.knownRows, "ses_counter").Keys()
 					var once sync.Once
 					r.knownWrites.beforeUpdate = func(key string) {
 						if key != "ses_counter" {
@@ -396,6 +397,13 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 							}
 							if _, err := r.knownRows.Put(key, value); err != nil {
 								panic(err)
+							}
+							// The other registration owns cleanup of the chunks its head replaced.
+							// Leave this pass to count only the losing touch's writes.
+							for _, chunk := range replacedChunks {
+								if err := r.knownRows.Delete(chunk); err != nil {
+									panic(err)
+								}
 							}
 						})
 					}

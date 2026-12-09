@@ -206,7 +206,8 @@ func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat fun
 // The delete is fenced on the revision the copy holds for the key (deleteInterestAt), and a
 // write since then makes JetStream refuse it with wrong last sequence (bus.IsCASConflict): the
 // interest is kept, false and no error. The chunks of the row the copy holds go with a delete the
-// bucket took.
+// bucket took. Each delete it sends, the row's and each chunk's, moves the reaper's Deleted
+// counter (ReaperCounters) as it is sent.
 //
 // A copy that holds no revision for the key, because a watch moved the epoch since its read
 // began (kvwatch.Copy.FenceFor), names no revision for the delete to be fenced on, and that
@@ -240,7 +241,7 @@ func (r *Registry) reapInterest(ctx context.Context, sessionID string, judged in
 		}
 		revision, layout = read, item.layout
 	}
-	return r.deleteInterestAt(ctx, sessionID, revision, layout)
+	return r.deleteInterestAt(ctx, sessionID, revision, layout, r.reaperCounters.Deleted)
 }
 
 // stopInterest stops sessionID's interest row, which this pass judged past its allowance at
@@ -256,9 +257,11 @@ func (r *Registry) reapInterest(ctx context.Context, sessionID string, judged in
 // a key the bucket holds no row for is already gone; and a row this build cannot decode is not
 // the row the pass judged either. Each is left as the bucket holds it, and none is counted. A
 // write since the read makes JetStream refuse this one (putInterestAt), and the row that won is
-// kept, counted nowhere. A successful write removes the chunks of the old layout. The one
-// bucket read is the cost of building the stopped row from the row the bucket holds rather
-// than a copy that may trail it, and a session's row is stopped once per registration.
+// kept, counted nowhere. A successful write removes the chunks of the old layout. Each bucket
+// write the stop sends (kvchunk.Write) moves the reaper's Stopped counter (ReaperCounters) as it
+// is sent. The one bucket read is the cost of building the stopped row from the row the bucket
+// holds rather than a copy that may trail it, and a session's row is stopped once per
+// registration.
 func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged, stamp int64) (bool, error) {
 	read, revision, err := r.readRow(ctx, sessionID, readBucket)
 	switch {
@@ -281,7 +284,7 @@ func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged, s
 	if err != nil {
 		return false, err
 	}
-	written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout)
+	written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout, r.reaperCounters.Stopped)
 	if err != nil || !written.Stored {
 		return false, err
 	}

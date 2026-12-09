@@ -323,6 +323,10 @@ func (kv KeyValue) write(key string) error {
 	return kv.check(key, watchOverhead(kv.Bucket()))
 }
 
+func (kv KeyValue) deleteCheck(key string) error {
+	return kv.check(key, putOverhead(kv.Bucket()))
+}
+
 // invalidKey names nats.go's refusal of a key outside its key alphabet (nats.ErrInvalidKey, or
 // jetstream.ErrInvalidKey on a watch through the jetstream handle) as the ErrInvalidKey it is,
 // naming key. nats.go checks the alphabet before it sends anything (an exact key on a read, write
@@ -798,6 +802,12 @@ func (kv KeyValue) RefusesWrite(key string) error {
 // RefusesWrite refuses may still be deleted. TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers
 // pins this answer against the refusal a real Delete answers, including nats.go's key alphabet.
 func (kv KeyValue) RefusesDelete(key string) error {
+	if err := kv.deleteCheck(key); err != nil {
+		return err
+	}
+	if !natsKeyValid(key) {
+		return invalidKey(key, nats.ErrInvalidKey)
+	}
 	return nil
 }
 
@@ -805,8 +815,8 @@ func (kv KeyValue) RefusesDelete(key string) error {
 // an exact key, refusing it locally without sending anything: a key is valid when it is not empty,
 // neither starts nor ends in a dot, and holds only `-`, `/`, `_`, `=`, `.`, a letter or a digit
 // (its `validKeyRe`). The copy exists because keyValid is unexported, so a caller that asks
-// what a read or a write would be refused for (RefusesRead, RefusesWrite) cannot ask nats.go
-// itself.
+// what a read, write or delete would be refused for (RefusesRead, RefusesWrite, RefusesDelete)
+// cannot ask nats.go itself.
 func natsKeyValid(key string) bool {
 	if key == "" || key[0] == '.' || key[len(key)-1] == '.' {
 		return false
@@ -903,7 +913,7 @@ func IsCASConflict(err error) bool {
 var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
 func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
 	_, err := refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })

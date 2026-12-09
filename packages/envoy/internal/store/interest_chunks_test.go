@@ -607,7 +607,7 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	written, _, err := reg.putInterestAt(t.Context(), gone, stale, raw, 0, kvchunk.Layout{})
+	written, _, err := reg.putInterestAt(t.Context(), gone, stale, raw, 0, kvchunk.Layout{}, nil)
 	if err != nil || !written.Stored || len(written.Layout.Keys()) == 0 {
 		t.Fatalf("store the chunked private record: %+v, %v", written, err)
 	}

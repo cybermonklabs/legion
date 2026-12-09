@@ -2,7 +2,10 @@ package main
 
 import "github.com/sjawhar/envoy/internal/metrics"
 
-// productionCheckCounters names the bucket writes the production check measures.
+// productionCheckCounters names the bucket writes the production check measures: the interest
+// reaper's stops, row deletes and chunk collection (store.WithReaperCounters), and the known-session
+// sweep's touches and chunk collection (session.WithKnownSessionCounters). Each counts a write as it
+// is sent, and a key the bucket handle refuses before sending takes no count (kvchunk.Sent).
 type productionCheckCounters struct {
 	InterestReaperStopped       *metrics.Counter
 	InterestReaperDeleted       *metrics.Counter
@@ -11,6 +14,8 @@ type productionCheckCounters struct {
 	KnownSessionChunksCollected *metrics.Counter
 }
 
+// newProductionCheckCounters registers the five counters on met, once at the listener's start, so
+// each has its TYPE line on /metrics, with no sample, before any write moves it.
 func newProductionCheckCounters(met *metrics.Registry) productionCheckCounters {
 	return productionCheckCounters{
 		InterestReaperStopped:       met.NewCounter("envoy_interest_reaper_stopped_total", "Bucket writes sent to stop interest rows."),

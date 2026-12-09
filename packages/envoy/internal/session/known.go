@@ -170,6 +170,11 @@ type knownSessionsOpts struct {
 	// touches are the sessions whose records the sweep touches (WithKnownSessionTouches), none
 	// unless the listener passes them.
 	touches KnownSessionTouches
+	// counters are WithKnownSessionCounters', none unless the listener passes them.
+	counters KnownSessionCounters
+	// bucketWrap wraps the bucket's legacy handle (WithKnownSessionBucketWrap), nil unless a test
+	// sets it.
+	bucketWrap func(nats.KeyValue) nats.KeyValue
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -224,20 +229,30 @@ func WithKnownSessionTouches(touches KnownSessionTouches) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.touches = touches }
 }
 
-// KnownSessionCounters names the writes made by the sweep's two paths.
+// KnownSessionCounters count the bucket writes the store's sweep sends on its two paths, each as it
+// is sent (kvchunk.Sent): Refreshes the writes of a touch (touch), and ChunksCollected the deletes
+// of the collection of the chunks no record names (collectChunks). A nil field counts nothing.
 type KnownSessionCounters struct {
 	Refreshes, ChunksCollected kvchunk.Sent
 }
 
-// WithKnownSessionCounters supplies the counters for the sweep's writes.
+// WithKnownSessionCounters sets the counters of the sweep's bucket writes (KnownSessionCounters).
+// No other write of the store - a registration, a subscription change, a clean stop
+// (TouchWithin), a principal's clearing - moves them, and a store opened without it counts
+// nothing. The listener passes its production-check counters (cmd/listener's
+// productionCheckCounters).
 func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption {
-	return func(o *knownSessionsOpts) {}
+	return func(o *knownSessionsOpts) { o.counters = counters }
 }
 
-// WithKnownSessionBucketWrap supplies a wrapper of the known bucket's handle for tests.
-// The listener passes none.
+// WithKnownSessionBucketWrap wraps the legacy handle of the bucket each attempt of the store opens
+// (openBucket), at the start and in the background repair alike, so a test sees or holds each call
+// the store makes through it: wrap is given the handle the attempt opened, and what it answers is
+// paired with that handle's own connection (bus.NewKeyValue). A watcher's move to another
+// connection (Rewatch) opens a handle of its own, which the wrap does not reach. The listener
+// passes none.
 func WithKnownSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) KnownSessionsOption {
-	return func(o *knownSessionsOpts) {}
+	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
 }
 
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
@@ -316,6 +331,11 @@ type KnownSessions struct {
 	// touches are the sessions whose records the sweep touches (touchDue), none unless the
 	// listener passed them (WithKnownSessionTouches).
 	touches KnownSessionTouches
+	// counters count the sweep's bucket writes (WithKnownSessionCounters), and bucketWrap wraps
+	// the handle each attempt opens (WithKnownSessionBucketWrap); neither is set unless the
+	// listener or a test passed it.
+	counters   KnownSessionCounters
+	bucketWrap func(nats.KeyValue) nats.KeyValue
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -410,6 +430,8 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
 		touches:      opts.touches,
+		counters:     opts.counters,
+		bucketWrap:   opts.bucketWrap,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -473,7 +495,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		return nil, err
 	}
 	s := newKnownSessions(conn, opts)
-	kv, err := openKnownBucket(ctx, conn, opts.replicas, opts.openWait, opts.serveWait)
+	kv, err := s.openBucket(ctx, conn)
 	if err != nil {
 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
@@ -527,6 +549,17 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 		return bus.KeyValue{}, err
 	}
 	return bus.OpenKeyValue(ctx, conn, serving, bus.KnownSessionBucket)
+}
+
+// openBucket is one attempt of the store's to open the bucket on conn (openKnownBucket), with the
+// store's copies and waits, its handle wrapped by WithKnownSessionBucketWrap's wrapper when a test
+// set one.
+func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
+	kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
+	if err != nil || s.bucketWrap == nil {
+		return kv, err
+	}
+	return bus.NewKeyValue(s.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams()), nil
 }
 
 // startWatch installs the watcher of the bucket kv is a handle on, and starts it: the watcher
@@ -689,7 +722,7 @@ func (s *KnownSessions) attemptRepair(ctx context.Context) (repairResult, error)
 	s.openMu.RUnlock()
 	switch {
 	case watcher == nil:
-		kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
+		kv, err := s.openBucket(ctx, conn)
 		if err != nil {
 			return repairNothing, err
 		}
@@ -1026,7 +1059,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	if admission != nil {
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(value []byte) (uint64, error) {
 			return kv.Update(record.SessionID, value, admission.revision)
-		})
+		}, nil)
 		if err != nil {
 			return err
 		}
@@ -1051,7 +1084,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			}
 			return kv.Update(record.SessionID, value, stored.Revision)
 		}
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head)
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head, nil)
 		if err != nil {
 			return err
 		}
@@ -1070,10 +1103,11 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 // the record head replaces, and puts a record the bucket stored in the copy, with unknown, the
 // keys of it this build does not name that buf carries (store.EncodeKeeping). A head the bucket
 // refused as a compare-and-swap another write beat stores nothing, and is Written.Stored false
-// with no error.
+// with no error. sent counts each bucket write the write sends (kvchunk.Sent): the sweep's touch
+// passes its Refreshes counter, and every other caller nil.
 // key is separate from the record's SessionID so a touch keeps a copied record's stored fields.
 func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
-	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(value []byte) (uint64, error)) (kvchunk.Written, error) {
+	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
 	// A chunked record's manifest carries the record with the topics it can fit in place of its
 	// full list (store.ChunkedRecordView), which a listener of an earlier build reads as this
 	// session: such a listener does not join chunks, and would otherwise know nothing of a
@@ -1085,7 +1119,7 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 			return json.Marshal(seen)
 		})
 	}
-	written, err := kvchunk.Write(ctx, kv, key, buf, view, s.ownLayout(key, replaced), head, s.now, s.logger(), knownRecord, nil)
+	written, err := kvchunk.Write(ctx, kv, key, buf, view, s.ownLayout(key, replaced), head, s.now, s.logger(), knownRecord, sent)
 	if err != nil || !written.Stored {
 		return written, err
 	}
@@ -1391,8 +1425,10 @@ func (s *KnownSessions) touchDue(ctx context.Context) {
 // the leader holds no record of, and a record the leader holds younger than knownSessionTouchAge,
 // are left as they are. The write is one compare-and-swap at the revision read, through
 // writeRecord with the layout read as the one it replaces: a write another one beat is the other
-// write's record, kept as it landed with no retry and no error. A leader read that did not answer,
-// and a record no reader can join (kvchunk.ErrDamaged), are the error.
+// write's record, kept as it landed with no retry and no error. Each bucket write the touch sends,
+// a beaten one's included, moves the store's Refreshes counter (WithKnownSessionCounters) as it is
+// sent. A leader read that did not answer, and a record no reader can join (kvchunk.ErrDamaged),
+// are the error.
 func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, now time.Time) error {
 	kv, epoch := watcher.Handle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
@@ -1424,6 +1460,6 @@ func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, ses
 	}
 	_, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(value []byte) (uint64, error) {
 		return kv.Update(sessionID, value, revision)
-	})
+	}, s.counters.Refreshes)
 	return err
 }
