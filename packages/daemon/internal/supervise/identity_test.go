@@ -647,3 +647,283 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 		t.Fatalf("the issue's turns and background work were read %d times, want none: a delivery that adopts nothing is held by neither", reads)
 	}
 }
+
+func TestAPhaseTaskHeldByTurnsNotifiesOnceAtLimitAcrossHolderChanges(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	reviewerToken := claim.Token("legion-LEGION-209-reviewer")
+	h := newHarnessOf(t, testerClaim())
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+	const limit = 4 * time.Hour
+	h.deps.AdoptionBackgroundLimit = limit
+	inTurn := true
+	holder := testToken
+	h.deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
+		if issue != testerClaim().Issue || except != testerToken || !inTurn {
+			return "", false
+		}
+		return holder, true
+	}
+	bgRunning := false
+	var bgSince time.Time
+	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+		if !bgRunning {
+			return AdoptionBackgroundHold{}, nil
+		}
+		return AdoptionBackgroundHold{Holder: testToken, Kinds: []string{"subagent"}, Since: bgSince}, nil
+	}
+	var notices []AdoptionBackgroundStall
+	h.deps.AdoptionBackgroundStalled = func(_ context.Context, waiting Claim, stall AdoptionBackgroundStall) (bool, error) {
+		if waiting.Token != testerToken {
+			t.Errorf("waiting token = %s, want %s", waiting.Token, testerToken)
+		}
+		notices = append(notices, stall)
+		return true, nil
+	}
+	h.restart()
+	h.reach(StateReady)
+
+	h.must(RequestDeliver{Claim: testerToken, ID: "outbox:1", Task: "test the branch", Phase: phase.Testing, Generation: 5})
+	firstHold := h.clock.Now()
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+	if len(notices) != 0 {
+		t.Fatalf("notices at first turn hold = %+v, want none", notices)
+	}
+
+	// The first holder ends its turn and holds briefly on background work, then a second holder
+	// takes a turn before the tester can adopt. Age still counts from firstHold.
+	h.advance(limit / 2)
+	inTurn = false
+	bgRunning = true
+	bgSince = h.clock.Now()
+	h.observe(runtime.Alive)
+	h.advance(limit / 4)
+	bgRunning = false
+	inTurn = true
+	holder = reviewerToken
+	h.advance(limit/4 - time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 0 {
+		t.Fatalf("notices just below the limit = %+v, want none", notices)
+	}
+
+	h.advance(time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices at the limit = %+v, want one", notices)
+	}
+	got := notices[0]
+	if !got.Turn || got.Holder != reviewerToken || got.DeliveryID != "outbox:1" || got.Phase != phase.Testing || !got.Since.Equal(firstHold) || got.Age != limit {
+		t.Fatalf("turn notice = %+v, want Turn=true holder=%s delivery=outbox:1 phase=%s since=%s age=%s",
+			got, reviewerToken, phase.Testing, firstHold, limit)
+	}
+	if lines := h.logs.lines("still holds the phase task past worker_background_hours", `notice="queued for architect"`); len(lines) != 1 {
+		t.Fatalf("queued turn-stall warning logged %d times, want once", len(lines))
+	}
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+
+	holder = testToken
+	h.advance(time.Hour)
+	h.observe(runtime.Alive)
+	h.must(IssueTurnEnded{Claim: testerToken})
+	if len(notices) != 1 {
+		t.Fatalf("notices after further turns and holder change = %+v, want still one", notices)
+	}
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+
+	inTurn = false
+	h.must(IssueTurnEnded{Claim: testerToken})
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:1" {
+		t.Fatalf("sent %+v, want outbox:1 once the turn hold cleared", sent)
+	}
+	h.wantCalls("AdoptWorkingCopy", 1)
+	h.must(StreamTurnStart{Claim: testerToken})
+	h.must(StreamTurnEnd{Claim: testerToken})
+	if c := h.claim(); c.Pending != nil || c.State != StateIdle {
+		t.Fatalf("after task 1 completed: state=%s pending=%+v, want idle with no pending task", c.State, c.Pending)
+	}
+
+	inTurn = true
+	holder = testToken
+	h.must(RequestDeliver{Claim: testerToken, ID: "outbox:2", Task: "test the follow-up", Phase: phase.Testing, Generation: 6})
+	secondHold := h.clock.Now()
+	if len(notices) != 1 {
+		t.Fatalf("notices at start of delivery 2 = %+v, want only delivery 1's notice", notices)
+	}
+	h.advance(limit - time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices just below delivery 2's limit = %+v, want still one", notices)
+	}
+	h.advance(time.Second)
+	h.observe(runtime.Alive)
+	h.observe(runtime.Alive)
+	if len(notices) != 2 {
+		t.Fatalf("notices after delivery 2 reached the limit = %+v, want two", notices)
+	}
+	got = notices[1]
+	if !got.Turn || got.Holder != testToken || got.DeliveryID != "outbox:2" || !got.Since.Equal(secondHold) || got.Age != limit {
+		t.Fatalf("delivery 2 turn notice = %+v, want Turn=true holder=%s delivery=outbox:2 since=%s age=%s",
+			got, testToken, secondHold, limit)
+	}
+	h.wantCalls("AdoptWorkingCopy", 1)
+	h.wantPrompts(1)
+}
+
+func TestATurnAdoptionNoticeRetriesAfterAWriteError(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	reviewerToken := claim.Token("legion-LEGION-209-reviewer")
+	t.Run("write error retries on the next decision", func(t *testing.T) {
+		h := newHarnessOf(t, testerClaim())
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+		const limit = time.Hour
+		h.deps.AdoptionBackgroundLimit = limit
+		holder := testToken
+		h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) { return holder, true }
+		writeErr := errors.New("outbox unavailable")
+		attempts := 0
+		var notices []AdoptionBackgroundStall
+		h.deps.AdoptionBackgroundStalled = func(_ context.Context, _ Claim, stall AdoptionBackgroundStall) (bool, error) {
+			attempts++
+			if attempts == 1 {
+				return false, writeErr
+			}
+			notices = append(notices, stall)
+			return true, nil
+		}
+		h.restart()
+		h.reach(StateReady)
+
+		h.must(RequestDeliver{Claim: testerToken, ID: "outbox:1", Task: "test the branch", Phase: phase.Testing, Generation: 5})
+		firstHold := h.clock.Now()
+		h.advance(limit)
+
+		err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+		if !errors.Is(err, writeErr) {
+			t.Fatalf("first attempt at limit returned %v, want %v", err, writeErr)
+		}
+		if len(notices) != 0 {
+			t.Fatalf("recorded notices after failed write = %+v, want none", notices)
+		}
+		if lines := h.logs.lines("still holds the phase task past worker_background_hours"); len(lines) != 0 {
+			t.Fatalf("warn lines after failed write = %v, want none", lines)
+		}
+		h.wantCalls("AdoptWorkingCopy", 0)
+		h.wantPrompts(0)
+
+		holder = reviewerToken
+		h.advance(5 * time.Minute)
+		h.observe(runtime.Alive)
+		h.observe(runtime.Alive)
+		if attempts != 2 || len(notices) != 1 {
+			t.Fatalf("after retry: attempts=%d notices=%+v, want 2 attempts and 1 notice", attempts, notices)
+		}
+		got := notices[0]
+		if !got.Turn || got.Holder != reviewerToken || !got.Since.Equal(firstHold) || got.Age != limit+5*time.Minute {
+			t.Fatalf("retried turn notice = %+v, want Turn=true holder=%s since=%s age=%s",
+				got, reviewerToken, firstHold, limit+5*time.Minute)
+		}
+		if lines := h.logs.lines("still holds the phase task past worker_background_hours", `notice="queued for architect"`); len(lines) != 1 {
+			t.Fatalf("queued turn-stall warning logged %d times, want once", len(lines))
+		}
+		h.wantCalls("AdoptWorkingCopy", 0)
+		h.wantPrompts(0)
+	})
+
+	t.Run("unwritten result logs once without retrying", func(t *testing.T) {
+		h := newHarnessOf(t, testerClaim())
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+		h.deps.AdoptionBackgroundLimit = time.Hour
+		h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) { return testToken, true }
+		attempts := 0
+		h.deps.AdoptionBackgroundStalled = func(context.Context, Claim, AdoptionBackgroundStall) (bool, error) {
+			attempts++
+			return false, nil
+		}
+		h.restart()
+		h.reach(StateReady)
+
+		h.must(RequestDeliver{Claim: testerToken, ID: "outbox:1", Task: "test the branch", Phase: phase.Testing, Generation: 5})
+		h.advance(time.Hour)
+		h.observe(runtime.Alive)
+		h.observe(runtime.Alive)
+
+		if attempts != 1 {
+			t.Fatalf("notice attempts = %d, want 1", attempts)
+		}
+		if lines := h.logs.lines("still holds the phase task past worker_background_hours", `notice="not written"`); len(lines) != 1 {
+			t.Fatalf("unwritten turn-stall warning logged %d times, want once", len(lines))
+		}
+		h.wantCalls("AdoptWorkingCopy", 0)
+		h.wantPrompts(0)
+	})
+}
+
+func TestATurnAdoptionHoldSurvivesRebuildAndResetsOnDaemonRestart(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	const limit = 4 * time.Hour
+	var notices []AdoptionBackgroundStall
+	h, s := refusingHarness(t, testerClaim(), func(h *harness) {
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+		h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) { return testToken, true }
+		h.deps.AdoptionBackgroundLimit = limit
+		h.deps.AdoptionBackgroundStalled = func(_ context.Context, _ Claim, stall AdoptionBackgroundStall) (bool, error) {
+			notices = append(notices, stall)
+			return true, nil
+		}
+	})
+	h.reach(StateReady)
+
+	h.must(RequestDeliver{Claim: testerToken, ID: "outbox:1", Task: "test the branch", Phase: phase.Testing, Generation: 5})
+	firstHold := h.clock.Now()
+	h.advance(limit / 2)
+
+	readsBefore := s.readCount()
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: testerToken}); !errors.Is(err, s.err) {
+		t.Fatalf("turn start during first rebuild returned %v, want %v", err, s.err)
+	}
+	s.refuseWhere(nil)
+	if s.readCount() <= readsBefore {
+		t.Fatalf("store reads = %d (before %d), want a rebuild read after the refused PutClaim", s.readCount(), readsBefore)
+	}
+	h.wantState(StateReady)
+
+	h.advance(limit / 2)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 || !notices[0].Turn || !notices[0].Since.Equal(firstHold) || notices[0].Age != limit {
+		t.Fatalf("notices after rebuild reached limit = %+v, want one Turn=true from %s with age %s", notices, firstHold, limit)
+	}
+
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: testerToken}); !errors.Is(err, s.err) {
+		t.Fatalf("turn start during second rebuild returned %v, want %v", err, s.err)
+	}
+	s.refuseWhere(nil)
+	h.advance(time.Hour)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices after post-warning rebuild = %+v, want still one", notices)
+	}
+
+	h.restart()
+	h.observe(runtime.Alive)
+	restartedHold := h.clock.Now()
+	if len(notices) != 1 {
+		t.Fatalf("notices right after daemon restart = %+v, want still one until the fresh clock reaches limit", notices)
+	}
+	h.advance(limit - time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 1 {
+		t.Fatalf("notices just below the restarted limit = %+v, want still one", notices)
+	}
+	h.advance(time.Second)
+	h.observe(runtime.Alive)
+	if len(notices) != 2 || !notices[1].Turn || !notices[1].Since.Equal(restartedHold) || notices[1].Age != limit {
+		t.Fatalf("notices after restarted clock reached limit = %+v, want second Turn=true from %s with age %s", notices, restartedHold, limit)
+	}
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+}

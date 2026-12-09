@@ -4,7 +4,7 @@ A Go test that creates a Postgres database writes `create database … strategy 
 Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
 A file copy writes a few hundred bytes.
-`storetest`'s own test fails when a clone writes more than a hundredth of its template's size, and each module's `internal/textcheck` test `TestEveryCreatedDatabaseIsAFileCopy` fails on any line of the module's Go files that opens a database's creation in a string without `strategy file_copy` on the same line.
+`storetest`'s own test fails when a clone writes more than a hundredth of its template's size.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
 jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off, as production's database does:
@@ -131,6 +131,10 @@ Under `storetest.Main`, the first test that asks for a template of the binary's 
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
+
+`cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
+Callers must treat the migrations and their `Replaces` slices as read-only.
+The cache stores no database state, so tests still execute backfills and upgrades on their own database copies.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of its own (`pool_max_conns`), which it keeps.
 pgx sizes a pool with no size of its own at the greater of 4 and the machine's CPU count, so on a large machine one test could ask for more connections than PostgreSQL's default 100 allow, and pass only on a small one.

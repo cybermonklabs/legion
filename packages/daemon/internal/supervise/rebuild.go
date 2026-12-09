@@ -326,6 +326,8 @@ func (m *Machine) giveBackHeld() {
 //     again.
 //   - adoptionBackgroundHold: a daemon start begins with no adoption notice cached. Rebuild
 //     keeps the cache so a refused claim write does not repeat a log or notice already sent.
+//   - adoptionTurnHold: keeps the delivery's first turn-hold time and its notice decision. A
+//     refused claim write must neither restart the wait nor repeat a notice.
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.

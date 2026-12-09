@@ -1221,28 +1221,3 @@ test(
   },
   rowLimit("short")
 );
-
-test(
-  "a line of the route without its user_agent, status, elapsed_ms and bytes cannot be measured, and is named by its time",
-  async () => {
-    const torn =
-      'time=2026-11-25T09:15:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/priorities path=/api/v1/priorities caller_kind=user';
-    const run = await look(
-      "torn-line",
-      { log: [...fullLines(times(200, 50)), torn, ...summaryLines(times(200, 50))] },
-      settled
-    );
-    expect(
-      {
-        code: run.code,
-        reason: run.stderr.includes(
-          "the line of /api/v1/priorities at 2026-11-25T09:15:00.000Z holds no user_agent, status, elapsed_ms and bytes"
-        ),
-        verdict: verdict(run),
-        reads: summaryReads(run),
-      },
-      said(run)
-    ).toEqual({ code: 2, reason: true, verdict: [], reads: 0 });
-  },
-  rowLimit("short")
-);

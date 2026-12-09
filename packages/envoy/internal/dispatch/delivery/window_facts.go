@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -634,14 +633,14 @@ func windowReviewer(login string) string {
 // request's linking issue (WindowPullRequest.linkedFrom), whose read takes the process's rename
 // pairs, and takes no approval check, so it answers every repository as one in review mode:
 // Attributor.LoadWindowSnapshot reads the same rows with both (readWindow).
-func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, error) {
+func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{})
 }
 
 // readWindow is ReadWindow with pulls, a windowPullRequestsQuery, as its statement of the head rows,
 // and check, the deployment's approval check, by which it also answers, in a repository in check
 // mode, each pull request with that mode's approval evidence (windowSubject).
-func readWindow(ctx context.Context, q refs.Queryer, pulls, repo string, check mergewindow.ApprovalCheck) (WindowRead, error) {
+func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck) (WindowRead, error) {
 	read := WindowRead{ApprovalCheck: check}
 	var repository WindowRepository
 	err := q.QueryRow(ctx, `
@@ -882,7 +881,7 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // with neither a counted approval nor reviews unread. The head-row statement can miss the facts
 // row that the event writes. In that case the answer supplies facts with only state and reviews
 // unread, never evidence that no writer approved.
-func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo string) ([]WindowPullRequest, error) {
+func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, pulls, repo, mergewindow.UnreadQueue)
 	if err != nil {
 		return nil, err

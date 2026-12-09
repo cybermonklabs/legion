@@ -456,7 +456,7 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 		t.Fatalf("the spec holds no decision with %q after the second pass:\n%s", words, spec)
 	}
 	address := refs.BlockAddress(issue.refKey(issue.spec), decisionID)
-	if node, found, err := graphstore.ReadNode(ctx, issue.database.Pool, refs.BlockNodeKind, address); err != nil || !found ||
+	if node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, issue.database.Pool, refs.BlockNodeKind, address); err != nil || !found ||
 		node.Supertag != refs.DecisionSupertag || node.State != graphstore.StateLive {
 		t.Errorf("the converted node at %s is %+v (%v), want a live decision", address, node, err)
 	}
@@ -504,7 +504,7 @@ func TestTheConversionKeepsTheRetirementWhenALaterSectionIsLeft(t *testing.T) {
 		got.updatesThrough != prior.updatesThrough || got.versionsThrough != prior.versionsThrough {
 		t.Fatalf("the partial pass left retirement %+v, want %+v unchanged", got, prior)
 	}
-	node, found, err := graphstore.ReadNode(ctx, issue.database.Pool, graphstore.KindArtifact, issue.refKey(decisions))
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, issue.database.Pool, graphstore.KindArtifact, issue.refKey(decisions))
 	if err != nil || !found || node.State != graphstore.StateGone {
 		t.Errorf("the partial pass left the document's node %+v (%v), want it gone", node, err)
 	}

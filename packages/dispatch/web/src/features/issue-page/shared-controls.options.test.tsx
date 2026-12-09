@@ -20,7 +20,12 @@ import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-key
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerIssueComments,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Actor,
@@ -3090,7 +3095,7 @@ test("the default shapes keep their recorded class strings", async () => {
     if (id === "artifact-unread") return Promise.reject(new Error("the reviews read failed"));
     return Promise.resolve(id === "artifact-unreviewed" ? [] : [review]);
   });
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
     new Error("the connection dropped")
   );
   const approvedV3 = { latest_version: 3, state: "approved", version: 3 } as const;
@@ -3474,6 +3479,9 @@ test("the default shapes keep their recorded class strings", async () => {
     id: "ask-6",
     state: "answered",
   });
+  answerAskAnswers().mockRejectedValue(
+    new ApiError(409, { code: "ASK_EDITED", error: "question changed" })
+  );
   const otherCards = draw(
     <>
       <div data-case="decision">
@@ -3485,9 +3493,6 @@ test("the default shapes keep their recorded class strings", async () => {
       </div>
       <div data-case="edited">
         <AskCard
-          answerAsk={async () => {
-            throw new ApiError(409, { code: "ASK_EDITED", error: "question changed" });
-          }}
           ask={edited}
           getAskThread={async () => threadOf(edited)}
           initialThread={threadOf(edited)}
@@ -4672,9 +4677,7 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -4732,9 +4735,7 @@ test("inside NoTooltips Approve keeps the focus when its write fails and takes t
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -4775,9 +4776,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <>
         <ReadApprovalChip id={SPEC_ID} />
@@ -4836,9 +4835,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     // The registry's dialog binding is what Escape reaches the dialog by.
     const view = draw(
       <KeymapProvider>
@@ -4986,9 +4983,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -5075,9 +5070,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -5179,7 +5172,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const refuse: ((error: Error) => void)[] = [];
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(() => {
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
       const written = Promise.withResolvers<ArtifactReview>();
       refuse.push(written.reject);
       return written.promise;
@@ -5240,9 +5233,7 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -5301,9 +5292,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -5378,7 +5367,7 @@ test("inside NoTooltips a change request whose read removes Request changes hand
   for (const surface of ["inside", "outside"] as const) {
     let read = awaitingSpec();
     stubs.getArtifact.mockImplementation(async () => read);
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+    const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
       read = changesRequested;
       return specReview("changes_requested", "The plan names no owner");
     });
@@ -5423,9 +5412,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadWaitingApprovalChip id={SPEC_ID} />
@@ -6549,9 +6536,9 @@ for (const control of ASK_CARD_CONTROLS) {
         const unemulate = emulateChromiumFocusFixup();
         const ask = openAsk({ ...control.ask, id: `ask-${surface}-${write}` });
         const answered = Promise.withResolvers<Ask>();
-        const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+        const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
         const said = Promise.withResolvers<Comment>();
-        const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+        const createComment = answerIssueComments().mockImplementation(() => said.promise);
         const sent = control.write === "answer" ? answerAsk : createComment;
         const view = draw(<AskRow ask={ask} changing={control.changing} />, surface);
         try {
@@ -6615,7 +6602,7 @@ test("inside NoTooltips AskCard's Answer leaves a focus the reader moved elsewhe
     const unemulate = emulateChromiumFocusFixup();
     const ask = openAsk({ id: `ask-${surface}` });
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(
       <>
         <AskRow ask={ask} />
@@ -6711,7 +6698,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -6784,7 +6771,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -6864,7 +6851,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -6924,9 +6911,9 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // lensCatalogueRead is where a caller reads the ids a lens's kind may take, which a refusal of an
@@ -139,7 +140,7 @@ func (e storedEnd) stored() storedEnd {
 
 // findEndUnderIssue is FindNodeUnderIssue's node for address, with the kind and the id a tuple
 // whose far end it is names it by (farEndOf).
-func findEndUnderIssue(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (model.GraphNode, storedEnd, error) {
+func findEndUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (model.GraphNode, storedEnd, error) {
 	node, err := FindNodeUnderIssue(ctx, q, who, key, address)
 	if err != nil {
 		return model.GraphNode{}, storedEnd{}, err
@@ -218,7 +219,7 @@ func farEndOf(node model.GraphNode, address string) storedEnd {
 // - read for who through refs.Node. A kind of the catalogue stands under no issue and every
 // viewer reads it, so an id no lens_kind node holds is the caller's word to fix, 400
 // INVALID_POINTER, and tells nothing of a node the caller may not see.
-func lensKindNamed(ctx context.Context, q refs.Queryer, who model.Actor, id string) (model.GraphNode, error) {
+func lensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id string) (model.GraphNode, error) {
 	slug := strings.TrimPrefix(strings.TrimPrefix(id, "dispatch://"), graphstore.KindLensKind+"/")
 	node, found, err := refs.Node(ctx, q, who, graphstore.KindLensKind, slug, false)
 	if err != nil {
@@ -316,9 +317,11 @@ func newLens(id, kind string, on storedEnd, visibility string, verdict *string) 
 			ToKind: graphstore.KindLensKind, ToID: kind,
 		}},
 	}
+	attributes := graphstore.LensAttributes{}
 	if verdict != nil {
-		lens.attributes = map[string]any{graphstore.AttributeVerdict: *verdict}
+		attributes.Verdict = *verdict
 	}
+	lens.attributes = attributes
 	return lens
 }
 
@@ -331,11 +334,7 @@ func newRisk(id string, lens storedEnd, visibility, heading, earlyWarning, preve
 	risk := reasoningNode{
 		kind: graphstore.KindRisk, id: id, visibility: visibility,
 		parentKind: lens.kind, parentID: lens.id,
-		attributes: map[string]any{
-			graphstore.AttributeHeading:      heading,
-			graphstore.AttributeEarlyWarning: earlyWarning,
-			graphstore.AttributePrevention:   prevention,
-		},
+		attributes: graphstore.RiskAttributes{Heading: heading, EarlyWarning: earlyWarning, Prevention: prevention},
 	}
 	if len(checks) > 0 {
 		risk.tuples = make([]graphstore.Tuple, 0, len(checks))

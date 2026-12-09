@@ -336,6 +336,7 @@ packages/envoy:
       - lockwaittest
       - fileerr
       - githubrate
+      - cmd/github-native-cost
       - mergegroupcancel
       - mergegroupcancel/mergegroupcanceltest
       - httpoutage

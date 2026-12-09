@@ -1,0 +1,293 @@
+import { describe, expect, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
+import {
+  claimChecks,
+  forgeActionsToken,
+  PROBE_OUTCOMES,
+  type ProbeContext,
+  type ProofOptions,
+  proofOptions,
+  requireProbeOutcome,
+  requireStoredProbe,
+} from "./actions-result-proof";
+import { untilStopped } from "./envoy-stack";
+import { GITHUB_ACTIONS_ISSUER } from "./fake-github-actions";
+
+const A = "a1".repeat(20);
+const B = "b2".repeat(20);
+const C = "c3".repeat(20);
+const REPOSITORY = "example-org/probe";
+const DEEP = ".github/workflows/formal-models-deep-jobs.yaml";
+const options: ProofOptions = {
+  driverCheckout: "/driver",
+  driverCommit: "d4".repeat(20),
+  candidateCheckout: "/candidate",
+  candidateCommit: "e5".repeat(20),
+  repository: REPOSITORY,
+  sandboxCommit: B,
+  checkedAncestor: A,
+  check: "probe-result",
+  context: "standalone",
+  receipt: "/output/receipt.json",
+  audience: "proof-only",
+  defaultBranch: "main",
+  negativeRef: "refs/heads/proof/negative",
+  negativeCommit: C,
+  localForged: false,
+};
+
+const baseClaims = {
+  iss: GITHUB_ACTIONS_ISSUER as typeof GITHUB_ACTIONS_ISSUER,
+  aud: options.audience,
+  repository: REPOSITORY,
+  workflow_ref: `${REPOSITORY}/${DEEP}@refs/heads/main`,
+  workflow_sha: B,
+  job_workflow_ref: `${REPOSITORY}/${DEEP}@refs/heads/main`,
+  job_workflow_sha: B,
+  ref: "refs/heads/main",
+  sha: B,
+  event_name: "workflow_dispatch",
+  run_id: "1234",
+  run_attempt: "2",
+  check_run_id: "5678",
+  runner_environment: "github-hosted",
+  exp: Math.floor(Date.now() / 1000) + 300,
+};
+
+const ARGUMENTS = [
+  "--driver-checkout",
+  options.driverCheckout,
+  "--driver-commit",
+  options.driverCommit,
+  "--candidate-checkout",
+  options.candidateCheckout,
+  "--candidate-commit",
+  options.candidateCommit,
+  "--repository",
+  REPOSITORY,
+  "--sandbox-commit",
+  B,
+  "--checked-ancestor",
+  A,
+  "--check",
+  options.check,
+  "--receipt",
+  options.receipt,
+];
+
+describe("Actions result proof contract", () => {
+  test("all seven probes keep their fixed status, code and complete row transition", () => {
+    expect(PROBE_OUTCOMES).toEqual({
+      standalone: { status: 201, code: null },
+      nonancestor: { status: 403, code: "COMMIT_NOT_THE_CHECK_RUNS" },
+      offdefault: { status: 403, code: "WORKFLOW_NOT_CI" },
+      reusable: { status: 403, code: "RUN_EVENT_REFUSED" },
+      "other-workflow": { status: 403, code: "RUN_EVENT_REFUSED" },
+      "checkrun-mismatch": { status: 403, code: "CHECK_RUN_NOT_THE_RUNS" },
+      "forged-token": { status: 401, code: "ACTIONS_TOKEN_INVALID" },
+    });
+    for (const context of Object.keys(PROBE_OUTCOMES) as ProbeContext[]) {
+      const expected = PROBE_OUTCOMES[context];
+      const after = context === "standalone" ? 1 : 0;
+      expect(() => requireProbeOutcome(context, expected, 0, after)).not.toThrow();
+      expect(() => requireProbeOutcome(context, expected, 1, after)).toThrow("row count");
+      expect(() => requireProbeOutcome(context, expected, 0, after + 1)).toThrow("row count");
+      expect(() =>
+        requireProbeOutcome(context, { status: 503, code: expected.code }, 0, after)
+      ).toThrow("status or code");
+      expect(() =>
+        requireProbeOutcome(
+          context,
+          { status: expected.status, code: "UNRELATED_REFUSAL" },
+          0,
+          after
+        )
+      ).toThrow("status or code");
+    }
+  });
+
+  test("a refusal cannot pass with a different genuine workflow, event, ref or reporting commit", () => {
+    for (const context of Object.keys(PROBE_OUTCOMES) as ProbeContext[]) {
+      const configured = { ...options, context };
+      const ref = context === "offdefault" ? options.negativeRef : "refs/heads/main";
+      const caller =
+        context === "other-workflow" ? ".github/workflows/formal-models-other-manual.yaml" : DEEP;
+      const job =
+        context === "reusable" ? ".github/workflows/formal-models-deep-called.yaml" : caller;
+      const claims = {
+        ...baseClaims,
+        ref: ref ?? "",
+        sha: context === "offdefault" ? C : B,
+        workflow_ref: `${REPOSITORY}/${caller}@${ref}`,
+        job_workflow_ref: `${REPOSITORY}/${job}@${ref}`,
+      };
+      expect(Object.values(claimChecks(configured, claims)).every(Boolean)).toBe(true);
+      expect(claimChecks(configured, { ...claims, event_name: "schedule" }).event_is_manual).toBe(
+        false
+      );
+      expect(
+        claimChecks(configured, { ...claims, workflow_ref: "another/workflow@ref" })
+          .workflow_matches_context
+      ).toBe(false);
+      expect(
+        claimChecks(configured, { ...claims, job_workflow_ref: "another/job@ref" })
+          .job_workflow_matches_context
+      ).toBe(false);
+      expect(claimChecks(configured, { ...claims, sha: A }).reporting_commit_matches).toBe(false);
+      expect(
+        claimChecks(configured, { ...claims, ref: "refs/heads/unrelated" }).ref_matches_context
+      ).toBe(false);
+      expect(claimChecks(configured, { ...claims, aud: "wrong-audience" }).audience_matches).toBe(
+        false
+      );
+      expect(claimChecks(configured, { ...claims, exp: 0 }).token_is_current).toBe(false);
+      expect(Object.keys(claimChecks(configured, claims)).sort()).toEqual([
+        "audience_matches",
+        "check_run_id_present",
+        "configured_ancestor_differs_from_reporting",
+        "event_is_manual",
+        "issuer_is_github",
+        "job_workflow_commit_present",
+        "job_workflow_matches_context",
+        "ref_matches_context",
+        "reporting_commit_matches",
+        "repository_matches",
+        "run_attempt_present",
+        "run_id_present",
+        "runner_environment_present",
+        "token_is_current",
+        "workflow_commit_present",
+        "workflow_matches_context",
+      ]);
+    }
+  });
+
+  test("the configured ancestor check records inequality, not an ancestry claim", () => {
+    expect(claimChecks(options, baseClaims).configured_ancestor_differs_from_reporting).toBe(true);
+    expect(
+      claimChecks(options, { ...baseClaims, sha: A }).configured_ancestor_differs_from_reporting
+    ).toBe(false);
+  });
+
+  test("a pending operation rejects with stopped once its signal aborts", async () => {
+    const stopped = new AbortController();
+    const never = Promise.withResolvers<void>();
+    const operation = untilStopped(stopped.signal, () => never.promise);
+    stopped.abort();
+    await expect(settled("the stopped operation", operation)).rejects.toThrow("stopped");
+  });
+
+  test("the forged token keeps the genuine run claims and key id with a 256-byte signature", () => {
+    const token = forgeActionsToken(baseClaims, "published-key-id");
+    const [header, payload, signature] = token.split(".");
+    expect(JSON.parse(Buffer.from(header ?? "", "base64url").toString("utf8"))).toEqual({
+      alg: "RS256",
+      typ: "JWT",
+      kid: "published-key-id",
+    });
+    expect(JSON.parse(Buffer.from(payload ?? "", "base64url").toString("utf8"))).toEqual(
+      baseClaims
+    );
+    expect(Buffer.from(signature ?? "", "base64url").length).toBe(256);
+  });
+
+  test("the existing client must preserve the failing subject and every reporting-run identity field", () => {
+    const row = {
+      id: "fixture-row",
+      attestation: {
+        subject: [{ digest: { gitCommit: A } }],
+        predicate: {
+          project: "PROBE",
+          check: options.check,
+          verdict: "fail",
+          observed:
+            "Intentionally failing result-proof fixture. This is a transport probe, not model proof.",
+          job: "reconcile",
+          leg: "",
+          run: {
+            repository: REPOSITORY,
+            workflow_ref: baseClaims.job_workflow_ref,
+            ref: baseClaims.ref,
+            event_name: baseClaims.event_name,
+            run_id: baseClaims.run_id,
+            attempt: Number(baseClaims.run_attempt),
+            check_run_id: baseClaims.check_run_id,
+            runner_environment: baseClaims.runner_environment,
+          },
+        },
+      },
+    };
+    expect(() => requireStoredProbe(options, baseClaims, row.id, row)).not.toThrow();
+    for (const [field, wrong] of [
+      ["run_id", "999"],
+      ["attempt", 3],
+      ["check_run_id", "999"],
+      ["workflow_ref", "example-org/probe/.github/workflows/wrong.yaml@refs/heads/main"],
+    ] as const) {
+      const changed = structuredClone(row);
+      Object.assign(changed.attestation.predicate.run, { [field]: wrong });
+      expect(() => requireStoredProbe(options, baseClaims, row.id, changed)).toThrow(
+        "reporting identity"
+      );
+    }
+    const wrongSubject = structuredClone(row);
+    wrongSubject.attestation.subject = [{ digest: { gitCommit: B } }];
+    expect(() => requireStoredProbe(options, baseClaims, row.id, wrongSubject)).toThrow(
+      "checked commit"
+    );
+    const passing = structuredClone(row);
+    passing.attestation.predicate.verdict = "pass";
+    expect(() => requireStoredProbe(options, baseClaims, row.id, passing)).toThrow("verdict");
+  });
+
+  test("configuration requires full pins, a real negative-ref pin and an explicit local forgery", () => {
+    expect(proofOptions(["--help"])).toBeUndefined();
+    expect(proofOptions([...ARGUMENTS, "--probe-context", "standalone"])).toMatchObject({
+      context: "standalone",
+      sandboxCommit: B,
+      checkedAncestor: A,
+      localForged: false,
+    });
+    expect(() => proofOptions([...ARGUMENTS, "--probe-context", "skipped"])).toThrow(
+      "seven probes"
+    );
+    expect(() =>
+      proofOptions([...ARGUMENTS, "--probe-context", "standalone", "--local-forged"])
+    ).toThrow("only for forged-token");
+    expect(() => proofOptions([...ARGUMENTS, "--probe-context", "nonancestor"])).toThrow(
+      "negative-ref"
+    );
+    expect(() =>
+      proofOptions([
+        ...ARGUMENTS,
+        "--probe-context",
+        "offdefault",
+        "--negative-ref",
+        "refs/heads/main",
+        "--negative-commit",
+        C,
+      ])
+    ).toThrow("different real branch");
+    expect(
+      proofOptions([
+        ...ARGUMENTS,
+        "--probe-context",
+        "nonancestor",
+        "--negative-ref",
+        "refs/heads/proof/negative",
+        "--negative-commit",
+        C,
+      ])
+    ).toMatchObject({ negativeCommit: C });
+    const shortPin = [...ARGUMENTS];
+    shortPin[shortPin.indexOf(options.candidateCommit)] = "1234567";
+    expect(() => proofOptions([...shortPin, "--probe-context", "standalone"])).toThrow(
+      "40 lowercase hex digits"
+    );
+    const sameCommit = [...ARGUMENTS];
+    sameCommit[sameCommit.indexOf(A)] = B;
+    expect(() => proofOptions([...sameCommit, "--probe-context", "standalone"])).toThrow(
+      "strictly older"
+    );
+  });
+});

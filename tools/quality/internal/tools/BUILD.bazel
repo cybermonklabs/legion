@@ -32,7 +32,6 @@ go_test(
         "depcruise_test.go",
         "env_test.go",
         "exec_test.go",
-        "golangci_test.go",
         "jsenv_test.go",
         "knip_test.go",
         "markdownlint_test.go",
@@ -45,7 +44,6 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//:.dependency-cruiser.json",  # keep
-        "//:.golangci.yml",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep

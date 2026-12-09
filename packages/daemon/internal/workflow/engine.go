@@ -669,7 +669,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, err
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status)
+		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
 	// A todo written on a held root whose tree does not linger releases the hold
 	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
@@ -3993,7 +3993,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
 	// of its move.
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done")
+		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
 	}
 	if w.State == record.TaskDone {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))

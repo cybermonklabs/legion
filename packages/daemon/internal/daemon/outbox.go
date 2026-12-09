@@ -768,12 +768,20 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	case record.StepRecord:
 		// Nobody is told: no architect can change an issue Dispatch does not have, a body it will
 		// never take, a writer its route refuses or an id of another issue, and the work the
-		// record is of went on without it. The line stands for two refusals. Where Dispatch
-		// refused the record's own write, the line is what says the record is not in Dispatch,
-		// since nothing else would. Where it refused the variant's write after it took the record
-		// (publishStepExperiment), the record stays in Dispatch with no variant. The line's error
-		// tells the two apart: only the variant's names "write the variant of the step record".
-		told = r.recordDropped(row, "step", value.ID, cause)
+		// record is of went on without it. The record line stands for two refusals. Where
+		// Dispatch refused the record's own write, the line is what says the record is not in
+		// Dispatch, since nothing else would. Where it refused the variant's write after it took
+		// the record (publishStepExperiment), the record stays in Dispatch with no variant. The
+		// line's error tells the two apart: only the variant's names "write the variant of the
+		// step record". Where it refused the record's commits after it took the record, and took
+		// the experiment and the variant where the record names them (stepCommitsRefused), the
+		// line is the commits' own (stepCommitsDropped), since the record is in Dispatch.
+		var commits *stepCommitsRefused
+		if errors.As(cause, &commits) {
+			told = r.stepCommitsDropped(row, value.ID, cause)
+		} else {
+			told = r.recordDropped(row, "step", value.ID, cause)
+		}
 	case record.PlanRecord:
 		// Nobody is told, for the step record's reasons: the plan is history of a run that went
 		// on without it, and the line is what says Dispatch does not hold it.
@@ -852,15 +860,22 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 
 // recordDropped is the one line that says Dispatch refused a record of the record lane for good
 // and its row dropped it: kind is the record's kind, step or plan, which names the record in the
-// message and is the log key its id goes under. The refusal is read as Dispatch's own error, not
-// through dispatch.PermanentRefusal, which answers nothing for a 403 such as STEP_WRITER;
-// recordRefused ended the row only on a *dispatch.Error, so the refusal is set.
+// message and is the log key its id goes under (refusalDropped).
 func (r *outbox) recordDropped(row record.OutboxRow, kind, id string, cause error) func() {
+	return r.refusalDropped("outbox "+kind+" record refused by Dispatch and dropped", row, kind, id, cause)
+}
+
+// refusalDropped is the Warn line message that says Dispatch refused a write of the record lane
+// for good and its row was finished: it names the row, its issue, the record's id under idKey,
+// and the status and the code Dispatch refused the write with. The refusal is read as Dispatch's
+// own error, not through dispatch.PermanentRefusal, which answers nothing for a 403 such as
+// STEP_WRITER; recordRefused ended the row only on a *dispatch.Error, so the refusal is set.
+func (r *outbox) refusalDropped(message string, row record.OutboxRow, idKey, id string, cause error) func() {
 	var refusal *dispatch.Error
 	errors.As(cause, &refusal)
 	return func() {
-		r.log.Warn("outbox "+kind+" record refused by Dispatch and dropped", "row", row.ID, "issue", row.Issue,
-			kind, id, "status", refusal.Status, "code", refusal.Code, "error", cause)
+		r.log.Warn(message, "row", row.ID, "issue", row.Issue,
+			idKey, id, "status", refusal.Status, "code", refusal.Code, "error", cause)
 	}
 }
 
@@ -1239,18 +1254,44 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishRoleHolders(ctx, value)
 	case record.StepRecord:
 		// A step record carrying a rating is the rating a retro gave the plan, which Dispatch
-		// takes on the record's rating route alone (publishStepRating). One naming the experiment
-		// and the variant of its issue sends them after that write, on the record's experiment
-		// route alone (publishStepExperiment), so a Dispatch older than that route takes the
-		// record and only the variant waits.
+		// takes on the record's rating route alone (publishStepRating). One naming a commit sends
+		// its commits after that write, on the record's commits route alone (publishStepCommits),
+		// and one naming the experiment and the variant of its issue sends them after those, on
+		// the record's experiment route alone (publishStepExperiment), so a Dispatch older than
+		// either route takes the record, and the row waits at the write of the route it lacks,
+		// with what comes after it. A refusal of the commits for good costs the record neither its
+		// experiment nor its variant: the pair is sent all the same, and the refusal goes back
+		// after it (stepCommitsRefused), so the row ends with the line that says Dispatch holds
+		// the record without its commits. Any other failure of the commits goes back as it is, and
+		// the row retries on its backoff with the pair still to send.
 		publish := r.publishStepRecord
 		if value.PlanRating != nil {
 			publish = r.publishStepRating
 		}
-		if err := publish(ctx, row, value); err != nil || value.StepExperiment == nil {
+		if err := publish(ctx, row, value); err != nil {
 			return err
 		}
-		return r.publishStepExperiment(ctx, row, value)
+		var refused error
+		if commits, named := stepCommitsOf(value); named {
+			if err := r.publishStepCommits(ctx, row, value, commits); err != nil {
+				if !recordRefused(err) {
+					return err
+				}
+				refused = err
+			}
+		}
+		if value.StepExperiment != nil {
+			if err := r.publishStepExperiment(ctx, row, value); err != nil {
+				if refused != nil {
+					return fmt.Errorf("%w; Dispatch refused the record's commits for good before it: %v", err, refused)
+				}
+				return err
+			}
+		}
+		if refused != nil {
+			return &stepCommitsRefused{err: refused}
+		}
+		return nil
 	case record.PlanRecord:
 		return r.publishPlanRecord(ctx, row, value)
 	case record.IssueBranch:
@@ -2006,8 +2047,9 @@ func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHold
 
 // publishStepRecord writes one start or one end of a step onto Dispatch's record of it, under the
 // row's issue and the record's own id. Dispatch writes each field once and keeps what the write
-// leaves out, so the start, the end, the rating and the variant land in any order, and a write
-// that runs again after a lost answer, or after its variant waited, changes nothing.
+// leaves out, so the start, the end, the rating, the commits and the variant land in any order,
+// and a write that runs again after a lost answer, or after its commits or its variant waited,
+// changes nothing.
 //
 // A Dispatch that has not got the route yet answers its router's 404, which execute makes a wait,
 // so the daemon and Dispatch deploy in either order, and once Dispatch serves the route the row's
@@ -2056,10 +2098,10 @@ func (r *outbox) publishStepExperiment(ctx context.Context, row record.OutboxRow
 	return nil
 }
 
-// stepWriteOf is the step write of payload's fields, the rating and the experiment aside: the
-// identity of the run, and each field of its start or its end that payload carries. Answers stay
-// nil where payload's are, and an empty list stays an empty list, which Dispatch keeps as a step
-// with no call.
+// stepWriteOf is the step write of payload's fields, the rating, the commits and the experiment
+// aside: the identity of the run, and each field of its start or its end that payload carries.
+// Answers stay nil where payload's are, and an empty list stays an empty list, which Dispatch
+// keeps as a step with no call.
 func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
 	var answers *[]dispatch.ModelCalls
 	if payload.Answers != nil {
@@ -2099,14 +2141,14 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	return nil
 }
 
-// recordRefused is whether Dispatch refused a step record, a rating, a variant or a plan in a way
-// no retry changes: an issue it does not have (404 ISSUE_NOT_FOUND), a body it will never take (a
-// coded 400 the shared rule calls final, which leaves out the refusal of a field this daemon added
-// by a Dispatch from before #2461; a refusal naming the rating is no such refusal, since no
-// Dispatch refused the rating by name), a writer its route refuses (403 STEP_WRITER, which the
-// step, the rating, the experiment and the plan routes all answer: the daemon names its own
-// session on every write, so the route's rule and the daemon's disagree) and an id of another
-// issue (409 STEP_OTHER_ISSUE, or PLAN_OTHER_ISSUE for a plan).
+// recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant
+// or a plan in a way no retry changes: an issue it does not have (404 ISSUE_NOT_FOUND), a body it
+// will never take (a coded 400 the shared rule calls final, which leaves out the refusal of a field
+// this daemon added by a Dispatch from before #2461; a refusal naming the rating is no such
+// refusal, since no Dispatch refused the rating by name), a writer its route refuses (403
+// STEP_WRITER, which the step, the rating, the commits, the experiment and the plan routes all
+// answer: the daemon names its own session on every write, so the route's rule and the daemon's
+// disagree) and an id of another issue (409 STEP_OTHER_ISSUE, or PLAN_OTHER_ISSUE for a plan).
 // Everything else retries: a handler's 404 NOT_FOUND, which the code, not the status, tells from
 // ISSUE_NOT_FOUND, an outage, "come back later", a codeless answer and a credential an operator
 // restores. The router's NOT_FOUND of a Dispatch older than the route never reaches it: execute

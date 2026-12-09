@@ -356,8 +356,9 @@ const POINTER_CARET_MS = 300;
  * read it and would take it as the editor's if it read the page now (`readThePage`) and found no
  * DOM change with it; else undefined. It reads what prosemirror-view's `DOMObserver.flush` reads
  * to decide, and writes nothing, so a plugin that acts on the page's selection before ProseMirror
- * has read it (`./caret-through-their-changes.ts`, `./caret-before-enter.ts`) leaves alone each
- * selection ProseMirror leaves alone. Each of those plugins asks `canReadTheCaret` first.
+ * has read it (`./caret-through-their-changes.ts`, `./caret-before-enter.ts`,
+ * `./caret-on-focus.ts`) leaves alone each selection ProseMirror leaves alone. Each of those
+ * plugins asks `canReadTheCaret` first.
  *
  * The read. Undefined where the view is destroyed, or the page holds no selection with both ends
  * in the editable: ProseMirror then reads none, and a selection elsewhere on the page names no
@@ -389,7 +390,7 @@ const POINTER_CARET_MS = 300;
  *   props, but as a text caret on a selectable leaf too, which it reads as a node selection: that
  *   is the document's start only where the document opens with such a leaf. Those props are
  *   other plugins' code, and this lets a throw from one through to its caller
- *   (`./caret-through-their-changes.ts` catches it).
+ *   (`./caret-through-their-changes.ts` and `./caret-on-focus.ts` catch it).
  */
 export function pageSelectionProseMirrorWouldTake(
   view: EditorView

@@ -677,8 +677,7 @@ stack_ports() {
 
 # How many times lock_root tries a busy root's lock before it refuses, a tenth of a second apart:
 # 3 s in all, which is the pause a run that starts while another is ending waits out.
-# LOADTEST_LOCK_WAIT_TRIES overrides it, as common.test.sh does, where a case has a holder hold
-# the lock for a window and the caller's whole wait has to fit inside it. lock_root refuses a
+# LOADTEST_LOCK_WAIT_TRIES overrides it. lock_root refuses a
 # value that is not a whole number of tries from 1 to 36000 (an hour at a tenth of a second
 # each), because every other value makes the loop run no times at all: 0 and a word are 0 in
 # shell arithmetic, a negative is below the first index, and a number above a signed 64-bit

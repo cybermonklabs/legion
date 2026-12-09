@@ -25,7 +25,7 @@ import (
 //
 // It answers the step that queues the tuples on a write phase under cause, in who's name at at,
 // and nil where there is none to state.
-func PlanInvalidReasons(ctx context.Context, q Queryer, invalid map[string]string, readable []string, who model.Actor, at time.Time) (func(b *store.WriteBatch, cause int64) error, error) {
+func PlanInvalidReasons(ctx context.Context, q store.Queryer, invalid map[string]string, readable []string, who model.Actor, at time.Time) (func(b *store.WriteBatch, cause int64) error, error) {
 	if len(invalid) == 0 && len(readable) == 0 {
 		return nil, nil
 	}

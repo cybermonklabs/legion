@@ -30,9 +30,6 @@
     "session_writes_since_human": {
       "type": "integer"
     },
-    "standing_review": {
-      "$ref": "#/components/schemas/StandingReview"
-    },
     "suggestions": {
       "$ref": "#/components/schemas/Suggestions"
     },

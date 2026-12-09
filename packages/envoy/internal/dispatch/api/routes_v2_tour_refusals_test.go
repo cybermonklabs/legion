@@ -236,6 +236,12 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
 		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
 	},
+	"PUT /api/v2/comments/{id}/body": {
+		{Name: "no If-Match", Change: refusalWithoutHeader("If-Match"), Code: apicode.PreconditionRequired},
+		{Name: "If-Match: *", Change: refusalHeader("If-Match", "*"), Code: apicode.PreconditionRequired},
+		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
+		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
+	},
 }
 
 // TestV2RouteTourRefusalsAreListedOnTheirOperations sends, for each step of the route tour, the
@@ -366,6 +372,42 @@ func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourR
 // the search it was opened from).
 func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.As = tourPerson("bob")
+	return request
+}
+
+// refusalHeader is a tourRefusal's change that sends its step's request with the header name set
+// to value, its other headers left as they were.
+func refusalHeader(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Header = request.Header.Clone()
+		if request.Header == nil {
+			request.Header = http.Header{}
+		}
+		request.Header.Set(name, value)
+		return request
+	}
+}
+
+// refusalWithoutHeader is a tourRefusal's change that sends its step's request without the header
+// name, its other headers left as they were.
+func refusalWithoutHeader(name string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Header = request.Header.Clone()
+		request.Header.Del(name)
+		return request
+	}
+}
+
+// refusalCommentSavedSince is a tourRefusal's change that saves its step's comment once more,
+// through PATCH /api/v1/comments/{id}, after the step read the ETag its If-Match names: that ETag
+// is then of a body the save replaced.
+func refusalCommentSavedSince(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	saved := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/comments/"+request.Path["id"],
+		map[string]any{"body": "Another tab's save of the toured comment."}, "alice")
+	if saved.Code != http.StatusOK {
+		t.Fatalf("the other save: %d %s", saved.Code, saved.Body.String())
+	}
 	return request
 }
 

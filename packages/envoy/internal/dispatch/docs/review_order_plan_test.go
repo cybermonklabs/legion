@@ -29,7 +29,6 @@ var newestReviewQueries = []struct {
 	args     []any
 }{
 	{"the latest approval", "latestApprovedReviewQuery", latestApprovedReviewQuery, []any{reviewPlanDocument}},
-	{"a person's latest review", "latestReviewByQuery", latestReviewByQuery, []any{reviewPlanDocument, "alice@example.com"}},
 	{"the newest review", "newestReviewQuery", newestReviewQuery, []any{reviewPlanDocument}},
 }
 

@@ -268,7 +268,7 @@ func history(t *testing.T, database *store.Store, fromKind, fromID, kind string)
 // requireLiveNode fails unless the store holds the node live, and returns it.
 func requireLiveNode(t *testing.T, database *store.Store, kind, id string) graphstore.Node {
 	t.Helper()
-	node, held, err := graphstore.ReadNode(context.Background(), database.Pool, kind, id)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, kind, id)
 	if err != nil {
 		t.Fatalf("read node %s %s: %v", kind, id, err)
 	}
@@ -281,7 +281,7 @@ func requireLiveNode(t *testing.T, database *store.Store, kind, id string) graph
 // requireNoNode fails if the store holds the node.
 func requireNoNode(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
-	if _, held, err := graphstore.ReadNode(context.Background(), database.Pool, kind, id); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, kind, id); err != nil || held {
 		t.Fatalf("the store holds node %s %s %t (err %v), want none", kind, id, held, err)
 	}
 }

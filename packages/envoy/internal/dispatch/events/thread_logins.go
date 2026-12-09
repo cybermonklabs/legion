@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ThreadLogins is the thread_logins an event names: every login with a Replies row
@@ -16,7 +17,7 @@ import (
 // issue message's root up in_reply_to. A writer whose write phase is one batch has the event's
 // insert read them instead (ThreadLoginsOf). A direct (issue-less) message keeps no row here,
 // and names its thread root's author instead (api/thread_logins.go, directThreadLogins).
-func ThreadLogins(ctx context.Context, q Queryer, threadID string) ([]string, error) {
+func ThreadLogins(ctx context.Context, q store.Queryer, threadID string) ([]string, error) {
 	logins := []string{}
 	if err := q.QueryRow(ctx, threadLoginsQuery("$1"), threadID).Scan(&logins); err != nil {
 		return nil, fmt.Errorf("read the logins of thread %s: %w", threadID, err)

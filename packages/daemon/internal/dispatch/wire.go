@@ -328,6 +328,14 @@ type stepExperimentWrite struct {
 	Actor actor `json:"actor"`
 }
 
+// stepCommitsWrite is the body of a run's commits write: the run's identity, its commits and the
+// daemon's actor.
+type stepCommitsWrite struct {
+	StepWrite
+	StepCommits
+	Actor actor `json:"actor"`
+}
+
 type planWrite struct {
 	PlanWrite
 	Actor actor `json:"actor"`

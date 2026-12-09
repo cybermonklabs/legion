@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -218,7 +219,7 @@ type finishedIssuesRead struct {
 // (workflowstore.ProjectPlans). Beside the issues it counts Total, every issue the window and
 // filter.PlannedOrRated keep, those the limit leaves out among them, and FinishedTotal, every
 // finished issue of the window.
-func projectFinishedIssues(ctx context.Context, q workflowstore.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
+func projectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	finished, err := workflowstore.ProjectPlans(ctx, q, project, window, filter)
 	if err != nil {
 		return finishedIssuesRead{}, err

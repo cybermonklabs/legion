@@ -112,9 +112,9 @@ func (s Spec) scaled(count float64, floor int) int {
 type Counts map[string]int64
 
 // countedTables are the tables Counts reads, in the order it prints them; `main`'s tip lacks the
-// last three, and a build before dispatch://INFRA-7766 lacks issue_sessions. issue_sessions holds
-// each (issue, session) pair a session event names (store migration 20261204124950): the COPY of
-// the events writes it through the events' insert trigger (20261204124951), and a database the
+// last three, and a build before migration 20261204124950 lacks issue_sessions. issue_sessions
+// holds each (issue, session) pair a session event names (store migration 20261204124950): the COPY
+// of the events writes it through the events' insert trigger (20261204124951), and a database the
 // server migrated on an empty log owes no fill of it (20261204124952), so its count is the pairs
 // of the loaded log.
 var countedTables = []string{

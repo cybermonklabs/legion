@@ -1390,9 +1390,11 @@ rt_refuses 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row' --runs 91
 mv "$work/removed-pg-stat" "$race_art/cpu/$((rt_start+5))-900.json"
 mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl"
 # A Bazel run's pg-stat events are the file bazel-test writes for api_pg_stat_test: in the
-# race-impossible unit now, which runs the job's four targets in one bazel test, and in a unit of
-# its own (pg-stat) before. The race job's probe declares that name: it reads on the same service.
-for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
+# race-impossible unit now, under its first run, shard and attempt (-1-0-1); in that unit with no
+# such suffix before; and in a unit of its own (pg-stat) before that. The race job's probe declares
+# that name: it reads on the same service.
+for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1 \
+  bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
   bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test; do
   mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
   cp "$race_art/pg/services.tsv" "$work/stat-services"

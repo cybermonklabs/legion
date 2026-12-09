@@ -14,10 +14,10 @@ go_test(
         "gcp_imports_test.go",
         "test_executables_test.go",
     ],
+    # Host go list reads package sources and module metadata from the tree.
+    # Compiled core/gcp libraries in data would needlessly build cloud providers.
     data = [
         "//packages/envoy/infra:tree",  # keep
-        "//packages/envoy/infra/core",  # keep
-        "//packages/envoy/infra/gcp",  # keep
     ],
     embed = [":textcheck"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

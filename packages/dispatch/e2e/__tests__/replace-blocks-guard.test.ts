@@ -39,6 +39,7 @@ import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
+import { shellQuote } from "../../scripts/shell-quote";
 import { dropDatabase, sqlAt } from "../psql";
 import { masked, rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -149,7 +150,7 @@ async function drive(
   writeFileSync(logFile, log);
   writeFileSync(
     join(bin, "bun"),
-    `#!/usr/bin/env bash\n: >'${marker}'\ncat '${logFile}'\nexit 1\n`,
+    `#!/usr/bin/env bash\n: >${shellQuote(marker)}\ncat ${shellQuote(logFile)}\nexit 1\n`,
     {
       mode: 0o755,
     }
@@ -325,12 +326,14 @@ async function driveWithStandIn(
   const bin = fakeBunDirectories();
   const marker = join(bin, "bun-ran");
   const record = join(bin, "psql-calls");
-  writeFileSync(join(bin, "bun"), `#!/usr/bin/env bash\n: >'${marker}'\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "bun"), `#!/usr/bin/env bash\n: >${shellQuote(marker)}\nexit 1\n`, {
+    mode: 0o755,
+  });
   writeFileSync(
     join(bin, "psql"),
     [
       "#!/usr/bin/env bash",
-      `{ printf 'call\\0'; printf '%s\\0' "$@"; printf 'PGPASSWORD=%s\\0' "\${PGPASSWORD-unset}"; } >>'${record}'`,
+      `{ printf 'call\\0'; printf '%s\\0' "$@"; printf 'PGPASSWORD=%s\\0' "\${PGPASSWORD-unset}"; } >>${shellQuote(record)}`,
       "exit 1",
       "",
     ].join("\n"),

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -140,7 +141,7 @@ var restoreWorkRead = `
 // which the decisions step would count as owed (docs' countDecisionStepOwed) on every tick. A
 // retired decisions document is left out by decisionsDocuments' own rule, unless a later edit made
 // it owed again.
-func ReadRestoreWork(ctx context.Context, q graphstore.Queryer) ([]RestoreWork, error) {
+func ReadRestoreWork(ctx context.Context, q store.Queryer) ([]RestoreWork, error) {
 	rows, err := q.Query(ctx, restoreWorkRead, censusWaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the restore's work: %w", err)
@@ -210,7 +211,7 @@ const (
 // removalOf) and records then on the ask's node (RemovedByAPerson). That read parses a stored
 // version's tree, which docs reads and graphcensus does not, and docs imports graphcensus, so the
 // caller supplies the test: docs.ReturnDeclined, the one the restore reads by.
-type ReturnDeclined func(ctx context.Context, q graphstore.Queryer, work RestoreWork) (bool, error)
+type ReturnDeclined func(ctx context.Context, q store.Queryer, work RestoreWork) (bool, error)
 
 // ErrNoReturnDeclined is the counter's refusal to judge a return without the restore's test: the
 // restore owes a return of the main shape and the caller passed no ReturnDeclined, so the counter
@@ -309,7 +310,7 @@ var danglingRead = `
 // declines (declined, a ReturnDeclined) is no return it makes, and its old address no target: a
 // person took the block out, and the address stays empty after the restore as before it. A return
 // it cannot judge, since declined is nil, is ErrNoReturnDeclined, naming the ask.
-func danglingCitations(ctx context.Context, q graphstore.Queryer, work []RestoreWork, declined ReturnDeclined) (DanglingReport, error) {
+func danglingCitations(ctx context.Context, q store.Queryer, work []RestoreWork, declined ReturnDeclined) (DanglingReport, error) {
 	returning, moving := []string{}, []string{}
 	for _, ask := range work {
 		switch ask.Shape {

@@ -383,7 +383,6 @@ exports_files(
 exports_files(
     [
         ".dependency-cruiser.json",
-        ".golangci.yml",
         ".markdownlint.jsonc",
         ".ryl.toml",
         ".sqruff",
@@ -400,7 +399,6 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
-        ".github/ci-notes/README.md",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -534,6 +532,43 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
     ],
+)
+
+# Each Bazel test caller hashes its own workflow, not the full github_workflows filegroup.
+# keep
+exports_files(
+    [
+        ".github/workflows/ci-job-broker-client.yaml",
+        ".github/workflows/ci-job-broker-multiprocess.yaml",
+        ".github/workflows/ci-job-ci-filters.yaml",
+        ".github/workflows/ci-job-ci-images.yaml",
+        ".github/workflows/ci-job-claude-envoy.yaml",
+        ".github/workflows/ci-job-conflicts-script.yaml",
+        ".github/workflows/ci-job-contracts.yaml",
+        ".github/workflows/ci-job-dispatch-memory.yaml",
+        ".github/workflows/ci-job-dispatch-multiprocess.yaml",
+        ".github/workflows/ci-job-dispatch-ui.yaml",
+        ".github/workflows/ci-job-envoy-client.yaml",
+        ".github/workflows/ci-job-envoy-e2e-local.yaml",
+        ".github/workflows/ci-job-envoy-go-build.yaml",
+        ".github/workflows/ci-job-envoy-go-checks.yaml",
+        ".github/workflows/ci-job-envoy-go-claim-model.yaml",
+        ".github/workflows/ci-job-envoy-go-race-api.yaml",
+        ".github/workflows/ci-job-envoy-infra-go.yaml",
+        ".github/workflows/ci-job-envoy-session-stall.yaml",
+        ".github/workflows/ci-job-listener-server-change.yaml",
+        ".github/workflows/ci-job-merge-window-image.yaml",
+        ".github/workflows/ci-job-pi-envoy.yaml",
+        ".github/workflows/ci-job-pi-legion.yaml",
+        ".github/workflows/ci-job-pi-shared.yaml",
+        ".github/workflows/ci-job-plugin-pack.yaml",
+        ".github/workflows/ci-job-private-names-port.yaml",
+        ".github/workflows/ci-job-sessions-script.yaml",
+        ".github/workflows/ci-job-test-fixtures.yaml",
+        ".github/workflows/ci-job-typecheck.yaml",
+        ".github/workflows/docs-site.yaml",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Every architecture note, which envoy-go-build's architecture-check step judges whole
@@ -757,6 +792,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-window:all_files",

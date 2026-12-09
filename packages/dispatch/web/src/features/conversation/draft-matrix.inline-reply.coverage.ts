@@ -21,6 +21,7 @@ const REASONS = {
   9: "9. The view's card is drawn only while a thread is open (`phoneThread`) and keyed by its thread (`key={phoneThread.id}`): another thread is opened after Back, and widening the page past the phone layout closes the view as Back does unless a send from it is out (`usePhoneThread`'s `outlived`), the first row's move either way.",
   10: "10. The read mark's ref on the newest card (`register`) moves to the view's copy of it while a thread is open; it marks the issue read and moves no reply. The margin's thread reply is the margin file's, and the app shell's forms are the sign-in file's.",
   11: "11. A thread whose root its author deleted takes no reply: Dispatch refuses one (409 POST_DELETED), so the card draws its reply only while the root stands (`rootDeleted`). A delete that lands while the reply is open unmounts it as Collapse thread does, and what it held stays under the thread's reply send name, as the closed card says (`keptReply`). The delete is its author's, not a move of the host's or the reader's, and Dispatch takes no reply to a deleted root, so no row makes it.",
+  12: "12. A thread whose suggestion was accepted or rejected takes no new reply, so the card draws its reply composer only while no decided suggestion stands with no send of the reply held (`ThreadCard`'s `decidedWithNoSend`). A decision that lands while a reply is typed and never sent unmounts the composer, and the card draws that reply's words with Discard my draft, open or closed (`KeptReplyToDecided`), which `ThreadCard.test.tsx`'s 'unsent work' rows prove; a reply whose send is out or refused keeps its composer.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -33,9 +34,10 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · thread collapsed by the host, then opened`)
   ),
   ...answers(
-    "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | conditional | (expanded && rootDeleted === null) ? …",
+    "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | conditional | (expanded && rootDeleted === null && !decidedWithNoSend) ? …",
     cells(`${HOST} · thread collapsed by the host, then opened`),
-    { reason: REASONS[11] }
+    { reason: REASONS[11] },
+    { reason: REASONS[12] }
   ),
   ...answers(
     "ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | address prop | mutationKey={replyMutationKey}",

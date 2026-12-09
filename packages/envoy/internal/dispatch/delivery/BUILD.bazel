@@ -214,6 +214,7 @@ go_test(
         "window_link_test.go",
         "window_live_test.go",
         "window_mergeable_test.go",
+        "window_native_cost_test.go",
         "window_new_subject_test.go",
         "window_pace_test.go",
         "window_precedence_test.go",
@@ -238,6 +239,7 @@ go_test(
     ],
     embed = [":delivery"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",

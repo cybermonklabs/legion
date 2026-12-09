@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Codes of the two routes' own refusals, and of a write on a gone node.
@@ -157,7 +158,7 @@ const askBlockQuery = `
 // yet. In either case the write stores nothing. The map is read as the question-map route reads it
 // (references.go): refs.QuestionMap through the server's cache, then, where the map holds a copy
 // no ask of its own answers, refs.QuestionMapCopies over the same q.
-func askHoldsState(ctx context.Context, q refs.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
+func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
 	if graphstore.AddressKind(target.end.kind, target.end.id) != refs.BlockNodeKind {
 		return nil
 	}
@@ -215,7 +216,7 @@ var goneNodeUnderIssueQuery = `
 // not see, gone or not. A far end of a tuple a write appends - the lens a lens is triggered by, a
 // pointer's target - is found through findEndUnderIssue or pointerEnd instead, so a gone one keeps
 // that 404.
-func findWrittenNode(ctx context.Context, q refs.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
+func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
 	var refusal *apiError
 	if err == nil || !errors.As(err, &refusal) || refusal.code.V1Status() != http.StatusNotFound {

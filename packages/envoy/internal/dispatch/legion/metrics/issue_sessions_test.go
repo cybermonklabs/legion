@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file are the checks of the write side of issue_sessions (dispatch://INFRA-7766,
-// the plan's ca-trigger and ca-fill): the four triggers of 20261204124951_events_issue_sessions
+// The tests of this file are the checks of the write side of issue_sessions (ca-trigger and
+// ca-fill): the four triggers of 20261204124951_events_issue_sessions
 // and store.FillIssueSessions, which keep the table equal to what main's group by reads from
 // events. A control is a deliberate defect: a function, a trigger, a migration or a fill that
 // differs from the real one in the one respect its test names, run on a database or in a
@@ -378,19 +379,46 @@ func recordFill(t *testing.T, ctx context.Context, db *store.Store) fillStatemen
 	return fillStatements{first: first, next: next}
 }
 
-// recordedFill is the fill's two statements, from a small database of its own that owes a fill of
-// three batches.
+// oweTheFill makes pool's database owe a fill, as the fill-row migration does on a log that holds
+// events: it inserts the progress row under the migration's own condition (fillRowCondition), after
+// clearing the trigger-maintained pairs where clearPairs is set, so the fill has their work to do.
+func oweTheFill(t *testing.T, ctx context.Context, pool *store.Pool, clearPairs bool) {
+	t.Helper()
+	if clearPairs {
+		mustExec(t, ctx, pool, "clear the pairs before the fill", `delete from issue_sessions`)
+	}
+	mustExec(t, ctx, pool, "owe the fill", `insert into issue_sessions_fill (singleton) select true `+fillRowCondition)
+}
+
+// writeBeforeTheTrigger runs write with the insert trigger (insertTrigger) disabled, so the events
+// it writes are as the database held them before the trigger, enables the trigger again, and makes
+// the database owe the fill (oweTheFill) that those events' pairs are left to.
+func writeBeforeTheTrigger(t *testing.T, ctx context.Context, pool *store.Pool, write func()) {
+	t.Helper()
+	mustExec(t, ctx, pool, "disable the insert trigger for pre-trigger history", `alter table events disable trigger `+insertTrigger)
+	write()
+	mustExec(t, ctx, pool, "enable the insert trigger", `alter table events enable trigger `+insertTrigger)
+	oweTheFill(t, ctx, pool, false)
+}
+
+var recordedFillOnce sync.Once
+var recordedFillStatements fillStatements
+
+// recordedFill caches the fill's two statements once per process, from a head clone whose two
+// events owe a fill of three batches. Clearing the trigger-maintained pairs recreates the owed
+// work without rerunning any migration.
 func recordedFill(t *testing.T, ctx context.Context) fillStatements {
 	t.Helper()
-	db := openBeforeIssueSessions(t)
-	keys := seedIssues(t, ctx, db.Pool, "REC", 1)
-	mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(1))
-	mustInsertEvent(t, ctx, db.Pool, keys[0], 2, sessionActor("s2"), after(2))
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to the head: %v", err)
-	}
-	db.IssueSessionsFillRows = 1
-	return recordFill(t, ctx, db)
+	recordedFillOnce.Do(func() {
+		db := storetest.Open(t)
+		keys := seedIssues(t, ctx, db.Pool, "REC", 1)
+		mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(1))
+		mustInsertEvent(t, ctx, db.Pool, keys[0], 2, sessionActor("s2"), after(2))
+		oweTheFill(t, ctx, db.Pool, true)
+		db.IssueSessionsFillRows = 1
+		recordedFillStatements = recordFill(t, ctx, db)
+	})
+	return recordedFillStatements
 }
 
 // fillUpsert is the clause of each fill statement that the insert trigger's guard is part of.
@@ -551,9 +579,9 @@ func controlledFill(c controlFill) func(ctx context.Context, db *store.Store) er
 }
 
 // beforeTheFill is the second case of the trigger test: an event of a pair whose earlier event the
-// fill has not read yet. A pair's event at 09:00 is in the database as it was before the
-// triggers; the migrations then apply (the fill-row migration writes the progress row), and an
-// event of the pair at 11:00 is written with the triggers on and before the fill. The trigger finds
+// fill has not read yet. A pair's event at 09:00 is written with the insert trigger disabled, as
+// the database held it before the trigger. The trigger is re-enabled and a progress row records
+// the owed fill, then an event of the pair at 11:00 is written before the fill. The trigger finds
 // no row, so it writes one for the 11:00 event: it reads at most one row and writes at most one,
 // each through the key. The fill then lowers the row to 09:00, main's first time, and a later event
 // at 12:00 fetches one row and writes none.
@@ -561,13 +589,12 @@ func beforeTheFill(t *testing.T, replaceFunction string, fill func(ctx context.C
 	t.Helper()
 	ctx := testwait.Context(t)
 	var found findings
-	db := openBeforeIssueSessions(t)
+	db := storetest.Open(t)
 	keys := seedIssues(t, ctx, db.Pool, "BEF", 1)
 	issue, session := keys[0], "s1"
-	mustInsertEvent(t, ctx, db.Pool, issue, 1, sessionActor(session), after(9))
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to the head: %v", err)
-	}
+	writeBeforeTheTrigger(t, ctx, db.Pool, func() {
+		mustInsertEvent(t, ctx, db.Pool, issue, 1, sessionActor(session), after(9))
+	})
 	if replaceFunction != "" {
 		mustExec(t, ctx, db.Pool, "replace the insert trigger's function", replaceFunction)
 	}
@@ -625,20 +652,19 @@ func beforeTheFill(t *testing.T, replaceFunction string, fill func(ctx context.C
 }
 
 // guardAcrossBatches is the third case of the trigger test: the fill's guard holds the minimum
-// exact across batches. A pair's events at 08:00 (seq 1) and 12:00 (seq 2) are in the database as
-// it was before the triggers, and the fill reads one row a batch, so batch 1 writes 08:00 and the
-// final batch reads only the 12:00 event: the row holds 08:00 after the fill.
+// exact across batches. A pair's events at 08:00 (seq 1) and 12:00 (seq 2) are written with the
+// insert trigger disabled, as the database held them before the trigger. The fill reads one row
+// a batch, so batch 1 writes 08:00 and the final batch reads only 12:00: the row holds 08:00.
 func guardAcrossBatches(t *testing.T, fill func(ctx context.Context, db *store.Store) error) findings {
 	t.Helper()
 	ctx := testwait.Context(t)
 	var found findings
-	db := openBeforeIssueSessions(t)
+	db := storetest.Open(t)
 	keys := seedIssues(t, ctx, db.Pool, "GRD", 1)
-	mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(8))
-	mustInsertEvent(t, ctx, db.Pool, keys[0], 2, sessionActor("s1"), after(12))
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to the head: %v", err)
-	}
+	writeBeforeTheTrigger(t, ctx, db.Pool, func() {
+		mustInsertEvent(t, ctx, db.Pool, keys[0], 1, sessionActor("s1"), after(8))
+		mustInsertEvent(t, ctx, db.Pool, keys[0], 2, sessionActor("s1"), after(12))
+	})
 	db.IssueSessionsFillRows = 1
 	if err := fill(ctx, db); err != nil {
 		t.Fatalf("fill: %v", err)
@@ -1279,7 +1305,7 @@ var firstBatchOrder = regexp.MustCompile(`order by issue_key, seq\s+limit \$1`)
 func TestTheFillReadsEventsByItsKey(t *testing.T) {
 	ctx := testwait.Context(t)
 	const issues, perIssue, rows = 40, 40, 200
-	db := openBeforeIssueSessions(t)
+	db := storetest.Open(t)
 	mustExec(t, ctx, db.Pool, "seed the project", `insert into projects (key, name, default_assignee) values ('RD', 'RD', 'alice')`)
 	mustExec(t, ctx, db.Pool, "seed the issues", `
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -1291,9 +1317,7 @@ func TestTheFillReadsEventsByItsKey(t *testing.T) {
 		       jsonb_build_object('kind', 'session', 'id', 's-' || i || '-' || (s % 5)),
 		       '{}'::jsonb, false, $1::timestamptz + (i * 100 + s) * interval '1 second'
 		  from generate_series(1, $2::int) as i, generate_series(1, $3::int) as s`, after(1), issues, perIssue)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to the head: %v", err)
-	}
+	oweTheFill(t, ctx, db.Pool, true)
 	mustExec(t, ctx, db.Pool, "analyze events", `analyze events`)
 	db.IssueSessionsFillRows = rows
 	recorded := recordFill(t, ctx, db)
@@ -1322,22 +1346,20 @@ func TestTheFillReadsEventsByItsKey(t *testing.T) {
 		func(tb testing.TB) { checkFillRead(tb, "the control", controlPlan, rows, false) })
 }
 
-// openOwedFill is a database that owes a fill: before the triggers exist it holds two session events
-// on each of count issues, each event by a session of its own, and the fill reads two rows a batch,
-// so that it commits one batch for each issue and one that reads nothing. Its issues are FIL-1 to
-// FIL-count (count below ten, so that the keyset order is the number's).
+// openOwedFill is a head clone that owes a fill: it holds two session events on each of count
+// issues, each event by a session of its own, with their trigger-maintained pairs cleared and the
+// progress row inserted. The fill reads two rows a batch, committing one batch for each issue and
+// one that reads nothing. Its issues are FIL-1 to FIL-count (count below ten, for keyset order).
 func openOwedFill(t *testing.T, ctx context.Context, count int) *store.Store {
 	t.Helper()
-	db := openBeforeIssueSessions(t)
+	db := storetest.Open(t)
 	keys := seedIssues(t, ctx, db.Pool, "FIL", count)
 	for i, key := range keys {
 		for seq := 1; seq <= 2; seq++ {
 			mustInsertEvent(t, ctx, db.Pool, key, seq, sessionActor(fmt.Sprintf("s-%d-%d", i+1, seq)), after(float64(1+2*i+seq)))
 		}
 	}
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to the head: %v", err)
-	}
+	oweTheFill(t, ctx, db.Pool, true)
 	db.IssueSessionsFillRows = 2
 	return db
 }
@@ -1372,9 +1394,13 @@ func fillXmins(t *testing.T, fill func(ctx context.Context, db *store.Store) err
 // go; and inside its own transaction, after that statement returned, the writer reads the fill's
 // cursor, which must be batch 1's end (FIL-1, 2). Then it commits and the fill ends.
 //
-// The writer's wait for the batch is not bounded by the lock_timeout the inserts run under: the
-// timeout is there to fail an insert that waits for the fill, and the wait for the batch is the
-// one the test releases, so a slow machine cannot end it early.
+// The test reads pg_locks while each insert runs: an insert whose lock on events is not granted
+// waits for the batch, and the test usually sees that wait first, records it as queued on events
+// and cancels it. The 1 s lock_timeout the inserts run under ends any lock wait over 1 s: a wait
+// on some other lock, or a wait on events that no look saw before the timeout ended it, as when
+// the looks run late on a loaded runner. The test records either as an insert that did not return.
+// The writer's wait for the batch is not bounded by that timeout: it is the wait the test
+// releases, so a slow machine cannot end it early.
 func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *store.Store) error) findings {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1393,10 +1419,43 @@ func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *
 	}
 	defer writer.Rollback(context.Background())
 	mustExec(t, ctx, writer, "bound the writer's inserts", `set local lock_timeout = '1s'`)
+	var writerPID int32
+	if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
+		t.Fatalf("read the writer's backend pid: %v", err)
+	}
 	inserted := true
 	for _, event := range []struct{ issue, session string }{{"FIL-1", "w1"}, {"FIL-5", "w2"}} {
-		if err := insertEvent(ctx, writer, event.issue, 3, sessionActor(event.session), after(20)); err != nil {
-			found.addf("insert: the insert of an event of %s did not return while batch 1 was open: %v", event.issue, err)
+		insertDone := make(chan error, 1)
+		go func() {
+			insertDone <- insertEvent(ctx, writer, event.issue, 3, sessionActor(event.session), after(20))
+		}()
+		var insertErr error
+		queued := testwait.Until(t, "the writer's insert to return or queue on events", func() (bool, bool) {
+			select {
+			case insertErr = <-insertDone:
+				return false, true
+			default:
+			}
+			var waiting bool
+			if err := db.Pool.QueryRow(ctx, `
+				select exists (
+					select from pg_locks l
+					 where l.database = (select oid from pg_database where datname = current_database())
+					   and l.relation = 'public.events'::regclass
+					   and l.pid = $1 and not l.granted)`, writerPID).Scan(&waiting); err != nil {
+				t.Fatalf("read the writer's lock on events: %v", err)
+			}
+			return waiting, waiting
+		})
+		if queued {
+			found.addf("insert: the insert of an event of %s queued on events while batch 1 was open", event.issue)
+			mustExec(t, ctx, db.Pool, "cancel the writer queued on events", `select pg_cancel_backend($1)`, writerPID)
+			_ = testwait.Receive(t, "the cancelled writer's insert to return", insertDone)
+			inserted = false
+			break
+		}
+		if insertErr != nil {
+			found.addf("insert: the insert of an event of %s did not return while batch 1 was open: %v", event.issue, insertErr)
 			inserted = false
 			break
 		}
@@ -1474,7 +1533,8 @@ func holdProgressRow(t *testing.T, ctx context.Context, db *store.Store) pgx.Tx 
 //     for batch 1, and it reads batch 1's end from the cursor. Controls: (i) a fill in one
 //     transaction makes the writer wait for the whole fill, so its cursor read shows the fill done;
 //     (ii) a fill that runs `lock table events in share mode` before its cursor update makes the
-//     insert fail at its lock_timeout.
+//     insert wait on events; the test reads that wait from pg_locks, cancels it and records it as
+//     queued on events.
 func TestTheFillCommitsBatchByBatch(t *testing.T) {
 	ctx := testwait.Context(t)
 	statements := recordedFill(t, ctx)
@@ -1611,14 +1671,14 @@ const (
 )
 
 // applyFillRow applies the fill-row migration to db, which is migrated through the trigger
-// migration: the migration itself, with the rest of the head, where condition is nil, and otherwise
-// the text of the migration (store.MigrationText) with its condition replaced by condition(empty),
-// where empty says whether events was empty when the triggers were installed.
+// migration: the migration itself where condition is nil, and otherwise the text of the migration
+// (store.MigrationText) with its condition replaced by condition(empty), where empty says whether
+// events was empty when the triggers were installed.
 func applyFillRow(t *testing.T, ctx context.Context, db *store.Store, condition func(emptyAtTriggers bool) string, emptyAtTriggers bool) {
 	t.Helper()
 	if condition == nil {
-		if err := db.Migrate(ctx); err != nil {
-			t.Fatalf("migrate to the head: %v", err)
+		if err := db.MigrateThrough(ctx, issueSessionsFillRowMigration); err != nil {
+			t.Fatalf("migrate through the fill row: %v", err)
 		}
 		return
 	}
@@ -1651,8 +1711,8 @@ var emptyLogCases = []struct {
 	run  func(t *testing.T, ctx context.Context, condition func(bool) string) findings
 }{
 	{"case (i)", func(t *testing.T, ctx context.Context, condition func(bool) string) findings {
-		// A database migrated to the head with no row in events owes no fill, and a first session
-		// event writes its pair through the trigger.
+		// A database migrated through the fill row with no event owes no fill, and a first
+		// session event writes its pair through the trigger.
 		var found findings
 		db := openBeforeIssueSessions(t)
 		keys := seedIssues(t, ctx, db.Pool, "EMP", 1)
@@ -1733,14 +1793,14 @@ var emptyLogCases = []struct {
 // TestAnEmptyLogOwesNoFill (R5, ca-fill): a database whose events holds no row when the fill-row
 // migration runs owes no fill, and one with an event owes one, in three cases.
 //
-//	(i)   migrated to the head with no row in events: issue_sessions_fill holds no row, a first
+//	(i)   migrated through the fill row with no event: issue_sessions_fill holds no row, a first
 //	      session event writes its pair through the trigger, and issue_sessions equals main's group by;
-//	(ii)  given one session event before this change's migrations, then migrated to the head:
+//	(ii)  given one session event before this change's migrations, then migrated through the fill row:
 //	      issue_sessions_fill holds one row with both cursor columns null, issue_sessions holds no
 //	      pair, and after store.FillIssueSessions the row is gone and issue_sessions equals main's
 //	      group by;
 //	(iii) migrated through the trigger migration on an empty log, given one committed session event
-//	      (the trigger wrote its pair), then migrated to the head: the fill-row migration still
+//	      (the trigger wrote its pair), then migrated through the fill row: that migration still
 //	      writes the row, which shows it checks the log when it runs and not when the triggers are
 //	      made, and the fill leaves main's group by.
 //
@@ -1748,26 +1808,39 @@ var emptyLogCases = []struct {
 // to fail exactly the cases its defect must): a migration that writes its row unconditionally
 // fails (i); one that writes no row fails (ii) and (iii); one that holds a check recorded when the
 // triggers were installed on an empty log fails (iii).
+//
+// The real cases, full-head check and each control run beside one another on independent clones.
+// Each parallel subtest owns its testing.T, so a failed migration ends only its own scenario.
 func TestAnEmptyLogOwesNoFill(t *testing.T) {
-	ctx := testwait.Context(t)
-	for _, c := range emptyLogCases {
-		if found := c.run(t, ctx, nil); len(found) > 0 {
-			t.Errorf("%s with the fill-row migration: %s", c.name, found)
+	t.Run("the fill-row migration", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range emptyLogCases {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				if found := c.run(t, ctx, nil); len(found) > 0 {
+					t.Errorf("%s with the fill-row migration: %s", c.name, found)
+				}
+			})
 		}
-	}
+	})
 	// The head that the tree's runner migrates in one go on an empty log owes no fill either, and
 	// its triggers write the pair of its first session event.
-	head := storetest.Open(t)
-	if rows, _ := progressRow(t, ctx, head.Pool); rows != 0 {
-		t.Errorf("the tree's own head holds %d rows in issue_sessions_fill, want none", rows)
-	}
-	mustInsertEvent(t, ctx, head.Pool, seedIssues(t, ctx, head.Pool, "EMP", 1)[0], 1, sessionActor("s1"), after(9))
-	if n := countOf(t, ctx, head.Pool, `select count(*) from issue_sessions`); n != 1 {
-		t.Errorf("the first session event on the tree's own head left %d pairs, want 1", n)
-	}
-	if diff := pairsDiff(t, ctx, head.Pool); diff != "" {
-		t.Errorf("on the tree's own head issue_sessions differs from main's group by: %s", diff)
-	}
+	t.Run("the tree's own head", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		head := storetest.Open(t)
+		if rows, _ := progressRow(t, ctx, head.Pool); rows != 0 {
+			t.Errorf("the tree's own head holds %d rows in issue_sessions_fill, want none", rows)
+		}
+		mustInsertEvent(t, ctx, head.Pool, seedIssues(t, ctx, head.Pool, "EMP", 1)[0], 1, sessionActor("s1"), after(9))
+		if n := countOf(t, ctx, head.Pool, `select count(*) from issue_sessions`); n != 1 {
+			t.Errorf("the first session event on the tree's own head left %d pairs, want 1", n)
+		}
+		if diff := pairsDiff(t, ctx, head.Pool); diff != "" {
+			t.Errorf("on the tree's own head issue_sessions differs from main's group by: %s", diff)
+		}
+	})
 	for _, control := range []struct {
 		name      string
 		condition func(emptyAtTriggers bool) string
@@ -1781,14 +1854,27 @@ func TestAnEmptyLogOwesNoFill(t *testing.T) {
 			[]string{"case (iii)"},
 		},
 	} {
-		var all findings
-		for _, c := range emptyLogCases {
-			found := c.run(t, ctx, control.condition)
-			if failed, want := len(found) > 0, slices.Contains(control.fails, c.name); failed != want {
-				t.Errorf("control %q: %s fails the checks: %t, want %t (%s)", control.name, c.name, failed, want, found)
+		t.Run(control.name, func(t *testing.T) {
+			t.Parallel()
+			var all findings
+			byCase := make([]findings, len(emptyLogCases))
+			t.Run("cases", func(t *testing.T) {
+				for i, c := range emptyLogCases {
+					t.Run(c.name, func(t *testing.T) {
+						t.Parallel()
+						ctx := testwait.Context(t)
+						found := c.run(t, ctx, control.condition)
+						if failed, want := len(found) > 0, slices.Contains(control.fails, c.name); failed != want {
+							t.Errorf("control %q: %s fails the checks: %t, want %t (%s)", control.name, c.name, failed, want, found)
+						}
+						byCase[i] = found
+					})
+				}
+			})
+			for _, found := range byCase {
+				all = append(all, found...)
 			}
-			all = append(all, found...)
-		}
-		requireControlFails(t, control.name, all, control.fails...)
+			requireControlFails(t, control.name, all, control.fails...)
+		})
 	}
 }

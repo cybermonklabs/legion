@@ -203,10 +203,10 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name; CI's visual, multiprocess and embedder jobs and the two-build job's
-browser half use it too, since they run on the runner. On a machine with a
-Postgres installation and no Docker, such as an issue pod or CI's shard and
-alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
+name. CI's visual, multiprocess, embedder and ask-card jobs and the two-build
+job's browser half also use it because they run on the runner. On a machine
+with a Postgres installation and no Docker, such as an issue pod or CI's shard
+and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with

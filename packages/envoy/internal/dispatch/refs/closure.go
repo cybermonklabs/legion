@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -438,7 +439,7 @@ var linksInQuery = sync.OnceValue(func() string {
 // (api's setStatementBudget), starts them with it too.
 const ClosureTag = "/* refs.Closure */\n"
 
-type taggedQueryer struct{ Queryer }
+type taggedQueryer struct{ store.Queryer }
 
 func (q taggedQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return q.Queryer.Query(ctx, ClosureTag+sql, args...)
@@ -488,7 +489,7 @@ type linkRow struct {
 // link of the read, and a node who may not see is neither listed nor named as a via, so a node
 // reserved for another author never shows in either list or among the members (VisibleKind,
 // VisibleEnd, resolveNodes).
-func Closure(ctx context.Context, q Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
+func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)
@@ -545,7 +546,7 @@ func closureArgs(issueKey string, who model.Actor) []any {
 
 // readLinkRows runs statement, the out or the in statement, with args (closureArgs), and answers
 // its rows.
-func readLinkRows(ctx context.Context, q Queryer, statement string, args []any) ([]linkRow, error) {
+func readLinkRows(ctx context.Context, q store.Queryer, statement string, args []any) ([]linkRow, error) {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err

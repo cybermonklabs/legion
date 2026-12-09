@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/proxyrules",

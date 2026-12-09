@@ -81,7 +81,7 @@ func (s blockStand) indexedAt(version, rule int) blockStand {
 // statement decides even that against the row as it stands when it runs (queueStand), so a pass
 // the row then refuses fails there and commits nothing, and a mark of a higher rule written in
 // between stays.
-func readBlockStand(ctx context.Context, q Queryer, artifactID string) (blockStand, error) {
+func readBlockStand(ctx context.Context, q store.Queryer, artifactID string) (blockStand, error) {
 	var stand blockStand
 	if err := q.QueryRow(ctx, `
 		select v.artifact_id is not null, v.version, v.store_version, v.store_owed_at is not null,

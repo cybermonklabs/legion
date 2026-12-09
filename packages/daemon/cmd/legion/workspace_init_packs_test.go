@@ -78,9 +78,6 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The cmd/legion test binary links no testcontainers (TestThisTestBinaryLinksNoTestcontainers),
-	// and internal/testnats does, so the double listens on a loopback port of the kernel's choosing
-	// here.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the double: %v", err)

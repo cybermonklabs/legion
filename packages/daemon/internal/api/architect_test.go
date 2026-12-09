@@ -589,6 +589,10 @@ func (r *statusRecorder) PutStepExperiment(_ context.Context, key, _ string, _ d
 	r.taken = append(r.taken, "PutStepExperiment "+key)
 	return nil
 }
+func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepCommits) error {
+	r.taken = append(r.taken, "PutStepCommits "+key)
+	return nil
+}
 func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
 	r.taken = append(r.taken, "PutPlan "+key)
 	return nil

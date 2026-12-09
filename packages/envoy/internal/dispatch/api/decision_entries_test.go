@@ -1387,7 +1387,7 @@ func TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns(t *testin
 	requireEntry(t, entries, "the second decision", d2)
 	requireState := func(what, address, want string) {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, address)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, address)
 		if err != nil || !held || node.State != want {
 			t.Errorf("%s: the node %s is held %t in the state %q (%v), want %s", what, address, held, node.State, err, want)
 		}

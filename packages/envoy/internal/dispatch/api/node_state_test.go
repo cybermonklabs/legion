@@ -114,7 +114,7 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 			requireNodeState(t, rig.handler, lens.Address, state)
 		}
 	}
-	if node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the lens's row is %+v (held %t, %v), want it at gone", node, held, err)
 	}
 	held := stateTupleCount(t, rig.database)
@@ -217,7 +217,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	// stored is the state the store's row holds of the node it keys by kind and id.
 	stored := func(kind, id string) string {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, kind, id)
+		node, held, err := graphstore.ReadAnyNode(ctx, rig.database.Pool, kind, id)
 		if err != nil || !held {
 			t.Fatalf("read %s %s: held %t, %v", kind, id, held, err)
 		}

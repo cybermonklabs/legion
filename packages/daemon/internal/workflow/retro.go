@@ -138,6 +138,15 @@ func (p retroClosePlan) handsTask() bool {
 	return p.kind == retroCloseOwed || p.kind == retroCloseQueued
 }
 
+// runningAgent is the claim of the agent of the retro running at the close (retroCloseRunning),
+// else "".
+func (p retroClosePlan) runningAgent() claim.Token {
+	if p.kind == retroCloseRunning {
+		return p.agent
+	}
+	return ""
+}
+
 // retroAtClose is the one answer to whether the close of issue at status owes the retro of its
 // newest run, read before the close writes the issue done, so an issue standing in its retro is
 // still read there. Only a done owes one, so a move to backlog, icebox or triage starts nothing
@@ -357,7 +366,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 // (StartHeldRetro). It runs as the retro after a close runs (openRetroOn), on the run's record
 // (record.RunRetro), with the issue still in the workflow, and moves no work back and holds
 // neither the merge nor the close: the close keeps an open retro's agent and its session
-// (retroAtClose, spareRetroAgent, beginLinger), and its report ends it (retroReported).
+// (retroAtClose, keptRetroAgents, beginLinger), and its report ends it (retroReported).
 //
 // A run has one retro (record.RunRetro): its first pass of the last step opens it, owed, with its
 // step row and its bound. A retro that already opened on the run — ended by its report, its bound
@@ -521,15 +530,23 @@ func retroTask(stood record.Issue, at Standing, pr *record.PullRequest, topic, s
 	return text + at.owners
 }
 
-// spareRetroAgent adds to spared the claim of the agent of issue's open retro after a close, where
-// it has one: a done issue moved to backlog, icebox or triage, or closed again, keeps that retro's
-// agent and its pod while the retro is open.
-func (e *Engine) spareRetroAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, spared []claim.Token) ([]claim.Token, error) {
-	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
-	if err != nil || open == nil {
-		return spared, err
+// keptRetroAgents is the claims of the retro agents the close of issue keeps, each once: the agent
+// of the retro plan names, where plan is of one, then the agent of the issue's open retro after a
+// close, where it has one. A done issue moved to backlog, icebox or triage, or closed again, keeps
+// that retro's agent and its pod while the retro is open.
+func (e *Engine) keptRetroAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan) ([]claim.Token, error) {
+	var kept []claim.Token
+	if plan.kind != retroCloseNone {
+		kept = spareClaim(kept, plan.agent)
 	}
-	return spareClaim(spared, open.Agent), nil
+	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	if open != nil {
+		kept = spareClaim(kept, open.Agent)
+	}
+	return kept, nil
 }
 
 // spareClaim adds agent's claim token to spared, once.

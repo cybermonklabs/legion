@@ -133,10 +133,12 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   {
     family: "notifications.envoy.kept.>",
-    read: (rest) =>
-      rest[0] === "role" || rest[0] === "cursor"
-        ? { project: roleLaneProject(rest.slice(1)) }
-        : { project: NO_PROJECT },
+    read: (rest) => {
+      const start = rest[0] === "for" && rest.length >= 4 ? 2 : 0;
+      return rest[start] === "role" || rest[start] === "cursor"
+        ? { project: roleLaneProject(rest.slice(start + 1)) }
+        : { project: NO_PROJECT };
+    },
   },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },
@@ -175,6 +177,8 @@ export function subjectProject(subject: string): SubjectProject {
   return { project: NO_PROJECT, repo: "", ok: true };
 }
 
+/** The kept lane names with a canonical or legacy twin. No earlier listener read or wrote
+ * keep-time lanes, and the role's spelling is part of their address. */
 function keptLane(topic: string): { kind: string; rest: string[] } | undefined {
   if (!topic.startsWith(KEPT_PREFIX)) return undefined;
   const [kind, ...rest] = topic.slice(KEPT_PREFIX.length).split(".");

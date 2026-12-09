@@ -100,7 +100,7 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 	if indexed := blockIndexVersion(t, database, drops.id); indexed != nil {
 		t.Fatalf("the second version of drops.md is indexed at %d, want it owed: no block index runs past the bound", *indexed)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, drops.address("d2"))
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, drops.address("d2"))
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("the proposed d2 the deferred version dropped is held %t at the state %q (%v), want gone", held, node.State, err)
 	}

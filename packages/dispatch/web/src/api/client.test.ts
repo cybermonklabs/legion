@@ -68,6 +68,38 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
+// An older process answers an `/api/v2` path it has no route for `404 NO_ROUTE` rather than
+// `404 NOT_FOUND` (`writeNoRoute`): the same no-route answer, sent again the same way. The
+// comment editor's body read is such a route, which a release before it does not serve.
+test("an /api/v2 route answered 404 NO_ROUTE is sent again, and the next answer resolves the request", async () => {
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        {
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/comments/c-1/body",
+          hint: "GET /api/v2 lists every route",
+        },
+        { status: 404 }
+      ),
+    () =>
+      Response.json(
+        { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+        { headers: { ETag: '"3"' } }
+      ),
+  ]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  expect(await api.getCommentBody("c-1")).toEqual({
+    answer: { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+    etag: '"3"',
+  });
+  expect(stub.requests.map((request) => request.path)).toEqual([
+    "/api/v2/comments/c-1/body",
+    "/api/v2/comments/c-1/body",
+  ]);
+});
+
 test("four no-route answers throw the message that a release is in progress", async () => {
   const stub = scriptedFetch(Array.from({ length: 4 }, () => () => noRoute("GET", "/auth/whoami")));
   const wait = recordedSleep();

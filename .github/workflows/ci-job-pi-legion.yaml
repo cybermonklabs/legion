@@ -160,6 +160,7 @@ jobs:
       - name: Run the reached pi-legion targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
@@ -213,12 +214,14 @@ jobs:
       - name: Run the reached pi-legion-build targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: pi-legion-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion-build
       # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
-      # its BEP file. The pack runs only on a run that reaches it, so a run with no tarball uploads
-      # none.
+      # its BEP file; a pass Bazel reused keeps its tarball there too. A run that does not reach the
+      # pack target has no tarball, and uploads none. Nothing in CI reads it.
+      # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-legion-pr

@@ -248,8 +248,8 @@ func (r *rhrRun) boot() time.Time {
 }
 
 // startProxy puts a proxy in front of the real Dispatch for the daemon: every request passes
-// through, except a role-holder PUT while a fault is set, which the proxy answers itself. Each
-// role-holder PUT's body is recorded with its time.
+// through, except a role-holder PUT (rhrRolePutIssue) while a fault is set, which the proxy answers
+// itself. Each role-holder PUT's body is recorded with its time and the fault it is answered with.
 func (r *rhrRun) startProxy() {
 	target, err := url.Parse(r.dispatch.base)
 	if err != nil {
@@ -257,13 +257,10 @@ func (r *rhrRun) startProxy() {
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodPut && strings.HasSuffix(req.URL.Path, "/role-holders") {
+		if issue, ok := rhrRolePutIssue(req.URL.Path); req.Method == http.MethodPut && ok {
 			body, _ := io.ReadAll(req.Body)
 			req.Body = io.NopCloser(strings.NewReader(string(body)))
-			r.recordPut(req.URL.Path, body)
-			r.faultMu.Lock()
-			f := r.fault
-			r.faultMu.Unlock()
+			f := r.recordPut(issue, body)
 			if f != nil && f.hold != nil {
 				select {
 				case <-f.hold:
@@ -825,10 +822,22 @@ func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 	return out
 }
 
+// rhrRolePutIssue is the issue whose role sessions path publishes, and whether path is the route
+// the daemon publishes them to: PUT /api/v2/issues/{key}/role-holder-session-set
+// (dispatch.HTTPClient.PutRoleHolders), matched as servedBootCall matches it. The read this proof
+// compares with is another route (holders).
+func rhrRolePutIssue(path string) (string, bool) {
+	key, ok := strings.CutPrefix(path, "/api/v2/issues/")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(key, "/role-holder-session-set")
+}
+
 func rhrRolePuts(lines []rhrAccess) []rhrAccess {
 	var out []rhrAccess
 	for _, l := range lines {
-		if l.method == "PUT" && strings.HasSuffix(l.path, "/role-holders") {
+		if _, ok := rhrRolePutIssue(l.path); l.method == "PUT" && ok {
 			out = append(out, l)
 		}
 	}
@@ -897,6 +906,9 @@ type rhrPut struct {
 	at      time.Time
 	issue   string
 	holders []rhrPair
+	// fault is the fault the proxy answered the PUT with itself, nil for a PUT it passed to
+	// Dispatch.
+	fault *rhrFault
 }
 
 type rhrFault struct {
@@ -916,7 +928,10 @@ func (r *rhrRun) setFault(f *rhrFault) {
 	}
 }
 
-func (r *rhrRun) recordPut(path string, body []byte) {
+// recordPut records the role-holder PUT for issue the proxy took, with the fault set when it took it,
+// and answers that fault, which the proxy then answers the PUT with: the fault is read under the
+// lock the record is made under, so the record names the fault that answered it.
+func (r *rhrRun) recordPut(issue string, body []byte) *rhrFault {
 	var sent struct {
 		Holders []struct {
 			Role    string `json:"role"`
@@ -924,14 +939,16 @@ func (r *rhrRun) recordPut(path string, body []byte) {
 		} `json:"holders"`
 	}
 	_ = json.Unmarshal(body, &sent)
-	p := rhrPut{at: time.Now(), issue: strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"), "/role-holders"), holders: []rhrPair{}}
+	p := rhrPut{at: time.Now(), issue: issue, holders: []rhrPair{}}
 	for _, h := range sent.Holders {
 		p.holders = append(p.holders, rhrPair{h.Role, h.Session})
 	}
 	rhrSort(p.holders)
 	r.faultMu.Lock()
+	defer r.faultMu.Unlock()
+	p.fault = r.fault
 	r.puts = append(r.puts, p)
-	r.faultMu.Unlock()
+	return p.fault
 }
 
 func (r *rhrRun) putsOf(issue string, since time.Time) []rhrPut {
@@ -950,7 +967,11 @@ func (r *rhrRun) notePuts(issue string, since time.Time, label string) []rhrPut 
 	puts := r.putsOf(issue, since)
 	var lines []string
 	for _, p := range puts {
-		lines = append(lines, fmt.Sprintf("+%s %v", p.at.Sub(since).Round(time.Millisecond), p.holders))
+		line := fmt.Sprintf("+%s %v", p.at.Sub(since).Round(time.Millisecond), p.holders)
+		if p.fault != nil {
+			line += " (answered by the proxy: " + p.fault.name + ")"
+		}
+		lines = append(lines, line)
 	}
 	r.note("%s: %d PUT(s) of %s: %s", label, len(puts), issue, strings.Join(lines, "; "))
 	return puts
@@ -1268,11 +1289,16 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	ys, _ = r.storedState(y.Token)
 	r.note("after the restart the store holds %s for %s and Dispatch lists %v", ys, r.y, gotY)
 
+	// The boot's publications settle: Dispatch logs a role-holder PUT since the boot, and then 10 s
+	// with no other. A wait whose 3 m run out with no PUT, or with PUTs that never went quiet, fails
+	// the step: nothing settled for the reading below to compare.
 	var puts []rhrAccess
+	quiet := false
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
 		puts = rhrRolePuts(r.accessLog(booted))
 		if len(puts) > 0 && time.Since(puts[len(puts)-1].at) > 10*time.Second {
+			quiet = true
 			break
 		}
 		time.Sleep(time.Second)
@@ -1282,9 +1308,12 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 		issues[l.path]++
 		statuses[l.status]++
 	}
+	r.check(len(puts) > 0, "the restart: Dispatch logged no role-holder PUT since the boot in the 3 m this step waits for the boot's PUTs")
 	if len(puts) > 0 {
 		r.note("the restart: %d role-holder PUTs for %d issues (statuses %v); the first at +%s and the last at +%s after the boot began",
 			len(puts), len(issues), statuses, puts[0].at.Sub(booted).Round(time.Millisecond), puts[len(puts)-1].at.Sub(booted).Round(time.Millisecond))
+		r.check(quiet, "the restart: Dispatch logged %d role-holder PUTs since the boot, the last at +%s after it, and never 10 s with no other in the 3 m this step waits",
+			len(puts), puts[len(puts)-1].at.Sub(booted).Round(time.Millisecond))
 	}
 	// Every issue agrees with the daemon within the bound converge gives this step after the boot:
 	// a claim the boot relaunches is live again only once its new pane registers, which can come
@@ -1476,15 +1505,23 @@ func (r *rhrRun) refusedQueue(issue string) {
 
 // The boot pass: the end's row is queued while Dispatch answers 503, the daemon stops, the row is
 // deleted with the statement the rollback section offers, and the daemon starts again. Only the
-// boot's own pass can publish the end now.
+// boot's own pass can publish the end now. Before stopping, this step requires a PUT for this issue
+// that the proxy answered with this step's 503 fault. A normal publication does not count.
 func (r *rhrRun) deletedRowBoot(issue string) {
 	c := r.idleUp(issue)
-	r.setFault(&rhrFault{name: "503", status: http.StatusServiceUnavailable})
+	refusal := &rhrFault{name: "503", status: http.StatusServiceUnavailable}
+	r.setFault(refusal)
+	start := time.Now()
 	status, _ := r.operatorStatus(c.Token, "suspend", nil)
 	r.waitState(c.Token, "suspended")
 	time.Sleep(2 * time.Second)
+	refused := r.holdsWithin(10*time.Second, func() bool {
+		return slices.ContainsFunc(r.putsOf(issue, start), func(p rhrPut) bool { return p.fault == refusal })
+	})
 	stored, _ := r.storedState(c.Token)
 	r.note("operator suspend while Dispatch answers 503: %d; the store holds %s; %s; the pane's process %s", status, stored, r.rowLease(issue), r.processOf(c.Token))
+	r.notePuts(issue, start, "PUTs from the suspend on, before the daemon stops")
+	r.check(refused, "%s: no role-holder PUT reached the proxy and was answered by this step's 503 fault in the 12 s after the suspension, so the daemon would stop with no publication refused", issue)
 	r.d.stop()
 	r.exec(`delete from outbox where kind = 'role_holders_publish'`)
 	r.note("the daemon stopped; delete from outbox where kind = 'role_holders_publish' (the rollback section's statement); rows of the issue now %d",
