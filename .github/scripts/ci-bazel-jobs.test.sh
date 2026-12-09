@@ -849,6 +849,11 @@ def step_directories_declared():
 
 STEP_TRANSITIVE_READS = [
     (
+        "//packages/envoy/internal/cipher/store:store_test",
+        "packages/envoy/internal/cipher/api/grantlog_test.go",
+        "TestOnlyTheAuditWriterInsertsIntoAudit reads sibling test sources and requires this fixture in its inventory",
+    ),
+    (
         "//.github/ci/jobs:broker-multiprocess_steps",
         "packages/envoy/",
         "audit-check.sh copies the whole module into native control trees, and the writer invariant scans every Cipher Go file including sibling tests",

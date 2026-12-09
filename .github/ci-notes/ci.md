@@ -3351,8 +3351,11 @@ The five Bazel units `broker-multiprocess/core`, `broker-multiprocess/backfill`,
 `broker-multiprocess/export`, `broker-multiprocess/export-large` and
 `broker-multiprocess/reader-resources` each run
 `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps`.
-The latter holds the job's actions and scripts, plus the native audit build's source inputs,
-including test-only imports and the module files.
+The latter holds the job's actions and scripts, plus the native audit build's source inputs.
+The native build declares `//packages/envoy:tree`, not only production Go dependencies.
+It copies the whole module into control trees.
+The writer invariant also scans sibling fixture tests.
+`store_test` declares the same tree so its standalone Bazel run has those fixture sources.
 The job needs a container runtime.
 Its audit rigs reuse the Postgres service's already-pulled pinned image through `AUDIT_PG_SERVICE_CONTAINER`.
 It adds no NATS setup or separate test-image pull.
