@@ -2508,7 +2508,9 @@ function InboxBody({
       quoteReplyKey(
         "Quote selected words in a reply",
         quoteSelection,
-        () => askCardActions(cardHand())?.hasSelection() !== true && quotableSelection() !== null
+        () =>
+          askCardActions(cardHand())?.hasSelection() !== true &&
+          quotableSelection()?.quote !== undefined
       ),
       defineSelectionKey(
         () =>

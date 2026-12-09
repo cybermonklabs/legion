@@ -572,7 +572,6 @@ function renderVersion(markdown: string = TEXT, at = "/") {
           definePlace={undefined}
           highlight={undefined}
           issueKey="CORE-1"
-          keyScope="document"
           owner={undefined}
           version={1}
         />

@@ -622,7 +622,7 @@ test("q and d act on the selected words of the card a Change answer opens, the f
     selectWords(card, "[data-ask-question] .dispatch-markdown");
     const define = appKeymap
       .describe()
-      .find((key) => key.scope === "answers" && key.id === "define-selected-ask-words");
+      .find((key) => key.scope === "answers" && key.id === "define-selected-words");
     expect(define).toEqual(expect.objectContaining({ enabled: true, keys: ["d"] }));
     await user.keyboard("q");
     // The box holds the answer's note, which the change seeds it with, and then the quote.

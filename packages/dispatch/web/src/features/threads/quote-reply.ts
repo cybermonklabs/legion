@@ -1,9 +1,7 @@
-// Quote reply: the reader selects words of an ask, a
-// comment, a reply or a message and presses Quote reply on the selection bar
-// (`SelectionBar.tsx`), or `q`. The reply box of that same thread opens, or is used where it is
-// open, and takes the words as a Markdown quote of the Markdown that draws them
-// (`selection-markdown.ts`), at the end of what it holds, with the cursor on the empty line under
-// it.
+// Actions on words selected outside an editor: Quote reply puts them in their text's reply
+// box, and Define explains them where their text offers it (`SelectedWordsBar.tsx`). A quote
+// keeps the Markdown that draws the words (`selection-markdown.ts`), at the end of what the
+// reply box holds, with the cursor on the empty line under it.
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import {
   type RefObject,
@@ -132,24 +130,24 @@ export function useFieldTextarea(
 // The texts a reader may quote
 // ---------------------------------------------------------------------------------------------
 
-/** What one text a reader may quote does with a selection of its words. */
+/** The actions one text offers on a selection of its words. */
 export interface QuoteTarget {
-  /** Quotes the selection's Markdown blocks into the reply box of the text's own thread: opens
-   *  it, or takes the one open, and gives it the focus. */
-  readonly quote: (blocks: readonly string[]) => void;
-  /** Present where the text offers Define (an ask's words): returns the runner that opens it on
-   *  the selection, or undefined when Define does not take that selection (for example an anchored
-   *  ask's quote). */
+  /** Present where the text has a reply box of its own: quotes the selection's Markdown blocks
+   *  into it, opens it if needed, and gives it the focus. */
+  readonly quote?: (blocks: readonly string[]) => void;
+  /** Present where the text offers Define (an ask's words or a document drawn for reading):
+   *  returns the runner that opens it on the selection, or undefined when Define does not take
+   *  that selection (for example an anchored ask's quote). */
   readonly define?: () => (() => void) | undefined;
 }
 
-/** Each text's target; `null` for a text whose thread takes no reply now, which no text around
- *  it answers for either. */
+/** Each text's actions; `null` where it offers neither, which no text around it answers for
+ *  either. */
 const targets = new WeakMap<Element, QuoteTarget | null>();
 
 /** Records `target` for the text drawn under `ref`, again on every commit so it reaches that
- *  render's state: `null` while its thread takes no reply (a decided suggestion's, one whose
- *  send is out). A selection is the innermost recorded text's that holds it. */
+ *  render's state: `null` while the text offers neither action. A selection is the innermost
+ *  recorded text's that holds it. */
 export function useQuoteTarget(ref: RefObject<Element | null>, target: QuoteTarget | null): void {
   useLayoutEffect(() => {
     const element = ref.current;
@@ -188,23 +186,22 @@ export function useQuoteTargetRef(target: QuoteTarget | null): QuoteRef {
   }, []);
 }
 
-/** A selection of words the reader may quote: the text that holds them, their Markdown blocks,
- *  Define on them where their text offers it and takes them (`QuoteTarget.define`),
- *  and where they and that text stand on screen: the whole selection's box, its first line's,
- *  and the text's own column. */
+/** Selected words and the actions their text offers on them: their Markdown blocks, Quote
+ *  reply where the text has a reply box, Define where it takes the selection, and where they
+ *  stand on screen: the whole selection's box, its first line's, and the text's own column. */
 export interface QuotableSelection {
-  readonly target: QuoteTarget;
   readonly blocks: readonly string[];
+  readonly quote: (() => void) | undefined;
   readonly define: (() => void) | undefined;
   readonly rect: DOMRect;
   readonly firstLine: DOMRect;
   readonly column: DOMRect;
 }
 
-/** The selection, where it lies inside one text a reader may quote and no field has the focus.
- *  A field's words are the reader's own, and a document's text stays out, edited or only read
- *  (its editor's root, `.ProseMirror`): the document draws its own bar, and a decision block's
- *  words are the document's. */
+/** The selection, where it lies inside one text offering Quote reply or Define and no field has
+ *  the focus. A field's words are the reader's own. An editor's text stays out (`.ProseMirror`
+ *  or content-editable): it draws its own bar, including over its decision blocks. A document
+ *  drawn without an editor can offer Define here. */
 export function quotableSelection(): QuotableSelection | null {
   const active = document.activeElement;
   if ((active !== null && takesText(active)) || active instanceof HTMLSelectElement) {
@@ -223,6 +220,9 @@ export function quotableSelection(): QuotableSelection | null {
     if (node instanceof Element && targets.has(node)) {
       const target = targets.get(node);
       if (target == null) return null;
+      const define = target.define?.();
+      const quote = target.quote;
+      if (quote === undefined && define === undefined) return null;
       const blocks = selectionMarkdown(range, node);
       if (quoteBlocks(blocks) === "") return null;
       // A text drawn without a box of its own (`QuotableText`) stands in its parent's column.
@@ -230,8 +230,14 @@ export function quotableSelection(): QuotableSelection | null {
       const column = box.width > 0 ? box : (node.parentElement?.getBoundingClientRect() ?? box);
       const rect = range.getBoundingClientRect();
       const firstLine = [...range.getClientRects()].find((line) => line.width > 0) ?? rect;
-      const define = target.define?.();
-      return { blocks, column, define, firstLine, rect, target };
+      return {
+        blocks,
+        column,
+        define,
+        firstLine,
+        quote: quote === undefined ? undefined : () => quote(blocks),
+        rect,
+      };
     }
     node = node.parentNode;
   }
@@ -241,18 +247,16 @@ export function quotableSelection(): QuotableSelection | null {
 /** Quotes the selection into its thread's reply box, and says whether there was one to quote. */
 export function quoteSelection(): boolean {
   const selected = quotableSelection();
-  if (selected === null) return false;
-  selected.target.quote(selected.blocks);
+  if (selected?.quote === undefined) return false;
+  selected.quote();
   return true;
 }
 
-/** The selection bar's two keys, in `scope`'s section of the shortcut help: `q` quotes the
- *  selected words of an ask, a comment, a reply or a message on the page in a reply, and `d`
- *  opens Define on the selected words of an ask, wherever the focus is. Off the Inbox an ask
- *  card's own `d` (`ask-card-keys.ts`) acts only while the focus is inside the card, and a
- *  selection made with the mouse leaves the focus where the press put it, outside the card. A
- *  page that draws no ask (`asks: false`, the Agents page) registers `q` alone, so its help
- *  lists no `d` that never applies there. */
+/** The selection bar's keys, in `scope`'s section of the shortcut help: `q` quotes words into
+ *  their text's reply box, and `d` opens Define on an ask's words or a document drawn for reading,
+ *  wherever the focus is. An ask card's own `d` acts only while the focus is inside the card,
+ *  and a mouse selection can leave it outside. A page with no Define (`asks: false`) registers
+ *  `q` alone, so its help lists no `d` that never applies there. */
 export function useSelectionBarKeys(scope: KeymapScope, { asks = true } = {}): void {
   useKeymap(scope, selectionBarKeys({ asks }));
 }
@@ -269,7 +273,7 @@ export function selectionBarKeys({ asks = true } = {}): KeyBinding[] {
 export function quoteReplyKey(
   label: string,
   run: () => void,
-  when: () => boolean = () => quotableSelection() !== null
+  when: () => boolean = () => quotableSelection()?.quote !== undefined
 ): KeyBinding {
   return {
     effect: "moves the reader",
@@ -284,16 +288,16 @@ export function quoteReplyKey(
 }
 
 /** The binding `d` is, for a host that decides when it applies: Define on the selected words,
- *  where the text holding them offers it and takes them (an ask's words,
- *  `QuotableSelection.define`). */
+ *  where the text holding them offers it and takes them (an ask's words or a document drawn for
+ *  reading, `QuotableSelection.define`). */
 export function defineSelectionKey(
   when: () => boolean = () => quotableSelection()?.define !== undefined
 ): KeyBinding {
   return {
     effect: "moves nothing",
-    id: "define-selected-ask-words",
+    id: "define-selected-words",
     keys: "d",
-    label: "Define selected words of an ask",
+    label: "Define selected words",
     // The palette's own field takes the selection, so a row of it would define nothing.
     palette: false,
     run: () => quotableSelection()?.define?.(),

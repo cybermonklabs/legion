@@ -1,13 +1,14 @@
-// Define in a document: the reader selects words of a
-// document and presses Define on the selection bar, `d`, or the editor's own chord; what the
-// words mean there is drawn beside them (`DefinePopover`). The live document and a past version
-// both offer it, wherever they are drawn, for a document of an issue and of a project alike.
+// Define on a document's selected words, in the editor's bar or the app's bar for a document
+// drawn without an editor. `d` and the editor's own chord open the same definition beside those
+// words (`DefinePopover`), without changing the document.
 import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 
 import type { Artifact, Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import type { KeyBinding } from "../shell/keymap";
+import { useQuoteTarget } from "../threads/quote-reply";
+import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
 
 /** Where words of `artifact` stand: the document itself, by its id, which Dispatch reads at its
  *  latest version. Only a document has words to define: a file, an image and an agent
@@ -41,7 +42,7 @@ function selectedBlock(root: HTMLElement | null): string | undefined {
 }
 
 /**
- * The editor's `onDefine` for the document drawn under `root`, and the answer it opens. Words in
+ * The Define action for the document drawn under `root`, and the answer it opens. Words in
  * one of the document's decision blocks are words of its ask (`asks`, by `block_id`), which get
  * an ask's definition, the asking agent's answer with it; every other word is the document's.
  * Both name the version `place` names, the saved version the page draws, so Dispatch reads the
@@ -95,8 +96,31 @@ export function useDocumentDefine(
   };
 }
 
-/** `d`, on the host's Define path, while words of the document drawn under `root` are selected
- *  and no text field has the focus. */
+/** Offers Define through the app's selected-words bar for a document drawn without an editor.
+ *  A document with no Define records `null`, so an enclosing text cannot offer its actions on
+ *  the document's words. */
+export function useDisplayDocumentDefine(
+  root: RefObject<HTMLElement | null>,
+  define: (() => void) | undefined
+): void {
+  useQuoteTarget(
+    root,
+    define === undefined
+      ? null
+      : {
+          define: () =>
+            selectedWordsIn(root.current) === null
+              ? undefined
+              : () => {
+                  stepAsideFromSelection();
+                  define();
+                },
+        }
+  );
+}
+
+/** `d`, on the editor host's Define path, while words of the document drawn under `root` are
+ *  selected and no text field has the focus. */
 export function defineKey(root: RefObject<HTMLElement | null>, define: () => void): KeyBinding {
   return {
     effect: "moves nothing",

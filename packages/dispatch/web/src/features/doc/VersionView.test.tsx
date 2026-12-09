@@ -13,6 +13,8 @@ import type { ArtifactVersionText, Definition, DisplayTree } from "../../api/typ
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
+import { useSelectionBarKeys } from "../threads/quote-reply";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, REMOVED_BLOCK_CLASS } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
@@ -25,6 +27,11 @@ import { VersionView } from "./VersionView";
 beforeAll(async () => {
   await Promise.all([warmMarkdownRenderer(), loadEditorStyles()]);
 });
+
+function DocumentSelectionActions() {
+  useSelectionBarKeys("document");
+  return <SelectedWordsBar />;
+}
 
 function renderVersionView({
   changeBaseline,
@@ -60,6 +67,7 @@ function renderVersionView({
   const tree = (shown: Highlight | undefined) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
+        <DocumentSelectionActions />
         <VersionView
           artifactId="artifact-1"
           asks={[]}
@@ -68,7 +76,6 @@ function renderVersionView({
           definePlace={definePlace}
           highlight={shown}
           issueKey="CORE-1"
-          keyScope="document"
           owner={undefined}
           version={1}
         />
@@ -112,6 +119,16 @@ test("VersionView's Define names the version it draws without opening an editor"
     range.setEnd(text, "Read the current".length);
     window.getSelection()?.removeAllRanges();
     window.getSelection()?.addRange(range);
+    act(() => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await screen.findByRole("toolbar", { name: "Selected words" });
+    expect(
+      [...document.querySelectorAll("[data-selection-bar] [data-selection-action]")].map((action) =>
+        action.getAttribute("data-selection-action")
+      )
+    ).toEqual(["Define"]);
+    expect(appKeymap.conflicts()).toEqual([]);
     await act(async () => {
       const event = new KeyboardEvent("keydown", {
         bubbles: true,
@@ -123,6 +140,7 @@ test("VersionView's Define names the version it draws without opening an editor"
       appKeymap.handleKeyDown(event);
     });
     expect(await screen.findByText("What the document says now.")).toBeTruthy();
+    expect(document.querySelector("[data-selection-bar]")).toBeNull();
     expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
       { document: "artifact-1", version: 1, words: ["current"] },
     ]);
@@ -356,7 +374,6 @@ test.each([
             definePlace={undefined}
             highlight={undefined}
             issueKey="CORE-1"
-            keyScope="document"
             owner={undefined}
             version={1}
           />

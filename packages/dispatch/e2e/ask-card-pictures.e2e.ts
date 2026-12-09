@@ -673,7 +673,7 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
   });
   await test.step("ask-card-10-define-document-read-view", () =>
     picture(DESKTOP, async (page, shoot) => {
-      const document = inboxPane(page).locator(".ProseMirror");
+      const document = inboxPane(page).getByRole("article", { name: "Document" });
       await open(page, `/?item=${seeded.approval}`, document);
       await expect(document).toContainText(REFUSED_LEASE.words);
       await define(page, document, REFUSED_LEASE.words);

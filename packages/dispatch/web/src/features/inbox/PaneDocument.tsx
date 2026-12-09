@@ -28,13 +28,12 @@ import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView } from "../doc/DocumentView";
-import { defineKey, documentPlace, useDocumentDefine } from "../doc/document-define";
+import { documentPlace, useDisplayDocumentDefine, useDocumentDefine } from "../doc/document-define";
 import { blockAsksOf, ownerAsksQueryOptions } from "../doc/document-queries";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { placeThread } from "../doc/thread-place";
 import { servedAskOfBlock } from "../doc/typed-block-drawing";
-import { useKeymap } from "../shell/keymap";
 import { holdSection, type SectionHold } from "./pane-placement";
 
 /** The document the column shows, under the document page's own key. */
@@ -480,7 +479,7 @@ export function DocumentPane({
     blockAsks,
     "d"
   );
-  useKeymap("inbox", definePlace === undefined ? [] : [defineKey(atBlock.content, define)]);
+  useDisplayDocumentDefine(atBlock.content, definePlace === undefined ? undefined : define);
   const project = artifact?.project;
   const slug = artifact?.slug;
   const owner = useMemo(

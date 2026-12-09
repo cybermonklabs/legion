@@ -64,7 +64,6 @@ export function DocumentVersionPanel({
         definePlace={documentPlace(artifact)}
         highlight={highlight}
         issueKey={artifact.issue_key}
-        keyScope="document"
         owner={owner.kind === "document" ? owner : undefined}
         servedAsk={servedAsk}
         version={version}

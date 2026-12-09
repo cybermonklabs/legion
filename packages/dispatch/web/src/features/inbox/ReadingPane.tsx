@@ -510,7 +510,6 @@ function ApprovalBody({
                 definePlace={documentPlace(artifact)}
                 highlight={undefined}
                 issueKey={artifact.issue_key}
-                keyScope="inbox"
                 owner={
                   artifact.issue_key === null
                     ? { project: artifact.project, slug: artifact.slug }

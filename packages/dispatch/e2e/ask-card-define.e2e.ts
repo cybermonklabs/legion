@@ -318,17 +318,17 @@ test("a spec's read and edit views and a project document's read view define wor
       `/issues/${seeded.issueKey}/artifacts/spec?v=1`,
       DEFINING_PARAGRAPH
     );
-    await selectWords(view.locator('[role="textbox"]'), WORDS);
+    await selectWords(view.getByRole("article", { name: "Document" }), WORDS);
     await page.keyboard.press("d");
     await expect(popover(page)).toContainText(MEANING);
     await page.keyboard.press("Escape");
     await expect(popover(page)).toHaveCount(0);
-    await selectWords(view.locator('[role="textbox"]'), "ledger row");
-    // The page draws the spec's live document beside the version, each with a selection bar of
-    // its own; the words are selected in the version's.
-    const bar = view.locator(".dispatch-action-bar");
-    await expect(bar).toBeVisible();
-    await bar.getByRole("button", { exact: true, name: "Define" }).click();
+    await selectWords(view.getByRole("article", { name: "Document" }), "ledger row");
+    // The version is drawn without an editor, so its Define is on the app's selected-words bar,
+    // outside the version's document.
+    const defineButton = page.locator('[data-selection-bar] [data-selection-action="Define"]');
+    await expect(defineButton).toBeVisible();
+    await defineButton.click();
     await expect(popover(page)).toContainText(MEANING);
     await page.keyboard.press("Escape");
 
@@ -351,7 +351,7 @@ test("a spec's read and edit views and a project document's read view define wor
       `/projects/${PROJECT}/documents/${document.artifact.slug}?version=1`,
       "The mirror replays the ledger"
     );
-    await selectWords(projectView.locator('[role="textbox"]'), "cold start");
+    await selectWords(projectView.getByRole("article", { name: "Document" }), "cold start");
     await page.keyboard.press("d");
     await expect(popover(page)).toContainText(MEANING);
     await page.keyboard.press("Escape");
@@ -394,8 +394,8 @@ test("a definition is its reader's alone, and its words are her words", async ({
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/api/v1/definitions"
     );
-    await selectWords(view.locator('[role="textbox"]'), "cold start");
-    await page.keyboard.press("d");
+    await selectWords(view.getByRole("article", { name: "Document" }), "cold start");
+    await page.locator('[data-selection-bar] [data-selection-action="Define"]').click();
     const body: unknown = await (await defined).json();
     expect(body).toMatchObject({ id: expect.any(String) });
     if (typeof body === "object" && body !== null && "id" in body) ids.push(String(body.id));

@@ -249,9 +249,9 @@ async function expectNoneThroughout(
     .toBe(ABSENT_READS);
 }
 
-/** That the selection standing now draws no bar, and that `q` then quotes into no box. */
+/** That the selection offers no Quote reply, and that `q` then quotes into no box. */
 async function expectNoQuoteReply(page: Page): Promise<void> {
-  await expectNoneThroughout("the bars over the selection", () => bar(page).allTextContents());
+  await expectNoneThroughout("the Quote reply actions", () => quoteButton(page).allTextContents());
   await page.keyboard.press("q");
   await expectNoneThroughout("the boxes holding a quote", () =>
     page
@@ -880,9 +880,12 @@ test("over a decided suggestion's thread, a document's own text and a decision b
 
   // A document's own text, read in the Inbox's column.
   await page.goto(`/?item=${approval.ask.id}`);
-  const document = inboxPane(page).locator(".ProseMirror");
+  const document = inboxPane(page).getByRole("article", { name: "Document" });
   await expect(document).toContainText("quick brown fox");
   await selectWords(document, "quick brown fox");
+  const actions = page.locator("[data-selection-bar] [data-selection-action]");
+  await expect(actions).toHaveCount(1);
+  await expect(actions).toHaveAttribute("data-selection-action", "Define");
   await expectNoQuoteReply(page);
   expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(
     "The quick brown fox moves first."
