@@ -1,8 +1,6 @@
 kind: Fixed
 body: |-
-  Envoy's Bazel build files include existing Go sources and tests, with new targets for eleven
-  existing Go packages. The merge-group cancel tests receive their shared cases. The process
-  registration test receives its check script. No Go source changed.
+  Envoy's Bazel process-registration test receives its check script at runtime.
 time: 2026-12-08T22:32:58Z
 custom:
   Issue: pr8258

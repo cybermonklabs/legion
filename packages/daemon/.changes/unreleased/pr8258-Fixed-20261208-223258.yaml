@@ -1,7 +1,6 @@
 kind: Fixed
 body: |-
-  The daemon's Bazel build files include existing Go sources and tests. Affected test targets
-  receive their fixtures, rollback pages and operator model overlay. No Go source changed.
+  The daemon's Bazel text checks receive the rollback extract that their tests read.
 time: 2026-12-08T22:32:58Z
 custom:
   Issue: pr8258

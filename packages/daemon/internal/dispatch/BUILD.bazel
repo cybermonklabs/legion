@@ -52,11 +52,15 @@ go_test(
     ],
 )
 
-# The captured router answer outbox_next_change_test.go serves to the daemon's client.
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
-    ["testdata/issue-row/no-route-status-writes-v2.json"],
-    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+    [
+        "testdata/issue-row/no-route-status-writes-v2.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
