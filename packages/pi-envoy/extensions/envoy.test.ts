@@ -27216,7 +27216,11 @@ describe("controller watched-workflow green-run filter", () => {
   async function bootWatchedSession(
     query: string,
     sessionID: string,
-    options: { readonly controller: boolean; readonly roleBoundTopics?: readonly string[] }
+    options: {
+      readonly controller: boolean;
+      readonly claimsRole: boolean;
+      readonly roleBoundTopics: readonly string[];
+    }
   ) {
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
@@ -27237,11 +27241,11 @@ describe("controller watched-workflow green-run filter", () => {
     envoyPluginInterface().roleClaim.watchedWorkflowsRoleOwned = options.controller;
     const context = sessionContext(sessionID);
     await fixture.handlers.get("session_start")?.({}, context);
-    if (options.roleBoundTopics !== undefined) {
+    if (options.claimsRole) {
       await claimEnvoyRole(sessionID, ROLE, context);
-      for (const topic of options.roleBoundTopics) {
-        await subscribeLegionNotice(sessionID, topic, context, ROLE);
-      }
+    }
+    for (const topic of options.roleBoundTopics) {
+      await subscribeLegionNotice(sessionID, topic, context, ROLE);
     }
     const tool = (name: string) => {
       const found = fixture.tools.find((candidate) => candidate.name === name);
@@ -27262,6 +27266,7 @@ describe("controller watched-workflow green-run filter", () => {
   test("suppresses explicit success on a controller's role-owned watched completed workflow before claiming or carding, settles done, and keeps delivering later frames", async () => {
     const session = await bootWatchedSession("watched-green-suppressed", "ses_ctrl_green", {
       controller: true,
+      claimsRole: true,
       roleBoundTopics: [WATCHED_TOPIC],
     });
     try {
@@ -27312,6 +27317,7 @@ describe("controller watched-workflow green-run filter", () => {
   test("delivers failure, cancellation, timeout, startup_failure, neutral, skipped, unknown, missing/null conclusion, unreadable/non-object/prototype payloads, summary-only success, non-github source, and non-completed actions on a controller's watched workflow", async () => {
     const session = await bootWatchedSession("watched-fail-open", "ses_ctrl_fail_open", {
       controller: true,
+      claimsRole: true,
       roleBoundTopics: [WATCHED_TOPIC, IN_PROGRESS_TOPIC],
     });
     try {
@@ -27405,9 +27411,10 @@ describe("controller watched-workflow green-run filter", () => {
   test("delivers explicit success on the same watched workflow topic when the session is not a controller", async () => {
     const session = await bootWatchedSession("watched-non-controller", "ses_ordinary_user", {
       controller: false,
+      claimsRole: true,
+      roleBoundTopics: [WATCHED_TOPIC],
     });
     try {
-      await session.tool("envoy_subscribe").execute("", { topics: [WATCHED_TOPIC] });
       const watched = natsState.controls.get(WATCHED_TOPIC);
       if (watched === undefined) throw new Error("the watched topic reaches no relay");
 
@@ -27429,6 +27436,7 @@ describe("controller watched-workflow green-run filter", () => {
   test("delivers explicit success on a watched workflow topic the controller subscribed outside its role", async () => {
     const session = await bootWatchedSession("watched-controller-own-sub", "ses_ctrl_own_sub", {
       controller: true,
+      claimsRole: true,
       roleBoundTopics: [],
     });
     try {

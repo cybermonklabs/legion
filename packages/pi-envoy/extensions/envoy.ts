@@ -2807,6 +2807,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         envelope: rendered.envelope,
       })
     ) {
+      logger.debug("envoy: suppressed a successful controller watched-workflow run", {
+        subject: relayed.subject,
+        eventID: rendered.envelope?.event_id,
+      });
       // done() releases the consumer slot; the resume point still stops at any earlier
       // unwritten frame. There is no host work to add to owner.handoff.
       relayed.done();

@@ -1,4 +1,4 @@
-import { isGithubDefaultBranchWorkflowSubject } from "@legion/contracts";
+import { githubDefaultBranchWorkflowAction } from "@legion/contracts";
 import { type InboundEnvelope, parseFrameJSON } from "@legion/envoy-client/delivery";
 
 /**
@@ -10,14 +10,6 @@ export interface WatchedWorkflowSuppressionInput {
   readonly isRoleBound: boolean;
   readonly subject: string;
   readonly envelope: Pick<InboundEnvelope, "source" | "payload"> | undefined;
-}
-
-/**
- * Whether `subject` names a completed run of a workflow on its repository's default branch:
- * `notifications.github.<owner>.<repo>.default_branch.workflow.<workflow>.completed.<event>`.
- */
-export function isCompletedGithubDefaultBranchWorkflowSubject(subject: string): boolean {
-  return isGithubDefaultBranchWorkflowSubject(subject) && subject.split(".")[7] === "completed";
 }
 
 /**
@@ -33,7 +25,7 @@ export function shouldSuppressControllerWatchedWorkflowSuccess(
   input: WatchedWorkflowSuppressionInput
 ): boolean {
   if (!input.watchedWorkflowsRoleOwned || !input.isRoleBound) return false;
-  if (!isCompletedGithubDefaultBranchWorkflowSubject(input.subject)) return false;
+  if (githubDefaultBranchWorkflowAction(input.subject) !== "completed") return false;
   if (input.envelope?.source !== "github" || typeof input.envelope.payload !== "string") {
     return false;
   }
