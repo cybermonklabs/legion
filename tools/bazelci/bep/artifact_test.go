@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -289,6 +290,67 @@ func TestArtifactRejectsWrongReportAssociation(t *testing.T) {
 			}
 			editManifest(t, dir, row.edit)
 			requireRefused(t, dir, row.name, row.want)
+		})
+	}
+}
+
+// TestArtifactHoldsEachOriginToTheFactsOfItsRun: a CI origin names its repository, its event and a
+// run and attempt from 1, and ReadArtifact refuses one that lacks any of them. A local origin names
+// none of them, and its plan's comparison in their place, kind commit with a whole base or kind
+// none with a null commit, and reads; ReadArtifact refuses one that names a GitHub value or
+// another comparison.
+func TestArtifactHoldsEachOriginToTheFactsOfItsRun(t *testing.T) {
+	t.Parallel()
+	base, short := strings.Repeat("b", 40), "bbbbbbb"
+	local := func(c bep.Comparison, then ...func(*bep.Origin)) func(*bep.Manifest) {
+		return func(m *bep.Manifest) {
+			m.Origin.Repository, m.Origin.Event, m.Origin.RunID, m.Origin.Attempt = "", "", 0, 0
+			m.Origin.Local = &bep.LocalOrigin{Comparison: c}
+			for _, edit := range then {
+				edit(&m.Origin)
+			}
+		}
+	}
+	withBase := bep.Comparison{Kind: "commit", Commit: &base}
+	const github = "a local run has no GitHub run"
+	for _, row := range []struct {
+		name string
+		edit func(*bep.Manifest)
+		// want is the refusal, and empty for an origin ReadArtifact reads.
+		want string
+	}{
+		{"a local run with a base", local(withBase), ""},
+		{"a local run with no base", local(bep.Comparison{Kind: "none"}), ""},
+		{"a CI run with no repository", func(m *bep.Manifest) { m.Origin.Repository = "" }, "the origin has no repository"},
+		{"a CI run with no event", func(m *bep.Manifest) { m.Origin.Event = "" }, "the origin has no event"},
+		{"a CI run with no run_id", func(m *bep.Manifest) { m.Origin.RunID = 0 }, "the origin's run_id 0 and attempt"},
+		{"a CI run with no attempt", func(m *bep.Manifest) { m.Origin.Attempt = 0 }, "and attempt 0, and both start at 1"},
+		{"a local run that names a repository", local(withBase, func(o *bep.Origin) { o.Repository = "cybermonklabs/legion" }), github},
+		{"a local run that names an event", local(withBase, func(o *bep.Origin) { o.Event = "pull_request" }), github},
+		{"a local run that names a run_id", local(withBase, func(o *bep.Origin) { o.RunID = 7 }), github},
+		{"a local run that names an attempt", local(withBase, func(o *bep.Origin) { o.Attempt = 1 }), github},
+		{"a local run whose kind none names a commit", local(bep.Comparison{Kind: "none", Commit: &base}), `comparison is of kind "none" with the commit "` + base + `"`},
+		{"a local run whose base is no whole commit", local(bep.Comparison{Kind: "commit", Commit: &short}), `comparison is of kind "commit" with the commit "` + short + `"`},
+		{"a local run of kind commit with a null commit", local(bep.Comparison{Kind: "commit"}), `comparison is of kind "commit" with the commit null`},
+		{"a local run with no comparison", local(bep.Comparison{}), `comparison is of kind "" with the commit null`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dir := copyResults(t, "executed")
+			editManifest(t, dir, row.edit)
+			if row.want != "" {
+				requireRefused(t, dir, row.name, row.want)
+				return
+			}
+			a, err := bep.ReadArtifact(dir)
+			if err != nil {
+				t.Fatalf("the artifact of %s is refused: %v", row.name, err)
+			}
+			want := bep.Manifest{Origin: readArtifact(t, "executed").Manifest.Origin}
+			row.edit(&want)
+			if !reflect.DeepEqual(a.Manifest.Origin, want.Origin) || a.Manifest.Origin.Local == nil {
+				t.Errorf("the artifact of %s reads the origin %+v, want %+v", row.name, a.Manifest.Origin, want.Origin)
+			}
 		})
 	}
 }

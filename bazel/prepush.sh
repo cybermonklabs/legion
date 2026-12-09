@@ -99,7 +99,8 @@ stop() {
     wait "$child" || child_status=$?
   fi
   echo 'prepush: INCOMPLETE: interrupted; native records remain available for recovery'
-  [ "$child_status" -ne 1 ] || exit 1
+  # Only the consumer's exit 1 is a FAIL; no status of the checkout child is a verdict.
+  [ "$consumer_started" != true ] || [ "$child_status" -ne 1 ] || exit 1
   for native_marker in "$scratch"/groups/*/native-failures; do
     [ ! -s "$native_marker" ] || exit 1
   done
@@ -111,8 +112,17 @@ trap stop INT TERM HUP
 mkdir -p "$scratch/worktrees" "$scratch/bounded" "$scratch/groups" || exit 3
 printf '%s\n' "$head" > "$scratch/head" || exit 3
 echo "prepush: scratch=$scratch; failure marker=${PREPUSH_FAILURE_MARKER:-$scratch/native-failures}"
-if ! bounded_git -C "$root" worktree add --quiet --detach "$scratch/worktrees/head" "$head"; then
-  echo 'prepush: INCOMPLETE: private H worktree preparation failed'
+# Checking out H writes its whole tree, which takes seconds in a large repository: the checkout
+# alone has 60 seconds, inside the push step's 215-second work bound, and every other Git command
+# keeps bounded_git's 3 seconds. It runs as the child stop ends, since bash runs a trap only after
+# a foreground command ends.
+timeout -k 1 60 "$PREPUSH_GIT_COMMAND" -C "$root" worktree add --quiet --detach "$scratch/worktrees/head" "$head" &
+child=$!
+wait "$child"
+checkout_status=$?
+child=
+if [ "$checkout_status" -ne 0 ]; then
+  echo "prepush: INCOMPLETE: private H worktree preparation exited $checkout_status"
   exit 3
 fi
 # H's helpers also call Git and rm. Bound those commands without changing Git's retained
@@ -421,7 +431,8 @@ def execute_entries(path, entries, runner, reader):
                     finally:
                         os.close(read_fd)
                 followers.append((follower, write_fd, output, verdict, requested, labels, bep, native_marker))
-            run_status = run([*runner, "run", "--plan", path, "--job", job, "--entry", entry["entry"],
+            # --local selects the runner's local origin: no GitHub run is named or invented.
+            run_status = run([*runner, "run", "--local", "--plan", path, "--job", job, "--entry", entry["entry"],
                               "--keep", scratch / "keep", "--results", scratch / "results",
                               "--cache", scratch / "cache", "--root", workspace, "--bazel", env["BAZEL"]])
         except BaseException:

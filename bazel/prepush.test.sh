@@ -76,6 +76,12 @@ if [[ " $* " == *' merge-base '* ]]; then
     slow-merge-base) exec sleep 20 ;;
   esac
 fi
+if [[ " $* " == *' worktree add '* ]]; then
+  case "${PROBE_GIT_MODE:-}" in
+    slow-checkout) sleep 5 && echo 'fixture: checkout went on past the metadata bound' >&2 ;;
+    signal-checkout) echo 'fixture: checkout waiting' >&2 && exec sleep 60 ;;
+  esac
+fi
 exec "$TEST_REAL_GIT" "$@"
 SH
 chmod +x "$work/bin/git"
@@ -178,7 +184,8 @@ if command == 'tool' and PLANNER in flags:
         if mode == 'failed-plan':
             print('fixture: required-target query failed', file=sys.stderr)
             sys.exit(8)
-        plan = {'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+        # The real planner marks a plan of no event name local, the only plan run --local takes.
+        plan = {'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(), 'local': True,
                 'ci_base_sha': '' if '--no-base' in flags else value('--base'), 'registry_mode': 'head',
                 'query_seconds': 0, 'shard': [], 'browser': [], 'lint': []}
         path = Path(value('--out'))
@@ -216,6 +223,10 @@ if command == 'tool' and PLANNER in flags:
     assert verb == 'run'
     plan_path = Path(value('--plan'))
     plan = json.loads(plan_path.read_text())
+    # The consumer selects the runner's local origin by its flag, never by a missing GitHub variable,
+    # and hands it no disk cache, whose payload the uploader would refuse.
+    assert '--local' in flags and '--disk-cache' not in flags and plan['local'] is True, \
+        'the consumer must pass --local and no --disk-cache for its local plan'
     entry = next(entry for entry in plan[value('--job')] if entry['entry'] == value('--entry'))
     failed, incomplete = False, []
     for group in entry['groups']:
@@ -449,7 +460,7 @@ run_case base "GIT_DIR=$root/foreign/.git" "GIT_INDEX_FILE=$root/foreign/.git/in
 check 'PASS exits 0 and stdout stays empty' "$(is "$status/$(cat "$root/stdout")" '0/')"
 check 'reports H, required-target interface and configuration label counts' \
   "$(is "$(contains "$out" "H=$head")/$(contains "$out" 'interface=required-target')/$(contains "$out" 'quality-shard, 1 labels')" true/true/true)"
-check 'only H executes; collection precedes plan and ordered shard/browser/lint runs; one output base' "$(python3 - "$root" <<'PY'
+check 'only H executes; collection precedes plan and ordered shard/browser/lint runs, each with --local; one output base' "$(python3 - "$root" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -461,6 +472,7 @@ verbs = [row['argv'][row['argv'].index('--') + 1] for row in drivers]
 runs = [row['argv'] for row in drivers if row['argv'][row['argv'].index('--') + 1] == 'run']
 okay = (len(tests) == 4 and verbs == ['collect', 'plan', 'run', 'run', 'run']
         and [args[args.index('--job') + 1] for args in runs] == ['shard', 'browser', 'lint']
+        and all('--local' in args for args in runs)
         and all(row['source'] == 'committed-head' and '/worktrees/head' in row['cwd'] for row in rows)
         and all(row['github_event'] is None and row['ci'] is None for row in rows)
         and all(row['carrier'] and row['comparison']['kind'] == 'base' for row in tests)
@@ -631,7 +643,7 @@ root = Path(root)
 env = dict(os.environ, PATH=path, TEST_REAL_GIT=real_git, PREPUSH_CACHE=str(root / 'cache'),
            PREPUSH_SCRATCH_PARENT=str(root / 'scratch-parent'), PREPUSH_FAILURE_MARKER=str(root / 'failures'),
            PREPUSH_EVIDENCE_DIR=str(root / 'evidence'), PROBE_LOG=str(root / 'bazel.jsonl'),
-           PROBE_NATIVE=native)
+           PROBE_NATIVE=native, PROBE_GIT_MODE=mode)
 process = subprocess.Popen(['bash', script, head, 'base'], cwd=root, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
 lines, sent, before_output = [], False, False
@@ -647,7 +659,8 @@ for line in process.stderr:
     lines.append(line)
     if '//checks:quality: FAIL' in line:
         before_output = (root / 'failures').is_file() and (root / 'failures').stat().st_size > 0
-    barrier = 'fixture: failure recorded' if mode == 'signal-failure' else 'fixture: producer waiting'
+    barrier = {'signal-failure': 'fixture: failure recorded',
+               'signal-checkout': 'fixture: checkout waiting'}.get(mode, 'fixture: producer waiting')
     if mode.startswith('signal') and barrier in line and not sent:
         process.send_signal(signal.SIGTERM)
         sent = True
@@ -718,6 +731,22 @@ for mode in broken-merge-base slow-merge-base; do
   check 'a failed/bounded merge-base is incomplete and no check ran' \
     "$(is "$status/$(contains "$out" 'merge-base preparation exited')/$(executed)" '3/true/[]')"
 done
+
+# The checkout sleeps longer than the 3-second bound of the stalled merge-base above, then checks out.
+echo 'case: a checkout slower than the metadata bound still completes and passes'
+repo slow-checkout
+run_case base PROBE_GIT_MODE=slow-checkout
+check 'the delayed checkout completed, every planned check ran and the private worktree is gone' \
+  "$(is "$status/$(contains "$out" 'fixture: checkout went on past the metadata bound')/$(executed | jq length)/$(no_owned_registration)" 0/true/4/true)"
+
+# This checkout sleeps past monitored_case's 30-second deadline: a consumer that waits for it
+# before its trap runs fails the harness.
+echo 'case: a signal during the checkout ends it at once and is incomplete'
+repo signal-checkout
+monitored_case signal-checkout
+check 'the checkout barrier was reached before SIGTERM' "$(is "$(jq -r .signal_sent "$root/observed.json")" true)"
+check 'the interrupted checkout is incomplete, not FAIL, and leaves no owned registration' \
+  "$(is "$status/$(contains "$out" 'INCOMPLETE: interrupted')/$(no_owned_registration)" 3/true/true)"
 
 echo 'case: unresolved pushed H and usage handling'
 repo invalid-head

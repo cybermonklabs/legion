@@ -42,6 +42,8 @@ var slowSuites = map[string]string{
 // and the flags of every retained group and the Dispatch admission evidence stay unchanged. A
 // local plan with --no-base requests what a local plan with a base requests, the configurations
 // that read the base among them, whose groups alone pass the no-base fact in place of the base.
+// A plan of no event name alone, with a base or none, is marked local, so no plan of an event of
+// CI is one run --local takes.
 func TestPlanRunPolicy(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	writePreviousPin(t, root, strings.Repeat("a", 40))
@@ -274,6 +276,9 @@ func TestPlanRunPolicy(t *testing.T) {
 			}
 			if !tc.noBase && (p.Comparison != nil || p.NoBaseConfigurations != nil || !fullCommit.MatchString(p.CIBaseSHA)) {
 				t.Errorf("a plan with a base holds comparison %+v, no_base_configurations %q, ci_base_sha %q", p.Comparison, p.NoBaseConfigurations, p.CIBaseSHA)
+			}
+			if p.Local != (tc.event == "") {
+				t.Errorf("the plan of the event %q holds local %t; want local in a plan of no event name alone", tc.event, p.Local)
 			}
 			if !reflect.DeepEqual(p.DispatchAdmission, admission) {
 				t.Errorf("dispatch admission %+v; want %+v", p.DispatchAdmission, admission)

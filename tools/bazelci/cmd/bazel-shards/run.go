@@ -54,6 +54,7 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 	cache := flags.String("cache", "", "the job's packed cache artifact directory")
 	diskCache := flags.String("disk-cache", "", "the local disk cache to collect after each invocation")
 	audit := flags.Bool("audit", false, "clean before each required group and disable all result-cache reads after configuration flags")
+	local := flags.Bool("local", false, "a local run: it takes a local plan alone and no --disk-cache, and each invocation's origin records the plan's head and its base or no-base fact and no GitHub run, which the uploader refuses")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command each group runs")
 	if err := flags.Parse(args); err != nil {
@@ -63,9 +64,17 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 		fmt.Fprintf(stderr, "bazel-shards run: takes --plan, --job (shard, browser or lint), --entry, --keep, --results and --cache, and no argument\n%s", usage)
 		return 2
 	}
+	if *local && *diskCache != "" {
+		fmt.Fprintf(stderr, "bazel-shards run: --local takes no --disk-cache: the uploader refuses a local origin, so a local run collects no cache payload\n%s", usage)
+		return 2
+	}
 	p, err := readPlan(fromWorkingDirectory(*planPath))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards run: %v\n", err)
+		return 1
+	}
+	if *local && !p.Local {
+		fmt.Fprintf(stderr, "bazel-shards run: --local takes a local plan, one plan wrote with no --event-name, and %s is a plan of CI\n", *planPath)
 		return 1
 	}
 	e, ok := p.entry(*job, *name)
@@ -94,13 +103,21 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 		diskCacheDir = fromWorkingDirectory(diskCacheDir)
 	}
 	env := commandEnvironment(p)
-	runID, _ := strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
-	attempt, _ := strconv.Atoi(os.Getenv("GITHUB_RUN_ATTEMPT"))
-	event := os.Getenv("GITHUB_EVENT_NAME")
-	scope := bep.CacheScopeOf(event, os.Getenv("GITHUB_REF"))
-	architecture := e.Architecture
-	if architecture == "x86-64" {
-		architecture = "x64"
+	// A local run takes nothing from the GitHub environment, and its origin names no GitHub run. It
+	// has no disk cache to collect, so bep.Bundle writes its cache directories with invocation-id.txt
+	// alone, and its results whole, as a CI run's.
+	origin := bep.Origin{HeadSHA: p.Head, Job: *job + "-" + e.Entry, Architecture: e.Architecture}
+	if origin.Architecture == "x86-64" {
+		origin.Architecture = "x64"
+	}
+	var scope bep.CacheScope
+	if *local {
+		origin.Local = localOrigin(p)
+	} else {
+		origin.Repository, origin.Event = os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_EVENT_NAME")
+		origin.RunID, _ = strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
+		origin.Attempt, _ = strconv.Atoi(os.Getenv("GITHUB_RUN_ATTEMPT"))
+		scope = bep.CacheScopeOf(origin.Event, os.Getenv("GITHUB_REF"))
 	}
 	if *job == "shard" {
 		// Child diagnostics and live samples share stderr, never command-machine stdout.
@@ -172,18 +189,16 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 			failed = append(failed, fmt.Sprintf("%s (exit %d)", g.Configuration, exit.ExitCode()))
 		}
 		// Collect before the next configuration can replace Bazel's output files. A failed
-		// test still has a complete invocation and must reach the uploader.
+		// test still has a complete invocation, which a CI run's uploader must read.
+		invocation := origin
+		invocation.Invocation, invocation.Command = token, g.Command
 		m, err := bep.Bundle(bep.BundleInput{
 			BEP: filepath.Join(dir, "bep.json"), ExecLog: filepath.Join(dir, "execution-log.binpb.zst"),
 			DiskCache: diskCacheDir,
 			Scope:     scope,
 			Results:   filepath.Join(resultsDir, token),
 			Cache:     filepath.Join(cacheDir, token),
-			Origin: bep.Origin{
-				Repository: os.Getenv("GITHUB_REPOSITORY"), HeadSHA: p.Head, Event: event,
-				RunID: runID, Attempt: attempt, Job: *job + "-" + e.Entry, Invocation: token,
-				Architecture: architecture, Command: g.Command,
-			},
+			Origin:    invocation,
 		})
 		if m != nil {
 			// The results are whole, a failed command's too, even where the cache collection
@@ -270,6 +285,17 @@ func commandEnvironment(p *shardPlan) []string {
 		env = append(env, "CI_BASE_SHA="+p.CIBaseSHA)
 	}
 	return append(env, "REGISTRY_MODE="+p.RegistryMode, "REGISTRY_HEAD_SHA="+p.Head)
+}
+
+// localOrigin is what a local run of the plan p records in place of a GitHub run: the plan's
+// comparison, its base as kind commit, or the no-base fact as kind none, the facts each command's
+// environment holds (commandEnvironment).
+func localOrigin(p *shardPlan) *bep.LocalOrigin {
+	if p.noBase() {
+		return &bep.LocalOrigin{Comparison: bep.Comparison{Kind: comparisonNone}}
+	}
+	base := p.CIBaseSHA
+	return &bep.LocalOrigin{Comparison: bep.Comparison{Kind: comparisonCommit, Commit: &base}}
 }
 
 // jobs are the matrices of a plan, each the job of ci.yaml of that name.

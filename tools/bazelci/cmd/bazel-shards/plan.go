@@ -22,6 +22,10 @@ import (
 // shardPlan is the file plan writes: the package doc says what each field is.
 type shardPlan struct {
 	Head string `json:"head"`
+	// Local marks a local plan, one plan wrote with no --event-name, the only plan run --local
+	// takes. A plan of CI, whose every run names its event, has none, so it keeps the bytes the
+	// deployed readers read.
+	Local bool `json:"local,omitempty"`
 	// CIBaseSHA is the base of a plan that has one; a local plan with no base leaves it out and
 	// holds Comparison instead.
 	CIBaseSHA string `json:"ci_base_sha,omitempty"`
@@ -214,6 +218,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		quality:      *quality,
 	}, d, stderr)
 	if err == nil {
+		p.Local = *eventName == ""
 		err = writePlan(fromWorkingDirectory(*out), p)
 	}
 	if err != nil {

@@ -55,10 +55,11 @@ import (
 // on with the rest: an artifact of another run, of another attempt or outside its attempt's window,
 // an expired one, a cache artifact with no results partner, a results artifact that does not
 // extract or passes its bound, a file at a results artifact's root other than the job's request
-// record, an invocation directory of a results artifact that does not validate or whose origin is
-// not the run, the attempt, the repository, the job its artifact names and the invocation its
-// directory names, an invocation directory of a cache artifact with no results partner or whose
-// invocation-id.txt is not its partner's Bazel UUID, and a run's cache artifacts over their bounds.
+// record, an invocation directory of a results artifact that does not validate, whose origin is a
+// local run's (bep.LocalOrigin), or whose origin is not the run, the attempt, the repository, the
+// job its artifact names and the invocation its directory names, an invocation directory of a
+// cache artifact with no results partner or whose invocation-id.txt is not its partner's Bazel
+// UUID, and a run's cache artifacts over their bounds.
 // A refused results artifact gives nothing, and a refused invocation nothing of it, while its
 // neighbors are read; a refused cache artifact or invocation directory gives no blob and no pass,
 // and its results' failure records and rows are still written, since a failure is always safe to
@@ -572,9 +573,9 @@ func (u *uploader) readResults(ctx context.Context, j *job) error {
 }
 
 // readInvocation validates and judges the invocation directory name of a job's extracted results
-// artifact root. Its origin must be the selected run and attempt as GitHub's API names them, the
-// job the artifact's name gives and the invocation the directory's name gives. It answers nil,
-// with a problem, for one it cannot trust.
+// artifact root. Its origin must be no local run's, and must be the selected run and attempt as
+// GitHub's API names them, the job the artifact's name gives and the invocation the directory's
+// name gives. It answers nil, with a problem, for one it cannot trust.
 func (u *uploader) readInvocation(p pair, root, name string) (*invocationFacts, error) {
 	a, err := readArtifact(filepath.Join(root, name))
 	if err != nil {
@@ -582,6 +583,11 @@ func (u *uploader) readInvocation(p pair, root, name string) (*invocationFacts, 
 			return nil, err
 		}
 		u.problem("the results artifact %s (%d): its invocation %s does not validate: %v: nothing of that invocation is uploaded", p.results.Name, p.results.ID, name, err)
+		return nil, nil
+	}
+	if a.Manifest.Origin.Local != nil {
+		u.problem("the results artifact %s (%d): its invocation %s has a local origin, and a local run's results never enter CI's provenance or the cache: nothing of that invocation is uploaded",
+			p.results.Name, p.results.ID, name)
 		return nil, nil
 	}
 	if o := a.Manifest.Origin; o.RunID != u.run.ID || o.Attempt != u.o.attempt || o.Repository != u.run.Repository.FullName || o.Job != p.results.Job || o.Invocation != name {

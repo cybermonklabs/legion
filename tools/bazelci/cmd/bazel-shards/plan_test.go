@@ -778,8 +778,9 @@ func smallestLargestEntry(seconds []float64, entries int) float64 {
 // longest first by their rows of the cold-seconds file, gives a label with no row its
 // configuration's median row and a label of a configuration with no row its architecture's, prints
 // each entry's cold seconds summed and how many labels have no row, appends the entries' seconds
-// to --summary, writes no field the plan file did not hold, and places the same labels the same
-// way in whatever order the configurations and the query give them.
+// to --summary, writes no field the plan file did not hold but local, which marks this plan of no
+// event name, and places the same labels the same way in whatever order the configurations and the
+// query give them.
 func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	shard := func(name, architecture string) configurations.Configuration {
@@ -882,12 +883,13 @@ func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 		}
 	}
 
-	// The plan file holds the fields it held before, and no seconds of an entry.
+	// The plan file holds the fields it held before, local for a plan of no event name, and no
+	// seconds of an entry.
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, []string{"browser", "ci_base_sha", "head", "lint", "query_seconds", "registry_mode", "shard"}) {
+	if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, []string{"browser", "ci_base_sha", "head", "lint", "local", "query_seconds", "registry_mode", "shard"}) {
 		t.Errorf("the plan file's fields are %v", keys)
 	}
 	var shards []map[string]json.RawMessage

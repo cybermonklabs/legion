@@ -71,9 +71,11 @@ type ShardPlan struct {
 // The replay accepts and ignores the opaque dispatch_admission metadata.
 // A local plan with no base holds comparison {"kind": "none", "commit": null} in place of
 // ci_base_sha, names its base-reading configurations in no_base_configurations and marks their
-// groups with the same comparison; a plan with a base holds none of the three.
+// groups with the same comparison; a plan with a base holds none of the three. A local plan, one
+// planned with no event name, holds local true, and a plan of CI no local.
 type planFile struct {
 	Head                 string          `json:"head"`
+	Local                bool            `json:"local,omitempty"`
 	CIBaseSHA            string          `json:"ci_base_sha,omitempty"`
 	Comparison           *planComparison `json:"comparison,omitempty"`
 	NoBaseConfigurations []string        `json:"no_base_configurations,omitempty"`

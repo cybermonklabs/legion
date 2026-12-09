@@ -332,6 +332,186 @@ func TestRunRefusesAPlanWhoseComparisonDisagrees(t *testing.T) {
 	}
 }
 
+// rewritePlan writes the fixture's plan, as the case changed it, to a path of its own.
+func (f *runFixture) rewritePlan(t *testing.T) {
+	t.Helper()
+	f.plan = filepath.Join(t.TempDir(), "shard-plan.json")
+	if err := writePlan(f.plan, f.p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRunFailsTheCollectionOfACIRunThatLacksAGitHubFact: no missing GitHub variable makes a run
+// local. A run with no --local whose GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID or
+// GITHUB_RUN_ATTEMPT is empty still runs both groups and fails both collections, naming the fact
+// its origin lacks and writing no manifest, and so does one of a local plan with all four empty.
+func TestRunFailsTheCollectionOfACIRunThatLacksAGitHubFact(t *testing.T) {
+	all := []string{"GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"}
+	for _, c := range []struct {
+		name      string
+		empty     []string
+		localPlan bool
+		want      string
+	}{
+		{"no GITHUB_REPOSITORY", all[:1], false, "the origin has no repository"},
+		{"no GITHUB_EVENT_NAME", all[1:2], false, "the origin has no event"},
+		{"no GITHUB_RUN_ID", all[2:3], false, "the origin's run_id 0 and attempt 2"},
+		{"no GITHUB_RUN_ATTEMPT", all[3:], false, "the origin's run_id 7 and attempt 0"},
+		{"a local plan with none of the four", all, true, "the origin has no event, repository"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRunFixture(t, nil)
+			if c.localPlan {
+				f.p.Local = true
+				f.rewritePlan(t)
+			}
+			for _, name := range c.empty {
+				t.Setenv(name, "")
+			}
+			status, stdout, stderr := f.run()
+			if status != 1 || !strings.Contains(stderr, c.want) ||
+				!strings.Contains(stderr, "x86-64-race-900 (collection failed), x86-64-build (collection failed)") {
+				t.Fatalf("exit %d, want 1 with both collections failed for %q:\n%s%s", status, c.want, stdout, stderr)
+			}
+			for _, token := range []string{"x86-64-race-900-0000", "x86-64-build-0000"} {
+				if _, err := os.Stat(filepath.Join(f.results, token, "manifest.json")); !os.IsNotExist(err) {
+					t.Errorf("%s holds a manifest, though its origin lacks a fact of its run: %v", token, err)
+				}
+			}
+		})
+	}
+}
+
+// TestRunLocalRecordsTheFactsOfALocalRun: run --local of a local plan records in each
+// invocation's origin the plan's head, its base or the no-base fact, and the invocation's job,
+// token, architecture, command and Bazel UUID, and no GitHub value, though the environment holds a
+// CI run's: no repository, event, run or attempt. Its results are whole, the native files byte for
+// byte as Bazel wrote them and the reports of every result, and its cache directory holds
+// invocation-id.txt, the invocation's UUID, alone: no payload the uploader would refuse.
+func TestRunLocalRecordsTheFactsOfALocalRun(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		noBase bool
+	}{{"a local plan with a base", false}, {"a local plan with no base", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRunFixture(t, nil)
+			f.disk = ""
+			f.p.Local = true
+			base := f.p.CIBaseSHA
+			comparison := bep.Comparison{Kind: "commit", Commit: &base}
+			if c.noBase {
+				f.p.CIBaseSHA, f.p.Comparison = "", noComparison()
+				comparison = bep.Comparison{Kind: "none"}
+			}
+			f.rewritePlan(t)
+			status, stdout, stderr := f.run("--local")
+			if status != 0 || !strings.Contains(stdout, "shard x86-64-1: each of its 2 configuration groups passed") {
+				t.Fatalf("exit %d: %s%s", status, stdout, stderr)
+			}
+			native, err := bep.ReadFile(filepath.Join(f.state, "native", "bep.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for token, command := range map[string]string{"x86-64-race-900-0000": "test", "x86-64-build-0000": "build"} {
+				a, err := bep.ReadArtifact(filepath.Join(f.results, token))
+				if err != nil {
+					t.Fatalf("%s: the local run's results do not validate: %v", token, err)
+				}
+				got, err := json.Marshal(a.Manifest.Origin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := json.Marshal(bep.Origin{HeadSHA: f.p.Head, Job: "shard-x86-64-1", Invocation: token, Architecture: "x64",
+					Command: command, BazelUUID: native.Started.UUID, Local: &bep.LocalOrigin{Comparison: comparison}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Errorf("%s's origin is\n%s\nwant\n%s", token, got, want)
+				}
+				if len(a.Manifest.Results) != len(native.TestResults) || len(a.Manifest.Directories) == 0 {
+					t.Errorf("%s: %d results with reports in %d directories, want the %d of the build events", token, len(a.Manifest.Results), len(a.Manifest.Directories), len(native.TestResults))
+				}
+				for _, name := range []string{"bep.json", "execution-log.binpb.zst"} {
+					kept, err := os.ReadFile(filepath.Join(f.keep, token, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if collected, err := os.ReadFile(filepath.Join(f.results, token, name)); err != nil || !bytes.Equal(collected, kept) {
+						t.Errorf("%s: the collected %s is not the one Bazel wrote (%v)", token, name, err)
+					}
+				}
+				entries, err := os.ReadDir(filepath.Join(f.cache, token))
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, err := os.ReadFile(filepath.Join(f.cache, token, "invocation-id.txt"))
+				if len(entries) != 1 || err != nil || string(id) != native.Started.UUID+"\n" {
+					t.Errorf("%s's cache directory holds %v and invocation-id.txt %q (%v), want the UUID %s alone", token, entries, id, err, native.Started.UUID)
+				}
+			}
+		})
+	}
+}
+
+// TestRunLocalTakesALocalPlanAndNoDiskCache: run --local refuses a plan of CI, one planned for an
+// event, and as a usage error a --disk-cache, whose payload the uploader would refuse, each before
+// it writes the previous build's pin or runs any command.
+func TestRunLocalTakesALocalPlanAndNoDiskCache(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		localPlan bool
+		status    int
+		want      string
+	}{
+		{"a plan of CI", false, 1, "--local takes a local plan"},
+		{"a disk cache to collect", true, 2, "--local takes no --disk-cache"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRunFixture(t, &previousBuild{Named: "legion-envoy-v30.12.0", Commit: strings.Repeat("c", 40), SHA256: strings.Repeat("d", 64)})
+			if c.localPlan {
+				if f.disk == "" {
+					t.Fatal("the case needs the fixture's disk cache")
+				}
+				f.p.Local = true
+				f.rewritePlan(t)
+			} else {
+				f.disk = ""
+			}
+			if status, _, stderr := f.run("--local"); status != c.status || !strings.Contains(stderr, c.want) {
+				t.Fatalf("exit %d, want %d with %q: %s", status, c.status, c.want, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(f.state, "args.0")); !os.IsNotExist(err) {
+				t.Errorf("Bazel ran for a run --local refuses: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.root, previousBuildPin)); !os.IsNotExist(err) {
+				t.Errorf("run wrote %s for a run it refuses: %v", previousBuildPin, err)
+			}
+		})
+	}
+}
+
+// TestRunLocalReadsIncompleteMarkers: a local run reads a target's incomplete marker from its
+// collected results as a CI run does: it names the target and exits statusIncomplete, and the
+// marked invocation's results, with their local origin, validate.
+func TestRunLocalReadsIncompleteMarkers(t *testing.T) {
+	const label, reason = "//:pass_test", "ShellCheck read no file: this run has no base (CI_COMPARISON_KIND=none)"
+	f := newRunFixture(t, nil)
+	f.disk = ""
+	f.p.Local = true
+	f.rewritePlan(t)
+	if err := os.WriteFile(f.annotate(t, 0, label), []byte(incompleteMarker+" "+reason+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, stdout, stderr := f.run("--local")
+	if status != statusIncomplete || !strings.Contains(stdout, "x86-64-race-900: "+label+" is incomplete: "+reason) {
+		t.Fatalf("exit %d, want %d naming %s's marker: %s%s", status, statusIncomplete, label, stdout, stderr)
+	}
+	if a, err := bep.ReadArtifact(filepath.Join(f.results, "x86-64-race-900-0000")); err != nil || a.Manifest.Origin.Local == nil {
+		t.Errorf("the marked invocation's results do not validate with a local origin: %v", err)
+	}
+}
+
 func TestRunGoesOnPastAFailedGroup(t *testing.T) {
 	f := newRunFixture(t, nil)
 	if err := os.WriteFile(filepath.Join(f.state, "exit.0"), []byte("3\n"), 0o644); err != nil {

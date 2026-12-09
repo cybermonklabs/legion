@@ -447,7 +447,10 @@ If the planner refuses or fails on `--no-base`, the run is incomplete with that 
 The missing-base reason remains visible even when whole-tree checks can run.
 
 For each shard, browser and lint entry, in plan order, the consumer runs `bazel-shards run` through the same prepared script.
-It passes the plan, job, entry, worktree and verified Bazel, with invocation-owned `keep`, `results` and `cache` directories.
+It passes `--local`, the plan, job, entry, worktree and verified Bazel, with invocation-owned `keep`, `results` and `cache` directories.
+`--local` alone selects the runner's local origin, and no missing GitHub variable does: the runner takes only a plan that the planner marked `local`, one of no event name, and each invocation's manifest then records H, B or the no-base fact, and the invocation, with no repository, event, run or attempt.
+The uploader refuses such an origin, so a local result never enters CI's provenance or the cache.
+A local run takes no `--disk-cache`, so its `cache` directories hold `invocation-id.txt` alone and no copy of an action-cache or content entry, while its results keep the native files, every report and every incomplete marker.
 The shared runner constructs each configuration's command and retains its keep-going flags.
 Preparation, queries, drivers and check commands use one batch output base.
 The setup-bazel bootstrap verifies bazelisk and Bazel against H's `.github/ci-tools.yaml` and `.bazelversion`.
@@ -821,7 +824,7 @@ CI never passes `--no-base`: every event keeps its base, and a plan with neither
 The plan reads no event and no base from the GitHub environment, and resolves or invents no base.
 A configuration reads the base where its flags pass `--test_env=CI_BASE_SHA`, so the planner keeps no list of them: today `arm64-base`, `arm64-registry`, `x86-64-base` and `lint-base`.
 Each group of such a configuration passes `--test_env=CI_COMPARISON_KIND=none` in its place, the explicit no-base fact, in the `comparison.kind=none` form the `lint-inputs` facts give it, and carries `"comparison": {"kind": "none", "commit": null}`; the plan holds the same comparison in place of `ci_base_sha` and names those configurations in `no_base_configurations`.
-A plan with a base holds none of the three, so it has the bytes the plans before `--no-base` had, and every reader reads it as before; `run`, `report-skips` and `bazel-replay` refuse a plan whose comparison disagrees with itself, and the readers deployed before `--no-base` refuse a plan with no base as one with a field they do not know.
+A plan of CI, which has a base, holds none of the three, nor the `local` mark of a plan of no event name, so it has the bytes the plans before `--no-base` had, and every reader reads it as before; `run`, `report-skips` and `bazel-replay` refuse a plan whose comparison disagrees with itself, and the readers deployed before `--no-base` refuse a plan with no base as one with a field they do not know.
 Each check applies its own missing-base behaviour, and none reads `origin/main`, an event or a base in its place:
 the daemon API contract runs its rules that read HEAD, says it compares no base and exits 0 where HEAD passes;
 ShellCheck reads no file, prints a line that starts `INCOMPLETE:` naming the missing base, and no pass;

@@ -13,7 +13,7 @@
 //	                  [--event-path <payload>] [--summary <file>] [--quality]
 //	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
-//	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
+//	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--local]
 //	                  [--root <checkout>] [--bazel <command>]
 //	                  (exits 1 where a group or its collection failed, else 3 where a target is
 //	                  incomplete, else 0)
@@ -196,6 +196,7 @@
 //
 //	{
 //	  "head": "<the checked-out commit>",
+//	  "local": true,                                                 with no --event-name alone
 //	  "ci_base_sha": "<the base commit of a base-reading check>",   absent with --no-base
 //	  "comparison": {"kind": "none", "commit": null},                with --no-base alone
 //	  "no_base_configurations": ["<name>", ...],                     with --no-base alone
@@ -217,13 +218,15 @@
 // dependency closure, including the module definition and lock that define external
 // repositories. It selects no CI work and proves no test passed. In these plans,
 // two_builds_previous records the effective previous build, from the dispatch input or the
-// checkout's pin. Older plans omit it unless --two-builds-previous was given. A plan with a base
-// holds neither comparison nor no_base_configurations, so it has the bytes the plans before
-// --no-base had and their readers read; run and report-skips read such a plan as one with that
-// base, which must be a whole commit. They refuse a comparison of another kind than none or
-// commit (the whole commit ci_base_sha names), a comparison of kind none beside a ci_base_sha,
-// and a plan whose no_base_configurations are not the configurations of the groups marked with
-// the no-base fact, or whose groups pass CI_COMPARISON_KIND or the base otherwise than above.
+// checkout's pin. Older plans omit it unless --two-builds-previous was given. local marks a local
+// plan, which plan writes with no --event-name, and run --local takes no other. A plan of CI holds
+// no local, and with its base neither comparison nor no_base_configurations, so it has the bytes
+// the plans before --no-base had and their readers read; run and report-skips read a plan with a
+// base as one with that base, which must be a whole commit. They refuse a comparison of another
+// kind than none or commit (the whole commit ci_base_sha names), a comparison of kind none beside
+// a ci_base_sha, and a plan whose no_base_configurations are not the configurations of the groups
+// marked with the no-base fact, or whose groups pass CI_COMPARISON_KIND or the base otherwise than
+// above.
 // Each entry is one job of a matrix:
 //
 //	{
@@ -271,7 +274,11 @@
 // After each command, including a failure, bep.Bundle collects its native files, report
 // associations and local disk cache into <results>/<token> and <cache>/<token>, as much of the
 // disk cache as bep.CacheScopeOf gives the run's GITHUB_EVENT_NAME and GITHUB_REF: the whole of it,
-// or the entries of the test actions the invocation executed and the blobs they name.
+// or the entries of the test actions the invocation executed and the blobs they name. Each
+// invocation's origin names the plan's head, the job (<job>-<entry>), the token, the entry's
+// architecture and the group's command, and a CI run's repository, event, run and attempt, read
+// from GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT: a run that lacks
+// any of them fails its collection.
 // A job uploads those two parent directories once each. Its S3 request record belongs only at
 // the results root, not in any invocation. A collection error fails the job but leaves later
 // groups to run. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
@@ -302,6 +309,17 @@
 // run then names each failed group and exits 1 where a group's command or collection failed;
 // else it exits 3 where a target is incomplete, which is no pass; else 0. A plan of CI always has
 // a base, so no CI run is incomplete.
+//
+// --local, which the pre-push consumer passes and CI never does, selects a local run; no missing
+// GitHub variable selects one, so a CI run that lacks one still fails its collection. A local run
+// refuses a plan that is not local before it writes or runs anything, and --disk-cache as a usage
+// error. It reads none of the four variables nor GITHUB_REF, and records in each origin no
+// repository, event, run or attempt, but the plan's comparison beside the head and the
+// invocation: its base, or the no-base fact (bep.LocalOrigin). Its results, the native files,
+// every report and the incomplete markers among them, are collected, read and ranked as a CI
+// run's. The uploader refuses a local origin, so nothing a local run collects enters CI's evidence
+// or the cache, and its cache directories hold invocation-id.txt alone: bep.Bundle copies no
+// ac/ or cas/ file of a run with no disk cache. Bazel's own caches are the local run's to keep.
 //
 // # tagged-tests
 //
@@ -403,7 +421,7 @@ type deps struct {
 }
 
 const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> (--base <commit> | --no-base) --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--quality] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
-	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
+	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--local] [--root <checkout>] [--bazel <command>]\n" +
 	"                  (exits 1 where a group or its collection failed, else 3 where a target is incomplete, else 0)\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
 	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n" +
