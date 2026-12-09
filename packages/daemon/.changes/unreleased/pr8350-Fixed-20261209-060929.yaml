@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  `TestRunCommandStopsItsCommandTheSameWay` and
+  `TestARealGitStoppedAtItsBudgetLeavesNoLock` now drive their 1 s stop
+  budgets on a `clocktest.Fake` clock moved only after the command starts
+  running or takes `.git/index.lock`, instead of racing real startup time
+  against a wall-clock timer.
+time: 2026-12-09T06:09:29Z
+custom:
+  Issue: pr8350
