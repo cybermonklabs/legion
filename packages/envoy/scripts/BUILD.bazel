@@ -194,6 +194,29 @@ harness_test(
     data = [":files"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the pending cap harness parsers,
+# controls and captured verdicts (a stand-in stack; no database or network). It checks every
+# mutant with git apply --check and reads git's HEAD, ancestry and source inventory, so it runs
+# from the checkout, outside the sandbox. Its data holds the patched sources, shared history SQL,
+# reader inventory, evidence parsers and predicate captures as well as its own scripts.
+harness_test(
+    name = "pending_cap_check_test",
+    src = "pending-cap-check.test.sh",
+    checkout = True,
+    data = [
+        ":files",
+        "//packages/envoy/internal/cipher/api:all_files",
+        "//packages/envoy/internal/cipher/requests:all_files",
+        "//packages/envoy/internal/cipher/store/storetest:all_files",
+        "//packages/envoy/internal/dispatch/api:all_files",
+        "//packages/envoy/internal/dispatch/cipher:all_files",
+        "//packages/envoy/internal/textcheck:all_files",
+        "//scripts:e2e/pending-relay-predicate.sh",
+        "//scripts/e2e/lib:reads_pending_cap",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
 # project-secrets-check.sh (fakes the stack, curl, agent-secrets, bun and psql).
 harness_test(

@@ -184,6 +184,12 @@ exports_files(
     ],
 )
 
+# The pending cap harness runs this predicate (//packages/envoy/scripts:pending_cap_check_test).
+exports_files(
+    ["e2e/pending-relay-predicate.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

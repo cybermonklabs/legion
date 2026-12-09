@@ -143,6 +143,17 @@ filegroup(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
+# The evidence parsers and predicate captures the pending cap harness reads
+# (//packages/envoy/scripts:pending_cap_check_test).
+filegroup(
+    name = "reads_pending_cap",
+    srcs = [
+        "pending-cap-evidence.ts",
+        "pending-relay-predicate.ts",
+    ] + glob(["testdata/pending-relay-predicate/**"]),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 # The waits the cluster copy's harness sources (//packages/envoy/loadtest:cluster_test).
 filegroup(
     name = "reads_envoy_loadtest",
