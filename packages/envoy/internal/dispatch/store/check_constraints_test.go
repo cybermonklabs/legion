@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"regexp"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -127,6 +129,11 @@ var checkKinds = map[string]checkClass{
 		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
+	"artifact_version_forms.artifact_version_forms_shape": {
+		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 (versions.ErrInvalidSchemaVersion)",
+		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
+		clauseReason: "no build writes a delta form row outside tests, and every writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, which no Go writer writes",
+	},
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_commit_sha_check":         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
 	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
@@ -180,7 +187,6 @@ var checkKinds = map[string]checkClass{
 	"artifact_reviews.artifact_reviews_content_sha256_source_check":                   onlySQL("database triggers set review digest provenance during insert or backfill; Go reads it but does not validate the pairing"),
 	"artifact_reviews.artifact_reviews_event_seq_positive":                            numericInvariant,
 	"artifact_reviews.artifact_reviews_state_check":                                   onlySQL("the review routes map answers to state literals and give those to QueueReview; they have no state enum or validator"),
-	"artifact_version_forms.artifact_version_forms_shape":                             onlySQL("the check relates the delta fields of a version's form row, and no build writes a delta row outside tests, so no Go predicate checks that shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); versions.Insert and Form.CopyRow refuse a schema_version below 1 before any write (versions.ErrInvalidSchemaVersion)"),
 	"artifacts.artifacts_kind_check":                                                  onlySQL("artifactKind detects the upload's kind and returns literals; it does not check a supplied kind"),
 	"artifacts.artifacts_one_owner":                                                   rowInvariant,
 	"artifacts.artifacts_primary_has_issue":                                           rowInvariant,
@@ -458,6 +464,46 @@ func commandOutcomeRows() []storetest.CheckRow {
 		}
 	}
 	return rows
+}
+
+func versionFormShapeRows() []storetest.CheckRow {
+	goAccepts := func(schemaVersion int) bool {
+		_, err := versions.HeadForm.CopyRow("00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000001",
+			1, "hello\n", "[]", false, time.Unix(0, 0).UTC(), schemaVersion)
+		return err == nil
+	}
+	whole := func(schemaVersion any) map[string]any {
+		return map[string]any{
+			"text_form": nil, "delta": nil, "delta_base": nil, "text_sha256": nil, "text_length": nil, "schema_version": schemaVersion,
+		}
+	}
+	sum := sha256.Sum256([]byte("hello\n"))
+	delta := func(textForm, textSHA256, textLength any) map[string]any {
+		return map[string]any{
+			"text_form": textForm, "delta": `["hello\n"]`, "delta_base": 2, "text_sha256": textSHA256, "text_length": textLength, "schema_version": 1,
+		}
+	}
+	rows := make([]storetest.CheckRow, 0, 10)
+	for _, schemaVersion := range []int{-1, 0, 1, 2} {
+		rows = append(rows, storetest.CheckRow{
+			Name: fmt.Sprintf("whole version, schema_version %d", schemaVersion), Values: whole(schemaVersion), Go: goAccepts(schemaVersion),
+		})
+	}
+	// No build writes a delta form row outside tests, nor a form row with a null schema_version, so
+	// each row the clause decides carries CopyRow's answer for schema_version 1, the value each of
+	// those rows holds where it holds one.
+	written := goAccepts(1)
+	clause := func(name string, values map[string]any, accepted bool) storetest.CheckRow {
+		return storetest.CheckRow{Name: name, Values: values, Go: written, Clause: &accepted}
+	}
+	return append(rows,
+		clause("whole version, schema_version null", whole(nil), true),
+		clause("valid delta form row", delta(int16(2), sum[:], 6), true),
+		clause("text_form 2 with no text_length", delta(int16(2), sum[:], nil), false),
+		clause("text_form 2 with a 9-byte text_sha256", delta(int16(2), []byte("too-short"), 6), false),
+		clause("text_form null with the delta fields set", delta(nil, sum[:], 6), false),
+		clause("text_form 1 with the delta fields set", delta(int16(1), sum[:], 6), false),
+	)
 }
 
 func groupNameRows() []storetest.CheckRow {
