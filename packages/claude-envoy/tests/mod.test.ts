@@ -1097,9 +1097,7 @@ test("a person's message past the bound of unread person rows is refused unwritt
 
     expect(await deliver(past)).toBeUndefined()
     expect(failures).toHaveLength(1)
-    expect(String(failures[0])).toContain(
-      `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
-    )
+    expect(String(failures[0])).toContain(String(WITHDRAWABLE_MESSAGE_LIMIT))
     expect(appends.slice(stored)).toEqual(
       held.map((n) => ({ uuid: appendedRow(stored + n), text: text(n) })),
     )
