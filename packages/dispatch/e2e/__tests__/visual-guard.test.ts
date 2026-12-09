@@ -63,7 +63,7 @@ function formatted(): Y.Doc {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [text]);
   server.getXmlFragment("prosemirror").insert(0, [heading, paragraph]);
-  text.insert(0, "bold words", { strong: {} });
+  text.insert(0, "bold words", { strong: { marker: "*" } });
   return server;
 }
 
@@ -178,7 +178,9 @@ test("a typed edit is a write, as an update and inside a sync reply", () => {
 test("an edit of formatted text is a write, as an update and inside a sync reply", () => {
   const { page, shadow } = loaded(formatted());
   const typed = updateOf(page, (fragment) => {
-    ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(5, "typed ", { strong: {} });
+    ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(5, "typed ", {
+      strong: { marker: "*" },
+    });
   });
 
   // Applied to the server's document, the edit runs a transaction of its own and then Yjs's
