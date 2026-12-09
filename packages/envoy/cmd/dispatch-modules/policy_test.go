@@ -1,8 +1,5 @@
 package main
 
-//ci:reads .dispatch/architecture/** TestTheBaselineHoldsEachRefusedPairAtTheHead reads the real module notes, whose closures Refusals reads.
-//ci:reads packages/envoy/** TestTheBaselineHoldsEachRefusedPairAtTheHead reads cmd/dispatch-modules/baseline.txt and packages/envoy/go.mod, walks packages/envoy through tables.Set.Packages and tables.TreePackages, and reads each non-test Go file's imports.
-
 import (
 	"fmt"
 	"os"
@@ -102,7 +99,7 @@ func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 
 	t.Run("the real checkout", func(t *testing.T) {
 		t.Parallel()
-		gaps := baselineGaps(t, realEnvoy)
+		gaps := baselineGaps(t, realEnvoy(t))
 		for _, line := range gaps.unused {
 			t.Logf("%s: no refused pair needs the line %s", baselineFile, line)
 		}
