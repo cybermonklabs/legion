@@ -922,11 +922,17 @@ def unit_modes(checkout, entry):
 
 
 def checkout_command(rule):
-    """The (directory, command) of a step_test's checkout runner, or None for another rule."""
+    """The (directory, command) of a step_test's checkout runner, or None for another rule: the
+    words after `--` as Bazel splits a test's args, as a Bourne shell does (step_test quotes each
+    word)."""
     args = rule["args"]
     if rule["srcs"] != [CHECKOUT_RUNNER] or args[:1] != ["--in"] or len(args) < 3 or "--" not in args:
         return None
-    return os.path.normpath(args[1]), tuple(args[args.index("--") + 1:])
+    try:
+        command = tuple(token for word in args[args.index("--") + 1:] for token in shlex.split(word))
+    except ValueError as error:
+        raise Failed(f"step_test args {args} do not split as a shell's words: {error}") from error
+    return os.path.normpath(args[1]), command
 
 
 def holds(label, rule, modes, checkout):
@@ -1125,6 +1131,10 @@ def native_step_tests(checkout, step, *, list_live=True):
                             held.add(("go", go_test(path, tags, race)))
             continue
         command = command_words(line)
+        if command and command[0].endswith(".sh"):
+            path = os.path.normpath(os.path.join(base, command[0]))
+            if checkout.exists(path):
+                held.add(("harness", path))
         for at in range(len(command)):
             if command[at:at + 3] in (["python3", "-m", "unittest"], ["python", "-m", "unittest"]):
                 held |= {("python", module) for module in command[at + 3:]
