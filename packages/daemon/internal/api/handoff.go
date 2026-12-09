@@ -317,11 +317,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The run and the phase entry this completion is of are what the claim serves, or, for a claim
 	// that has retired no run and holds the issue's own current task unconfirmed, that task's
 	// (claimServes): at step, a task of the running step's role alone, since every role of the
-	// deployment runs as step. A completion the function attributes to no run is refused here, with
-	// the reason it gives for the task the claim holds (noRunCompletion). The owed route reads the
-	// same function (owedBy), so it never tells a claim it owes a completion this route refuses for
-	// its run or its entry.
-	serving, entry, notCurrent := claimServes(c, *issue)
+	// deployment runs as step. For a merger's completion in verifying, that task may also be the
+	// merging task of the entry the merger's phases row stands on. The merge moved the issue on
+	// before the completion came, so the function reads the completing role's row entry, as the
+	// entry fence below does. A completion the function attributes to no run is refused here,
+	// with the reason it gives for the task the claim holds (noRunCompletion). The owed route
+	// reads the same function (owedBy), so it never tells a claim it owes a completion this route
+	// refuses for its run or its entry.
+	completing := position.roleRow(grant.Role)
+	serving, entry, notCurrent := claimServes(c, *issue, completing.Entry)
 	if serving == 0 {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", noRunCompletion(grant.Issue, issue.Generation, issue.Phase, notCurrent))
 		return
@@ -345,7 +349,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the row its own transaction reads.
-	completing := position.roleRow(grant.Role)
 	if refusal := intake.EntryFence(*issue, grant.Role, entry, completing.Entry, completing.EntryMovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -613,25 +616,37 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // completion route (answerCompletion) refuses a completion of run 0 HANDOFF_NO_RUN with that
 // reason (noRunCompletion), one of a run the issue has left HANDOFF_STALE_GENERATION
 // (staleCompletion), and holds one of the current run to the entry its role's phases row stands
-// on (intake.EntryFence). The owed route (owedBy) reads the same answers for the first and the
-// third term of what a claim owes (dispatch://INFRA-2746 R1), so a claim it tells it owes a
-// completion is one this function attributes to the issue's current run and to the entry the row
-// stands on.
+// on (intake.EntryFence), which rowEntry names. The owed route (owedBy) reads the same answers for
+// the first and the third term of what a claim owes (record.PhaseOwed), so a claim it tells it owes
+// a completion is one this function attributes to the issue's current run and to the entry the
+// row stands on.
 //
-// The fallback to the held task is narrow: a held task of another run, of another phase, of a
-// step another role of the deployment runs (every such role runs as step), or of no phase at all
-// is none of the work a completion could be of, and answers run 0. ServingAt's fallback reads the
-// task's run and phase alone, so this function holds the task it adopted to the role of the
-// running step at step (record.Issue.StepIsOf), as heldTaskNotCurrent does: a claim of another
-// role of the deployment that holds a task of the step phase serves no run. The owed route asks
-// only of the role that works the issue's phase, which at step is the running step's, so the
-// role changes nothing of its answers. Why the held task is not the issue's current task is one
-// question with one answer (heldTaskNotCurrent), and this function is its one reader, so the 409
-// can never describe a rule the route does not apply. The reason is asked wherever the run is 0,
-// the fallback's or not: a claim that has retired no run and holds a task the agent read or a turn
-// confirmed, which carries no run — an operator's own, or the daemon's own delivery of what its
-// relaunch ended (supervise.Delivery.Relaunch), which the turn that reads it confirms — serves no
-// run either, and the refusal says what the claim holds rather than giving no reason.
+// The merger's merge can move the issue to verifying before the merger completes it. Such a
+// completion is the merge's: the workflow records it while the issue owes it
+// (record.Issue.MergerCompletionOwed, workflow's leftItsPhase), and clears that mark (workflow's
+// mergerCompleted). So a merger claim that has retired no run and holds its merging task
+// undelivered and unconfirmed (ServingAt's fallback, read at merging) takes the run and the entry
+// from that task in verifying, where the task is of the current generation and its entry and the
+// merger's row's do not differ (record.EntriesDiffer). The exception reads the held task and its
+// entry, never the owed mark: after a completion clears the mark, that task backs a retry while
+// the claim still holds it. The retry reaches the completion's idempotency key and is answered
+// HANDOFF_ALREADY_RECORDED.
+//
+// The fallback to the held task is narrow: apart from that merger's merging task in verifying,
+// a held task of another run, of another phase, of a step another role of the deployment runs
+// (every such role runs as step), or of no phase at all is none of the work a completion could
+// be of, and answers run 0. ServingAt's fallback reads the task's run and phase alone, so this
+// function holds the task it adopted to the role of the running step at step
+// (record.Issue.StepIsOf), as heldTaskNotCurrent does: a claim of another role of the deployment
+// that holds a task of the step phase serves no run. The owed route asks only of the role that
+// works the issue's phase, which at step is the running step's, so the role changes nothing of
+// its answers. Why the held task is not the issue's current task is one question with one answer
+// (heldTaskNotCurrent), and this function is its one reader, so the 409 can never describe a rule
+// the route does not apply. The reason is asked wherever the run is 0, the fallback's or not:
+// a claim that has retired no run and holds a task the agent read or a turn confirmed, which
+// carries no run — an operator's own, or the daemon's own delivery of what its relaunch ended
+// (supervise.Delivery.Relaunch), which the turn that reads it confirms — serves no run either,
+// and the refusal says what the claim holds rather than giving no reason.
 //
 // What the narrowness does not buy is a claim with no earlier run to confuse a completion with.
 // Nothing on the completion route confirms a delivery or retires a run, so a claim whose held
@@ -648,14 +663,22 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // the engine holds the completion to, the session the handoff record was written under, the
 // record's own checks, the implementer's pull-request check and the idempotency key, whose run is
 // the issue's generation, are untouched.
-func claimServes(c supervise.Claim, issue record.Issue) (serving uint64, entry int64, notCurrent string) {
+func claimServes(c supervise.Claim, issue record.Issue, rowEntry int64) (serving uint64, entry int64, notCurrent string) {
 	serving, entry = c.ServingAt(issue.Generation, issue.Phase)
 	if p := c.Pending; c.ServingGeneration == 0 && p != nil && p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero() &&
 		!issue.StepIsOf(c.Role) {
 		serving, entry = 0, 0
 	}
 	if serving == 0 {
-		notCurrent = heldTaskNotCurrent(issue, c.Role, c.Pending)
+		if c.Role == claim.RoleMerger && issue.Phase == phase.Verifying {
+			// With the first ServingAt answering 0, a nonzero answer here can only be its
+			// fallback: a claim that has retired no run, holding an undelivered and
+			// unconfirmed merging task of the issue's current generation.
+			if run, held := c.ServingAt(issue.Generation, phase.Merging); run != 0 && !record.EntriesDiffer(held, rowEntry) {
+				return run, held, ""
+			}
+		}
+		notCurrent = heldTaskNotCurrent(issue, c.Role, rowEntry, c.Pending)
 	}
 	return serving, entry, notCurrent
 }
@@ -670,12 +693,15 @@ func claimServes(c supervise.Claim, issue record.Issue) (serving uint64, entry i
 // (noRunCompletion), so a change to which held task may back a completion cannot leave the 409
 // describing a rule the route no longer applies.
 //
+// Its entry case is the refusal that pairs with the entry rule of claimServes's exception for a
+// merger's unread merging task in verifying.
+//
 // Every case after the first reads a task: the first asks supervise.HoldsTask. A claim holds
 // none when it holds nothing and when it holds only the daemon's own delivery of a relaunch's
 // record (supervise.Delivery.Relaunch), which carries the sentence of what the relaunch ended and
 // no work; the reason says which, so that delivery is said as what it is rather than read as a
 // task of no run, which is an operator's own.
-func heldTaskNotCurrent(issue record.Issue, role claim.Role, pending *supervise.Delivery) string {
+func heldTaskNotCurrent(issue record.Issue, role claim.Role, rowEntry int64, pending *supervise.Delivery) string {
 	key, current, p := issue.Key, issue.Generation, issue.Phase
 	switch {
 	case !supervise.HoldsTask(pending):
@@ -690,6 +716,9 @@ func heldTaskNotCurrent(issue record.Issue, role claim.Role, pending *supervise.
 			run = "no run's (an operator's own task carries no generation)"
 		}
 		return fmt.Sprintf("the task this claim holds (%s) is %s, and %s is on generation %d", pending.ID, run, key, current)
+	case role == claim.RoleMerger && p == phase.Verifying && pending.Phase == phase.Merging && record.EntriesDiffer(pending.Entry, rowEntry):
+		return fmt.Sprintf("the task this claim holds (%s) is entry %d of the merging phase, and the merger's row of %s stands on entry %d",
+			pending.ID, pending.Entry, key, rowEntry)
 	case pending.Phase != p:
 		of := "names no phase"
 		if pending.Phase != "" {

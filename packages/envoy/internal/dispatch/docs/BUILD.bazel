@@ -318,6 +318,7 @@ go_test(
         "quote_spans_not_counted_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
+        "read_cache_attributes_test.go",
         "read_cache_test.go",
         "read_cache_weight_test.go",
         "read_head_double_apply_test.go",
@@ -394,6 +395,7 @@ go_test(
         "settlement_tree_read_test.go",
         "settlement_wait_test.go",
         "shadow_test.go",
+        "short_row_suggestion_test.go",
         "shutdown_test.go",
         "socket_admission_test.go",
         "socket_record_test.go",
@@ -438,7 +440,11 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1]),
     ],  # keep
     data = [
+        "//:go_work",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
+        # block_path_visits_test.go builds this package's tests with the host go in the checkout's
+        # module (testcheckout).
+        "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd:tree",  # keep
         "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
@@ -494,6 +500,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
