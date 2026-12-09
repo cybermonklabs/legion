@@ -208,9 +208,48 @@ There is no inner `$RUNNER_TEMP/bazel-results` export or separate upload action.
 
 `TestRegistryMatrix` runs through the approved external builds route, not as an ordinary `ci.yaml` test.
 The native provider in `MODULE.bazel` acquires the pinned Distribution archive and exposes both the verified archive and extracted executable through `tools/citoolsproof/BUILD.bazel`.
-The test requires `CI_TOOLS_PROOF_REGISTRY_BINARY` and checks its executable digest independently.
+The test requires `CI_TOOLS_PROOF_REGISTRY_BINARY`, which `bazel/tools/defs.bzl`'s `distribution` tool binds, and checks its executable digest independently.
 It downloads no Distribution release and refuses an invalid prerequisite.
 Evidence keeps the release URL, archive digest and executable digest separate.
 Distribution owns storage and registry protocol behavior; the loopback front supplies only a dummy token and deliberate faults, not production authentication.
 The matrix and its canary scans are distinct from the credentialed CI writer and token-free observer described in [ci.md](ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer).
+No configuration of `.github/ci/configurations.json` runs it on either architecture; `x86-64-build` only builds `//tools/citoolsproof:citoolsproof_registry_test`.
+
+## Copier harness on Distribution
+
+`//.github/scripts:mirror_ci_tools_test` runs `.github/scripts/mirror-ci-tools.test.sh` against the same Distribution v3.0.0 executable.
+The target declares `tools = ["conftest", "distribution", "oras", "oras_archive"]`.
+`tool_attributes` binds `CI_TOOLS_PROOF_REGISTRY_BINARY` to `//tools/citoolsproof:distribution_binary` and `CI_TOOLS_ORAS_ARCHIVE` to `@oras_archive//:tarball`, and `with_tools` makes both absolute.
+`@oras_archive` is a whole-file `ci_tool` of the host's `oras` or `oras-aarch64` row, as `@conftest_archive` is of Conftest's.
+Nothing is downloaded at test time.
+
+Each case starts `//tools/citoolsproof/cmd/mirrororigin` after stopping the previous case's origin.
+The origin holds the executable to its pinned digest, serves a store of the case's own, and puts the matrix's loopback front before it.
+Distribution owns blob, upload and manifest protocol and storage.
+The front keeps only what Distribution cannot be: ghcr-style Bearer challenges and a token service with three dummy credentials, the release host, a store redirect, file-driven faults and upload Location forms, and the request log.
+The log names each request's credential class, the status and served-body digest of each blob or asset GET, and whether an upload PUT carried the `_state` Distribution issued.
+Setup traffic goes straight to Distribution and never enters that log; the corrupt-store cases rewrite the store's bytes for a digest.
+
+The audited-wrapper cases keep the evidence of ORAS's argv, credentials and call count; their ORAS tarball is no release's and proves no canonical installation.
+The canonical bootstrap cases serve the host row's own release archive, held to that row before any case, and leave a row the package lacks so that `prepare_oras` runs:
+
+- the healthy primary and the declared alternate;
+
+- a cold primary outage with no OCI client on a private PATH of owned symlinks;
+
+- a corrupted primary body (C29), with no copy request after the integrity refusal;
+
+- a corrupted copy body with the primary down (C30);
+
+- both sources down with no OCI client (N-oras).
+
+Each canonical case checks its source receipt, request window, final state and the 600-second refusal limit.
+The two cases with no OCI client put recording `oras`, `crane`, `regctl` and `skopeo` canaries first on the PATH the run inherits.
+They show that the private PATH finds none of them, that no canary recorded a call, and that every inherited PATH entry kept its place, inode, size, modification time and mode, and every OCI client on it its bytes.
+No inherited file is moved, and the assertions are the same on both architectures.
+Under Bazel, `test.outputs/mirror-ci-tools/<case>/` keeps its request log, output, exit status and seconds.
+The held and cold rows that need no upload keep their audited cases, which run without any ORAS.
+
+The `arm64` configuration's `test/test` pattern set requests `//.github/scripts:all`, so the arm64 shard job runs the harness.
+No configuration requests it on x86-64; an x86-64 run is an external `bazel test //.github/scripts:mirror_ci_tools_test` on an x86-64 Linux builds Job.
 

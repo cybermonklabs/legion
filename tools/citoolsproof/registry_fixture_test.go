@@ -4,7 +4,6 @@ package citoolsproof
 
 import (
 	"archive/tar"
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -254,61 +253,15 @@ func (fixture *regFixture) regBaseConsumer(t *testing.T) string {
 
 func regStartDistribution(t *testing.T, fixture *regFixture) string {
 	t.Helper()
-	config := fmt.Sprintf("version: 0.1\nlog:\n  level: info\n  accesslog:\n    disabled: true\nstorage:\n  filesystem:\n    rootdirectory: %q\n  delete:\n    enabled: true\nhttp:\n  addr: 127.0.0.1:0\n", fixture.regStore)
-	file := filepath.Join(fixture.regWork, "registry.yaml")
-	regWrite(t, file, []byte(config), 0600)
-	cmd := exec.CommandContext(fixture.regContext, fixture.regOptions.regBinary, "serve", file)
-	cmd.Dir = fixture.regWork
-	cmd.Env = regEnv(fixture.regEnvironment, map[string]string{"OTEL_TRACES_EXPORTER": "none"}, "GITHUB_ACTOR", "GITHUB_TOKEN")
-	pipe, err := cmd.StdoutPipe()
+	env := regEnv(fixture.regEnvironment, map[string]string{"OTEL_TRACES_EXPORTER": "none"}, "GITHUB_ACTOR", "GITHUB_TOKEN")
+	address, stop, err := StartDistribution(fixture.regContext, fixture.regOptions.regBinary, fixture.regWork, env, false, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	ready := make(chan string, 1)
-	logsEnded := make(chan struct{})
-	go func() {
-		defer close(logsEnded)
-		scanner := bufio.NewScanner(pipe)
-		for scanner.Scan() {
-			match := regListening.FindStringSubmatch(scanner.Text())
-			if len(match) == 2 {
-				select {
-				case ready <- "http://127.0.0.1:" + match[1]:
-				default:
-				}
-			}
-		}
-	}()
-	ended := make(chan error, 1)
-	go func() { <-logsEnded; ended <- cmd.Wait() }()
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-ended:
-		case <-time.After(5 * time.Second):
-			_ = cmd.Process.Kill()
-			<-ended
-		}
-	})
-	select {
-	case address := <-ready:
-		regWrite(t, filepath.Join(fixture.regWork, "registry-startup.log"), []byte("Distribution v3.0.0 listening "+address+"\n"), 0644)
-		return address
-	case <-logsEnded:
-		t.Fatal("Distribution exited before announcing its loopback listener")
-	case <-time.After(10 * time.Second):
-		t.Fatal("Distribution did not announce its loopback listener within 10 seconds")
-	case <-fixture.regContext.Done():
-		t.Fatal("registry test deadline before readiness")
-	}
-	return ""
+	t.Cleanup(stop)
+	regWrite(t, filepath.Join(fixture.regWork, "registry-startup.log"), []byte("Distribution v3.0.0 listening "+address+"\n"), 0644)
+	return address
 }
-
-var regListening = regexp.MustCompile(`listening on 127\.0\.0\.1:(\d+)`)
 
 func regNewFixture(t *testing.T, ctx context.Context, options regOptions) *regFixture {
 	t.Helper()

@@ -46,6 +46,9 @@ TOOLS = {
     "claude": struct(files = {"LEGION_TEST_CLAUDE": "@claude_code//:claude"}),
     "conftest": struct(path = ["@conftest//:conftest"], resolution = "@conftest//:resolution.v1.json"),
     "crane": struct(path = ["@crane//:crane"]),
+    # Distribution v3.0.0 of the host's machine, the registry the copier proofs serve
+    # (tools/citoolsproof/BUILD.bazel's distribution_binary, from its http_archive in MODULE.bazel).
+    "distribution": struct(files = {"CI_TOOLS_PROOF_REGISTRY_BINARY": "//tools/citoolsproof:distribution_binary"}),
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
     "go": struct(path = ["//bazel/tools:go"], native_kind = "go_sdk"),
@@ -61,6 +64,8 @@ TOOLS = {
     "node": struct(path = ["@node//:node"]),
     "omp": struct(files = {"LEGION_TEST_OMP": "@omp//:omp"}),
     "oras": struct(path = ["@oras//:oras"]),
+    # The host's ORAS release archive itself, held to its row, for the copier's bootstrap proof.
+    "oras_archive": struct(files = {"CI_TOOLS_ORAS_ARCHIVE": "@oras_archive//:tarball"}),
     "patch": struct(path = ["@patch//:patch"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "pulumi": struct(path = ["@pulumi//:pulumi"], files = {"ENVOY_INFRA_DOCKER_PLUGIN": "@pulumi_docker//:tarball"}),

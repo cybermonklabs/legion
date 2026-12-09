@@ -306,6 +306,19 @@ ci_tool(
     },
 )
 
+# The original ORAS release archive of the host's row, which //.github/scripts:mirror_ci_tools_test
+# serves as ORAS's release asset and copy, so the copier's own lazy bootstrap fetches, verifies and
+# extracts the canonical bytes rather than a fixture's.
+ci_tool(
+    name = "oras_archive",
+    archive_type = "file",
+    executables = {"tarball": "{asset}.tar.gz"},
+    rows = {
+        "amd64": "oras",
+        "arm64": "oras-aarch64",
+    },
+)
+
 ci_tool(
     name = "pulumi",
     executables = {"pulumi": "pulumi/pulumi"},

@@ -117,7 +117,7 @@
 # The reference is <the host of the registry base>/<the package's path>:<the row's tag>. ORAS
 # names a registry by its host and reads the registry API at the root of that host, so a
 # CI_TOOLS_GHCR_BASE that carries a path is refused before anything is read, and `--plain-http`
-# is given where that base is an http:// address, as the test's stand-in registry is.
+# is given where that base is an http:// address, as the test's loopback registry is.
 # The layer's media type is application/vnd.oci.image.layer.v1.tar+gzip, and its title the file
 # name of `mirror_from`, for a row the copy holds whole, and application/octet-stream and the file
 # name of `mirror_member` for a member; an install fetches the blob by its digest, so the label
@@ -141,9 +141,10 @@
 #                         helper's own ci_tools_github_url, which is what applies it to a row's
 #                         `primary`.
 #
-# .github/scripts/mirror-ci-tools.test.sh serves the package and the release host from a local
-# HTTP origin through those seams, with a real ORAS, and gives each run a Docker login of its own
-# through DOCKER_CONFIG, so no case of it reaches the network or reads a runner's login.
+# .github/scripts/mirror-ci-tools.test.sh serves the package from a real Distribution registry and
+# the release host from a local HTTP front, through those seams, with a real ORAS, and gives each
+# run a Docker login of its own through DOCKER_CONFIG, so no case of it reaches the network or
+# reads a runner's login.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh
 # CI runs it in ci.yaml's changes job, after that job's image copy, under the login that job

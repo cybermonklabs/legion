@@ -264,7 +264,9 @@ harness_test(
     tools = ["go"],
 )
 
-# Job test: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
+# Job test: the tool copy filler, against a real Distribution v3.0.0 behind the loopback front of
+# //tools/citoolsproof/cmd/mirrororigin, with this machine's canonical ORAS release archive for its
+# bootstrap cases and Conftest to read that archive's row.
 harness_test(
     name = "mirror_ci_tools_test",
     src = "mirror-ci-tools.test.sh",
@@ -272,10 +274,16 @@ harness_test(
         "ci-tools.sh",
         "mirror-ci-tools.sh",
         "test-lib.sh",
+        "//:.github/ci-tools.yaml",
         "//tools/citoolsproof/cmd/mirrororigin",
     ],
     env = {"CI_TOOLS_MIRROR_ORIGIN": "$(rootpath //tools/citoolsproof/cmd/mirrororigin)"},
-    tools = ["oras"],
+    tools = [
+        "conftest",
+        "distribution",
+        "oras",
+        "oras_archive",
+    ],
 )
 
 # Job test: the real model installer, its verified Conftest preparation and release pairing.

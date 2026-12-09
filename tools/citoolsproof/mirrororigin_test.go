@@ -26,7 +26,7 @@ type mirrorTestFixture struct {
 func mirrorTestSetup(t *testing.T) mirrorTestFixture {
 	t.Helper()
 	dir := t.TempDir()
-	server := httptest.NewServer(NewMirrorOrigin(dir, mirrorTestPull, mirrorTestPush, mirrorTestBasic))
+	server := httptest.NewServer(NewMirrorOrigin(dir, "", mirrorTestPull, mirrorTestPush, mirrorTestBasic))
 	t.Cleanup(server.Close)
 	return mirrorTestFixture{mirrorDirectory: dir, mirrorServer: server}
 }

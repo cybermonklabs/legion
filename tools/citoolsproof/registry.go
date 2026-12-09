@@ -1,8 +1,8 @@
 // The native registry fixture provider declares Distribution's public release URLs
 // and archive integrity in MODULE.bazel. It retains the verified archive and extracts
 // registry through http_archive. tools/citoolsproof/BUILD.bazel selects the host's
-// distribution_archive and distribution_binary and binds the executable's runfile
-// path to CI_TOOLS_PROOF_REGISTRY_BINARY.
+// distribution_archive and distribution_binary, and bazel/tools/defs.bzl's `distribution`
+// tool binds the executable's runfile path to CI_TOOLS_PROOF_REGISTRY_BINARY.
 //
 // TestRegistryMatrix runs through the external builds route. Its prerequisite
 // check independently verifies the executable against regExecutablePin. Evidence
@@ -12,13 +12,20 @@
 // The matrix's front supplies a dummy token and explicit transport faults only;
 // Distribution owns all registry storage and protocol responses. The front proves
 // no production authentication behavior. The CI writer and observer are separate.
+//
+// The copier harness, .github/scripts/mirror-ci-tools.test.sh, serves its package from the
+// same Distribution through cmd/mirrororigin: CheckDistribution and StartDistribution below
+// are the process lifecycle both share, and mirrororigin.go adds that harness's
+// authentication, release host and request log in front of the same regFront.
 package citoolsproof
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -28,6 +35,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 )
 
 type regOptions struct {
@@ -104,15 +114,96 @@ func regRegistryPrerequisites(ctx context.Context, args []string, getenv func(st
 	if options.regBinary == "" {
 		options.regBinary = getenv("CI_TOOLS_PROOF_REGISTRY_BINARY")
 	}
-	pin, err := regExecutablePin()
-	if err != nil {
-		return options, err
-	}
-	if err := regValidateBinary(ctx, options.regBinary, pin); err != nil {
+	if err := CheckDistribution(ctx, options.regBinary); err != nil {
 		return options, err
 	}
 	options.regBinary, err = filepath.Abs(options.regBinary)
 	return options, err
+}
+
+// CheckDistribution holds binary to this machine's pinned Distribution v3.0.0 executable and
+// runs its version: the check before any process of it serves a test.
+func CheckDistribution(ctx context.Context, binary string) error {
+	pin, err := regExecutablePin()
+	if err != nil {
+		return err
+	}
+	return regValidateBinary(ctx, binary, pin)
+}
+
+// regListening is the line Distribution v3.0.0 logs once its listener is bound.
+var regListening = regexp.MustCompile(`listening on 127\.0\.0\.1:(\d+)`)
+
+// StartDistribution runs binary, which CheckDistribution has held to its pin, as `registry
+// serve` of a configuration it writes at work/registry.yaml: a filesystem store at work/store
+// with deletes enabled, a loopback listener the kernel picks, and root-relative upload
+// Locations where relative is set. The process gets env alone and runs in work, and its output
+// is copied to output. It answers the registry's address once the process logs its listener,
+// within 10 seconds; stop sends SIGTERM and kills the process if it has not exited 5 seconds
+// later.
+func StartDistribution(ctx context.Context, binary, work string, env []string, relative bool, output io.Writer) (string, func(), error) {
+	binary, err := filepath.Abs(binary)
+	if err != nil {
+		return "", nil, err
+	}
+	config := fmt.Sprintf("version: 0.1\nlog:\n  level: info\n  accesslog:\n    disabled: true\nstorage:\n  filesystem:\n    rootdirectory: %q\n  delete:\n    enabled: true\nhttp:\n  addr: 127.0.0.1:0\n  relativeurls: %t\n", filepath.Join(work, "store"), relative)
+	file := filepath.Join(work, "registry.yaml")
+	if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
+		return "", nil, err
+	}
+	cmd := exec.CommandContext(ctx, binary, "serve", file)
+	cmd.Dir, cmd.Env = work, env
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", nil, err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		return "", nil, err
+	}
+	ready := make(chan string, 1)
+	logsEnded := make(chan struct{})
+	go func() {
+		defer close(logsEnded)
+		scanner := bufio.NewScanner(pipe)
+		for scanner.Scan() {
+			_, _ = fmt.Fprintln(output, scanner.Text())
+			if match := regListening.FindStringSubmatch(scanner.Text()); len(match) == 2 {
+				select {
+				case ready <- "http://127.0.0.1:" + match[1]:
+				default:
+				}
+			}
+		}
+		// A line too long to scan must not leave the process blocked on a full pipe.
+		_, _ = io.Copy(output, pipe)
+	}()
+	ended := make(chan error, 1)
+	go func() { <-logsEnded; ended <- cmd.Wait() }()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-ended:
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+				<-ended
+			}
+		})
+	}
+	select {
+	case address := <-ready:
+		return address, stop, nil
+	case <-logsEnded:
+		err = errors.New("Distribution exited before announcing its loopback listener")
+	case <-time.After(10 * time.Second):
+		err = errors.New("Distribution did not announce its loopback listener within 10 seconds")
+	case <-ctx.Done():
+		err = errors.New("deadline before Distribution announced its loopback listener")
+	}
+	stop()
+	return "", nil, err
 }
 
 func regValidateBinary(ctx context.Context, path, expected string) error {
