@@ -115,7 +115,7 @@ func listExports(pattern string) (importer.Lookup, error) {
 }
 
 // Package is one package's non-test source as this build compiles it, type-checked
-// (CheckPackage).
+// (CheckPackage), or the files a test parsed, type-checked (CheckFiles).
 type Package struct {
 	// Types is the package the source declares.
 	Types *types.Package
@@ -125,14 +125,14 @@ type Package struct {
 	Info *types.Info
 	// Files is each file the build compiles, parsed, in the order go/build lists them, which is
 	// the order of their names: a test that walks them reads them, and reports what it finds, in
-	// the same order on every run. A test reads a file's name from its position, through the
-	// FileSet the check was given.
+	// the same order on every run. CheckFiles keeps the files in the order it was given them. A
+	// test reads a file's name from its position, through the FileSet the check was given.
 	Files []*ast.File
 }
 
 // CheckPackage parses the non-test Go files in dir that this build compiles, chosen by their
 // build constraints as the go command chooses them (go/build's ImportDir), and type-checks them
-// (checkFiles) as the package path against imports, which for a test that reads the compiler's
+// (CheckFiles) as the package path against imports, which for a test that reads the compiler's
 // types of the package's imports is importer.ForCompiler over CompiledDependencies. The files
 // are parsed into fset, so a test reads their positions through it. Every test that type-checks
 // a package from its directory asks this one function, so no two of them read a different set of
@@ -156,13 +156,15 @@ func CheckPackage(fset *token.FileSet, imports types.Importer, path, dir string)
 		}
 		files = append(files, file)
 	}
-	return checkFiles(fset, imports, path, files)
+	return CheckFiles(fset, imports, path, files)
 }
 
-// checkFiles type-checks files, parsed into fset, as the package path against imports, and
+// CheckFiles type-checks files, parsed into fset, as the package path against imports, and
 // records in its Info every expression's type and value, every definition, every use and every
-// selection: the one check CheckPackage makes of the files it chooses.
-func checkFiles(fset *token.FileSet, imports types.Importer, path string, files []*ast.File) (*Package, error) {
+// selection. It is the one check CheckPackage makes of the files it chooses, for a test that
+// parses its source itself, so a test that reads both its own source and a package's reads one
+// record of each. Like CheckPackage, it takes no *testing.T, so the caller decides how to fail.
+func CheckFiles(fset *token.FileSet, imports types.Importer, path string, files []*ast.File) (*Package, error) {
 	checked := &Package{Files: files, Info: &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
