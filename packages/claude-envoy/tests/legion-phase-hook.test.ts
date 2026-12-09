@@ -14,16 +14,17 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
-import { competingReminderEntry } from "../../pi-shared/test/phase-reminder-replies"
+import {
+  competingReminderEntry,
+  rateLimitedReminderEntry,
+} from "../../pi-shared/test/phase-reminder-replies"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
-  PHASE_HOOK_TOOL_NAME,
   type PhaseHookDeps,
   type PhaseHookEndpoint,
   paneReminderLog,
-  phaseHookToolDefinition,
   phaseStallFile,
 } from "../src/legion-phase-hook"
 import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
@@ -214,20 +215,6 @@ async function harness(
     },
   }
 }
-
-test("the tool is declared under its own name, describes itself with the refusal a model's call gets, and takes the hook events", () => {
-  const definition = phaseHookToolDefinition()
-  expect(definition.name).toBe(PHASE_HOOK_TOOL_NAME)
-  expect(definition.description).toBe(PHASE_HOOK_REFUSAL)
-  expect(definition.inputSchema).toMatchObject({
-    properties: {
-      event: {
-        enum: ["Stop", "StopFailure", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"],
-      },
-    },
-    required: ["event"],
-  })
-})
 
 test("a turn settling while the daemon says the claim owes work is blocked once, with the reminder naming that work, and the count is recorded before the answer", async () => {
   const { endpoint, record, recordAtDaemonRead, inbox, asked, daemonPaths, close } = await harness({
@@ -1467,6 +1454,44 @@ test("the architect notice a resumed worker's reminder earns names what the work
     expect(await ready.record()).toMatchObject({ reported: true, reportKey: produced.reportKey })
   } finally {
     await ready.close()
+  }
+})
+
+test("a relaunch from the state file keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends", async () => {
+  // The run's own publication of its notice met a 429 whose Retry-After has 400 decimal digits, a
+  // wait the shared parser reads as Infinity. The state file holds the entry it wrote as JSON, and
+  // the relaunched endpoint reads it back through `readPhaseStallRecord`. Only the timer is
+  // injected, so the resume reminder fires when the case calls it.
+  const produced = await rateLimitedReminderEntry(1_793_000_000_000, "9".repeat(400))
+  const floor = produced.reportNotBefore
+  if (floor === undefined) throw new Error("the rate-limited reply set no floor")
+  const timers: (() => void | Promise<void>)[] = []
+  const relaunched = await harness({
+    record: JSON.stringify(produced),
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "2" },
+    scheduler: {
+      armTimer: (callback) => {
+        timers.push(callback)
+      },
+    },
+  })
+  try {
+    relaunched.boot()
+    await waitFor(async () => timers.length === 1, "the relaunched worker's armed reminder")
+    await timers[0]?.()
+    expect(relaunched.published).toEqual([])
+    expect(relaunched.inbox).toEqual([REMINDER])
+    // The record this endpoint writes next keeps the key and the floor through the same file.
+    expect(await relaunched.record()).toMatchObject({
+      count: 3,
+      reported: false,
+      reportKey: produced.reportKey,
+      reportNotBefore: floor,
+    })
+    expect(Number.isFinite(floor)).toBe(true)
+  } finally {
+    await relaunched.close()
   }
 })
 

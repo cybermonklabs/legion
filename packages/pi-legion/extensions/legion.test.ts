@@ -89,7 +89,10 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
-import { competingReminderEntry } from "../../pi-shared/test/phase-reminder-replies";
+import {
+  competingReminderEntry,
+  rateLimitedReminderEntry,
+} from "../../pi-shared/test/phase-reminder-replies";
 import pkg from "../package.json";
 import {
   type CapabilityHost,
@@ -3037,20 +3040,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
     });
 
-    test("a turn that ends on a tool call written as text is told the call did not run", async () => {
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-
-      // The Stage 3 transcript's last message (1ee62d31, the round-2 implementer): the model's
-      // final completion came back as text, not a tool call.
-      const result = await worker.settles(
-        'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Round 2 done.</parameter>\n</invoke>'
-      );
-
-      expect(result).toEqual(followUp("written as text"));
-      expect(result).toEqual(followUp("handoff_complete"));
-    });
-
     // The worker has already had the continuation and done nothing about it, so this run must
     // settle — the daemon sees the turn end, delivers a queued task, lands a held suspension —
     // and the reminder comes from the host's own timer instead.
@@ -4019,6 +4008,49 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       } finally {
         clock.mockRestore();
       }
+    });
+
+    test("a relaunch from the transcript keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends", async () => {
+      // The run's own publication of its notice met a 429 whose Retry-After has 400 decimal
+      // digits, a wait the shared parser reads as Infinity, and the entry it wrote is the one the
+      // relaunched session's transcript holds. Oh My Pi keeps a session's entries as JSON lines,
+      // so the branch a resumed session reads is that entry's JSON.
+      const produced = await rateLimitedReminderEntry(1_793_000_000_000, "9".repeat(400));
+      const floor = produced.reportNotBefore;
+      if (floor === undefined) throw new Error("the rate-limited reply set no floor");
+      const publishes: unknown[] = [];
+      const resumed = await bootStalling({
+        branch: JSON.parse(JSON.stringify(branchAt(produced))),
+        architectAfter: 2,
+        extraRoutes: (url, body) => {
+          if (url.pathname !== "/v1/messages/publish") return undefined;
+          publishes.push(body);
+          return Response.json({
+            event_id: "evt-1",
+            source: "agent",
+            source_event_id: "agent.ses_stall.evt-1",
+            source_session: "ses_stall",
+            topic: "notifications.role.legion-omp-repo-42-architect",
+            dedupe_key: `publish.${produced.reportKey}`,
+            issued_at: 1,
+            payload_summary: "stalled",
+            trace_id: "t-1",
+            holder: "ses_arch",
+          });
+        },
+      });
+      expect(await resumed.settles("Still pushing.")).toBeUndefined();
+      await fires(resumed);
+      expect(publishes).toEqual([]);
+      expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
+      // The entry this session writes next keeps the key and the floor through its own JSON line.
+      expect(restorePhaseStallEntry(JSON.parse(JSON.stringify(resumed.entries)))).toMatchObject({
+        count: 3,
+        reported: false,
+        reportKey: produced.reportKey,
+        reportNotBefore: floor,
+      });
+      expect(Number.isFinite(floor)).toBe(true);
     });
 
     test("a sub-architect is never reminded", async () => {

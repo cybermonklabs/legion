@@ -10,7 +10,9 @@ import { DEFAULT_STALL_LIMITS } from "../src/stall-limits";
 
 type Answer = Pick<PublishResult, "kept" | "keptUntil"> | KeyTakenResult;
 
-export function reminderRateLimit(seconds: number): EnvoyApiError {
+/** The listener's 429 with `retryAfter` as its `Retry-After` header: a count of seconds, or the
+ * header's text where a number cannot spell it, such as a value of hundreds of digits. */
+export function reminderRateLimit(retryAfter: number | string): EnvoyApiError {
   return new EnvoyApiError(
     {
       method: "POST",
@@ -18,7 +20,7 @@ export function reminderRateLimit(seconds: number): EnvoyApiError {
       status: 429,
       responseBody: JSON.stringify({ error: "too many requests" }),
     },
-    { retryAfterHeader: String(seconds) }
+    { retryAfterHeader: String(retryAfter) }
   );
 }
 
@@ -116,5 +118,22 @@ export async function competingReminderEntry(at: number): Promise<PhaseStallEntr
   await older;
   const entry = run.entries.at(-1);
   if (entry === undefined) throw new Error("the competing responses wrote no reminder entry");
+  return entry;
+}
+
+/** An entry a 429 whose `Retry-After` is `retryAfter` wrote at the run's own publication of its
+ * notice. Both hosts restore these bytes through their normal transcript/file readers, as they
+ * restore `competingReminderEntry`'s. */
+export async function rateLimitedReminderEntry(
+  at: number,
+  retryAfter: string
+): Promise<PhaseStallEntry> {
+  const run = await reminderReplies(at);
+  const failed = run.fire();
+  await run.entered(0);
+  run.reply(0).reject(reminderRateLimit(retryAfter));
+  await failed;
+  const entry = run.entries.at(-1);
+  if (entry === undefined) throw new Error("the rate-limited reply wrote no reminder entry");
   return entry;
 }

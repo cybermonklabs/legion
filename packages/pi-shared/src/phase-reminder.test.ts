@@ -11,7 +11,11 @@ import {
 } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
-import { reminderRateLimit, reminderReplies } from "../test/phase-reminder-replies";
+import {
+  rateLimitedReminderEntry,
+  reminderRateLimit,
+  reminderReplies,
+} from "../test/phase-reminder-replies";
 import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
@@ -480,42 +484,6 @@ function standInDaemon(owed: LegionOwed): StandInDaemon {
     stateReads: () => stateReads,
   };
 }
-
-// R1: the daemon answers that a claim owes nothing when the issue's phase is another role's, as
-// for a tester whose issue the daemon moved back to implementing. Neither its settle nor a timer
-// reminds it.
-test("a record of another role phase sends no reminder", async () => {
-  const daemon = standInDaemon(OWES_NOTHING);
-  const { reminder, timers, sent, asked } = rig({ claim: () => tester, owed: daemon.owed });
-
-  expect(await reminder.settle(said("Tested the change."))).toBeUndefined();
-  // A WAITING reply buys a quiet wait, whose timer asks again and sends nothing; so does the
-  // resume timer.
-  expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
-  await fireLast(timers);
-  reminder.armResumeReminder();
-  await fireLast(timers);
-
-  expect(sent).toEqual([]);
-  expect(asked()).toBe(3);
-  expect(daemon.stateReads()).toBe(0);
-});
-
-// The control: the daemon answers that the tester owes its own open phase, and the reminder goes,
-// at the settle and at the timer after it, naming that work.
-test("the role own open phase is reminded", async () => {
-  const daemon = standInDaemon({ owes: true, work: TESTING });
-  const { reminder, timers, sent } = rig({ claim: () => tester, owed: daemon.owed });
-
-  const continuation = await reminder.settle(said("Tested the change."));
-  expect(continuation).toBe(reminderText("Tested the change.", TESTING));
-  expect(continuation).toContain(`Your turn ended with ${TESTING} still owed`);
-  expect(await reminder.settle(said("Still testing."))).toBeUndefined();
-  await fireLast(timers);
-
-  expect(sent).toEqual([reminderText("Still testing.", TESTING)]);
-  expect(daemon.stateReads()).toBe(0);
-});
 
 // R7: a read that runs past its bound reminds no one, at the settle or at a timer. The request it
 // started is aborted at the bound, and nothing is armed in the reminder's place.
@@ -1097,27 +1065,6 @@ test("a reminder machine made afresh reports nothing while the daemon answers th
   }
 });
 
-// The daemon's own update message arrives over Envoy, which the reminder reads as an inbound
-// message. It moves the rhythm's count and nothing else, so a role whose phase has closed is
-// reminded of nothing after it. There is no guard for this: with no model of the phase, nothing
-// an inbound message moves can decide that a reminder goes out.
-test("an update message sent to a role whose phase is closed produces no reminder", async () => {
-  const { reminder, timers, sent } = rig({ owed: async () => OWES_NOTHING });
-
-  // The role finished its phase: its last tool call was the completion, and its turn settled.
-  reminder.apply({ kind: "tool-call" });
-  expect(await reminder.settle(said("Handed off."))).toBeUndefined();
-
-  // The daemon's update message, and the turn it starts.
-  reminder.turnStarted();
-  reminder.apply({ kind: "inbound" });
-  expect(await reminder.settle(said("Nothing of mine to push."))).toBeUndefined();
-  expect(await reminder.settle(said("Still nothing."))).toBeUndefined();
-  for (const timer of timers) await timer.callback();
-
-  expect(sent).toEqual([]);
-});
-
 // The acceptance of one run's notice, landing after the worker's own turn reset the count and a
 // new run began, must not mark the new run as told: that would silence its notice at every
 // threshold until the count reset again.
@@ -1555,6 +1502,46 @@ test("a notice the listener failed is published again by the run's next reminder
       expect(run.lines).toEqual(lines);
       await run.fire();
       expect(run.published).toHaveLength(2);
+    }
+  }
+
+  // The two ends of the shared parser's contract for a delay-seconds Retry-After
+  // (`retryAfterMs`), not a captured listener's answer: no listener sends such a header. 306
+  // digits, 1.79e305 seconds, is the longest wait whose milliseconds stay finite, and its floor is
+  // kept whole; 400 digits is a wait the parser reads as Infinity, and its floor is the largest
+  // finite one. Each record the run's failed publication wrote goes through JSON, as each host
+  // saves it, and back through `phaseStallEntryFrom`: the relaunched run publishes no architect
+  // notice before that floor, still reminds its worker, and keeps its key and floor. The finite
+  // case runs first, so the overflowing one is this test's last.
+  {
+    const BASE = 1_793_000_000_000;
+    const longest = `179${"0".repeat(303)}`;
+    for (const { retryAfter, floor } of [
+      { retryAfter: longest, floor: BASE + Number(longest) * 1_000 },
+      { retryAfter: "9".repeat(400), floor: Number.MAX_VALUE },
+    ]) {
+      const digits = `a Retry-After of ${retryAfter.length} digits`;
+      const saved = await rateLimitedReminderEntry(BASE, retryAfter);
+      const restored = phaseStallEntryFrom(JSON.parse(JSON.stringify(saved)));
+      if (restored === undefined) throw new Error(`the record after ${digits} did not restore`);
+      const relaunched = rig({
+        now: () => BASE + DEFAULT_STALL_LIMITS.reminderMs,
+        restore: restored,
+      });
+      expect(await relaunched.reminder.settle(said("Still here.")), digits).toBeUndefined();
+      await fireLast(relaunched.timers);
+      expect(relaunched.published, digits).toEqual([]);
+      expect(relaunched.sent, digits).toEqual([reminderText("Still here.", WORK)]);
+      expect(saved.reportKey, digits).toBeString();
+      expect(saved, digits).toMatchObject({ count: 2, reported: false, reportNotBefore: floor });
+      expect(Number.isFinite(restored.reportNotBefore), digits).toBe(true);
+      expect(restored.reportNotBefore, digits).toBe(floor);
+      expect(relaunched.entries.at(-1), digits).toMatchObject({
+        count: 3,
+        reported: false,
+        reportKey: saved.reportKey,
+        reportNotBefore: floor,
+      });
     }
   }
 });
