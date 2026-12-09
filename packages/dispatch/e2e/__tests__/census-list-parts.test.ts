@@ -2516,3 +2516,121 @@ test("selected container DAGs keep unique candidates and route-sensitive cycle r
     values.selected(initializer("spreadProbe"), ["0", "1"]).map((value) => value.getText())
   ).toEqual(["spread", "words"]);
 });
+
+test("holder DAGs retain distinct written fields and handed call arguments", () => {
+  const source = ts.createSourceFile(
+    "holders.ts",
+    [
+      "const box = {left: {}, right: {}, other: {}};",
+      "const pair = [box.left, box.right];",
+      "const holder = {pair};",
+      "holder.pair[0].text = words;",
+      "record(holder.pair[0], holder.pair[1]);",
+      "holder.pair[0].touch();",
+      "const probe = box;",
+    ].join("\n"),
+    ts.ScriptTarget.Latest,
+    true
+  );
+  const values = valueAnalysis(
+    moduleIdentity({ sources: new Map([[source.fileName, source]]), canonical: new Set() })
+  );
+  const declarations = source.statements.flatMap((statement) =>
+    ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []
+  );
+  const probe = declarations.find(
+    (item) => ts.isIdentifier(item.name) && item.name.text === "probe"
+  )?.initializer;
+  if (!probe || !ts.isIdentifier(probe)) throw new Error("missing holder fixture probe");
+  for (const field of ["left", "right"])
+    expect(values.selected(probe, [field, "text"]).map((value) => value.getText())).toEqual([
+      "words",
+    ]);
+  expect(values.selected(probe, ["other", "text"])).toEqual([]);
+  expect(
+    values
+      .handed(probe)
+      .map(({ path, call, argument }) => [
+        path.join("."),
+        call.expression.getText(),
+        argument?.getText(),
+      ])
+  ).toEqual([
+    ["left", "record", "holder.pair[0]"],
+    ["left", "record", "holder.pair[1]"],
+    ["left", "holder.pair[0].touch", undefined],
+    ["right", "record", "holder.pair[0]"],
+    ["right", "record", "holder.pair[1]"],
+    ["right", "holder.pair[0].touch", undefined],
+  ]);
+});
+
+for (const readFirst of ["first", "second"] as const)
+  test(`holder cycles retain writes and calls with ${readFirst} read first`, () => {
+    const source = ts.createSourceFile(
+      "holder-cycle.ts",
+      [
+        "let first = {};",
+        "let second = first;",
+        "first = second;",
+        "first.text = firstWords;",
+        "second.text = secondWords;",
+        "firstCall(first);",
+        "secondCall(second);",
+      ].join("\n"),
+      ts.ScriptTarget.Latest,
+      true
+    );
+    const values = valueAnalysis(
+      moduleIdentity({ sources: new Map([[source.fileName, source]]), canonical: new Set() })
+    );
+    const declarations = source.statements.flatMap((statement) =>
+      ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []
+    );
+    for (const name of readFirst === "first" ? ["first", "second"] : ["second", "first"]) {
+      const identifier = declarations.find(
+        (item) => ts.isIdentifier(item.name) && item.name.text === name
+      )?.name;
+      if (!identifier || !ts.isIdentifier(identifier))
+        throw new Error(`missing holder cycle fixture ${name}`);
+      expect(
+        values
+          .bound(identifier)
+          .map((value) => value.getText())
+          .filter((text) => text === "firstWords" || text === "secondWords")
+      ).toEqual(name === "first" ? ["firstWords", "secondWords"] : ["secondWords", "firstWords"]);
+      expect(values.handed(identifier).map(({ call }) => call.expression.getText())).toEqual(
+        name === "first" ? ["firstCall", "secondCall"] : ["secondCall", "firstCall"]
+      );
+    }
+  });
+
+test(
+  "repeated holders preserve the first-seen unread-call diagnostic",
+  async () => {
+    const built = fixture();
+    const file = "features/consumer/Consumer.tsx";
+    built.files[file] = [
+      built.files[file],
+      'import {first, second} from "../shared/record";',
+      'import {statusLabel} from "../project/board-model";',
+      "export function Head({status}) {",
+      'const box = {text: ""};',
+      "const left = [box, box];",
+      "const right = [box];",
+      "const shared = {left, right};",
+      "second(shared.right[0], statusLabel(status));",
+      "first(shared.left[0], statusLabel(status));",
+      "return <span>{box.text}</span>;",
+      "}",
+    ].join("\n");
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(1);
+    expect(result.hits, result.output).toEqual([
+      expect.stringMatching(
+        /^hit features\/consumer\/Consumer\.tsx:\d+: outside-the-set status: status words may reach <span> through an unread call of first$/
+      ),
+    ]);
+  },
+  rowLimit("short")
+);

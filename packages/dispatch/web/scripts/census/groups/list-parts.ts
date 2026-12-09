@@ -31,9 +31,16 @@
  *  array/object fields and spreads, also through finite local aliases and destructuring.
  *  Callable choices visit each reachable node once and keep each callable declaration once.
  *  Selected-container choices reuse route-independent field selections and deduplicate candidate
- *  nodes before callers read them. Cache entries keep the complete field path and read mode;
- *  reuse requires that none of their route dependencies is active. Cyclic reads retain their
- *  opaque value, while shorter-path re-entry may still resolve a self-reference.
+ *  nodes before callers read them. Root holder writes are memoized per symbol; field selection
+ *  reads each distinct candidate once against all of its write paths. Holder traversals keep
+ *  separate write and handed-call memos, storing and reusing a result only when none of the
+ *  symbols whose route checks it depends on is active in the incoming route. Dependencies pass
+ *  through cache hits and recomputes. Only equal value nodes or call/argument nodes at the same
+ *  exact path coalesce, in first-seen order; distinct field paths and arguments stay separate.
+ *  Selection cache entries keep the complete field path and read mode, and reuse requires that
+ *  none of their route dependencies is active. Cyclic reads retain their opaque value, while
+ *  shorter-path re-entry may still resolve a self-reference. This finite traversal claims no
+ *  worst-case cost bound.
  *  A selected local arrow is the same callable whether invoked directly or handed to another
  *  call. Array rest selections may reach any source element, retaining later field keys;
  *  object rest keeps the selected key. Literal selectors otherwise keep their field or array

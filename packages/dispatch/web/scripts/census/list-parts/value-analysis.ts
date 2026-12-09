@@ -276,45 +276,94 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
     }
     return found;
   };
-  /** What reaches the value the local `symbol` holds through the names holding it: the items
-   *  `own` picks out of its writes (`writesOf`), and each item a holder reaches at `path` where
-   *  `reaches` says it reaches the value the two share at `at`, with its path made the name's.
-   *  `route` holds the names on the way here, so a cycle of holders ends and a name reached two
-   *  ways is read each way. */
-  const throughHolders = <T extends { path: Key[] }>(
-    symbol: ts.Symbol,
-    route: Set<ts.Symbol>,
+  /** A cached traversal is reusable only when none of the symbols whose route it inspected is
+   *  already active. */
+  const outsideRoute = (
+    dependencies: Set<ts.Symbol>,
+    route: ReadonlySet<ts.Symbol> | ReadonlyMap<ts.Symbol, number>
+  ): boolean => {
+    for (const symbol of dependencies) if (route.has(symbol)) return false;
+    return true;
+  };
+  type HolderItem = Writes["into"][number] | Handed;
+  /** What reaches a local name through its holders. Each stable `own`/`reaches` pair owns a memo.
+   *  Store and reuse only results independent of the incoming route, propagating every inspected
+   *  symbol even on hits. Cycles still end at an active name. Keep the first of exactly equal
+   *  items, including their complete paths; distinct paths and call arguments stay separate. */
+  const throughHolders = <T extends HolderItem>(
     own: (writes: Writes) => T[],
     reaches: (path: Key[], at: Key[]) => boolean
-  ): T[] => {
-    if (route.has(symbol)) return [];
-    route.add(symbol);
-    const writes = writesOf(symbol);
-    const found = [...own(writes)];
-    for (const { symbol: holder, at, from } of writes.holders)
-      for (const item of throughHolders(holder, route, own, reaches))
-        if (reaches(item.path, at))
-          found.push({ ...item, path: [...from, ...item.path.slice(at.length)] });
-    route.delete(symbol);
-    return found;
+  ) => {
+    const memo = new Map<ts.Symbol, { items: T[]; dependencies: Set<ts.Symbol> }>();
+    const visit = (
+      symbol: ts.Symbol,
+      route: Set<ts.Symbol>,
+      dependencies?: Set<ts.Symbol>
+    ): T[] => {
+      let saved = memo.get(symbol);
+      if (!saved || !outsideRoute(saved.dependencies, route)) {
+        const read = new Set([symbol]);
+        const items: T[] = [];
+        if (!route.has(symbol)) {
+          route.add(symbol);
+          const writes = writesOf(symbol);
+          const seen = new Map<ts.Node, Map<ts.Expression | undefined, Set<string>>>();
+          const add = (item: T): void => {
+            const node = "value" in item ? item.value : item.call;
+            const argument = "value" in item ? undefined : item.argument;
+            let argumentsOf = seen.get(node);
+            if (!argumentsOf) {
+              argumentsOf = new Map();
+              seen.set(node, argumentsOf);
+            }
+            let paths = argumentsOf.get(argument);
+            if (!paths) {
+              paths = new Set();
+              argumentsOf.set(argument, paths);
+            }
+            const path = JSON.stringify(item.path);
+            if (paths.has(path)) return;
+            paths.add(path);
+            items.push(item);
+          };
+          for (const item of own(writes)) add(item);
+          for (const { symbol: holder, at, from } of writes.holders)
+            for (const item of visit(holder, route, read))
+              if (reaches(item.path, at))
+                add({ ...item, path: [...from, ...item.path.slice(at.length)] });
+          route.delete(symbol);
+        }
+        saved = { items, dependencies: read };
+        if (outsideRoute(read, route)) memo.set(symbol, saved);
+      }
+      if (dependencies) for (const symbol of saved.dependencies) dependencies.add(symbol);
+      return saved.items;
+    };
+    return visit;
   };
+  const ownWrites = (writes: Writes): Writes["into"] => writes.into;
+  const writeReaches = (path: Key[], at: Key[]): boolean =>
+    path.length > at.length && overlap(path, at);
+  const holderWrites = throughHolders(ownWrites, writeReaches);
+  const writesIntoMemo = new Map<ts.Symbol, Writes["into"]>();
   /** What the writes of its file may put inside the object the local `symbol` holds: each write
    *  inside it, with the path of the field written, and each write through a holder inside the
    *  value the two share. A write through the holder that replaces the field holding that value,
-   *  or that writes another of its fields, does not reach it. */
-  const writesInto = (symbol: ts.Symbol, route: Set<ts.Symbol>): Writes["into"] =>
-    throughHolders(
-      symbol,
-      route,
-      (writes) => writes.into,
-      (path, at) => path.length > at.length && overlap(path, at)
-    );
+   *  or that writes another of its fields, does not reach it. Root reads have an empty incoming
+   *  route, so their results are memoized per symbol. */
+  const writesInto = (symbol: ts.Symbol): Writes["into"] => {
+    const saved = writesIntoMemo.get(symbol);
+    if (saved !== undefined) return saved;
+    const found = holderWrites(symbol, new Set());
+    writesIntoMemo.set(symbol, found);
+    return found;
+  };
+  const ownCalls = (writes: Writes): Handed[] => writes.calls;
   /** The calls the value the local `symbol` holds may be handed to: each call handed it or a
    *  field of it, and each call handed a part of a holder's value that holds, or lies inside, the
    *  value the two share; unlike a write, a call handed the shared value itself, or an object
-   *  around it, reaches inside it. */
-  const callsInto = (symbol: ts.Symbol, route: Set<ts.Symbol>): Handed[] =>
-    throughHolders(symbol, route, (writes) => writes.calls, overlap);
+   *  around it, reaches inside it. Its holder memo is separate from the writes memo. */
+  const callsInto = throughHolders(ownCalls, overlap);
   /** The value a declaration starts with: its initializer, a parameter's default, or the value a
    *  for-in or for-of head declaring it iterates. */
   const initial = (
@@ -399,7 +448,7 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
       : []),
     ...(ts.isBindingElement(declaration) ? stateWrites(declaration) : []),
     ...writesOf(symbol).own,
-    ...writesInto(symbol, new Set()).map(({ value }) => value),
+    ...writesInto(symbol).map(({ value }) => value),
   ];
   /** A literal container reached through wrappers and finite local aliases. Multiple possible
    *  values and array-rest bindings have no reliable source spread layout; keep them unresolved. */
@@ -470,12 +519,6 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
   };
   type Selection = { values: ts.Expression[]; dependencies: Set<ts.Symbol> };
   const selectedMemo = new Map<ts.Expression, Map<string, Selection>>();
-  /** A cached selection is reusable only when none of the symbols whose route it inspected is
-   *  already active. This includes route checks made while resolving literal spread layouts. */
-  const outsideRoute = (dependencies: Set<ts.Symbol>, route: Map<ts.Symbol, number>): boolean => {
-    for (const symbol of dependencies) if (route.has(symbol)) return false;
-    return true;
-  };
   /** Read a finite field path without flattening sibling fields. Follow local aliases,
    *  patterns, literal spreads and choices; retain the value reached at an unsupported read,
    *  as bound values do for a call result. `route` records the least remaining path length per
@@ -595,10 +638,15 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
       initializer !== undefined
         ? ownValues(symbol, declaration)
         : boundValues(symbol, route, dependencies);
-    const into = writesInto(symbol, new Set());
-    for (const value of values) {
-      const writes = into.filter((write) => write.value === value);
-      if (writes.length === 0) add(value, path);
+    const into = new Map<ts.Expression, Writes["into"]>();
+    for (const write of writesInto(symbol)) {
+      const entries = into.get(write.value);
+      if (entries) entries.push(write);
+      else into.set(write.value, [write]);
+    }
+    for (const value of new Set(values)) {
+      const writes = into.get(value);
+      if (writes === undefined) add(value, path);
       else
         for (const write of writes)
           if ((includeDeeper || write.path.length <= path.length) && overlap(path, write.path))
