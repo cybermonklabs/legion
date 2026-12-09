@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
 import {
@@ -234,9 +234,10 @@ const DISPATCH_TOOL_TIMEOUT_MS = 120_000
  * leaves it. The fixed helpers an ordinary command starts keep the `process` rule: the tmux pane
  * lookup and the git remote lookups (`../envoy-client/src/dispatch-cwd.ts`) and the `!` token
  * command of the session's own envoy.json (`../envoy-client/src/envoy-config.ts`), whose argv the
- * code or the account's configuration fixes and whose working directory and environment this
- * server sets (`dispatchCommandEnv`, the calling thread's turn directory); no tool argument reaches
- * them. `tests/codex-dispatch-tool.test.ts` lists each one in the bundle with why. The tool runs
+ * code or the account's configuration fixes, whose program only the absolute entries of this
+ * server's `PATH` find, and whose working directory and environment this server sets
+ * (`dispatchCommandEnv`, the calling thread's turn directory); no tool argument reaches them.
+ * `tests/codex-dispatch-tool.test.ts` lists each one in the bundle with why. The tool runs
  * only a command named in {@link DISPATCH_TOOL_COMMANDS} whose three fields are each `null`, and
  * refuses any option listed in `refusedOptions` (for a command that stays inside the rules on its
  * own, except when that option leaves the calling session or a rule).
@@ -431,12 +432,27 @@ const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   XDG_STATE_HOME: false,
 }
 
+/** The `PATH` the `dispatch` child gets when no entry of this server's own is absolute. */
+const DISPATCH_TOOL_DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+/**
+ * The absolute entries of `path`, in order, else {@link DISPATCH_TOOL_DEFAULT_PATH}. An empty or
+ * relative entry names a directory of the child's working directory, the calling thread's turn
+ * directory, which a checkout fills: there it would choose which `tmux`, `jj` or `git` the CLI's
+ * fixed helpers start, outside Codex's sandbox.
+ */
+function absolutePathEntries(path: string | undefined): string {
+  const entries = (path ?? "").split(delimiter).filter((entry) => isAbsolute(entry))
+  return entries.length > 0 ? entries.join(delimiter) : DISPATCH_TOOL_DEFAULT_PATH
+}
+
 /**
  * The environment handed to `dist/dispatch.js` for a `dispatch` tool call of `sessionId`. Drops
  * every variable a `dispatch` command reads a session id from (`SESSION_VARIABLES`) so attribution
  * comes only from `sessionId` (Codex's calling thread), and sets `DISPATCH_HOST=codex` and
  * `CODEX_THREAD_ID`. Credential and state paths resolve from this server's directory, never from
- * the checkout the child runs in.
+ * the checkout the child runs in, and `PATH` keeps only its absolute entries
+ * (`absolutePathEntries`), so no program of the checkout runs as one of the CLI's helpers.
  */
 export function dispatchCommandEnv(
   baseEnv: Readonly<Record<string, string | undefined>>,
@@ -457,6 +473,7 @@ export function dispatchCommandEnv(
     env[name] = path === "" ? value : resolve(path)
   }
   for (const variable of SESSION_VARIABLES) delete env[variable]
+  env["PATH"] = absolutePathEntries(baseEnv["PATH"])
   env["CODEX_HOME"] = options.home
   env["CODEX_THREAD_ID"] = options.sessionId
   env["DISPATCH_HOST"] = "codex"

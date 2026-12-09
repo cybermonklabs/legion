@@ -401,6 +401,7 @@ and does not register.
   Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
   If that configuration names no Dispatch, the child runs in the plugin's own directory instead, so no checkout file can turn Dispatch on.
   Bun's `--no-env-file --config=/dev/null` stops a checkout's `.env` and `bunfig.toml` preload from changing the child before the CLI starts.
+  The child's `PATH` keeps only the server's absolute `PATH` entries, else `/usr/local/bin:/usr/bin:/bin`, so an empty or relative entry cannot make a checkout's program run as the `tmux`, `jj` or `git` that the CLI starts.
   On the shared Codex app server, Envoy tools also require `_meta.threadId`; alternate turn metadata no longer supplies a thread.
 - A message reaches an idle session through `codex queue`, which Codex takes as a new turn a few
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the

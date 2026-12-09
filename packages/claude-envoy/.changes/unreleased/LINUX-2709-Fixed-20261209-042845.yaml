@@ -13,7 +13,9 @@ body: |-
   another session. Its Dispatch server and credential come only from the server's configuration:
   a checkout's `.envoy/envoy.json` cannot replace them, and Bun reads neither the checkout's
   `.env` files nor its `bunfig.toml` preloads. Relative credential and sign-in paths keep the
-  server's working directory rather than reading a file of the same name in the checkout. Where
+  server's working directory rather than reading a file of the same name in the checkout. The
+  command drops empty and relative `PATH` entries, so its working directory cannot select a
+  `tmux`, `jj` or `git` through those entries. Where
   the machine's identity is a device login, an allowed command still refreshes that existing
   sign-in in its one shared file, as before. Run `proxy` and `login` from a terminal with the
   package's `bin/dispatch`.

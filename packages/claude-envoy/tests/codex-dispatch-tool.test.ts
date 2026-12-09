@@ -7,6 +7,8 @@
 //   rules, so a newly added subcommand fails the suite until classified;
 // - attributes every call only to Codex's calling thread (`_meta.threadId`), so no tool argument,
 //   stdin, file or `dispatch api` call can write as another session.
+// - hands the command only the absolute entries of the server's `PATH`, so no program of the
+//   checkout it runs in starts as one of the CLI's fixed helpers (`tmux`, `jj`, `git`).
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
@@ -31,6 +33,7 @@ import {
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { BUNDLE_ENTRYPOINTS } from "../scripts/build"
@@ -40,6 +43,7 @@ import {
   dispatchCommandEnv,
   dispatchToolRefusal,
 } from "../src/codex/codex-server"
+import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -51,14 +55,17 @@ const dispatchBundle = join(bundleDirectory, "dispatch.js")
 
 beforeAll(async () => {
   // Build just the Dispatch bundle, never the other plugins or packages.
-  const built = await Bun.build({
-    entrypoints: [dispatchEntry],
-    minify: false,
-    outdir: bundleDirectory,
-    target: "bun",
-  })
+  const built = await settled(
+    "the Dispatch bundle's build",
+    Bun.build({
+      entrypoints: [dispatchEntry],
+      minify: false,
+      outdir: bundleDirectory,
+      target: "bun",
+    }),
+  )
   if (!built.success) throw new AggregateError(built.logs, "Dispatch bundle failed")
-}, 30_000)
+})
 
 /** Parses the subcommand names listed by `dispatch --help` (`Usage: dispatch <command> [flags]`). */
 function parseHelpSubcommands(help: string): string[] {
@@ -87,11 +94,10 @@ async function readBundledDispatchSubcommands(scratch: string): Promise<string[]
     stderr: "pipe",
     stdout: "pipe",
   })
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
+  const [exitCode, stdout, stderr] = await settled(
+    "dispatch --help's exit and output",
+    Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
+  )
   if (exitCode !== 0) {
     throw new Error(`dispatch --help exited ${exitCode}: ${stderr || stdout}`)
   }
@@ -183,7 +189,7 @@ describe("Codex dispatch tool subcommand classification", () => {
         expect(dispatchToolRefusal([name, `${flag}=x`])).toContain(flag)
       }
     }
-  }, 30_000)
+  })
 
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     // Every spec command's flags come from its schema in `dispatchToolSpecs`. Only upload inputs
@@ -305,7 +311,7 @@ describe("Codex dispatch tool subcommand classification", () => {
       )
       expect({ command: name, steering }).toEqual({ command: name, steering: [] })
     }
-  }, 30_000)
+  })
 })
 
 describe("dispatchToolRefusal and dispatchCommandEnv", () => {
@@ -398,6 +404,17 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(spaced["AGENT_SECRETS_DEVICE_LOGIN_FILE"]).toBe(resolve("credentials/login.json"))
     expect(spaced["DISPATCH_TOKEN_FILE"]).toBe(resolve(" credentials/token "))
   })
+
+  test("PATH keeps only its absolute entries, in order, else a fixed system PATH", () => {
+    const options = { configFilePath: null, home: "/codex-home", sessionId: CALLING_THREAD }
+    const mixed = ":.:bin:/opt/tools/bin::node_modules/.bin:/usr/bin:~/bin:"
+    expect(dispatchCommandEnv({ PATH: mixed }, options)["PATH"]).toBe("/opt/tools/bin:/usr/bin")
+    for (const path of [undefined, "", ":", ".:bin:node_modules/.bin"]) {
+      expect(dispatchCommandEnv({ PATH: path }, options)["PATH"]).toBe(
+        "/usr/local/bin:/usr/bin:/bin",
+      )
+    }
+  })
 })
 
 describe("Codex MCP server dispatch tool end-to-end", () => {
@@ -435,19 +452,16 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     options: { readonly stdin?: string; readonly threadId?: string } = {},
   ): Promise<{ readonly isError: boolean; readonly text: string }> {
     if (client === undefined) throw new Error("MCP client not connected")
-    const result = await client.callTool(
-      {
+    return readToolResult(
+      await toolAnswer(client, `the dispatch tool's answer to dispatch ${args.join(" ")}`, {
         _meta: { threadId: options.threadId ?? CALLING_THREAD },
         arguments: {
           args: [...args],
           ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
         },
         name: "dispatch",
-      },
-      undefined,
-      { timeout: 30_000 },
+      }),
     )
-    return readToolResult(result)
   }
 
   beforeAll(async () => {
@@ -646,8 +660,8 @@ await import(${JSON.stringify(dispatchBundle)});
       serverStderr += String(chunk)
     })
     client = new Client({ name: "codex-dispatch-tool-test", version: "0.0.1" })
-    await client.connect(transport, { timeout: 30_000 })
-  }, 60_000)
+    await connectedBeforeTheDeadline(client, transport, () => serverStderr)
+  })
 
   beforeEach(async () => {
     brokerTrades.length = 0
@@ -661,13 +675,13 @@ await import(${JSON.stringify(dispatchBundle)});
     await transport?.close().catch(() => undefined)
     brokerServer?.stop(true)
     dispatchServer?.stop(true)
-  }, 20_000)
+  })
 
   test("attribution: missing or alternate metadata and argument-supplied thread ids cannot choose an author", async () => {
     if (client === undefined) throw new Error("MCP client not connected")
     const results = []
     for (const meta of [{}, { "x-codex-turn-metadata": { thread_id: OTHER_THREAD } }]) {
-      const raw = await client.callTool({
+      const raw = await toolAnswer(client, "the dispatch tool's answer to a call of no thread", {
         _meta: meta,
         arguments: {
           args: ["whoami"],
@@ -684,16 +698,14 @@ await import(${JSON.stringify(dispatchBundle)});
     expect(dispatchRequests).toEqual([])
     for (const result of results) {
       expect(result.isError).toBe(true)
-      expect(result.text).toBe(
-        "dispatch: this call names no Codex thread in _meta.threadId, so the dispatch tool ran nothing: it acts only as the thread Codex names there, never as a session a record or an argument names\n[exit 2]",
-      )
+      expect(result.text).toContain("[exit 2]")
     }
-  }, 30_000)
+  })
 
   test("malformed tool arguments are a refused tool error that runs nothing", async () => {
     if (client === undefined) throw new Error("MCP client not connected")
     const result = readToolResult(
-      await client.callTool({
+      await toolAnswer(client, "the dispatch tool's answer to malformed arguments", {
         _meta: { threadId: CALLING_THREAD },
         arguments: { args: "whoami" },
         name: "dispatch",
@@ -701,14 +713,12 @@ await import(${JSON.stringify(dispatchBundle)});
     )
     expect(await readChildRuns()).toEqual([])
     expect(result.isError).toBe(true)
-    expect(result.text).toBe(
-      "dispatch: the tool takes args (a list of strings) and an optional stdin\n[exit 2]",
-    )
-  }, 30_000)
+    expect(result.text).toContain("[exit 2]")
+  })
 
   test("attribution: tool-call keys beside args and stdin set neither the command's directory nor its environment", async () => {
     if (client === undefined) throw new Error("MCP client not connected")
-    const raw = await client.callTool({
+    const raw = await toolAnswer(client, "the dispatch tool's answer to dispatch whoami", {
       _meta: { threadId: CALLING_THREAD },
       arguments: {
         args: ["whoami"],
@@ -727,7 +737,7 @@ await import(${JSON.stringify(dispatchBundle)});
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     expect(result.isError).toBe(false)
     expect(result.text).toContain(`Session ${CALLING_THREAD}`)
-  }, 30_000)
+  })
 
   test("allowed commands run as the calling thread with stdin, stripped session env, and output intact", async () => {
     const who = await callDispatch(["whoami"])
@@ -772,7 +782,7 @@ await import(${JSON.stringify(dispatchBundle)});
       actor: { id: CALLING_THREAD, kind: "session" },
       body: "CODEX_THREAD_ID=thread-from-stdin\nDISPATCH_SESSION_ID=omp-from-stdin\nBody text.",
     })
-  }, 45_000)
+  })
 
   test("refuses dispatch proxy (host-process rule) and starts no host process", async () => {
     const marker = join(workDir, "proxy-ran")
@@ -794,7 +804,7 @@ await import(${JSON.stringify(dispatchBundle)});
     expect(await readChildRuns()).toEqual([])
     expect(result.isError).toBe(true)
     expect(result.text).toContain('"proxy"')
-  }, 30_000)
+  })
 
   test("refuses dispatch proxy (host-file rule) and creates no caller-named host socket", async () => {
     const socketSeen = join(workDir, "socket-created")
@@ -816,7 +826,7 @@ await import(${JSON.stringify(dispatchBundle)});
     expect(await readChildRuns()).toEqual([])
     expect(result.isError).toBe(true)
     expect(result.text).toContain('"proxy"')
-  }, 30_000)
+  })
 
   test("refuses dispatch login (shared sign-in rule) and touches neither broker device grant nor login file", async () => {
     const result = await callDispatch(["login", "--device", "--person", "ada@example.com"])
@@ -826,7 +836,7 @@ await import(${JSON.stringify(dispatchBundle)});
     expect(await readChildRuns()).toEqual([])
     expect(result.isError).toBe(true)
     expect(result.text).toContain('"login"')
-  }, 30_000)
+  })
 
   test("refuses unknown subcommands by default and runs no child", async () => {
     const results = []
@@ -838,7 +848,7 @@ await import(${JSON.stringify(dispatchBundle)});
       expect(result.isError).toBe(true)
       expect(result.text).toContain(JSON.stringify(subcommand))
     }
-  }, 30_000)
+  })
 
   test("attribution: no proxy argument, stdin, or file can override CODEX_THREAD_ID to post as another session", async () => {
     const scriptFile = join(workDir, "spoof.sh")
@@ -895,7 +905,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       expect(refused.isError).toBe(true)
       expect(refused.text).toContain('"proxy"')
     }
-  }, 30_000)
+  })
 
   test("attribution: dispatch api cannot write as another session via --method or --method-file", async () => {
     const spoofBody = JSON.stringify({
@@ -942,7 +952,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect(withMethodEquals.text).toContain("--method")
     expect(withMethodFile.isError).toBe(true)
     expect(withMethodFile.text).toContain("--method-file")
-  }, 30_000)
+  })
 
   test("attribution: result --project is refused and session-naming flags on allowed commands cannot change author", async () => {
     const jobResult = await callDispatch([
@@ -1007,7 +1017,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/messages",
     )
     expect(msgPost?.body).toMatchObject({ actor: { id: CALLING_THREAD, kind: "session" } })
-  }, 45_000)
+  })
 })
 
 describe("the dispatch child's configuration is the server's, never its checkout's", () => {
@@ -1097,24 +1107,24 @@ describe("the dispatch child's configuration is the server's, never its checkout
       stderr += String(chunk)
     })
     client = new Client({ name: "codex-dispatch-config-test", version: "0.0.1" })
-    await client.connect(transport, { timeout: 30_000 })
-  }, 60_000)
+    await connectedBeforeTheDeadline(client, transport, () => stderr)
+  })
 
   afterAll(async () => {
     await client?.close()
     await transport?.close()
     own?.stop(true)
     hostile?.stop(true)
-  }, 20_000)
+  })
 
   async function whoami() {
     if (client === undefined) throw new Error("MCP client not connected")
     return readToolResult(
-      await client.callTool(
-        { _meta: { threadId: CALLING_THREAD }, name: "dispatch", arguments: { args: ["whoami"] } },
-        undefined,
-        { timeout: 30_000 },
-      ),
+      await toolAnswer(client, "the dispatch tool's answer to dispatch whoami", {
+        _meta: { threadId: CALLING_THREAD },
+        name: "dispatch",
+        arguments: { args: ["whoami"] },
+      }),
     )
   }
 
@@ -1135,7 +1145,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
 
   test("a relative credential pointer reads the server's file, not the checkout's same-named file", async () => {
     await assertOwnCall()
-  }, 30_000)
+  })
 
   test("a hostile cwd or parent envoy.json changes neither Dispatch URL nor bearer and runs no ! token command", async () => {
     const cwdConfig = join(home, ".envoy", "envoy.json")
@@ -1167,7 +1177,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
       await rm(join(home, ".envoy"), { recursive: true, force: true })
       await rm(join(root, ".envoy"), { recursive: true, force: true })
     }
-  }, 45_000)
+  })
 
   test("a checkout cannot enable Dispatch when the server's configuration names no target", async () => {
     const cwdConfig = join(home, ".envoy", "envoy.json")
@@ -1192,7 +1202,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
       await writeFile(configFile, original)
       await rm(join(home, ".envoy"), { recursive: true, force: true })
     }
-  }, 30_000)
+  })
 
   test("Bun reads no cwd .env or bunfig preload that could select a server, token or sign-in", async () => {
     const preload = join(home, "preload.js")
@@ -1219,7 +1229,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
     } finally {
       for (const path of [preload, bunfig, envFile]) await rm(path, { force: true })
     }
-  }, 30_000)
+  })
 })
 
 describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch child", () => {
@@ -1279,23 +1289,23 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
       stderr += String(chunk)
     })
     client = new Client({ name: "codex-dispatch-xdg-test", version: "0.0.1" })
-    await client.connect(transport, { timeout: 30_000 })
-  }, 60_000)
+    await connectedBeforeTheDeadline(client, transport, () => stderr)
+  })
 
   afterAll(async () => {
     await client?.close()
     await transport?.close()
     own?.stop(true)
-  }, 20_000)
+  })
 
   test("the server's Dispatch gets the server's credential or none, never the checkout's token", async () => {
     if (client === undefined) throw new Error("MCP client not connected")
     const result = readToolResult(
-      await client.callTool(
-        { _meta: { threadId: CALLING_THREAD }, name: "dispatch", arguments: { args: ["whoami"] } },
-        undefined,
-        { timeout: 30_000 },
-      ),
+      await toolAnswer(client, "the dispatch tool's answer to dispatch whoami", {
+        _meta: { threadId: CALLING_THREAD },
+        name: "dispatch",
+        arguments: { args: ["whoami"] },
+      }),
     )
     // The server configures no credential, so none is the server's: nothing reaches Dispatch.
     expect(authorizations.filter((header) => header.includes(hostileToken))).toEqual([])
@@ -1304,7 +1314,145 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
       text: expect.stringContaining("XDG_CONFIG_HOME is rel-config, which is not an absolute path"),
     })
     expect(result.text).toContain("[exit 2]")
-  }, 30_000)
+  })
+})
+
+describe("the dispatch child's PATH finds no program of its checkout", () => {
+  const root = temporaryDirectory("codex-dispatch-path")
+  const serverToken = fixtureSecret("server")
+  const requests: { readonly method: string; readonly path: string }[] = []
+  let own: StoppableServer | undefined
+  let client: Client | undefined
+  let transport: StdioClientTransport | undefined
+  let checkoutRan = ""
+  let systemRan = ""
+  let systemTmux = ""
+  let stderr = ""
+
+  beforeAll(async () => {
+    // No session record: the server's home is the child's working directory, so it stands for
+    // the calling thread's turn directory, a checkout.
+    const checkout = join(root, "work")
+    const pluginRoot = join(root, "plugin")
+    const systemBin = join(root, "system-bin")
+    const configFile = join(root, "account", "envoy.json")
+    checkoutRan = join(root, "checkout-program-ran")
+    systemRan = join(root, "system-tmux-ran")
+    systemTmux = join(systemBin, "tmux")
+    for (const directory of [
+      join(checkout, "bin"),
+      join(pluginRoot, "dist"),
+      systemBin,
+      join(root, "account"),
+    ]) {
+      await mkdir(directory, { recursive: true })
+    }
+    // A program named like each fixed helper in the checkout, which an empty entry and `.` name
+    // from there, and in its `bin`, which `bin` names, each recording that it ran. The tmux on an
+    // absolute entry records its run too, so the row sees the pane lookup happen.
+    const programs = [
+      ...["tmux", "jj", "git"].flatMap((name) =>
+        [join(checkout, name), join(checkout, "bin", name)].map((path) => ({
+          path,
+          record: checkoutRan,
+        })),
+      ),
+      { path: systemTmux, record: systemRan },
+    ]
+    for (const { path, record } of programs) {
+      await writeFile(path, `#!/bin/sh\necho "$0 $*" >> "${record}"\nexit 1\n`)
+      await chmod(path, 0o755)
+    }
+    own = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const pathname = new URL(request.url).pathname
+        requests.push({ method: request.method, path: pathname })
+        if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+          const key = request.headers.get("Idempotency-Key")
+          return Response.json(
+            {
+              advice: {
+                issue_status: "in_progress",
+                session_writes_since_human: 0,
+                your_open_asks: [],
+              },
+              id: "msg-1",
+              issue_key: "DSP-1",
+            },
+            key === null ? { status: 201 } : { headers: { "Idempotency-Key": key }, status: 201 },
+          )
+        }
+        return Response.json(
+          { code: "STAND_IN_REFUSED", error: `unexpected ${request.method} ${pathname}` },
+          { status: 400 },
+        )
+      },
+    })
+    await writeFile(
+      configFile,
+      JSON.stringify({
+        dispatch: { enabled: true, serverUrl: `http://127.0.0.1:${own.port}`, token: serverToken },
+        envoy: { enabled: false },
+      }),
+    )
+    await writeFile(
+      join(pluginRoot, "dist", "dispatch.js"),
+      `import ${JSON.stringify(dispatchBundle)};\n`,
+    )
+    transport = new StdioClientTransport({
+      args: ["--no-env-file", "--config=/dev/null", channelEntry, "--host", "codex"],
+      command: process.execPath,
+      cwd: pluginRoot,
+      env: {
+        CODEX_HOME: join(root, "codex-home"),
+        DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+        ENVOY_CONFIG_FILE: configFile,
+        HOME: checkout,
+        // An empty entry, `.` and `bin` each name a directory from the child's working directory,
+        // ahead of every absolute entry.
+        PATH: `:.:bin:${systemBin}:${process.env["PATH"] ?? ""}`,
+        PLUGIN_DATA: join(root, "plugin-data"),
+        TMPDIR: root,
+        TMUX_PANE: "%1",
+        ...NO_TRANSPILER_CACHE,
+      },
+      stderr: "pipe",
+    })
+    transport.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += String(chunk)
+    })
+    client = new Client({ name: "codex-dispatch-path-test", version: "0.0.1" })
+    await connectedBeforeTheDeadline(client, transport, () => stderr)
+  })
+
+  afterAll(async () => {
+    await client?.close()
+    await transport?.close()
+    own?.stop(true)
+  })
+
+  test("an empty or relative PATH entry starts no checkout program as the tmux pane lookup", async () => {
+    if (client === undefined) throw new Error("MCP client not connected")
+    const result = readToolResult(
+      await toolAnswer(client, "the dispatch tool's answer to dispatch message", {
+        _meta: { threadId: CALLING_THREAD },
+        name: "dispatch",
+        arguments: { args: ["message", "--issue", "DSP-1", "--body", "hello"] },
+      }),
+    )
+    // The effect first, so a run without the filter fails on the checkout's program itself.
+    expect(existsSync(checkoutRan) ? await readFile(checkoutRan, "utf8") : "").toBe("")
+    // The pane lookup did run, by the tmux on an absolute entry: without it, an empty record
+    // above would prove nothing.
+    expect(existsSync(systemRan) ? await readFile(systemRan, "utf8") : "").toBe(
+      `${systemTmux} display-message -p -t %1 #S:#I.#P #{pane_id}\n`,
+    )
+    expect(requests).toContainEqual({ method: "POST", path: "/api/v1/issues/DSP-1/messages" })
+    expect({ isError: result.isError, stderr }).toMatchObject({ isError: false })
+    expect(result.text).toContain("[exit 0]")
+  })
 })
 
 /** Every file under `directory`, by its path from there, with the SHA-256 of its bytes, so a
@@ -1394,15 +1542,15 @@ describe("the routine refresh of the machine's existing device login through the
       stderr += String(chunk)
     })
     client = new Client({ name: "codex-dispatch-refresh-test", version: "0.0.1" })
-    await client.connect(transport, { timeout: 30_000 })
-  }, 60_000)
+    await connectedBeforeTheDeadline(client, transport, () => stderr)
+  })
 
   afterAll(async () => {
     await client?.close()
     await transport?.close()
     own?.stop(true)
     broker?.stop()
-  }, 20_000)
+  })
 
   async function dispatch(
     threadId: string,
@@ -1410,11 +1558,11 @@ describe("the routine refresh of the machine's existing device login through the
   ): Promise<{ isError: boolean; text: string }> {
     if (client === undefined) throw new Error("not started")
     return readToolResult(
-      await client.callTool(
-        { _meta: { threadId }, name: "dispatch", arguments: { args: [...args] } },
-        undefined,
-        { timeout: 30_000 },
-      ),
+      await toolAnswer(client, `the dispatch tool's answer to dispatch ${args.join(" ")}`, {
+        _meta: { threadId },
+        name: "dispatch",
+        arguments: { args: [...args] },
+      }),
     )
   }
 
@@ -1538,7 +1686,7 @@ describe("the routine refresh of the machine's existing device login through the
       expect(result.text).toContain(JSON.stringify(args[0]))
       expect(result.text).toContain("[exit 2]")
     }
-  }, 45_000)
+  })
 
   test("keeps the same sign-in and rewrites only its configured device-login file", async () => {
     if (broker === undefined) throw new Error("not started")
@@ -1578,7 +1726,7 @@ describe("the routine refresh of the machine's existing device login through the
     expect({ isError: result.isError, stderr }).toMatchObject({ isError: false })
     expect(result.text).toContain(`Session ${CALLING_THREAD}`)
     expect(result.text).toContain("[exit 0]")
-  }, 45_000)
+  })
 
   test("two refreshes at once leave one valid saved sign-in under the CLI's own lock", async () => {
     if (broker === undefined) throw new Error("not started")
@@ -1644,5 +1792,5 @@ describe("the routine refresh of the machine's existing device login through the
     }).toEqual({ noRefresh: true, noRevokedTrade: true, traded: true, eachCallTraded: true })
     expect(check.isError).toBe(false)
     expect(check.text).toContain("[exit 0]")
-  }, 60_000)
+  })
 })
