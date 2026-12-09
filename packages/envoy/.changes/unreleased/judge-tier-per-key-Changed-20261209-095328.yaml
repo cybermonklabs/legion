@@ -2,14 +2,19 @@ kind: Changed
 body: |-
   `agent-secrets secret create` and `retag` write a judge-tier key with `--tier judge`, `--guidance`
   and `--max-grant`; the `--judge` flag and the numeric `judge` tag are gone. A judge-tier key
-  needs nonblank `guidance` of at most 2,000 Unicode code points and an explicit `max-grant` from
-  `1s` to `15m`. The policy load refuses a judge-tier `azure-login`, `admin`,
-  `anthropic-federation` or service-owned key. The model judge decides each key of a request in a
-  call of its own and stores each key's result (migration `0059_judge_key_records`). It hands only
-  the undecided keys to their people, and it leaves to a person each key whose stated use is to
-  approve a seed run or a pull request that changes `root/`. Each owner lists and revokes only the
-  judge's grants on its own keys. `airlock-mutants.sh` holds each mutant to both `patch --fuzz=0`
-  and `git apply --check`, and `judge-check.sh` adds the checks `a1` to `a6` and `b1` to `b5`.
+  needs `guidance` of at most 2,000 Unicode code points that holds a character a reader sees (white
+  space and format characters alone are blank) and an explicit `max-grant` from `1s` to `15m`. The
+  policy load refuses a judge-tier `azure-login`, `admin`, `anthropic-federation` or service-owned
+  key. The model judge decides each key of a request in a call of its own, reads a reply that names
+  a member twice as no verdict, and stores each key's result (migration `0059_judge_key_records`).
+  It hands only the undecided keys to their people, and it leaves to a person each key whose stated
+  use is to approve a seed run or a pull request that changes `root/`. A request whose keys are all
+  granted but whose final grant check failed for a cause that can pass later stays pending, and the
+  sweeper runs the check again. Each owner lists, revokes and dismisses only the judge's grants and
+  expired requests on its own keys. `GET /v1/settings` adds `judge`, and `secret show` prints the
+  effective cap of a key of any tier. `airlock-mutants.sh` holds each mutant to both
+  `patch --fuzz=0` and `git apply --check`, and `judge-check.sh` adds the checks `a1` to `a6` and
+  `b1` to `b5`.
 time: 2026-12-09T09:53:28Z
 custom:
   Issue: judge-tier-per-key
