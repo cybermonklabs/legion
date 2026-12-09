@@ -1,15 +1,23 @@
 import { harnessPorts } from "./harness-ports";
 
 // Minimal GitHub App API for the architecture-source access check, the
-// architecture importer, the delivery reconcile, the issue header's GitHub link and a
-// reference card: the installation lookup, the installation-token mint, the repository read
-// that proves the minted token works, the exact branch read a source's save makes, the
-// commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
+// architecture importer, the delivery reconcile, the issue header's GitHub link, a
+// reference card and the results read: the installation lookup, the installation-token mint, the
+// repository read that proves the minted token works, the exact branch read a source's save makes,
+// the commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
 // holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
 // request and as the issue GitHub also answers it as, with its head's check runs and workflow
-// runs. Tests seed per-repository state through
-// /__fixture/repos and read how many times the server asked for each commit's check runs
+// runs, and its commits where the fixture names their messages. Tests seed per-repository state
+// through /__fixture/repos and read how many times the server asked for each commit's check runs
 // through /__fixture/requests; the server reaches this via DISPATCH_GITHUB_API_BASE.
+//
+// Every request outside the fixture routes is also counted by the dependency it reads (its route
+// family, its key, its page and its attempt), which /__fixture/requests answers beside the
+// check-runs counts, with the peak of requests in flight. A fixture can hold each request of a
+// route for a delay (/__fixture/delays), answer a key a fault of its choosing a number of times
+// (/__fixture/faults), and gate an installation's requests behind the first answer of a route
+// (/__fixture/gate). None of them is set until a fixture sets it, so every other user of the fake
+// gets the answers it always got.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
@@ -31,6 +39,10 @@ interface FakePull {
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
+  /** The messages of the pull request's commits, oldest first: what
+   *  `GET /repos/{o}/{r}/pulls/{n}/commits` answers, a hundred a page. Unset, that read answers
+   *  404, as it did before the fake served it. */
+  readonly commit_messages?: readonly string[];
 }
 
 /** One check run of a commit, in the check suite `check_suite_id` names. GitHub always answers
@@ -153,17 +165,341 @@ function countCheckRunRead(repo: string, sha: string): void {
   checkRunReads.set(repo, commits);
 }
 
-// FAKE_GITHUB_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
-// port bound, which e2e/harness-start.ts reads.
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: harnessPorts().fakeGithub.port,
-  async fetch(request, server) {
+/** The dependency one request reads, keyed as Dispatch's results read keys it: a repository and a
+ *  commit for a commit's pull requests and check runs, a repository and a number for a pull
+ *  request and its commits, a repository and the two sides of a comparison, a repository for its
+ *  installation and repository reads, and an installation id for the installation's grant and
+ *  token. `page` is the page asked for, 1 for a route that has no pages. */
+interface RequestKey {
+  readonly route: string;
+  readonly key: string;
+  readonly page: number;
+}
+
+/** The route family, key and page of one request, matched in the order the routes below match. */
+function requestKeyOf(method: string, url: URL): RequestKey {
+  const path = url.pathname;
+  const page = Math.max(1, Number(url.searchParams.get("page") ?? 1) || 1);
+  const app = path.match(/^\/app\/installations\/(\d+)(\/access_tokens)?$/);
+  if (app !== null) {
+    const route = app[2] === undefined ? "installation_grant" : "access_token";
+    return { key: app[1] ?? "", page: 1, route };
+  }
+  if (path === "/app/installations") return { key: "app", page: 1, route: "installations" };
+  if (path === "/installation/repositories") {
+    return { key: "token", page, route: "installation_repositories" };
+  }
+  if (method === "POST" && path === "/graphql")
+    return { key: "graphql", page: 1, route: "graphql" };
+  const repository = path.match(/^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/);
+  if (repository === null) return { key: path, page: 1, route: "other" };
+  const repo = `${repository[1]}/${repository[2]}`;
+  const rest = repository[3] ?? "";
+  const rules: readonly [RegExp, string, (match: RegExpMatchArray) => string, boolean][] = [
+    [/^\/installation$/, "installation", () => repo, false],
+    [/^\/actions\/workflows\/([^/]+)\/runs$/, "workflow_runs", (m) => `${repo}:${m[1]}`, true],
+    [
+      /^\/actions\/runs$/,
+      "commit_workflow_runs",
+      () => `${repo}@${url.searchParams.get("head_sha") ?? ""}`,
+      true,
+    ],
+    [/^\/pulls\/(\d+)\/commits$/, "pull_commits", (m) => `${repo}#${m[1]}`, true],
+    [/^\/pulls\/(\d+)$/, "pull", (m) => `${repo}#${m[1]}`, false],
+    [/^\/issues\/(\d+)$/, "issue", (m) => `${repo}#${m[1]}`, false],
+    [/^\/commits\/([^/]+)\/check-runs$/, "check_runs", (m) => `${repo}@${m[1]}`, true],
+    [/^\/commits\/([^/]+)\/pulls$/, "commit_pulls", (m) => `${repo}@${m[1]}`, false],
+    [/^\/compare\/(.+)$/, "compare", (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`, false],
+    [
+      /^\/git\/ref\/heads\/([^/]+)$/,
+      "branch_ref",
+      (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`,
+      false,
+    ],
+    [/^\/commits\/([^/]+)$/, "commit", (m) => `${repo}@${decodeURIComponent(m[1] ?? "")}`, false],
+    [/^\/git\/trees\/([^/]+)$/, "tree", (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`, false],
+    [/^\/git\/blobs\/([^/]+)$/, "blob", (m) => `${repo}:${m[1]}`, false],
+    [/^$/, "repository", () => repo, false],
+  ];
+  for (const [pattern, route, keyOf, paged] of rules) {
+    const match = rest.match(pattern);
+    if (match !== null) return { key: keyOf(match), page: paged ? page : 1, route };
+  }
+  return { key: `${repo}${rest}`, page: 1, route: "other" };
+}
+
+/** Where one request stood against the gate when it reached the fake (`FakeGate`): before the gate
+ *  fired, the one request that fired it, held from the firing until the release, or after the
+ *  release. */
+type GatePhase = "before" | "fired" | "held" | "after_release";
+
+/** One request of GitHub's API the fake answered, every route but `/__fixture/*` and `/healthz`:
+ *  its route family and key (`requestKeyOf`), its page, its attempt at that key and page (a
+ *  request is the next attempt of the one before it only where that one was answered 502 or 504,
+ *  or its caller went away first, the answers Dispatch's GitHub reads retry), the installation
+ *  whose token it carried, when it reached the fake and when the fake answered it (milliseconds
+ *  since the epoch), the delay it was held for, whether a fault or the gate answered it, its gate
+ *  phase, and whether its caller went away before the answer. The token itself is never kept. */
+interface AnsweredRequest {
+  readonly seq: number;
+  readonly method: string;
+  readonly route: string;
+  readonly key: string;
+  readonly page: number;
+  readonly attempt: number;
+  readonly installation: number | null;
+  readonly t0: number;
+  readonly delay_ms: number;
+  readonly gate: GatePhase | null;
+  status: number;
+  t1: number;
+  fault: boolean;
+  aborted: boolean;
+}
+
+/** The counts of one key of one route: its requests, its fetches (a first page asked for at a
+ *  first attempt, so a key read again later is a second fetch, and a retry or a later page is
+ *  part of the fetch before it), its answers by status, its requests by page, and the most
+ *  attempts any one page took. */
+interface KeyCounts {
+  requests: number;
+  fetches: number;
+  statuses: Record<string, number>;
+  pages: Record<string, number>;
+  most_attempts: number;
+}
+
+/** A fault a fixture sets (`PUT /__fixture/faults`): each request of `route` whose key is `key`,
+ *  or any key of the repository `repo` (`owner/repo`), or any key of the route when both are
+ *  unset, is answered `status` with `body` (GitHub's error body when unset) and `headers`, the
+ *  first `count` times for each key, and as the fixture's repositories say after that. */
+interface FakeFault {
+  readonly route: string;
+  readonly key?: string;
+  readonly repo?: string;
+  readonly status: number;
+  readonly count: number;
+  readonly body?: unknown;
+  readonly headers?: Record<string, string>;
+}
+
+/** A gate a fixture sets (`PUT /__fixture/gate`) on the requests carrying the token of
+ *  `installation`: the first of them to `route` is answered `status` with `body` and `headers`,
+ *  and every one of them that arrives after that waits until `POST /__fixture/gate/release`, then
+ *  is answered as it would have been. A request that arrives after the release is answered at
+ *  once and counted as such (`after_release`), so a fixture that releases once its caller has
+ *  recorded the first answer reads how many requests its caller sent after it. */
+interface FakeGate {
+  readonly installation: number;
+  readonly route: string;
+  readonly status: number;
+  readonly body?: unknown;
+  readonly headers?: Record<string, string>;
+}
+
+// The accounting of every request /__fixture/requests answers beside checkRunReads, emptied with it
+// by every PUT /__fixture/repos and by PUT /__fixture/requests. The log keeps the first
+// `answeredLogLimit` requests and counts the rest it drops, so a long-lived harness holds a bounded
+// list; the counts by key hold one entry per key.
+const answeredLogLimit = 50_000;
+let answeredLog: AnsweredRequest[] = [];
+let answeredDropped = 0;
+let answeredSeq = 0;
+let keyCounts = new Map<string, Map<string, KeyCounts>>();
+let lastAnswers = new Map<string, AnsweredRequest>();
+const inFlight = new Map<string, number>();
+let peakInFlight = new Map<string, number>();
+
+// What a fixture set: a delay in milliseconds for each route, the faults and what each has spent
+// for each key, and the gate. All three are empty until a fixture sets them, and no seed resets
+// them.
+let delays = new Map<string, number>();
+let faults: readonly FakeFault[] = [];
+let faultsSpent = new Map<string, number>();
+let gate:
+  | {
+      readonly spec: FakeGate;
+      fired: { readonly key: string; readonly at: number } | null;
+      released: boolean;
+      readonly release: () => void;
+      readonly opened: Promise<void>;
+    }
+  | undefined;
+
+function forgetRequests(): void {
+  checkRunReads = new Map();
+  answeredLog = [];
+  answeredDropped = 0;
+  keyCounts = new Map();
+  lastAnswers = new Map();
+  peakInFlight = new Map(inFlight);
+}
+
+function now(): number {
+  return performance.timeOrigin + performance.now();
+}
+
+/** The fault that answers a request of `at`, spending one of its answers for that key, or
+ *  undefined. */
+function spendFault(at: RequestKey): FakeFault | undefined {
+  for (const [index, fault] of faults.entries()) {
+    if (fault.route !== at.route) continue;
+    if (fault.key !== undefined && fault.key !== at.key) continue;
+    if (
+      fault.repo !== undefined &&
+      at.key !== fault.repo &&
+      !["@", "#", ":"].some((mark) => at.key.startsWith(`${fault.repo}${mark}`))
+    ) {
+      continue;
+    }
+    const spent = faultsSpent.get(`${index} ${at.key}`) ?? 0;
+    if (spent >= fault.count) continue;
+    faultsSpent.set(`${index} ${at.key}`, spent + 1);
+    return fault;
+  }
+  return undefined;
+}
+
+function bump(counts: Map<string, number>, name: string, by: number): number {
+  const next = (counts.get(name) ?? 0) + by;
+  counts.set(name, next);
+  return next;
+}
+
+/** Answers one request of GitHub's API through `answer`, the fake's own answer, and counts it:
+ *  the delay a fixture set for its route first, then the gate, then a fault, and the fake's answer
+ *  where neither answered it. */
+async function answerCounted(
+  request: Request,
+  server: { timeout(request: Request, seconds: number): void },
+  answer: () => Promise<Response>
+): Promise<Response> {
+  const url = new URL(request.url);
+  const at = requestKeyOf(request.method, url);
+  // The installation whose token the request carries (`Bearer ghs_fake_<id>`, the token the mint
+  // below answers), or null; the token itself is never kept.
+  const token = request.headers.get("Authorization")?.match(/^Bearer ghs_fake_(\d+)$/)?.[1];
+  const installation = token === undefined ? null : Number(token);
+  const last = lastAnswers.get(`${at.route} ${at.key} ${at.page}`);
+  const retried =
+    last !== undefined &&
+    last.t1 > 0 &&
+    (last.status === 502 || last.status === 504 || last.aborted);
+  const delay = delays.get(at.route) ?? 0;
+  let phase: GatePhase | null = null;
+  if (gate !== undefined && installation === gate.spec.installation) {
+    if (gate.released) phase = "after_release";
+    else if (gate.fired !== null) phase = "held";
+    else if (at.route === gate.spec.route) phase = "fired";
+    else phase = "before";
+    if (phase === "fired") gate.fired = { at: now(), key: at.key };
+  }
+  const record: AnsweredRequest = {
+    aborted: false,
+    attempt: retried && last !== undefined ? last.attempt + 1 : 1,
+    delay_ms: delay,
+    fault: false,
+    gate: phase,
+    installation,
+    key: at.key,
+    method: request.method,
+    page: at.page,
+    route: at.route,
+    seq: ++answeredSeq,
+    status: 0,
+    t0: now(),
+    t1: 0,
+  };
+  lastAnswers.set(`${at.route} ${at.key} ${at.page}`, record);
+  if (answeredLog.length < answeredLogLimit) answeredLog.push(record);
+  else answeredDropped++;
+  const routes = keyCounts.get(at.route) ?? new Map<string, KeyCounts>();
+  keyCounts.set(at.route, routes);
+  const counts = routes.get(at.key) ?? {
+    fetches: 0,
+    most_attempts: 0,
+    pages: {},
+    requests: 0,
+    statuses: {},
+  };
+  routes.set(at.key, counts);
+  counts.requests++;
+  if (at.page === 1 && record.attempt === 1) counts.fetches++;
+  counts.pages[String(at.page)] = (counts.pages[String(at.page)] ?? 0) + 1;
+  counts.most_attempts = Math.max(counts.most_attempts, record.attempt);
+  for (const name of ["*", at.route]) {
+    const open = bump(inFlight, name, 1);
+    peakInFlight.set(name, Math.max(peakInFlight.get(name) ?? 0, open));
+  }
+  let response: Response;
+  try {
+    if (delay > 0 || phase === "held") server.timeout(request, 0);
+    if (delay > 0) await Bun.sleep(delay);
+    const faulted = phase === "fired" ? gate?.spec : spendFault(at);
+    if (faulted !== undefined) {
+      record.fault = true;
+      response = Response.json(faulted.body ?? { message: "Server Error" }, {
+        headers: faulted.headers,
+        status: faulted.status,
+      });
+    } else {
+      if (phase === "held" && gate !== undefined) await gate.opened;
+      response = await answer();
+    }
+  } finally {
+    for (const name of ["*", at.route]) bump(inFlight, name, -1);
+  }
+  record.status = response.status;
+  record.aborted = request.signal.aborted;
+  record.t1 = now();
+  counts.statuses[String(response.status)] = (counts.statuses[String(response.status)] ?? 0) + 1;
+  return response;
+}
+
+/** What GET /__fixture/requests answers beside `check_runs`: the counts of every key of every
+ *  route, the totals, the peak of requests in flight at once (`*` for every route together), the
+ *  delays, faults and gate the fixture set, and the log of each request. */
+function answeredRequests(): Record<string, unknown> {
+  const routes: Record<string, Record<string, KeyCounts>> = {};
+  const totals: Record<string, { requests: number; fetches: number; keys: number }> = {};
+  let requests = 0;
+  let fetches = 0;
+  for (const [route, keys] of keyCounts) {
+    routes[route] = Object.fromEntries(keys);
+    const total = { fetches: 0, keys: keys.size, requests: 0 };
+    for (const counts of keys.values()) {
+      total.requests += counts.requests;
+      total.fetches += counts.fetches;
+    }
+    totals[route] = total;
+    requests += total.requests;
+    fetches += total.fetches;
+  }
+  return {
+    delays_ms: Object.fromEntries(delays),
+    faults,
+    gate: gate === undefined ? null : { ...gate.spec, fired: gate.fired, released: gate.released },
+    log: answeredLog,
+    log_dropped: answeredDropped,
+    peak_in_flight: Object.fromEntries(peakInFlight),
+    routes,
+    totals: { fetches, requests, routes: totals },
+  };
+}
+
+/** The fake's own answer to one request: its fixture routes, and the routes of GitHub's API, which
+ *  the listener below answers through `answerCounted`. `server` is the listener, whose idle bound a
+ *  held answer lifts. */
+const fake = {
+  async answer(
+    request: Request,
+    server: { timeout(request: Request, seconds: number): void }
+  ): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "PUT" && url.pathname === "/__fixture/repos") {
       const seeded = (await request.json()) as Record<string, FakeRepo>;
       repos = new Map(Object.entries(seeded));
-      checkRunReads = new Map();
+      forgetRequests();
       return Response.json({ ok: true });
     }
 
@@ -172,7 +508,43 @@ const server = Bun.serve({
         check_runs: Object.fromEntries(
           [...checkRunReads].map(([repo, commits]) => [repo, Object.fromEntries(commits)])
         ),
+        ...answeredRequests(),
       });
+    }
+
+    // Every count above goes, as a seed empties them, and the repositories stay.
+    if (request.method === "PUT" && url.pathname === "/__fixture/requests") {
+      forgetRequests();
+      return Response.json({ ok: true });
+    }
+
+    // `{"<route>": <ms>}`: each request of a route waits that long before it is answered.
+    if (request.method === "PUT" && url.pathname === "/__fixture/delays") {
+      delays = new Map(Object.entries((await request.json()) as Record<string, number>));
+      return Response.json({ ok: true });
+    }
+
+    // `[FakeFault]`, which replaces the faults set before and what they had spent.
+    if (request.method === "PUT" && url.pathname === "/__fixture/faults") {
+      faults = (await request.json()) as FakeFault[];
+      faultsSpent = new Map();
+      return Response.json({ ok: true });
+    }
+
+    // `FakeGate`, or null for none; a gate set before is released first, so nothing waits on it.
+    if (request.method === "PUT" && url.pathname === "/__fixture/gate") {
+      gate?.release();
+      const spec = (await request.json()) as FakeGate | null;
+      const { promise: opened, resolve: release } = Promise.withResolvers<void>();
+      gate = spec === null ? undefined : { fired: null, opened, release, released: false, spec };
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "POST" && url.pathname === "/__fixture/gate/release") {
+      if (gate === undefined) return Response.json({ message: "no gate is set" }, { status: 409 });
+      gate.released = true;
+      gate.release();
+      return Response.json({ fired: gate.fired, ok: true });
     }
 
     const installation = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/installation$/);
@@ -286,6 +658,28 @@ const server = Bun.serve({
         title: seeded.title,
         updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
       });
+    }
+
+    // A seeded pull request's commits, a page of `per_page` at a time, for a pull request whose
+    // fixture names their messages: what Dispatch's attribution reads where the title, the body,
+    // the branch and the links name no issue. Any other falls through to the 404 at the end, as
+    // every pull request's commits did before this route.
+    const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
+    const messages =
+      pullCommits === null
+        ? undefined
+        : repos.get(`${pullCommits[1]}/${pullCommits[2]}`)?.pulls?.[pullCommits[3] ?? ""]
+            ?.commit_messages;
+    if (request.method === "GET" && messages !== undefined) {
+      return Response.json(
+        pageOf(
+          messages.map((message, index) => ({
+            commit: { message },
+            sha: new Bun.CryptoHasher("sha1").update(`${url.pathname} ${index}`).digest("hex"),
+          })),
+          url
+        )
+      );
     }
 
     // GitHub's issues read answers for a pull request too, as the issue every pull request is,
@@ -496,6 +890,18 @@ const server = Bun.serve({
 
     if (url.pathname === "/healthz") return Response.json({ ok: true });
     return new Response("not found", { status: 404 });
+  },
+};
+
+// FAKE_GITHUB_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
+// port bound, which e2e/harness-start.ts reads.
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: harnessPorts().fakeGithub.port,
+  fetch(request, server) {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/__fixture/") || path === "/healthz") return fake.answer(request, server);
+    return answerCounted(request, server, () => fake.answer(request, server));
   },
 });
 

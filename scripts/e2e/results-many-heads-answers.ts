@@ -1,0 +1,571 @@
+// What results-many-heads.ts judges an answer by (scripts/e2e/docs/results-many-heads.md): the
+// normalization two answers are compared after, and the checks each cell makes of an answer of
+// `GET /api/v1/issues/{key}/results`, of the GitHub requests a read made, and of the credential
+// table. Everything here is pure over its arguments, so the checker's own negative controls (cell
+// 8) hand it planted answers and read what it says.
+import type { Manifest } from "./results-many-heads-fixture";
+
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+export type JsonObject = { [key: string]: JsonValue };
+
+export function isObject(value: JsonValue | undefined): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The narrowing every reader of a parsed answer goes through: an object or an empty one, the
+ *  objects of an array, a string or a number as text, and a number or null. */
+export const objectOf = (value: JsonValue | undefined): JsonObject =>
+  isObject(value) ? value : {};
+export const objectsOf = (value: JsonValue | undefined): JsonObject[] =>
+  Array.isArray(value) ? value.filter(isObject) : [];
+export const textOf = (value: JsonValue | undefined): string =>
+  typeof value === "string" || typeof value === "number" ? String(value) : "";
+export const numberOf = (value: JsonValue | undefined): number | null =>
+  typeof value === "number" ? value : null;
+
+/** A value JSON.parse made, which is a JsonValue by construction: the one cast of parsed JSON. */
+export function parsedJson(text: string): JsonValue {
+  return JSON.parse(text) as JsonValue;
+}
+
+// --- normalization ---------------------------------------------------------------------------
+
+/** A generated id: a UUID, wherever it stands in a string. */
+const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+/** A time as the server writes one: RFC 3339, with or without fractions. */
+const isoTimePattern = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g;
+/** A time as a client may print one: a date and a clock time, with an optional zone. */
+const printedTimePattern =
+  /\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?: ?(?:UTC|Z|[+-]\d\d:?\d\d))?/g;
+/** An age a client may print beside a time: `12 minutes ago`, `3h ago`. */
+const agePattern =
+  /\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|secs?|seconds?|mins?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b/g;
+
+/** One normalized value with what the normalization replaced: each id to the name it took, in the
+ *  order the walk met them, and how many times it replaced. */
+export interface Normalized<T> {
+  readonly value: T;
+  readonly ids: Readonly<Record<string, string>>;
+  readonly times: number;
+}
+
+/** Replaces the generated parts of a string: each UUID with `<id:n>`, n its place among the ids
+ *  `ids` has met, and each time `pattern` matches with `<time>`, or `<age> ago` for an age. */
+function normalizeString(
+  text: string,
+  ids: Map<string, string>,
+  count: { times: number },
+  patterns: readonly RegExp[]
+): string {
+  let out = text;
+  for (const pattern of patterns) {
+    out = out.replace(pattern, (match) => {
+      count.times++;
+      return match.endsWith(" ago") ? "<age> ago" : "<time>";
+    });
+  }
+  return out.replace(uuidPattern, (id) => {
+    const key = id.toLowerCase();
+    const name = ids.get(key) ?? `<id:${ids.size + 1}>`;
+    ids.set(key, name);
+    return name;
+  });
+}
+
+/** An answer with its generated ids and times replaced and its object keys sorted, so two answers
+ *  of one state are equal as JSON text. A string field holding a UUID anywhere (a result's id, a
+ *  document's id, a reference that carries one) takes `<id:n>`; one holding a time (`created_at`,
+ *  a basis's `learned_at.at`, a retraction's time) takes `<time>`. Nothing else changes: an
+ *  answer, a reason, a commit, a pull request's number, an array's order and a count all compare
+ *  as they are. */
+export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
+  const ids = new Map<string, string>();
+  const count = { times: 0 };
+  const walk = (value: JsonValue): JsonValue => {
+    if (typeof value === "string") return normalizeString(value, ids, count, [isoTimePattern]);
+    if (Array.isArray(value)) return value.map(walk);
+    if (!isObject(value)) return value;
+    const sorted: JsonObject = {};
+    for (const key of Object.keys(value).sort()) sorted[key] = walk(value[key] ?? null);
+    return sorted;
+  };
+  const value = walk(answer);
+  return { ids: Object.fromEntries(ids), times: count.times, value };
+}
+
+/** What a client printed, with each UUID, each time and each age replaced as `normalizeAnswer`
+ *  replaces them, so the text of two reads of one state compares equal. */
+export function normalizeText(text: string): Normalized<string> {
+  const ids = new Map<string, string>();
+  const count = { times: 0 };
+  const value = normalizeString(text, ids, count, [isoTimePattern, printedTimePattern, agePattern]);
+  return { ids: Object.fromEntries(ids), times: count.times, value };
+}
+
+/** The paths where two normalized answers differ, `limit` of them at most, each with both values
+ *  shortened: `$.checks[3].pass_stands.answer: "unknown", want "no"`. */
+export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
+  const out: string[] = [];
+  const short = (value: JsonValue | undefined) =>
+    value === undefined ? "absent" : JSON.stringify(value).slice(0, 160);
+  const walk = (a: JsonValue | undefined, b: JsonValue | undefined, path: string) => {
+    if (out.length >= limit || JSON.stringify(a) === JSON.stringify(b)) return;
+    if (Array.isArray(a) && Array.isArray(b)) {
+      if (a.length !== b.length) out.push(`${path}: ${a.length} items, want ${b.length}`);
+      for (let index = 0; index < Math.min(a.length, b.length); index++) {
+        walk(a[index], b[index], `${path}[${index}]`);
+      }
+      return;
+    }
+    if (isObject(a) && isObject(b)) {
+      for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
+        walk(a[key], b[key], `${path}.${key}`);
+      }
+      return;
+    }
+    out.push(`${path}: ${short(a)}, want ${short(b)}`);
+  };
+  walk(got, want, "$");
+  return out;
+}
+
+/** The first lines where two normalized texts differ, `limit` of them at most. */
+export function textDiff(got: string, want: string, limit = 10): string[] {
+  const a = got.split("\n");
+  const b = want.split("\n");
+  const out: string[] = [];
+  for (let line = 0; line < Math.max(a.length, b.length) && out.length < limit; line++) {
+    if (a[line] !== b[line]) {
+      out.push(
+        `line ${line + 1}: ${JSON.stringify(a[line] ?? null)}, want ${JSON.stringify(b[line] ?? null)}`
+      );
+    }
+  }
+  return out;
+}
+
+// --- reading an answer -----------------------------------------------------------------------
+
+/** The checks of an answer, in its order. */
+export function checksOfAnswer(answer: JsonValue): JsonObject[] {
+  return objectsOf(objectOf(answer).checks);
+}
+
+/** A basis or a subject's basis in one string, so two answers' bases compare: its kind, its
+ *  repository where it names one, its pull request, its commit and its branch. */
+function basisKey(basis: JsonObject): string {
+  return [basis.kind, basis.repo, basis.pull_request, basis.commit, basis.branch]
+    .map(textOf)
+    .join("|");
+}
+
+/** Whether a basis is the head `head` of the main issue: a pull request basis at that commit, of
+ *  that number, in that repository (the own repository's may leave `repo` out). */
+function isHead(
+  basis: JsonObject,
+  head: { repo: string; number: number; head: string },
+  own: string
+) {
+  const repo = textOf(basis.repo);
+  return (
+    basis.kind === "pull_request" &&
+    basis.commit === head.head &&
+    basis.pull_request === head.number &&
+    (repo === head.repo || (repo === "" && head.repo === own))
+  );
+}
+
+/** Where a result's commit stands, in one word: the answer, with its reason after a colon. */
+export function standsOf(result: JsonObject): string {
+  const stands = objectOf(result.commit_stands);
+  const reason = textOf(stands.reason);
+  return reason === "" ? textOf(stands.answer) || "unset" : `${textOf(stands.answer)}:${reason}`;
+}
+
+/** Whether a pass of a check stands, in one word: the answer, with its reason after a colon. */
+export function passOf(check: JsonObject): string {
+  const pass = objectOf(check.pass_stands);
+  const reason = textOf(pass.reason);
+  return reason === "" ? textOf(pass.answer) : `${textOf(pass.answer)}:${reason}`;
+}
+
+const subjectsOf = (check: JsonObject) => objectsOf(objectOf(check.pass_stands).subjects);
+
+// --- what a healthy read must answer ----------------------------------------------------------
+
+/** What a default read of the main issue must answer, by the manifest rather than by another
+ *  read: every check in the document's order; each `before_merge` check comparing with the ten
+ *  open heads and the 196 merged ones, and naming exactly the ten as its subjects, by repository,
+ *  number and commit; each check's pass where the manifest states it; each recorded result under
+ *  its check, standing where the manifest says, and the retracted one carrying its retraction. */
+export function defaultAnswerProblems(answer: JsonValue, manifest: Manifest): string[] {
+  const problems: string[] = [];
+  const checks = checksOfAnswer(answer);
+  const plans = manifest.checks.filter((check) => check.issue === "main");
+  const ids = checks.map((check) => textOf(check.block_id));
+  if (ids.join(",") !== plans.map((plan) => plan.id).join(",")) {
+    problems.push(
+      `the checks are ${ids.join(",")}, want ${plans.map((plan) => plan.id).join(",")}`
+    );
+  }
+  const byId = new Map(manifest.recorded.map((result) => [result.id, result]));
+  for (const check of checks) {
+    const id = textOf(check.block_id);
+    const plan = plans.find((each) => each.id === id);
+    if (plan === undefined) continue;
+    const pass = textOf(objectOf(check.pass_stands).answer);
+    if (plan.pass !== null && pass !== plan.pass) {
+      problems.push(`${id}: a pass stands ${passOf(check)}, want ${plan.pass}`);
+    }
+    if (plan.when === "before_merge") {
+      const bases = objectsOf(check.compared_with);
+      const subjects = subjectsOf(check).map((subject) => objectOf(subject.basis));
+      for (const head of manifest.open_heads) {
+        const name = `${head.repo}#${head.number} at ${head.head.slice(0, 12)}`;
+        if (!bases.some((basis) => isHead(basis, head, manifest.own))) {
+          problems.push(`${id}: no basis is ${name}`);
+        }
+        if (!subjects.some((basis) => isHead(basis, head, manifest.own))) {
+          problems.push(`${id}: no subject is ${name}`);
+        }
+      }
+      if (subjects.length !== manifest.open_heads.length) {
+        problems.push(`${id}: ${subjects.length} subjects, want ${manifest.open_heads.length}`);
+      }
+      const merged = bases.filter(
+        (basis) => basis.kind === "pull_request" && basis.merged === true
+      );
+      if (merged.length !== manifest.merged) {
+        problems.push(`${id}: ${merged.length} merged bases, want ${manifest.merged}`);
+      }
+      if (bases.length !== manifest.open_heads.length + manifest.merged) {
+        problems.push(
+          `${id}: ${bases.length} bases, want ${manifest.open_heads.length + manifest.merged}`
+        );
+      }
+    }
+    const results = objectsOf(check.results);
+    const recorded = manifest.recorded.filter((each) => each.issue === "main" && each.check === id);
+    if (plan.ci === undefined && results.length !== recorded.length) {
+      problems.push(`${id}: ${results.length} results, want ${recorded.length}`);
+    }
+    for (const result of results) {
+      const want = byId.get(textOf(result.id));
+      if (want === undefined) continue;
+      if (want.stands !== null && textOf(objectOf(result.commit_stands).answer) !== want.stands) {
+        problems.push(
+          `${id}: the result at ${want.commit.slice(0, 12)} stands ${standsOf(result)}, want ${want.stands}`
+        );
+      }
+      if (want.retract === true && !isObject(result.retracted)) {
+        problems.push(
+          `${id}: the retracted result at ${want.commit.slice(0, 12)} carries no retraction`
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/** What a read at one commit (`--at`, `?at=`) must answer: every check compares with that commit
+ *  alone, and only the results at it stand at a basis. */
+export function atAnswerProblems(answer: JsonValue, commit: string): string[] {
+  const problems: string[] = [];
+  const checks = checksOfAnswer(answer);
+  if (checks.length === 0) problems.push("the answer holds no check");
+  for (const check of checks) {
+    const id = textOf(check.block_id);
+    const bases = objectsOf(check.compared_with);
+    if (bases.length !== 1 || bases[0]?.commit !== commit) {
+      problems.push(
+        `${id}: compared with ${bases.map(basisKey).join("; ") || "nothing"}, want ${commit}`
+      );
+    }
+    for (const result of objectsOf(check.results)) {
+      const want = result.commit_sha === commit ? "at_basis" : "other_commit";
+      if (textOf(objectOf(result.commit_stands).answer) !== want) {
+        problems.push(
+          `${id}: the result at ${textOf(result.commit_sha).slice(0, 12)} stands ${standsOf(result)}, want ${want}`
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/** The second issue's one check, or undefined. */
+function mergedOnlyCheck(answer: JsonValue, manifest: Manifest): JsonObject | undefined {
+  return checksOfAnswer(answer).find((check) => check.block_id === manifest.merged_only.check);
+}
+
+/** What a healthy default read of the second issue must answer: the open head its discovery
+ *  reveals is a subject, with no result there, so no pass stands, and the three merged heads are
+ *  bases beside it; the result at the last merge's final head stands at it and the revealing one
+ *  at another commit. */
+export function mergedOnlyHealthyProblems(answer: JsonValue, manifest: Manifest): string[] {
+  const check = mergedOnlyCheck(answer, manifest);
+  if (check === undefined) return [`the answer holds no check ${manifest.merged_only.check}`];
+  const problems: string[] = [];
+  const open = { ...manifest.merged_only.open, repo: manifest.own };
+  if (!subjectsOf(check).some((subject) => isHead(objectOf(subject.basis), open, manifest.own))) {
+    problems.push(`no subject is the open #${open.number} at ${open.head.slice(0, 12)}`);
+  }
+  problems.push(...mergedBasesProblems(check, manifest));
+  if (passOf(check) !== "no") problems.push(`a pass stands ${passOf(check)}, want no`);
+  for (const result of objectsOf(check.results)) {
+    const wants: Readonly<Record<string, string>> = {
+      [manifest.merged_only.final_head]: "at_basis",
+      [manifest.merged_only.revealing_commit]: "other_commit",
+    };
+    const want = wants[textOf(result.commit_sha)];
+    if (want !== undefined && textOf(objectOf(result.commit_stands).answer) !== want) {
+      problems.push(
+        `the result at ${textOf(result.commit_sha).slice(0, 12)} stands ${standsOf(result)}, want ${want}`
+      );
+    }
+  }
+  return problems;
+}
+
+function mergedBasesProblems(check: JsonObject, manifest: Manifest): string[] {
+  const bases = objectsOf(check.compared_with);
+  return manifest.merged_only.merged
+    .filter(
+      (merged) =>
+        !bases.some((basis) => isHead(basis, { ...merged, repo: manifest.own }, manifest.own))
+    )
+    .map((merged) => `no basis is the merged #${merged.number} at ${merged.head.slice(0, 12)}`);
+}
+
+/** What the repaired read of the second issue must answer while the discovery that would reveal
+ *  its open head fails: the merged bases stay, the last merge's final head stays a subject with
+ *  the pass recorded there, and the check's pass is not known for `read_failed`, never a pass of
+ *  the merged-only comparison. */
+export function mergedOnlyFaultProblems(answer: JsonValue, manifest: Manifest): string[] {
+  const check = mergedOnlyCheck(answer, manifest);
+  if (check === undefined) return [`the answer holds no check ${manifest.merged_only.check}`];
+  const problems = mergedBasesProblems(check, manifest);
+  const final = subjectsOf(check).find(
+    (subject) => objectOf(subject.basis).commit === manifest.merged_only.final_head
+  );
+  if (final === undefined) {
+    problems.push(
+      `no subject is the last merge's final head ${manifest.merged_only.final_head.slice(0, 12)}`
+    );
+  } else if (final.answer !== "yes") {
+    problems.push(`the last merge's final head reads ${textOf(final.answer)}, want yes`);
+  }
+  if (passOf(check) !== "unknown:read_failed") {
+    problems.push(`a pass stands ${passOf(check)}, want unknown:read_failed`);
+  }
+  return problems;
+}
+
+// --- what a failed discovery must answer ------------------------------------------------------
+
+/** How `failedDiscoveryProblems` reads one cell's answer. */
+export interface FailedDiscoveryRule {
+  /** The commits whose discovery failed. */
+  readonly commits: ReadonlySet<string>;
+  /** The checks whose subjects the cell's faults may move (a CI-proved check whose runs a held
+   *  installation refused), whose subjects are not held to the oracle's. */
+  readonly freeSubjects: readonly string[];
+  /** Whether a check that is no `before_merge` check may read not known too, where the faults
+   *  reach its reads (an installation held for its rate limit). */
+  readonly looseBranchChecks: boolean;
+}
+
+/** What the repaired read must answer where a discovery of a result's commit failed, beside the
+ *  undelayed baseline's answer `oracle`: each result at such a commit reads `unknown` for
+ *  `read_failed` (every commit a cell fails is the own repository's); every other result of
+ *  a check holding one that the oracle places at no basis reads the same; a result the oracle
+ *  places at a basis stays there; each `before_merge` check reads its pass `unknown` for
+ *  `read_failed`, whatever it read before, since the failed discovery could extend the heads it
+ *  needs; each subject the read still names keeps the oracle's answer for it; and every other
+ *  check answers as the oracle does. */
+export function failedDiscoveryProblems(
+  answer: JsonValue,
+  oracle: JsonValue,
+  rule: FailedDiscoveryRule
+): string[] {
+  const problems: string[] = [];
+  const oracleChecks = new Map(
+    checksOfAnswer(oracle).map((check) => [textOf(check.block_id), check])
+  );
+  for (const check of checksOfAnswer(answer)) {
+    const id = textOf(check.block_id);
+    const before = oracleChecks.get(id);
+    if (before === undefined) {
+      problems.push(`${id}: the oracle holds no such check`);
+      continue;
+    }
+    const oracleResults = new Map(
+      objectsOf(before.results).map((result) => [textOf(result.id), result])
+    );
+    const results = objectsOf(check.results);
+    if (check.when !== "before_merge") {
+      const loose = rule.looseBranchChecks && passOf(check).startsWith("unknown");
+      if (!loose && passOf(check) !== passOf(before)) {
+        problems.push(`${id}: a pass stands ${passOf(check)}, the oracle ${passOf(before)}`);
+      }
+      continue;
+    }
+    if (passOf(check) !== "unknown:read_failed") {
+      problems.push(
+        `${id}: a pass stands ${passOf(check)} (the oracle ${passOf(before)}), want unknown:read_failed`
+      );
+    }
+    if (!rule.freeSubjects.includes(id)) {
+      const oracleSubjects = new Map(
+        subjectsOf(before).map((subject) => [basisKey(objectOf(subject.basis)), subject])
+      );
+      for (const subject of subjectsOf(check)) {
+        const key = basisKey(objectOf(subject.basis));
+        const was = oracleSubjects.get(key);
+        const words = (one: JsonObject) => `${textOf(one.answer)}:${textOf(one.reason)}`;
+        if (was === undefined) problems.push(`${id}: a subject the oracle does not name, ${key}`);
+        else if (words(subject) !== words(was)) {
+          problems.push(
+            `${id}: the subject ${key} reads ${words(subject)}, the oracle ${words(was)}`
+          );
+        }
+      }
+    }
+    const holdsFailed = results.some((result) => rule.commits.has(textOf(result.commit_sha)));
+    for (const result of results) {
+      const commit = textOf(result.commit_sha);
+      const was = oracleResults.get(textOf(result.id));
+      const stands = standsOf(result);
+      const at = `${id}: the result at ${commit.slice(0, 12)}`;
+      if (rule.commits.has(commit)) {
+        if (stands !== "unknown:read_failed")
+          problems.push(`${at} stands ${stands}, want unknown:read_failed`);
+        continue;
+      }
+      const oracleStands = was === undefined ? "" : standsOf(was);
+      if (oracleStands === "at_basis" && stands !== "at_basis") {
+        problems.push(`${at} stands ${stands}, the oracle at_basis`);
+      }
+      if (oracleStands === "other_commit" && holdsFailed && stands !== "unknown:read_failed") {
+        problems.push(`${at} stands ${stands}, want unknown:read_failed beside the failed one`);
+      }
+      if (
+        oracleStands === "other_commit" &&
+        stands !== "other_commit" &&
+        stands !== "unknown:read_failed"
+      ) {
+        problems.push(`${at} stands ${stands}, the oracle other_commit`);
+      }
+    }
+  }
+  return problems;
+}
+
+/** The checks of a read whose attribution of an open head failed, after the head's row was found:
+ *  each `before_merge` check reads its pass not known for `read_failed`, never a pass that leaves
+ *  the head out. */
+export function unreadAttributionProblems(answer: JsonValue): string[] {
+  return checksOfAnswer(answer)
+    .filter((check) => check.when === "before_merge" && passOf(check) !== "unknown:read_failed")
+    .map(
+      (check) =>
+        `${textOf(check.block_id)}: a pass stands ${passOf(check)}, want unknown:read_failed`
+    );
+}
+
+// --- GitHub requests --------------------------------------------------------------------------
+
+/** The pages Dispatch reads of a route at most: `maxCommitPages` for a pull request's commits
+ *  (delivery/intake.go) and `ciCheckRunPages` for a head's check runs (api/results_ci.go). */
+const pageBounds: Readonly<Record<string, number>> = { check_runs: 100, pull_commits: 5 };
+/** `githubPageAttempts` (delivery/github_pages.go): the tries one page takes at most. */
+const pageAttempts = 3;
+
+/** The keys one read asked GitHub for more than once, and the requests past the page and retry
+ *  bounds, from the fake's `routes` counts of that read alone (`KeyCounts` of fake-github.ts). */
+export function oncePerKeyProblems(routes: JsonValue): string[] {
+  const problems: string[] = [];
+  for (const [route, keys] of Object.entries(objectOf(routes))) {
+    for (const [key, raw] of Object.entries(objectOf(keys))) {
+      const counts = objectOf(raw);
+      const fetches = numberOf(counts.fetches) ?? 0;
+      const attempts = numberOf(counts.most_attempts) ?? 0;
+      const lastPage = Math.max(1, ...Object.keys(objectOf(counts.pages)).map(Number));
+      if (fetches > 1) {
+        problems.push(
+          `${route} ${key}: ${fetches} fetches (${textOf(counts.requests)} requests) in one read`
+        );
+      }
+      if (attempts > pageAttempts) {
+        problems.push(`${route} ${key}: a page took ${attempts} attempts, past ${pageAttempts}`);
+      }
+      if (lastPage > (pageBounds[route] ?? 1)) {
+        problems.push(`${route} ${key}: page ${lastPage} asked, past ${pageBounds[route] ?? 1}`);
+      }
+    }
+  }
+  return problems;
+}
+
+// --- credentials ------------------------------------------------------------------------------
+
+/** One row of the credential table: a credential class, the request it made, and what the
+ *  server answered; the read-only row also carries the row counts before and after its read. */
+export interface CredentialRow {
+  readonly credential: string;
+  readonly request: string;
+  readonly status: number;
+  readonly code: string;
+  readonly counts_before?: Readonly<Record<string, number>>;
+  readonly counts_after?: Readonly<Record<string, number>>;
+}
+
+/** What each credential row must answer, the status and the code where the row names one. */
+export interface CredentialWant {
+  readonly credential: string;
+  readonly status: number;
+  readonly code?: string;
+}
+
+/** The credential differential: each row the head answers as `want` says and as the base answers
+ *  the same row, and the read-only token's read changes no row count at the head. */
+export function credentialProblems(
+  base: readonly CredentialRow[],
+  head: readonly CredentialRow[],
+  want: readonly CredentialWant[]
+): string[] {
+  const problems: string[] = [];
+  for (const row of want) {
+    const at = head.find((each) => each.credential === row.credential);
+    const was = base.find((each) => each.credential === row.credential);
+    if (at === undefined || was === undefined) {
+      problems.push(`${row.credential}: no row at the ${at === undefined ? "head" : "base"}`);
+      continue;
+    }
+    if (at.status !== was.status || at.code !== was.code) {
+      problems.push(
+        `${row.credential}: the base answers ${was.status} ${was.code}, the head ${at.status} ${at.code}`
+      );
+    }
+    if (at.status !== row.status || (row.code !== undefined && at.code !== row.code)) {
+      problems.push(
+        `${row.credential}: the head answers ${at.status} ${at.code}, want ${row.status} ${row.code ?? ""}`
+      );
+    }
+    if (
+      at.counts_before !== undefined &&
+      JSON.stringify(at.counts_before) !== JSON.stringify(at.counts_after)
+    ) {
+      problems.push(
+        `${row.credential}: the read changed the rows ${JSON.stringify(at.counts_before)} to ${JSON.stringify(at.counts_after)}`
+      );
+    }
+  }
+  return problems;
+}

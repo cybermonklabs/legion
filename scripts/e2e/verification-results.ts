@@ -1,7 +1,7 @@
 // The driver of verification-results.sh: it drives a real envoy-dispatch over HTTP as one session
 // (the run's agent token, each write naming the session as `actor`, but for the role holders it
-// publishes as the Legion daemon of the issue's project, `holdRoles`) and one person (the dev
-// sign-in cookie), seeds the run's fake GitHub, publishes each pull-request event as the
+// publishes as the Legion daemon of the issue's project, `publishRoleHolders`) and one person
+// (the dev sign-in cookie), seeds the run's fake GitHub, publishes each pull-request event as the
 // normalized `pull_request` envelope on the run's own NATS, the one path Dispatch's delivery
 // intake reads, and reads two of its answers back through the `dispatch results` command as well
 // as through the API. Three more cases run the `dispatch` command as a process against the same
@@ -40,10 +40,21 @@ import type {
   CheckResultRecorded,
   IssueSummaryPage,
 } from "@legion/contracts";
-import { connect, StringCodec } from "nats";
+import { connect } from "nats";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from
 // it here. The type import above is erased before the driver runs.
 import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
+import {
+  awaitDeliveryIntake,
+  type DispatchRun,
+  devSignIn,
+  dispatchCall,
+  issuePath,
+  psql,
+  publishPullRequestEnvelope,
+  publishRoleHolders,
+  runDispatchCommand,
+} from "./lib/dispatch-results-rig";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.VERIFICATION_RESULTS_E2E_AGENT_TOKEN ?? "";
@@ -168,31 +179,14 @@ const commits = {
 
 type Json = Record<string, unknown>;
 
-const codec = StringCodec();
 const nats = await connect({ name: "verification-results", servers: natsUrl });
-
-async function call(
-  method: string,
-  path: string,
-  headers: Record<string, string>,
-  body?: Json
-): Promise<unknown> {
-  const response = await fetch(new URL(path, dispatchUrl), {
-    body: body === undefined ? undefined : JSON.stringify(body),
-    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
-    method,
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
-  return text === "" ? undefined : JSON.parse(text);
-}
 
 /** The session's request: the shared agent token, and on a write the session as its `actor`. */
 function asSession(method: string, path: string, body?: Json): Promise<unknown> {
   const headers = { Authorization: `Bearer ${agentToken}` };
   const payload =
     body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } };
-  return call(method, path, headers, payload);
+  return dispatchCall(dispatchUrl, method, path, headers, payload);
 }
 
 /** A write the server refuses, as the case that asserts the refusal reads it: `answer` is its
@@ -223,51 +217,18 @@ async function refusal(method: string, path: string, body: Json): Promise<Refusa
   return { answer: `${response.status} ${code}`, error };
 }
 
-async function signIn(login: string): Promise<string> {
-  const path = `/auth/_dev/signin?login=${encodeURIComponent(login)}`;
-  const response = await fetch(new URL(path, dispatchUrl), { redirect: "manual" });
-  const cookie = response.headers
-    .getSetCookie()
-    .find((header) => header.startsWith("dsession="))
-    ?.split(";")[0];
-  if (response.status !== 302 || cookie === undefined) {
-    throw new Error(`GET ${path}: ${response.status} ${await response.text()}`);
-  }
-  return cookie;
-}
-
 function setupFailed(step: string, error: unknown): never {
   process.stderr.write(`setup ${step} failed: ${error instanceof Error ? error.message : error}\n`);
   process.exit(2);
 }
 
-const personCookie = await signIn(person).catch((error: unknown) => setupFailed("sign-in", error));
+const personCookie = await devSignIn(dispatchUrl, person).catch((error: unknown) =>
+  setupFailed("sign-in", error)
+);
 
 /** The person's request: the session cookie, and the dashboard origin every cookie write needs. */
 function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
-  return call(method, path, { Cookie: personCookie, Origin: origin }, body);
-}
-
-function issuePath(key: string, rest = ""): string {
-  return `/api/v1/issues/${encodeURIComponent(key)}${rest}`;
-}
-
-/** Publishes the session that holds each Legion role of `key`, the issue's whole set, as the
- *  Legion daemon of its project publishes it: `PUT /api/v1/issues/{key}/role-holders` over the
- *  agent token, naming the session `legion-daemon:<PROJECT>`, `<PROJECT>` the key up to its first
- *  `-`. The run's server takes it from that token because it runs without
- *  DISPATCH_LEGION_STATUS_SCOPE and its projects record no proven sessions. Dispatch stores, as a
- *  result's role, the role its recording session holds on the issue it is recorded on. */
-async function holdRoles(key: string, holders: Record<string, string>): Promise<void> {
-  await call(
-    "PUT",
-    issuePath(key, "/role-holders"),
-    { Authorization: `Bearer ${agentToken}` },
-    {
-      actor: { id: `legion-daemon:${key.slice(0, key.indexOf("-"))}`, kind: "session" },
-      holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
-    }
-  );
+  return dispatchCall(dispatchUrl, method, path, { Cookie: personCookie, Origin: origin }, body);
 }
 
 /** The checks of an issue's Verification document, each with the commits and branches its results
@@ -353,27 +314,7 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
  *  Dispatch's intake reads: the envelope's `payload` is the flat string map, and its subject is
  *  `notifications.github.<owner>.<repo>.pr.<number>` with each segment's dots written `_`. */
 async function publishPullRequest(payload: Record<string, string>): Promise<string> {
-  const [owner, name] = repo.split("/");
-  const subject = `notifications.github.${String(owner).replaceAll(".", "_")}.${String(name).replaceAll(".", "_")}.pr.${payload.number}`;
-  const eventID = `verification-results-pr-${payload.number}-${payload.action}-${payload.head_sha.slice(0, 7)}`;
-  nats.publish(
-    subject,
-    codec.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
-  );
-  await nats.flush();
-  return subject;
+  return publishPullRequestEnvelope(nats, repo, payload, "verification-results-pr");
 }
 
 /** One basis of a check, in the words a case compares with: the kind, the commit or the branch
@@ -409,19 +350,9 @@ const dispatchCommand =
     ? join(import.meta.dir, "../../packages/envoy-client/bin/dispatch.ts")
     : dispatchCommandInput;
 
-/** What one run of the `dispatch` command answered: its exit code and what it printed. */
-interface DispatchRun {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-/** Runs the `dispatch` command with `argv` against the run's own server, as the run's session,
- *  and answers its exit code and what it printed, whatever the code. The command is given a home
- *  of its own and the variables that name its host, its session and the server, so no
- *  envoy.json, token file or session state of the caller's is read. Its standard input holds
- *  `stdin`, or nothing when that is absent, and it runs in `cwd`, or in the driver's working
- *  directory when that is absent. */
+/** Runs the `dispatch` command with `argv` against the run's own server, as the run's session
+ *  (runDispatchCommand, which gives it a home of its own and nothing of the caller's), with
+ *  `stdin` on its standard input, in `cwd` and with `token` where a step names them. */
 async function runDispatch(
   argv: readonly string[],
   {
@@ -430,31 +361,13 @@ async function runDispatch(
     token,
   }: { readonly stdin?: string; readonly cwd?: string; readonly token?: string } = {}
 ): Promise<DispatchRun> {
-  const home = mkdtempSync(join(tmpdir(), "verification-results-cli-"));
-  try {
-    const child = Bun.spawn([process.execPath, dispatchCommand, ...argv], {
-      cwd,
-      env: {
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: session,
-        DISPATCH_TOKEN: token ?? agentToken,
-        DISPATCH_URL: dispatchUrl,
-        HOME: home,
-        PATH: process.env.PATH ?? "",
-      },
-      stderr: "pipe",
-      stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-      stdout: "pipe",
-    });
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { code, stderr, stdout };
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
+  return runDispatchCommand([process.execPath, dispatchCommand], argv, {
+    cwd,
+    session,
+    stdin,
+    token: token ?? agentToken,
+    url: dispatchUrl,
+  });
 }
 
 /** One word of a command line as a shell reads it back: bare when it holds no character a shell
@@ -526,28 +439,12 @@ function commandHeadLines(printed: string): string[] {
   return printed.split("\n").filter((line) => line.startsWith("- "));
 }
 
-/** Runs one statement against the run's own database and answers what psql printed, rows bare
- *  and columns separated by `|` (`-tA`). The driver reads and writes one table this way,
- *  pull_request_heads, for the one fixture and the one answer no route of Dispatch carries. */
-async function sql(statement: string): Promise<string> {
-  const child = Bun.spawn(
-    ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
-    { stderr: "pipe", stdout: "pipe" }
-  );
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  if (code !== 0) throw new Error(`psql exited ${code}: ${stderr.trim()}`);
-  return stdout.trim();
-}
-
 /** One stored pull request row, as pull_request_heads holds it: the issue it credits, the
  *  source that decided that issue, its state, the head commit and the attribution rule that
  *  judged it. "absent" where no row is stored yet. */
 async function storedHead(number: number): Promise<string> {
-  const row = await sql(
+  const row = await psql(
+    databaseUrl,
     `select coalesce(issue_key, 'nobody'), attribution_source, state, head_sha, attribution_rule
      from pull_request_heads where repo = '${repo}' and number = ${number}`
   );
@@ -712,35 +609,17 @@ for (const [key, name, defaultRepo] of [
 // The delivery intake binds its durable at boot, with no delivery settings saved, and its first
 // bind starts at the stream's next message, so an envelope published before that bind is never
 // delivered: the setup waits for the durable to be push-bound before any case publishes one.
-{
-  const manager = await nats.jetstreamManager();
-  const deadline = Date.now() + intakeBindWaitMs;
-  let state = "not read";
-  for (;;) {
-    try {
-      const info = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
-      if (info.push_bound) break;
-      state = "created, not push-bound";
-    } catch (error) {
-      state = error instanceof Error ? error.message : String(error);
-    }
-    if (Date.now() >= deadline) {
-      setupFailed(
-        "the delivery intake's bind",
-        `delivery-events is ${state} after ${intakeBindWaitMs} ms`
-      );
-    }
-    await Bun.sleep(pollMs);
-  }
-}
+await awaitDeliveryIntake(nats, intakeBindWaitMs, pollMs).catch((error: unknown) =>
+  setupFailed("the delivery intake's bind", error)
+);
 
 /** Seeds one issue with a spec that marks one requirement and a Verification document holding
  *  `checks`, whose `%KEY%` is the issue's own key — a `serves` is refused unless it names a block
  *  that exists, so the requirement is written with the issue, before any check points at it — and
  *  answers that key. `parent` makes it the child of another issue, which the attribution case
  *  needs: a child's pull request answers for the child's own checks and for no check above it.
- *  The run's session is given the tester role of the issue (`holdRoles`), so each result it
- *  records there is stored as the tester's, which the cases read back.
+ *  The run's session is given the tester role of the issue (`publishRoleHolders`), so each result
+ *  it records there is stored as the tester's, which the cases read back.
  *
  *  `force` is what every seed here needs: the run's issues are all about checks and pull
  *  requests, so a create of the next one is answered 409 POSSIBLE_DUPLICATE naming the issues
@@ -763,7 +642,7 @@ async function seedIssue(
     content: `How ${key} is proved.\n\n${checks.replaceAll("%KEY%", key)}`,
     name: "verification.md",
   });
-  await holdRoles(key, { tester: session });
+  await publishRoleHolders(dispatchUrl, agentToken, key, { tester: session });
   return key;
 }
 
@@ -1827,7 +1706,8 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     { head: commits.attributionStoredMerged, number: 46, state: "merged" },
   ];
   for (const row of stored) {
-    await sql(
+    await psql(
+      databaseUrl,
       `insert into pull_request_heads
          (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
           title, url, attribution_rule)

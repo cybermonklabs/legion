@@ -407,6 +407,17 @@
       "jj": false
     },
     {
+      "script": "results-many-heads.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "RESULTS_MANY_HEADS_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host whose role creates databases, as the job's postgres role does; its prerequisite loop takes go, bun, curl, psql, openssl, python3, git, tar and jq, and it starts no container. It builds the head's and the baseline's envoy-dispatch itself, fetching the baseline by name from the public origin, packs this checkout's client and takes three released clients from the npm registry with their integrity checked, and needs no secret; a run builds twice and makes about seventy cold reads of ten to sixty seconds each",
+      "jj": false
+    },
+    {
       "script": "tar-pin.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

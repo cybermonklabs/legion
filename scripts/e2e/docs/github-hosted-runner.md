@@ -83,6 +83,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `REGISTER_GATE_BASIS_EVIDENCE_DIR`
 
+- `RESULTS_MANY_HEADS_EVIDENCE_DIR`
+
 - `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
 
 - `REVIEW_RANGE_EVIDENCE_DIR`

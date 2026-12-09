@@ -67,6 +67,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [verification-results.sh](docs/verification-results.md)
 
+## [results-many-heads.sh](docs/results-many-heads.md)
+
 ## [child-adoption.sh](docs/child-adoption.md)
 
 ## [sub-architect.sh](docs/sub-architect.md)
@@ -240,6 +242,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 

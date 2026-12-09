@@ -1,0 +1,50 @@
+# lib/dispatch-results-rig.ts
+
+The pieces of a driver that drives a real `envoy-dispatch` over HTTP, its own NATS and its own database, which `verification-results.ts` and `results-many-heads.ts` share.
+
+```ts
+import {
+  awaitDeliveryIntake,
+  devSignIn,
+  dispatchCall,
+  issuePath,
+  psql,
+  publishPullRequestEnvelope,
+  publishRoleHolders,
+  runDispatchCommand,
+} from "./lib/dispatch-results-rig";
+```
+
+Each takes what it acts on as arguments and holds no state of its own, so a driver that imports the module starts nothing until it calls one, and `verification-results.ts` still answers a call with no arguments with its usage and exit 2 (`lib/verification-results-driver.test.ts`).
+
+- `dispatchCall(base, method, path, headers, body?)`
+
+  one request to the server at `base`, with `body` as JSON where there is one, answering the parsed answer, or undefined for an empty one; a status other than 2xx throws, naming the method, the path, the status and the answer's words
+
+- `devSignIn(base, login)`
+
+  the `dsession=` cookie the dev sign-in (`DISPATCH_DEV_SIGNIN=1`) sets for a person, ready for a `Cookie` header
+
+- `issuePath(key, rest?)`
+
+  the path of one issue's route, `/api/v1/issues/<key><rest>`
+
+- `publishRoleHolders(base, agentToken, key, holders)`
+
+  the issue's role holders as its project's Legion daemon publishes them, `PUT /api/v1/issues/{key}/role-holders` over the agent token, naming the session `legion-daemon:<PROJECT>`
+
+- `publishPullRequestEnvelope(nats, repo, payload, idPrefix)`
+
+  one normalized `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, the one path Dispatch's delivery intake reads, with the event id `<idPrefix>-<number>-<action>-<first 7 of the head>`
+
+- `awaitDeliveryIntake(nats, waitMs, pollMs)`
+
+  the bounded wait for the intake's durable `delivery-events` to be push-bound, since its first bind starts at the stream's next message and an envelope published before it is never delivered
+
+- `psql(databaseUrl, statement)`
+
+  one statement through psql, rows bare and columns separated by `|`; psql's failure throws with its own words, which never carry the URL
+
+- `runDispatchCommand(command, argv, {url, token, session, stdin?, cwd?, killAfterMs?})`
+
+  one run of a `dispatch` command (`[bun, <bin/dispatch.ts>]`, or a package's own `bin/dispatch`) against the server at `url`, with a home of its own and the variables that name its host, its session and the server, so nothing of the caller's is read; it answers the exit code, both outputs and the wall time, whatever the code, and kills a run still going after `killAfterMs`
