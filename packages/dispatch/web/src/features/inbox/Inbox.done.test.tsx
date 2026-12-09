@@ -10,7 +10,11 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { answerAgreements, answerThreadReads } from "../../__tests__/send-answers";
+import {
+  answerAgreements,
+  answerAskAnswers,
+  answerThreadReads,
+} from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -347,7 +351,7 @@ function changeReads(): AnswerAskInput[] {
     )
   );
   const sent: AnswerAskInput[] = [];
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async (_id, input) => {
+  const answerAsk = answerAskAnswers().mockImplementation(async (_id, input) => {
     sent.push(input);
     changed = true;
     return answeredQuestion(holdAnswer);
