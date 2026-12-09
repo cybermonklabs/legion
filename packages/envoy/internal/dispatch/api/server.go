@@ -786,7 +786,8 @@ type Background struct {
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
+// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's, the mention sender's,
+// the loop of the results reads' hour line (ciParityState.runHours) and the test hooks'
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
 // keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
 // receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
@@ -800,6 +801,7 @@ func (s *server) waitBackground() {
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
+	s.ciParity.wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
@@ -1020,6 +1022,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.ciParity.total = registerCIParity(deps.Metrics)
+	s.ciParity.startHours(lifetime, ciParityHourClock())
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
