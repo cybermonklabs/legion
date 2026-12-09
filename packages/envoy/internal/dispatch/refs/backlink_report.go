@@ -73,17 +73,16 @@ var backlinkQueueAgeSQL string
 // (a): the oldest at, read with no lock, of the raw marks definition $1 has not taken, those of the
 // shared inbox that no distribution has moved yet and those pending in its own queue, and of its
 // issue marks, null where there is none, each with how many there are. Neither reads another
-// definition's queue rows.
+// definition's rows: each reads the definition's own through a function of migration
+// 20261207084500 that sets enable_seqscan = off for its call alone (backlink_queue_oldest,
+// backlink_issue_marks_oldest), which the fixed query does not call.
 const (
 	backlinkOldestUntakenSQL = `
-		select least(
-				(select m.at from public.backlink_marks m order by m.at limit 1),
-				(select q.at from public.backlink_mark_queue q where q.definition_id = $1 order by q.at limit 1)),
-			(select pg_catalog.count(*) from public.backlink_marks)
-				+ (select pg_catalog.count(*) from public.backlink_mark_queue q where q.definition_id = $1)`
+		select least((select m.at from public.backlink_marks m order by m.at limit 1), q.oldest_at),
+			(select pg_catalog.count(*) from public.backlink_marks) + q.marks
+		from public.backlink_queue_oldest($1) q`
 	backlinkOldestIssueMarkSQL = `
-		select (select i.at from public.backlink_issue_marks i where i.definition_id = $1 order by i.at limit 1),
-			(select pg_catalog.count(*) from public.backlink_issue_marks i where i.definition_id = $1)`
+		select i.oldest_at, i.marks from public.backlink_issue_marks_oldest($1) i`
 )
 
 const (

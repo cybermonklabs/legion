@@ -35,8 +35,13 @@ import (
 //     reach, read in the take's own snapshot, which holds the mark's write - and deletes those
 //     rows, all at one commit, so a worker that stops before it leaves every row to the next one,
 //     and one that stops after it leaves each debt as an issue mark. It reads no other
-//     definition's rows, so a definition retained with no worker (backlinkRetireAfter) costs a
-//     live definition's take nothing;
+//     definition's rows, whatever statistics ANALYZE last took and whichever plan a statement
+//     runs under: each read of the definition's own rows of the queue and of its issue marks, in
+//     this file, the report and the sweep, is a function of migration 20261207084500 that sets
+//     enable_seqscan = off for its call alone, so it reads them through an index whose first
+//     column is definition_id.
+//     So a definition retained with no worker (backlinkRetireAfter) costs a live definition's
+//     take nothing;
 //   - the count pass, for one issue, claims the issue's row of backlink_count_claims, which every
 //     definition shares, so no two workers count one issue at once; checks the catalog still
 //     reads as the definition was registered over; reads the definition's issue marks of the
@@ -265,9 +270,9 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 			break
 		}
 	}
+	// The function answers the issues in their order, which with ordinality keeps.
 	rows, err := w.Pool.Query(ctx, `
-		select issue_key from public.backlink_issue_marks where definition_id = $1
-		group by issue_key order by pg_catalog.min(at), issue_key limit $2
+		select o.issue_key from public.backlink_issues_owed($1, $2) with ordinality o (issue_key, place) order by o.place
 	`, w.Definition, backlinkCountBatch)
 	if err != nil {
 		return pass, fmt.Errorf("list the issues backlink count definition %s owes a count: %w", w.Definition, err)
@@ -294,10 +299,12 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 // take is one take pass: at most backlinkTakeBatch of the definition's own pending raw marks,
 // the lowest ids first, each row locked so no other worker of the definition takes it in the same
 // moment, turned into the definition's issue marks in the same snapshot, and deleted from the
-// definition's queue, at one commit. It reads no other definition's rows. A row a distribution
-// committed is in the take's snapshot only after that distribution read the mark, so the mark's
-// write is in the snapshot the expansion reads. It answers the ids it took, none when another
-// worker's commit refused it (the rows are that worker's, or taken again by a later pass).
+// definition's queue, at one commit. It reads no other definition's rows: backlink_queue_take
+// (migration 20261207084500) reads and locks the rows, the limit and the lock inside its call. A
+// row a distribution committed is in the take's snapshot only after that distribution read the
+// mark, so the mark's write is in the snapshot the expansion reads. It answers the ids it took,
+// none when another worker's commit refused it (the rows are that worker's, or taken again by a
+// later pass).
 func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -305,10 +312,7 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 	}
 	defer tx.Rollback(context.Background())
 	rows, err := tx.Query(ctx, `
-		select q.mark_id from public.backlink_mark_queue q
-		where q.definition_id = $1
-		order by q.mark_id limit $2
-		for update of q skip locked
+		select t.mark_id from public.backlink_queue_take($1, $2) t (mark_id) order by t.mark_id
 	`, w.Definition, backlinkTakeBatch)
 	if err != nil {
 		return takeRefused(fmt.Errorf("read the backlink marks to take: %w", err))
@@ -564,9 +568,10 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 	if err := w.requireCatalog(ctx, tx, issue); err != nil {
 		return counted, err
 	}
-	// (c) The definition's issue marks of the issue, which the commit acknowledges.
+	// (c) The definition's issue marks of the issue, which the commit acknowledges
+	// (backlink_issue_marks_of, migration 20261207084500).
 	rows, err := tx.Query(ctx, `
-		select mark_id, at from public.backlink_issue_marks where definition_id = $1 and issue_key = $2
+		select m.mark, m.marked_at from public.backlink_issue_marks_of($1, $2) m
 	`, w.Definition, issue)
 	if err != nil {
 		return counted, fmt.Errorf("read the backlink marks of %s: %w", issue, err)
@@ -635,11 +640,14 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 			return counted, fmt.Errorf("store the backlink count of %s: %w", issue, err)
 		}
 	}
-	// (g) Exactly the issue marks (c) read: a mark taken since is the next pass's.
-	if _, err := tx.Exec(ctx, `
-		delete from public.backlink_issue_marks where definition_id = $1 and issue_key = $2 and mark_id = any($3::bigint[])
-	`, w.Definition, issue, marks); err != nil {
-		return counted, fmt.Errorf("acknowledge the backlink marks of %s: %w", issue, err)
+	// (g) Exactly the issue marks (c) read: a mark taken since is the next pass's. It runs only
+	// when (c) read marks, since an acknowledgement of none deletes nothing.
+	if len(marks) > 0 {
+		if _, err := tx.Exec(ctx, `
+			delete from public.backlink_issue_marks where definition_id = $1 and issue_key = $2 and mark_id = any($3::bigint[])
+		`, w.Definition, issue, marks); err != nil {
+			return counted, fmt.Errorf("acknowledge the backlink marks of %s: %w", issue, err)
+		}
 	}
 	// (h) The notice of a changed part set, which Postgres delivers at the commit and not before.
 	// An unchanged one sends none.

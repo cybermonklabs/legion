@@ -37,9 +37,10 @@ import (
 // worker's claim holds, which that worker is counting; one whose claim a later commit refused, a
 // count newer than the sweep's snapshot; one the definition already owes a count, by its issue mark
 // or by a raw mark it has not taken that names the issue, in the shared inbox or in its own queue
-// and never another definition's, which the mark loop counts again whatever differs; one the test
-// hold holds (HoldBacklinkIssues); and, while the fill has not ended, one with no stored count,
-// which is the fill's to count.
+// and never another definition's (backlink_owes_issue, a function of migration 20261207084500
+// that sets enable_seqscan = off for its call alone, reads the definition's own), which the mark
+// loop counts again whatever differs; one the test hold holds (HoldBacklinkIssues); and, while
+// the fill has not ended, one with no stored count, which is the fill's to count.
 //
 // It records its start and its end in the definition's row: last_sweep_started_at and
 // last_sweep_ended_at for every sweep, and first_sweep_started_at and first_sweep_ended_at for the
@@ -293,8 +294,7 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 	}
 	var owed, filled, exists bool
 	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from public.backlink_issue_marks where definition_id = $2 and issue_key = $1)
-			or exists (select 1 from public.backlink_mark_queue q where q.definition_id = $2 and $1 = any(q.issues))
+		select public.backlink_owes_issue($2, $1)
 			or exists (select 1 from public.backlink_marks m where $1 = any(m.issues)),
 			coalesce((select d.fill_ended_at is not null from public.backlink_count_definitions d where d.id = $2), false),
 			exists (select 1 from public.issues where key = $1)

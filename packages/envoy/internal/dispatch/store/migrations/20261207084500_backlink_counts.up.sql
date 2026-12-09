@@ -103,6 +103,35 @@
 -- that build's fingerprint as it was. refs' backlinkCountRelations, backlinkCountViews and
 -- backlinkCountFunctions are the lists the build's own statement reads.
 --
+-- The reads of one definition's rows. Every definition's rows share backlink_mark_queue and
+-- backlink_issue_marks, and each read a worker, a report or the sweep makes of them names one
+-- definition. A plan made from statistics that ANALYZE took while that definition held a large
+-- share of a table, or a generic plan, which is planned with no value, can read the definition's
+-- rows by a sequential scan of every definition's, so a definition retained with no worker would
+-- cost each pass of a live one every row it retains. Each such read is therefore a function below
+-- that sets enable_seqscan = off for its call alone, as the mark functions set plan_cache_mode,
+-- so the planner reads the definition's rows through the table's primary key, whose first column
+-- is definition_id, or the queue's index on (definition_id, at), whatever the statistics and the
+-- plan:
+--
+--   - backlink_queue_take(definition, batch), the take, with its limit, its key order and its
+--     lock inside the call;
+--   - backlink_issues_owed(definition, batch), a pass's list of the issues it owes a count;
+--   - backlink_issue_marks_of(definition, issue), a count's read of its issue marks of one issue;
+--   - backlink_owes_issue(definition, issue), the sweep's probe of what it owes of one issue;
+--   - backlink_queue_oldest(definition) and backlink_issue_marks_oldest(definition), the report's
+--     own oldest mark and count of each table;
+--   - backlink_oldest_owed_at(definition), the oldest mark of both for the report's fixed query,
+--     which shares no SQL with the report's own two.
+--
+-- A function's SET clause holds only for its call, and Postgres inlines no function that has one,
+-- so the calling connection's setting is the same after the call, and every other statement, the
+-- count among them, keeps its connection's plan settings. The reads of the shared inbox stay
+-- outside these functions, and so do the expansion and the deletes, which name each mark id.
+-- refs' requireBacklinkReadsBounded holds each read to the definition's own rows, with each
+-- table's statistics taken while the definition held its share of it, under force_custom_plan
+-- and force_generic_plan alike, and holds the connection's enable_seqscan to what it was before.
+--
 -- The triggers are ordinary triggers. The census admits no ENABLE ALWAYS TRIGGER (pgmigrate's
 -- catalogOnlyAlterTable), so a write under session_replication_role = replica (a restore, a
 -- logical-replication apply) or with `alter table … disable trigger user` fires none of them, and
@@ -981,6 +1010,69 @@ language sql stable as $$
     (select pg_catalog.string_agg(line, E'\n' order by name collate "C") from trigger_line),
     'self ' || pg_catalog.pg_get_functiondef(
       pg_catalog.to_regprocedure('public.backlink_count_fingerprint_of(text[], text[], text[])'))))
+$$;
+
+-- The reads of one definition's rows ("The reads of one definition's rows" above says why each
+-- sets enable_seqscan = off for its call alone). The take: at most batch of the definition's
+-- pending raw marks in its queue, the lowest ids first, each row locked and a row another worker
+-- holds skipped (refs.BacklinkWorker.take). It is volatile, as a function that locks rows must be.
+create function public.backlink_queue_take(definition text, batch integer) returns setof bigint
+language sql set enable_seqscan = off as $$
+  select q.mark_id from public.backlink_mark_queue q
+  where q.definition_id = definition
+  order by q.mark_id limit batch
+  for update of q skip locked
+$$;
+
+-- The issues the definition owes a count, at most batch of them, the oldest issue mark first, then
+-- by key (refs.BacklinkWorker.Pass).
+create function public.backlink_issues_owed(definition text, batch integer) returns setof text
+language sql stable set enable_seqscan = off as $$
+  select i.issue_key from public.backlink_issue_marks i
+  where i.definition_id = definition
+  group by i.issue_key order by pg_catalog.min(i.at), i.issue_key limit batch
+$$;
+
+-- The definition's issue marks of issue, each with its at, which a count pass acknowledges
+-- (refs.BacklinkWorker.countIn).
+create function public.backlink_issue_marks_of(definition text, issue text) returns table (mark bigint, marked_at timestamptz)
+language sql stable set enable_seqscan = off as $$
+  select i.mark_id, i.at from public.backlink_issue_marks i
+  where i.definition_id = definition and i.issue_key = issue
+$$;
+
+-- Whether the definition owes issue a count by an issue mark, or by a raw mark pending in its own
+-- queue that names the issue: the sweep's probe, beside its own read of the shared inbox
+-- (refs.BacklinkWorker.sweepIn).
+create function public.backlink_owes_issue(definition text, issue text) returns boolean
+language sql stable set enable_seqscan = off as $$
+  select exists (select 1 from public.backlink_issue_marks i where i.definition_id = definition and i.issue_key = issue)
+    or exists (select 1 from public.backlink_mark_queue q where q.definition_id = definition and issue = any(q.issues))
+$$;
+
+-- The report's own reads of the definition's oldest mark, each read with no lock: the at of the
+-- oldest raw mark pending in its queue, and of its oldest issue mark, null where there is none,
+-- each with how many there are (refs.backlinkOldestUntakenSQL, refs.backlinkOldestIssueMarkSQL).
+create function public.backlink_queue_oldest(definition text) returns table (oldest_at timestamptz, marks bigint)
+language sql stable set enable_seqscan = off as $$
+  select (select q.at from public.backlink_mark_queue q where q.definition_id = definition order by q.at limit 1),
+    (select pg_catalog.count(*) from public.backlink_mark_queue q where q.definition_id = definition)
+$$;
+
+create function public.backlink_issue_marks_oldest(definition text) returns table (oldest_at timestamptz, marks bigint)
+language sql stable set enable_seqscan = off as $$
+  select (select i.at from public.backlink_issue_marks i where i.definition_id = definition order by i.at limit 1),
+    (select pg_catalog.count(*) from public.backlink_issue_marks i where i.definition_id = definition)
+$$;
+
+-- The read of the report's fixed query (refs/backlink_queue_age.sql): the oldest at of the raw
+-- marks pending in the definition's queue and of its issue marks, null where there is none. It
+-- shares no SQL with the report's own two reads above, so a report row whose two ages differ
+-- still shows that one of them is wrong.
+create function public.backlink_oldest_owed_at(definition text) returns timestamptz
+language sql stable set enable_seqscan = off as $$
+  select least((select pg_catalog.min(q.at) from public.backlink_mark_queue q where q.definition_id = definition),
+    (select pg_catalog.min(i.at) from public.backlink_issue_marks i where i.definition_id = definition))
 $$;
 
 -- The triggers, table by table in the order "What it locks" names (refs.backlinkMarkTriggers).
