@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -383,9 +384,10 @@ func (c *watchedConn) fire() {
 		return
 	}
 	if c.own {
-		// The observer cannot read its own backend while that read is the one in question. Each
-		// of its reads is bounded by its statement_timeout well within longtx.After, so one still
-		// open here is a coverage fault, never a pass.
+		// The observer cannot read its own backend while that read is the one in question, so a
+		// read still open here is a coverage fault, never a pass: the candidate stays incomplete
+		// until it ends (finish).
+		c.setIncomplete(true)
 		if !c.cand.ownRead {
 			c.cand.ownRead = true
 			c.coverage(longtx.ReasonOwnRead, c.cand.epoch, -1, -1, nil)
@@ -756,7 +758,9 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-var storePlumbing = []string{"pool.go", "pool_cut.go", "request_time.go", "large_arguments.go", "transaction_watch.go", "transaction_observer.go"}
+// storePlumbing is the store's files whose frames a path skips: they open and run a caller's
+// transaction, so the caller's own frame comes first.
+var storePlumbing = []string{"pool.go", "pool_cut.go", "hold.go", "session_lock.go", "request_time.go", "large_arguments.go", "transaction_watch.go", "transaction_observer.go"}
 
 const (
 	storePackage  = "github.com/sjawhar/envoy/internal/dispatch/store."
@@ -798,12 +802,7 @@ func plumbing(frame runtime.Frame) bool {
 	case strings.HasPrefix(frame.Function, runtimePrefix), strings.HasPrefix(frame.Function, pgxPackage):
 		return true
 	case strings.HasPrefix(frame.Function, storePackage):
-		base := filepath.Base(frame.File)
-		for _, file := range storePlumbing {
-			if base == file {
-				return true
-			}
-		}
+		return slices.Contains(storePlumbing, filepath.Base(frame.File))
 	}
 	return false
 }
