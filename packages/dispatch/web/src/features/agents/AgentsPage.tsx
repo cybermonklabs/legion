@@ -1722,16 +1722,16 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
-  // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
-  // keeps the page the last read settled, its header, its rows and its note of a failure.
-  if (isPending || groupingHeld) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each
   // holds - a draft, a send's refusal, an upload. With no rows there is nothing to keep. A list
   // that is refilling is no failure to report, and the page says so in its place.
   if (isError && agents.length === 0 && !refilling) {
     return <p className={dangerText}>Could not load agents: {error}</p>;
   }
+  // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
+  // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
+  // keeps the page the last read settled, its header, its rows and its note of a failure.
+  if (isPending || groupingHeld) return <LoadingSkeleton label="Loading agents" />;
 
   return (
     <section

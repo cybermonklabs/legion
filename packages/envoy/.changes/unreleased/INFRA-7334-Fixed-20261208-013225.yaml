@@ -10,6 +10,7 @@ body: |-
   Its list waits up to 2 s after the page opens for the ask counts and the reader's agent state, also on a return to the page while a read refetches an answer the cache kept that is no longer fresh.
   If either read fails, or is still out after 2 s, the rows draw: with no group counts and nobody in Needs you where no earlier answer is kept, and from the kept answer where one is. The later answer moves them.
   A read asked again after a failure keeps the drawn rows, their drafts and the selection.
+  If the first read of the agent list fails, its error shows without waiting for the ask counts or the agent state.
 time: 2026-12-08T01:32:25Z
 custom:
   Issue: INFRA-7334

@@ -16,7 +16,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { type Commits, recordCommits } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -6358,6 +6358,48 @@ test("the list draws its rows only once the reads that place a row in its group 
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
     expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
     expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
+  } finally {
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A first read of the agent list that fails leaves no row to group, so the reads that group the
+// rows hold nothing back: the page says the list could not load as that read fails, though the
+// session count read is still out, and does not wait out the page's 2 s bound on its hold.
+test("a first agent-list failure is shown while its grouping count read is held", async () => {
+  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads the
+  // page.
+  jest.useFakeTimers();
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ sessions: held.promise });
+  // The roster's first frame says the listener did not answer, so the first read of the list
+  // fails, with the cause that read gives.
+  page.listen(new Error("Envoy listener unreachable"));
+  // The fake clock's time when the page asked the count read: the commit that mounted the page,
+  // which starts its hold too.
+  let askedAt: number | undefined;
+  page.getSessionAskCounts.mockImplementation(() => {
+    askedAt ??= Date.now();
+    return held.promise;
+  });
+
+  try {
+    await waitFor(() => expect(askedAt).toBeDefined());
+    // The roster's first frame comes with the mount, and this wait for it moves no clock.
+    await onRealTurns(() => serveListViews().agents.frames() > 0, "the roster's first frame");
+    // What the frame sets off, to a zero-delay timer, has run.
+    await tick(0);
+    // Since the mount the clock has moved only for zero-delay rounds of 1 ms each: the one that
+    // ends `waitFor`, and `tick`'s. So the hold's 2 s timer has not fired, and the count read is
+    // still out.
+    expect(Date.now() - (askedAt ?? Number.NaN)).toBeLessThanOrEqual(2);
+    expect(page.queryClient.getQueryState(sessionAskCountsQuery().queryKey)?.fetchStatus).toBe(
+      "fetching"
+    );
+    expect(screen.getByText("Could not load agents: Envoy listener unreachable")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
   } finally {
     realClock();
     page.view.unmount();
