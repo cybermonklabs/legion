@@ -15,23 +15,34 @@ mapfile -t workflow_tests <<< "$workflow_list"
 unset workflow_list
 
 reading() {
-  local test=$1 id=$2 found='' name
+  local test=$1 id=$2 found='' name evidence=''
   shift 2
   for name in "${workflow_tests[@]}"; do
     if [ "$name" = "$test" ]; then found=1; break; fi
   done
   [ -n "$found" ] || { echo "carrier: selected test $test was not discovered" >&2; return 1; }
+  reading_sequence=$((reading_sequence + 1))
+  if [ -n "$carrier_evidence" ]; then
+    printf -v evidence '%s/readings/%04d-%s-%s' "$carrier_evidence" "$reading_sequence" \
+      "${test//[^a-zA-Z0-9._-]/_}" "${id//[^a-zA-Z0-9._-]/_}"
+  fi
   step --env "CASE=$id" --env "OUTCOME=${STEP_OUTCOMES[$id]:-}" \
     --env "INSTALL_STARTED_AT=${STEP_STARTED[$id]:-}" \
     --env "INSTALL_FINISHED_AT=${STEP_FINISHED[$id]:-}" \
     --env "INSTALL_STATUS=${STEP_STATUSES[$id]:-}" \
-    --env "CI_TOOLS_STEP_LOG=${STEP_LOGS[$id]:-}" "$@" \
+    --env "CI_TOOLS_STEP_LOG=${STEP_LOGS[$id]:-}" \
+    --env "CI_TOOLS_TEST_EVIDENCE_DIR=$evidence" "$@" \
     -- "$CI_TOOLS_WORKFLOW_TEST" -test.v -test.run "^$test$"
 }
 
 carrier_start() {
   job_start "$1"
   work="$RUNNER_TEMP/ci-tools-proof"
+  carrier_evidence=${CI_TOOLS_TEST_EVIDENCE_DIR:-}
+  if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+    carrier_evidence="$TEST_UNDECLARED_OUTPUTS_DIR/ci-tools-proof"
+  fi
+  reading_sequence=0
   export TMPDIR="$RUNNER_TEMP"
   export MISE_DATA_DIR="$work/mise-data" MISE_CACHE_DIR="$work/mise-cache"
   export MISE_CONFIG_DIR="$work/mise-config" MISE_STATE_DIR="$work/mise-state"
@@ -40,17 +51,70 @@ carrier_start() {
 }
 
 carrier_end() {
-  local status=$?
+  local status=$? evidence_status=0
   trap - EXIT
+  carrier_export || evidence_status=$?
+  [ "$status" -ne 0 ] || status=$evidence_status
   if [ -f "$work/cpuinfo-mounted" ]; then
-    sudo umount /proc/cpuinfo || status=1
-    rm -f "$work/cpuinfo-mounted"
+    sudo umount /proc/cpuinfo || { [ "$status" -ne 0 ] || status=1; }
+    rm -f "$work/cpuinfo-mounted" || { [ "$status" -ne 0 ] || status=1; }
   fi
   if [ -s "$work/hidden-oci-clients/moved" ]; then
     CASE=restore OUTCOME='' INSTALL_STATUS='' INSTALL_STARTED_AT='' INSTALL_FINISHED_AT='' \
-      "$CI_TOOLS_WORKFLOW_TEST" -test.v -test.run '^TestOCIClientLifecycle$' || status=1
+      CI_TOOLS_TEST_EVIDENCE_DIR='' "$CI_TOOLS_WORKFLOW_TEST" -test.v -test.run '^TestOCIClientLifecycle$' \
+      || { [ "$status" -ne 0 ] || status=1; }
   fi
   job_end "$status"
+}
+
+# Copy only public metadata and the named steps' contract files, never a temporary tree.
+# The token remains in its existing grant file; grep reads it without putting it in argv/output.
+carrier_copy() {
+  local source=$1 relative=$2 result
+  if [ ! -f "$source" ] || [ -L "$source" ]; then
+    echo "carrier: not a regular evidence file: $relative" >&2
+    return 1
+  fi
+  if [ -s "${CI_COMPOSITE_GITHUB_TOKEN_FILE:-/dev/null}" ]; then
+    if LC_ALL=C grep -aFqf "$CI_COMPOSITE_GITHUB_TOKEN_FILE" -- "$source"; then
+      echo "carrier: refusing evidence containing the job token: $relative" >&2
+      return 1
+    else
+      result=$?
+      [ "$result" -eq 1 ] || return "$result"
+    fi
+  fi
+  install -D -m 0644 -- "$source" "$carrier_evidence/$relative"
+}
+
+carrier_export() {
+  [ -n "$carrier_evidence" ] || return 0
+  local relative source id dir name status=0
+  for relative in inventory.json rows.json payload/payload.json records.jsonl cases.jsonl \
+    receipts.jsonl origin.jsonl fault.log curl.log mark.json subject-config/mise.toml \
+    subject-config/mise.lock mise.toml.before mise.lock.before origin.ready.json origin.pid \
+    origin.stderr fault.pid fault.port corrupt single-corrupt cached.json hidden-oci-clients/moved \
+    mise-install/conftest mise-install/oras mise-install/jv \
+    mise-install/conftest-aarch64 mise-install/oras-aarch64 mise-install/jv-aarch64; do
+    source="$work/$relative"
+    if [ -e "$source" ] || [ -L "$source" ]; then
+      carrier_copy "$source" "$relative" || status=1
+    fi
+  done
+  for id in "${!STEP_LOGS[@]}"; do
+    dir=${STEP_LOGS[$id]%/log}
+    for name in log env path output; do
+      # Keep the original step directory basename so STEP_LOGS still resolves its log.
+      carrier_copy "$dir/$name" "steps/${dir##*/}/$name" || status=1
+    done
+  done
+  source="$RUNNER_TEMP/ci-tools-proof-step-maps.bash"
+  if declare -p STEP_OUTCOMES STEP_STATUSES STEP_STARTED STEP_FINISHED STEP_LOGS STEP_OUTPUTS > "$source"; then
+    carrier_copy "$source" step-maps.bash || status=1
+  else
+    status=1
+  fi
+  return "$status"
 }
 
 carrier_origin() {

@@ -30,6 +30,7 @@
 //	INSTALL_STATUS   the actual process status captured by steps.sh, separate from OUTCOME.
 //	INSTALL_STARTED_AT, INSTALL_FINISHED_AT are that process's UTC marks.
 //	CI_TOOLS_STEP_LOG the actual composite output, retained only by the test-side carrier.
+//	CI_TOOLS_TEST_EVIDENCE_DIR optional, carrier-isolated directory for this reading's raw receipts.
 //
 // The architecture is the runner's own (runtime.GOARCH). The work directory holds payload/ (the
 // staged payload tree), inventory.json (the inventory TestStagePayload derived), corrupt (the
@@ -252,6 +253,35 @@ func wfWriteJSON(path string, value any) error {
 	return os.Rename(temporary, path)
 }
 
+// wfEvidence uses the shared writer and canary transforms; the grant path is never an artifact.
+func wfEvidence(t testing.TB, name string, data []byte) {
+	t.Helper()
+	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") == "" {
+		return
+	}
+	var token []byte
+	if path := os.Getenv("CI_COMPOSITE_GITHUB_TOKEN_FILE"); path != "" {
+		var err error
+		token, err = os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("cannot read the job-token grant for evidence protection")
+		}
+	}
+	procCanaryEvidence(t, name, data, strings.TrimSpace(string(token)))
+}
+
+func wfEvidenceJSON(t testing.TB, name string, value any) {
+	t.Helper()
+	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") == "" {
+		return
+	}
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfEvidence(t, name, append(data, '\n'))
+}
+
 func wfSize(path string) int64 {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -336,6 +366,7 @@ func wfBeginCase(t *testing.T, id string) *wfReading {
 	if err != nil {
 		t.Fatalf("no mark of the last reading (%v): TestStagePayload writes the first", err)
 	}
+	wfEvidence(t, "mark.input.json", data)
 	if err := json.Unmarshal(data, &r.mark); err != nil || r.mark.At.IsZero() {
 		t.Fatalf("malformed mark %s: %v", data, err)
 	}
@@ -348,6 +379,7 @@ func wfBeginCase(t *testing.T, id string) *wfReading {
 		}
 		r.window.StartedAt = started
 	}
+	wfEvidenceJSON(t, "window.input.json", r.window)
 	r.origin = wfOriginRecords(t, filepath.Join(dir, "origin.jsonl"), r.mark.Origin, r.window)
 	r.proxy = wfProxyLines(t, filepath.Join(dir, "fault.log"), r.mark.Fault)
 	t.Cleanup(r.finish)
@@ -376,10 +408,23 @@ func (r *wfReading) finish() {
 			t.Errorf("mark: %v", err)
 		}
 	}
+	record := wfCaseRecord{Test: test, Case: r.id, Architecture: r.machine, Outcome: r.outcome, Window: r.window, Receipts: append([]SourceReceipt{}, r.receipts...)}
+	// These are observations even when the reading failed; cases.jsonl stays successful-only.
+	wfEvidenceJSON(t, "reading.json", record)
+	wfEvidenceJSON(t, "mark.finish.json", next)
+	wfEvidenceJSON(t, "origin.json", r.origin)
+	wfEvidenceJSON(t, "proxy.json", r.proxy)
+	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
+		if data, err := os.ReadFile(filepath.Join(r.dir, "curl.log")); err == nil {
+			// The Arm carrier clears this stream after its Bun reading.
+			wfEvidence(t, "curl.log", data)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("reading curl evidence: %v", err)
+		}
+	}
 	if t.Failed() {
 		return
 	}
-	record := wfCaseRecord{Test: test, Case: r.id, Architecture: r.machine, Outcome: r.outcome, Window: r.window, Receipts: append([]SourceReceipt{}, r.receipts...)}
 	if err := wfAppendJSON(filepath.Join(r.dir, "cases.jsonl"), record); err != nil {
 		t.Errorf("case record: %v", err)
 	}
@@ -472,6 +517,7 @@ func (r *wfReading) rowReceipts(row InventoryRow, exit int) []SourceReceipt {
 			}
 		}
 	}
+	wfEvidenceJSON(r.t, row.Row+".source-receipts.json", receipts)
 	return receipts
 }
 
@@ -868,7 +914,7 @@ func wfBazelObjects(_ Inventory, machine string) []wfObject {
 				return filepath.Join(os.Getenv("BAZELISK_HOME"), "downloads/sha256", row.Digest, "bin/bazel"), nil
 			},
 			Check: func(r *wfReading, _ string) error {
-				answer := wfVersionOf(r.t, "bazel", []string{"--version"})
+				answer := wfVersionOf(r.t, "bazel"+suffix, "bazel", []string{"--version"})
 				return CheckVersion(wfPayloadRow(r.t, r.tree(), "bazel"+suffix).Version, answer.Status, answer.Stdout, answer.Stderr)
 			}},
 		{Row: "bazel-diff" + suffix, Caller: ".github/actions/setup-bazel", Path: wfOnPath("bazel-diff"), Exec: true, Version: []string{"--version"}},
@@ -1033,13 +1079,37 @@ func wfJVSmoke(t testing.TB, jv string) error {
 	return nil
 }
 
-// wfVersionOf runs an object's version command, its status kept apart from its two streams.
-func wfVersionOf(t testing.TB, path string, args []string, extra ...string) procResult {
+var wfVersionSequence int
+
+// wfVersionOf keeps the actual command and separate process facts before any version assertion.
+// Readings are serial; the sequence also separates repeated commands within a model subtest.
+// With no evidence directory it builds no receipt label or record.
+func wfVersionOf(t testing.TB, row, path string, args []string, extra ...string) procResult {
 	t.Helper()
-	if _, err := exec.LookPath(path); err != nil {
+	label := ""
+	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
+		wfVersionSequence++
+		label = fmt.Sprintf("version-%04d-%s", wfVersionSequence, row)
+	}
+	executable, err := exec.LookPath(path)
+	if label != "" {
+		wfEvidenceJSON(t, label+".command.json", map[string]any{
+			"case": os.Getenv("CASE"), "row": row, "command": append([]string{path}, args...), "executable": executable,
+		})
+		if err != nil {
+			wfEvidence(t, label+".lookup-error.log", []byte(err.Error()+"\n"))
+		}
+	}
+	if err != nil {
 		return procResult{Status: -1, Stderr: []byte(err.Error())}
 	}
-	return wfExec(t, time.Minute, "", extra, append([]string{path}, args...)...)
+	result := wfExec(t, time.Minute, "", extra, append([]string{path}, args...)...)
+	if label != "" {
+		wfEvidence(t, label+".stdout.log", result.Stdout)
+		wfEvidence(t, label+".stderr.log", result.Stderr)
+		wfEvidenceJSON(t, label+".status.json", map[string]any{"exit": result.Status, "signal": int(result.Signal), "timed_out": result.TimedOut})
+	}
+	return result
 }
 
 // observe reads one installed object and writes its Observation: the object, its pin, its
@@ -1050,6 +1120,7 @@ func (r *wfReading) observe(inventory Inventory, tree *PayloadTree, source strin
 	if !ok {
 		return fmt.Errorf("no inventory row %s", object.Row)
 	}
+	receipts := r.rowReceipts(row, exit)
 	path, err := object.Path(r)
 	if err != nil {
 		return fmt.Errorf("%s: %w", object.Row, err)
@@ -1067,10 +1138,9 @@ func (r *wfReading) observe(inventory Inventory, tree *PayloadTree, source strin
 	if err != nil {
 		return err
 	}
-	receipts := r.rowReceipts(row, exit)
 	request := InstallRequest{Case: r.id, Tuple: Tuple{object.Row, r.machine, object.Caller}, Inventory: inventory, Window: r.window, ExitStatus: exit, InstalledPath: path, PinnedDigest: pinned, ExpectedMode: object.Mode, Executable: object.Exec, ExpectedSource: source, Receipts: receipts}
 	if object.Version != nil {
-		version := wfVersionOf(r.t, path, object.Version)
+		version := wfVersionOf(r.t, object.Row, path, object.Version)
 		request.VersionPin, request.VersionExitStatus, request.VersionStdout, request.VersionStderr = staged.Version, version.Status, wfVersionAnswer(object.Row, version.Stdout), version.Stderr
 	}
 	if object.Check != nil {
@@ -1146,7 +1216,7 @@ func wfBunReading(r *wfReading, bun string) error {
 			problems = append(problems, fmt.Errorf("no runnable %s on this job's PATH: %w", name, err))
 			continue
 		}
-		version := wfVersionOf(r.t, path, []string{"--version"})
+		version := wfVersionOf(r.t, wfBunRow(r.machine), path, []string{"--version"})
 		if version.Status != 0 || strings.TrimSpace(string(version.Stdout)) != pin {
 			problems = append(problems, fmt.Errorf("%s exited %d answering %q; .bun-version pins %s", path, version.Status, version.Stdout, pin))
 		}
@@ -1228,7 +1298,7 @@ func (l wfModelLayout) check(t testing.TB, tree *PayloadTree, root string) error
 		}
 	}
 	qrow := l.Rows[0]
-	if version := wfVersionOf(t, l.Quint, []string{"--version"}); version.Status != 0 || strings.TrimSpace(string(version.Stdout)) != l.Versions[qrow] {
+	if version := wfVersionOf(t, qrow, l.Quint, []string{"--version"}); version.Status != 0 || strings.TrimSpace(string(version.Stdout)) != l.Versions[qrow] {
 		problems = append(problems, fmt.Errorf("quint --version exited %d with %q, not %s", version.Status, version.Stdout, l.Versions[qrow]))
 	}
 	if l.JRE == "" {
@@ -1239,11 +1309,11 @@ func (l wfModelLayout) check(t testing.TB, tree *PayloadTree, root string) error
 		problems = append(problems, fmt.Errorf("no regular mode 644 Apalache jar at %s: %v", jar, err))
 	}
 	jrow := l.Rows[2]
-	java := wfVersionOf(t, filepath.Join(l.JRE, "bin/java"), []string{"-version"})
+	java := wfVersionOf(t, jrow, filepath.Join(l.JRE, "bin/java"), []string{"-version"})
 	if java.Status != 0 || len(java.Stdout) != 0 || !bytes.Contains(java.Stderr, []byte(`"`+l.Versions[jrow]+`"`)) {
 		problems = append(problems, fmt.Errorf("java -version exited %d with stdout %q and stderr %q, not version %s on stderr alone", java.Status, java.Stdout, java.Stderr, l.Versions[jrow]))
 	}
-	apalache := wfVersionOf(t, filepath.Join(l.Apalache, "bin/apalache-mc"), []string{"version"}, "JAVA_HOME="+l.JRE, "PATH="+filepath.Join(l.JRE, "bin")+":"+os.Getenv("PATH"))
+	apalache := wfVersionOf(t, "apalache", filepath.Join(l.Apalache, "bin/apalache-mc"), []string{"version"}, "JAVA_HOME="+l.JRE, "PATH="+filepath.Join(l.JRE, "bin")+":"+os.Getenv("PATH"))
 	if apalache.Status != 0 || strings.TrimSpace(string(apalache.Stdout)) != l.Versions["apalache"] {
 		problems = append(problems, fmt.Errorf("apalache-mc version exited %d with %q, not %s", apalache.Status, apalache.Stdout, l.Versions["apalache"]))
 	}
@@ -1367,7 +1437,9 @@ func TestStagePayload(t *testing.T) {
 	if err := wfWriteJSON(filepath.Join(dir, "mark.json"), wfMark{Test: "TestStagePayload", ID: "stage", At: now, Probed: -1}); err != nil {
 		t.Fatal(err)
 	}
+	wfEvidenceJSON(t, "mark.finish.json", wfMark{Test: "TestStagePayload", ID: "stage", At: now, Probed: -1})
 	record := wfCaseRecord{Test: "TestStagePayload", Case: "stage", Architecture: machine, Window: ObservationWindow{ID: "stage", StartedAt: now, EndedAt: now}, Receipts: []SourceReceipt{}}
+	wfEvidenceJSON(t, "reading.json", record)
 	if err := wfAppendJSON(filepath.Join(dir, "cases.jsonl"), record); err != nil {
 		t.Fatal(err)
 	}

@@ -121,7 +121,7 @@ func armBaselineObject(r *wfReading, tree *PayloadTree, object wfObject) error {
 		return err
 	}
 	if object.Version != nil {
-		answer := wfVersionOf(r.t, path, object.Version)
+		answer := wfVersionOf(r.t, object.Row, path, object.Version)
 		if err := CheckVersion(row.Version, answer.Status, wfVersionAnswer(object.Row, answer.Stdout), answer.Stderr); err != nil {
 			return err
 		}

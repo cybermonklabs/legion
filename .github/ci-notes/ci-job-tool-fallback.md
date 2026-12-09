@@ -139,6 +139,58 @@ The complete carrier path includes preparation, installations, observations and 
 Physical hosted errno-28/30 cases, native cache/outage checks and the generated model Job have separate execution requirements.
 Shared-pod syntax, vet and loopback checks supply none of those results.
 
+### Retained records
+
+Under Bazel, `carrier_start` selects `$TEST_UNDECLARED_OUTPUTS_DIR/ci-tools-proof`.
+Off Bazel, evidence is optional: only an explicit `CI_TOOLS_TEST_EVIDENCE_DIR` selects an output directory.
+Each `reading` invocation gives the existing `procEvidence` writer its own `readings/<sequence>-<test>-<case>/<test-or-subtest>/` directory.
+The sequence separates repeated tests and repeated case names.
+
+Readings retain the input `wfMark`, input window, finish mark clocks and offsets, and a `wfCaseRecord` in `reading.json`, plus the request records, proxy lines and source receipts actually read.
+These raw receipts survive a failed Go reading too.
+The finish mark is retained even when a setup or cleanup reading keeps the previous mark for the following reading.
+`cases.jsonl` still contains only passed readings, and an unsuccessful install never gains a fabricated installation observation.
+Go testing's terminal results in `test.log` remain the verdict.
+The per-reading `curl.log` preserves the stream before the Arm carrier clears it.
+
+Cached-corruption readings retain the existing `x86Cached` JSON when the changed bytes are established and before `cached.json` is removed.
+Version receipts retain the actual row, case, command and resolved executable, separate raw stdout and stderr, and independent exit, signal and timeout facts before a version assertion.
+A command lookup failure retains its error instead of an invented process exit.
+Final-state and per-refusal receipts retain the actual `InstalledState` fields and reading errors while the paths still exist.
+A lookup that supplies no path is retained as that diagnostic, not as an absent object.
+The final-state reader still continues to later tools after an earlier failure.
+
+On success and failure, the exit trap copies only these surviving work files when present:
+
+- `inventory.json`, `rows.json`, `payload/payload.json` metadata, `records.jsonl`, `cases.jsonl`, `receipts.jsonl`, `origin.jsonl`, `fault.log`, `curl.log` and `mark.json`;
+- `subject-config/mise.toml`, `subject-config/mise.lock`, their `mise.toml.before` and `mise.lock.before` copies, and the three subjects' small `mise-install/<row>` path files;
+- `origin.ready.json`, `origin.pid`, `origin.stderr`, `fault.pid`, `fault.port`, `corrupt`, `single-corrupt`, `cached.json` and `hidden-oci-clients/moved`.
+
+The trap also retains `step-maps.bash`, a declaration dump of all six existing `STEP_*` maps.
+Each actual named step's `log`, `env`, `path` and `output` files go under `steps/<original-step-directory>/`.
+Resolve a `STEP_LOGS` path by its original directory basename there; the maps keep the actual status, outcome and process clocks.
+Missing optional work files supply no evidence.
+A selected file that cannot be copied fails an otherwise successful carrier, but cannot replace an existing nonzero exit status.
+Evidence failures still run CPU/OCI restoration and the unchanged owned-server cleanup.
+
+No payload bodies, installed executables, moved clients, model trees, caches, downloads, archives, carrier HOME, raw environment, Docker config, token file or response-header/token temporary files are exported.
+Go receipts use the existing canary transforms with the job token read only through its grant-file path.
+Exit-time copies reject a literal token occurrence without printing it.
+Existing canary checks remain unchanged.
+`curl.log` is host-only; `fault.log` can contain public plain-HTTP paths and queries and is not generally host-only sanitized.
+
+The existing `bazel-shards run` sets `--nozip_undeclared_test_outputs` and calls `bep.Bundle` after failed test commands as well as successful ones.
+The bundle copies the referenced testlogs directory, including `test.outputs/`.
+The existing 90-day `bazel-results-shard-<entry>-<attempt>` artifact therefore retains:
+
+```text
+<configuration>-0000/testlogs/dNNNNNN/test.outputs/ci-tools-proof/…
+```
+
+The carrier configurations are `x86-64` and `arm64`.
+Resolve the carrier label through that invocation's `manifest.json`; `dNNNNNN` is not a stable target name.
+There is no inner `$RUNNER_TEMP/bazel-results` export or separate upload action.
+
 ## Distribution matrix
 
 `TestRegistryMatrix` runs through the approved external builds route, not as an ordinary `ci.yaml` test.

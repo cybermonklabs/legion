@@ -136,6 +136,7 @@ func TestSingleSourceInstall(t *testing.T) {
 				receipts = append(receipts, receipt)
 			}
 		}
+		wfEvidenceJSON(t, "single-source-receipts.json", receipts)
 		t.Logf("the stand-in's receipts for %s in this window: %+v", row.Row, receipts)
 		temp := os.Getenv("RUNNER_TEMP")
 		cache := filepath.Join(temp, "release-push-gitleaks-"+digest+".tar.gz")
@@ -148,6 +149,7 @@ func TestSingleSourceInstall(t *testing.T) {
 			if len(receipts) != 1 || !receipts[0].Corrupt || receipts[0].URL != row.PrimaryURL || receipts[0].ExitStatus != 0 || receipts[0].Bytes <= 0 {
 				t.Errorf("no single receipt of a changed body from %s in this window: %+v", row.PrimaryURL, receipts)
 			}
+			x86PathEvidence(t, "refused-state", cache)
 			if _, err := os.Lstat(cache); err == nil {
 				t.Errorf("the refused install left %s", cache)
 			}
@@ -214,17 +216,17 @@ func TestChangedInstalledBun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	x86SaveCached(t, r, bun, changed)
 	pinned, err := os.ReadFile(filepath.Join(r.root, ".bun-version"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	revision := wfVersionOf(t, bun, []string{"--revision"})
+	revision := wfVersionOf(t, row.Name, bun, []string{"--revision"})
 	answer, _, _ := strings.Cut(strings.TrimSpace(string(revision.Stdout)), "+")
 	t.Logf("the changed binary answers --revision %q (exit %d), and .bun-version pins %s", revision.Stdout, revision.Status, pinned)
 	if revision.Status != 0 || answer != strings.TrimSpace(string(pinned)) {
 		t.Fatal("the changed Bun no longer answers the pinned version, so setup-bun would take its npm branch and the case would read something else")
 	}
-	x86SaveCached(t, r, bun, changed)
 }
 
 // ---------------------------------------------------------------- cached and transferred corruption
@@ -241,9 +243,18 @@ type x86Cached struct {
 
 func x86SaveCached(t *testing.T, r *wfReading, path, digest string) {
 	t.Helper()
-	if err := wfWriteJSON(filepath.Join(r.dir, "cached.json"), x86Cached{Test: t.Name(), Case: r.id, Path: path, Digest: digest, At: time.Now().UTC()}); err != nil {
+	cached := x86Cached{Test: t.Name(), Case: r.id, Path: path, Digest: digest, At: time.Now().UTC()}
+	if err := wfWriteJSON(filepath.Join(r.dir, "cached.json"), cached); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") == "" {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(r.dir, "cached.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfEvidence(t, "cached.established.json", data)
 }
 
 // TestMiseSeedLocation seeds the actual manifest-backed github spec install-jj reads,
@@ -287,6 +298,7 @@ func TestMiseSeedLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	x86SaveCached(t, r, seeded, changed)
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "jj" {
 		t.Fatalf("%s holds %v (%v), not the one seeded jj", dir, entries, err)
@@ -301,7 +313,6 @@ func TestMiseSeedLocation(t *testing.T) {
 		t.Fatal("the changed jj still has the row's digest")
 	}
 	t.Logf("mise's install of %s is now %s, sha256 %s", spec, seeded, changed)
-	x86SaveCached(t, r, seeded, changed)
 }
 
 // x86Corruption is a retained corrupted-payload case: the row, the source whose
@@ -459,6 +470,9 @@ func x86CachedEvidence(t *testing.T, r *wfReading, c x86Corruption) x86Cached {
 	var cached x86Cached
 	file := filepath.Join(r.dir, "cached.json")
 	data, err := os.ReadFile(file)
+	if err == nil {
+		wfEvidence(t, "cached.input.json", data)
+	}
 	// The reading right before this case's action must be the one that changed the object: an
 	// earlier case's object, or one this case already read, establishes nothing for this window.
 	established := err == nil && json.Unmarshal(data, &cached) == nil && cached.Case == c.Name && cached.Test != "" && r.mark.Test == cached.Test && r.mark.ID == c.Name && !cached.At.After(r.window.StartedAt)
@@ -492,10 +506,12 @@ func x86CachedEvidence(t *testing.T, r *wfReading, c x86Corruption) x86Cached {
 // written for the seeded case, and for every other row each object the job recorded for it still
 // its pinned bytes or gone.
 func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Inventory, refused string) {
+	// These snapshots contain filesystem facts, including read errors, not refusal verdicts.
 	home, _ := os.UserHomeDir()
 	switch {
 	case strings.HasPrefix(c.Row, "bun-"):
 		for _, path := range []string{filepath.Join(home, ".bun/bin/bun"), filepath.Join(home, ".bun/bin/bunx")} {
+			x86PathEvidence(t, "refused-"+filepath.Base(path), path)
 			if _, err := os.Lstat(path); err == nil {
 				t.Errorf("%s is still here after the refusal", path)
 			}
@@ -503,6 +519,7 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 		return
 	case c.Cached:
 		// A valid jj an earlier install left may stay; the refused bytes may not be installed.
+		x86PathEvidence(t, "refused-jj", filepath.Join(home, ".local/bin/jj"))
 		if digest, err := wfSHA256(filepath.Join(home, ".local/bin/jj")); err == nil && digest == refused {
 			t.Error("install-jj installed the changed jj it must refuse at ~/.local/bin/jj")
 		}
@@ -516,6 +533,7 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 			if err != nil {
 				t.Fatal(err)
 			}
+			x86PathEvidence(t, "refused-"+object.Row, wfMiseEntry(spec))
 			if held := wfMiseHolds(spec); held != (j < i) {
 				t.Errorf("mise holds %s: %v; before %s only the tools put back after their own cases are installed", spec, held, c.Name)
 			}
@@ -535,6 +553,7 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 		if record.Row != c.Row {
 			continue
 		}
+		x86PathEvidence(t, "refused-"+record.Row+"-"+record.Case, record.InstalledPath)
 		digest, err := wfSHA256(record.InstalledPath)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -542,6 +561,44 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 		if err != nil || digest != record.PinnedDigest {
 			t.Errorf("%s, which %s installed, holds sha256 %s (%v) after the refusal, not its pinned %s", record.InstalledPath, record.Case, digest, err, record.PinnedDigest)
 		}
+	}
+}
+
+// x86PathEvidence reads paths while the refusal's objects still exist. Missing paths are
+// observations too; other errors stay separate rather than being reported as absence. An empty
+// path from a failed lookup is kept as that lookup's diagnostic, never as a present or absent object.
+func x86PathEvidence(t testing.TB, label string, paths ...string) {
+	t.Helper()
+	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") == "" {
+		return
+	}
+	states := make([]InstalledState, 0, len(paths))
+	var problems []error
+	for _, path := range paths {
+		if path == "" {
+			problems = append(problems, fmt.Errorf("%s: the lookup supplied no path to read", label))
+			continue
+		}
+		state := InstalledState{Name: filepath.Base(path), Path: path}
+		info, err := os.Lstat(path)
+		if err == nil {
+			state.Present = true
+			info, err = os.Stat(path)
+			if err == nil {
+				state.Mode = uint32(info.Mode().Perm())
+				if info.Mode().IsRegular() {
+					state.Digest, err = wfSHA256(path)
+				}
+			}
+		}
+		if err != nil && (state.Present || !errors.Is(err, os.ErrNotExist)) {
+			problems = append(problems, fmt.Errorf("%s: %w", path, err))
+		}
+		states = append(states, state)
+	}
+	wfEvidenceJSON(t, label+".json", states)
+	if err := errors.Join(problems...); err != nil {
+		wfEvidence(t, label+".errors.log", []byte(err.Error()+"\n"))
 	}
 }
 
@@ -595,6 +652,7 @@ func TestNowhereInstalls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				x86PathEvidence(t, "refused-"+install, wfMiseEntry(spec))
 				if wfMiseHolds(spec) {
 					t.Errorf("mise holds %s after its install with nowhere to go failed", spec)
 				}
@@ -613,6 +671,10 @@ func TestFinalInstalledTools(t *testing.T) {
 	t.Run("installed", func(t *testing.T) {
 		r := wfBegin(t)
 		states, err := x86FinalInstalledTools(r, r.tree(), r.inventory())
+		wfEvidenceJSON(t, "installed-state.json", states)
+		if err != nil {
+			wfEvidence(t, "installed-state.errors.log", []byte(err.Error()+"\n"))
+		}
 		for _, state := range states {
 			t.Logf("%s %s present=%v sha256=%s mode=%o", state.Name, state.Path, state.Present, state.Digest, state.Mode)
 		}
@@ -632,7 +694,7 @@ func x86FinalInstalledTools(r *wfReading, tree *PayloadTree, inventory Inventory
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", name, err))
 		} else {
-			version := wfVersionOf(t, path, args)
+			version := wfVersionOf(t, row, path, args)
 			reading.ExitStatus, reading.Stdout, reading.Stderr = version.Status, wfVersionAnswer(row, version.Stdout), version.Stderr
 		}
 		tools = append(tools, reading)
@@ -659,6 +721,7 @@ func x86FinalInstalledTools(r *wfReading, tree *PayloadTree, inventory Inventory
 	for _, object := range wfMiseRows(inventory, r.machine) {
 		path, err := r.miseInstalled(object.Row)
 		if object.Check != nil {
+			x86PathEvidence(t, "final-"+object.Row, path)
 			if err != nil {
 				problems = append(problems, fmt.Errorf("%s: %w", object.Row, err))
 			} else if err := object.Check(r, path); err != nil {
