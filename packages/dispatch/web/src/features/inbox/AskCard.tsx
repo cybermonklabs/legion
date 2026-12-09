@@ -1,16 +1,7 @@
 import type { MutationKey } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useContext, useId, useMemo, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRead,
-  AskUrgency,
-  Comment,
-  CreateCommentInput,
-  OpenAskOwner,
-} from "../../api/types";
+import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import type { EventFreshness } from "../../hooks/useIsHuman";
@@ -22,14 +13,7 @@ import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
-import {
-  type AskAnswered,
-  answerAsk,
-  createReply,
-  declineAsk,
-  getAskThread,
-  rewriteAsk,
-} from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
@@ -62,19 +46,12 @@ export interface AskCardProps {
    *  so the card renders only what the block lacks — who asked and when, the exchange, and the
    *  composer or the record. */
   frame?: AskFrame;
-  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
-  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
-  /** Reply-thread fetch/write seams for tests; default to the real API. */
+  /** The thread read's seam for tests; defaults to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
-  createReply?: (
-    issueKey: string,
-    input: CreateCommentInput,
-    bounds: WriteBounds
-  ) => Promise<Comment>;
   /** Whether an approval ask's label also links its document and version. Default `true`: the
    *  Inbox, the drawer and the Conversation name it. The margin passes `false` — the reader is
    *  already on that document, so the link would point at the page under it. */
@@ -132,9 +109,6 @@ export function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
-  answerAsk: answer = answerAsk,
-  createReply: reply = createReply,
-  declineAsk: decline = declineAsk,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -149,9 +123,7 @@ export function AskCard({
   threadOn,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
-    answer,
     ask,
-    createReply: reply,
     freshness,
     getAskThread: getThread,
     initialThread,
@@ -266,7 +238,6 @@ export function AskCard({
     thread === "collapsed" ? (
       <AskThreadDisclosure
         ask={currentAsk}
-        createReply={reply}
         currentReplyId={currentReplyId}
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
@@ -280,7 +251,6 @@ export function AskCard({
     ) : (
       <AskThread
         ask={currentAsk}
-        createReply={reply}
         currentReplyId={currentReplyId}
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
@@ -299,7 +269,6 @@ export function AskCard({
       agentNames="live"
       artifactSlug={artifactSlug}
       ask={ask}
-      decline={decline}
       documentLink={documentLink}
       form={form}
       frame={frame}

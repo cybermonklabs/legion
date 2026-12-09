@@ -6505,11 +6505,12 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 // starts beside it (admit's finishFencedStarts, through stopOutlivedStart; the outbox's
 // check_look row after a project's pause, internal/daemon's lookBoundAfterPause; the workflow's
 // move into merging, which reads the merger's launch, workflow's askMergerAtEntry; the owner
-// walk's read of the architect claims of a tree's issues, ArchitectRuns; and the boot's pass over
-// the open production checks, workflow's RepairOpenChecks). A token the store holds no claim for
-// is absent from the answer, which is the nil claim RoleRuns reports for it. It saves admit's
-// caller RoleRuns' first statement, which selects and strictly decodes every supervise row of
-// every issue that owes a start, once per admission pass.
+// walk's read of the architect claims of a tree's issues, ArchitectRuns; the boot's pass over
+// the open production checks, workflow's RepairOpenChecks; and a close's read of the claims it
+// keeps, workflow's tellKeptTurns). A token the store holds no claim for is absent from the
+// answer, which is the nil claim RoleRuns reports for it. It saves admit's caller RoleRuns' first
+// statement, which selects and strictly decodes every supervise row of every issue that owes a
+// start, once per admission pass.
 //
 // Nothing of the ordering RoleRuns sets out is given up, and admit's caller leans on it: these
 // claims must be read after the owed rows they are judged against, so that a stop made between
@@ -6579,7 +6580,11 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 // look's task whose look no longer holds (LookHolds) is no work to the ready of a phase worker
 // (workflow's readyWorkerTask), and the boot reads it to judge whether an open look gets a new
 // look id and a new task (workflow.Engine.RepairOpenChecks). The id is read for those two tests
-// alone, and nothing logs it.
+// alone, and nothing logs it. So are the retro run the task is of (retro_run, 0 for a task of no
+// retro) and the retro run and production check look the claim was left serving
+// (serving_retro_run, serving_check_look, serving_check_opened_at): their one reader is the
+// close's notice to a kept turn, which tells no turn of a retro or of an open look that its phase
+// work stops (workflow's phaseTurn).
 //
 // The task is read as the entry it is of, the two moments of its handshake — queued when the
 // delivery was written, confirmed when a turn of the claim's worker took it — and whether a let-go
@@ -6597,8 +6602,10 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
+		c.serving_retro_run, c.serving_check_look, c.serving_check_opened_at,
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0), d.queued_at, d.confirmed_at,
-		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, '')
+		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
+		coalesce(d.retro_run, 0)
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
 	if err != nil {
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
@@ -6626,11 +6633,16 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// has no activity_next_reminder_at. The zero time left in each is what says so to the
 		// rule that reads them (workflow.SilentPhaseWorker).
 		var reported, reminder *time.Time
+		// serving_check_opened_at is nullable (migration 20261105231916_production_check_role_and_wake):
+		// a claim that served no look has none, and the zero time left in its look is what says so.
+		var servingOpened *time.Time
+		var servingRetro, taskRetro uint64
 		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.GivenEntry, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
+			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
-			&task.CheckLook.Look, &lookOpened, &task.LookID); err != nil {
+			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
 		if ready != nil {
@@ -6654,6 +6666,10 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		if reminder != nil {
 			held.ActivityNextReminderAt = *reminder
 		}
+		held.ServingRetroRun = supervise.RetroRun(servingRetro)
+		if servingOpened != nil {
+			held.ServingCheckLook.OpenedAt = *servingOpened
+		}
 		if pending {
 			if queued != nil {
 				task.QueuedAt = queued.UTC()
@@ -6664,6 +6680,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 			if lookOpened != nil {
 				task.CheckLook.OpenedAt = *lookOpened
 			}
+			task.RetroRun = supervise.RetroRun(taskRetro)
 			held.Pending = &task
 		}
 		found(claim.Token(token), &held)
