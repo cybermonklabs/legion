@@ -1,17 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
-import { framePageInset, pageLineBorder } from "../../../theme/shell-classes";
+import { framePageInset, frameRailOffset, pageLineBorder } from "../../../theme/shell-classes";
 import { CONTENTS_PANE_QUERY, OutlineSheet } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
-import { useFrameQuery } from "../page-frame";
+import { BodyFrameSizeContext, useFrameQuery } from "../page-frame";
 import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
@@ -38,10 +45,15 @@ import { useIssueKeymap } from "../useIssueKeymap";
  * has not answered.
  *
  * The row's rule runs the column's whole width, as the prototype's `#tabs` does, and its
- * controls keep the page's inset. At 760 px and below it stays at the top of the screen as the
+ * controls keep the page's inset. It stands in the page frame P, clear of the rail by its own
+ * margin, and lays itself out by P. At 760 px and below it stays at the top of the screen as the
  * page scrolls; above, it scrolls away with the header. While it stays it stands over the page
  * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
+ *
+ * Whether the Outline control stands is the body's: the row asks the body frame B, as the
+ * Contents pane does (`IssueContentsPane`), so where the outline is drawn exactly one of the two
+ * stands.
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
@@ -61,13 +73,13 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
   const threads = threadsSignal(waiting);
-  const paned = useFrameQuery(CONTENTS_PANE_QUERY);
+  const paned = useFrameQuery(CONTENTS_PANE_QUERY, useContext(BodyFrameSizeContext)?.body);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
   return (
     <div
-      className={`border-b ${framePageInset} ${pageLineBorder} ${pagePaperBg} @max-[761px]/frame:sticky @max-[761px]/frame:top-0 @max-[761px]/frame:z-[19]`}
+      className={`border-b ${frameRailOffset} ${framePageInset} ${pageLineBorder} ${pagePaperBg} @max-[761px]/frame:sticky @max-[761px]/frame:top-0 @max-[761px]/frame:z-[19]`}
       data-issue-view-row=""
       ref={row}
     >

@@ -1,7 +1,8 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
-/* Shared controls use the issue frame when drawn in it, and Tailwind's window breakpoints
+/* Shared controls use the nearest issue frame when drawn in one - the body frame B in the issue
+   page's body, the page frame P above it and beside it - and Tailwind's window breakpoints
    elsewhere, including panels portaled out of the frame. */
 @custom-variant layout-sm {
   @container frame (width >= 40rem) {

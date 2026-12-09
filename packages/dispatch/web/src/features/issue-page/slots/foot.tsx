@@ -56,12 +56,12 @@ export function OutlineEndSlot({ issue, route }: SlotProps): ReactNode {
  * (`IssueOutlinePage.tsx`), so the box's wrapper stands at the screen's foot however short the
  * outline is, and stays there while a long one scrolls under it.
  *
- * The wrapper fills the column. On a narrow frame it extends 4 px into the 14 px inset on
- * each side. It draws no padding: the 8 px under the box and the fade above it belong to
- * `pageComposer.foot`, so nothing of the box shows while it is hidden. Its layer is over the
- * outline's rows and under the view row and Details. It is an element of the foot's page layer
- * (`useFootInset`), so the shell's floats - the update banner, the status corner - keep clear
- * of it while it has a box on the screen, riding above it.
+ * The wrapper fills the column. On a narrow body frame it extends 4 px into the page's inset
+ * (`framePageInset`, which the page frame chooses) on each side. It draws no padding: the 8 px
+ * under the box and the fade above it belong to `pageComposer.foot`, so nothing of the box shows
+ * while it is hidden. Its layer is over the outline's rows and under the view row and Details.
+ * It is an element of the foot's page layer (`useFootInset`), so the shell's floats - the update
+ * banner, the status corner - keep clear of it while it has a box on the screen, riding above it.
  *
  * The wrapper is the column's last item, at `order: 1`, so the spacer that `styles.css` draws at
  * `order: 0` in a column holding end room lands above it. While a float lies over the outline,

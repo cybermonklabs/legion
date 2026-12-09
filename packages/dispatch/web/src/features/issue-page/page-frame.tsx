@@ -3,10 +3,14 @@ import {
   type ReactNode,
   useContext,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+
+import { framePageInsetSource } from "../../theme/shell-classes";
+import { MD_VIEWPORT_QUERY } from "../shell/useDialog";
 
 interface FrameSize {
   readonly width: number;
@@ -36,6 +40,8 @@ export function createFrameSizeSource(initial: FrameSize): FrameSizeSource {
   };
 }
 
+/** The nearest frame's size: the page frame P's from `PageFrame`, and the body frame B's inside
+ *  `BodyFrame`. */
 export const FrameSizeContext = createContext<FrameSizeSource | null>(null);
 const noSubscription = () => () => {};
 
@@ -43,9 +49,30 @@ function frameSize(width: number): FrameSize {
   return { width, rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) };
 }
 
+/** The icon rail's width (`IconRail.tsx`'s `w-14`), which the frame holds as its
+ *  `--issue-rail-width` from `MD_VIEWPORT_QUERY` up, where the shell draws the rail. */
+const RAIL_REM = 3.5;
+
 /**
- * The rail's room is inside the query container, but outside the issue page's own box.
- * The shell supplies the width before the first render. The observer then reads the laid-out box.
+ * What a frame calls from its layout effect where its first reading of the laid-out box changed
+ * its source. A reader subscribes to the source in a passive effect (`useSyncExternalStore`), so
+ * a change the frame makes as it mounts reaches no reader until after the paint. A state update
+ * from a layout effect renders before the paint, and React first runs the readers' pending
+ * subscriptions, which find their answers changed and draw them in that same render.
+ */
+function useRedrawBeforePaint(): () => void {
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  return redraw;
+}
+
+/**
+ * The page frame P: the window less the open comment drawer, the icon rail's room included. Its
+ * inner box owns the rail's width (`--issue-rail-width`) and resolves the page's one inset
+ * (`--page-inset`, `framePageInsetSource`) for every box inside it, but pads nothing: each box of
+ * the page keeps clear of the rail by its own margin (`frameRailOffset`), and the body frame's
+ * row deducts the rail once (`BodyFrame`). So a sticky box of the page still stands in the
+ * page's whole box. The shell supplies the width before the first render. The frame reads the
+ * laid-out box before the first paint, and the observer reads it from then on.
  */
 export function PageFrame({
   children,
@@ -56,32 +83,140 @@ export function PageFrame({
 }): ReactNode {
   const element = useRef<HTMLDivElement>(null);
   const [size] = useState(() => createFrameSizeSource(frameSize(readInitialWidth())));
+  const redraw = useRedrawBeforePaint();
   useLayoutEffect(() => {
     const frame = element.current;
     if (frame === null) return;
+    const estimate = size.read();
     size.update(frameSize(frame.getBoundingClientRect().width));
+    if (size.read() !== estimate) redraw();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry !== undefined) size.update(frameSize(entry.contentRect.width));
     });
     observer.observe(frame);
     return () => observer.disconnect();
-  }, [size]);
+  }, [redraw, size]);
 
   return (
     <FrameSizeContext.Provider value={size}>
       <div className="@container/frame" data-page-frame="" ref={element}>
-        <div className="pl-[var(--issue-rail-width,0px)] md:[--issue-rail-width:3.5rem]">
-          {children}
-        </div>
+        <div className={`md:[--issue-rail-width:3.5rem] ${framePageInsetSource}`}>{children}</div>
       </div>
     </FrameSizeContext.Provider>
   );
 }
 
-/** Only the named frame is observed. A resize rerenders a reader only if its answer changes. */
-export function useFrameQuery(query: string): boolean {
-  const frame = useContext(FrameSizeContext);
+/** The page's two frames and the rail room the body frame deducts, for the readers that need
+ *  more than their nearest frame: the view row, which decides for the body, and the body's own
+ *  fit of the Contents pane. Each is a frame size source, so each reader subscribes to the one
+ *  it reads and rerenders only when its answer changes. */
+interface BodyFrameSizes {
+  /** P, the shell's own source (`PageFrame`), as it is: the page frame chooses the inset. */
+  readonly page: FrameSizeSource;
+  /** B, the body frame (`BodyFrame`): the room beside the property sidebar, where that stands
+   *  beside the body, before the Contents pane takes its share; the rail's room included. */
+  readonly body: FrameSizeSource;
+  /** The rail's room B's row deducts, as laid out: its `width` is that room, in px. */
+  readonly rail: FrameSizeSource;
+}
+
+export const BodyFrameSizeContext = createContext<BodyFrameSizes | null>(null);
+
+/** B and the rail before the body frame is laid out: P less the sidebar's declared width beside
+ *  the body, and the rail's width where the shell draws the rail. `BodyFrame` measures both
+ *  before the first paint. */
+function estimateBodyFrame(page: FrameSizeSource, sidebarRem: number): BodyFrameSizes {
+  const { rem, width } = page.read();
+  const rail = window.matchMedia(MD_VIEWPORT_QUERY).matches ? RAIL_REM * rem : 0;
+  return {
+    body: createFrameSizeSource({ rem, width: width - sidebarRem * rem }),
+    page,
+    rail: createFrameSizeSource({ rem, width: rail }),
+  };
+}
+
+/**
+ * Holds the sources of P, B and the rail for the page under its header (`BodyFrameSizeContext`).
+ * P is the nearest frame's source here, above the body frame, and is kept as it is: no reader
+ * recovers P from a frame that B overrides. B is made once, from P less `sidebarRem`, the
+ * property sidebar's declared width where it stands beside the body (0 where it stands above or
+ * after it), and from then on follows the body frame's own box.
+ */
+export function BodyFrameSizeProvider({
+  children,
+  sidebarRem,
+}: {
+  children: ReactNode;
+  sidebarRem: number;
+}): ReactNode {
+  const page = useContext(FrameSizeContext);
+  const [sizes] = useState(() => (page === null ? null : estimateBodyFrame(page, sidebarRem)));
+  return <BodyFrameSizeContext.Provider value={sizes}>{children}</BodyFrameSizeContext.Provider>;
+}
+
+/**
+ * The body frame B, inside `BodyFrameSizeProvider`: the `frame` container and frame size source
+ * of everything it holds, so a body view's frame queries, its `@…/frame:` classes and the
+ * `layout-*` variants read B, while the header and the view row above it read P. B includes the
+ * rail's room, and its one row deducts that room once, as padding (`--issue-rail-width`); the
+ * row turns where the Contents pane stands beside the column (`CONTENTS_PANE_QUERY`). Its width
+ * is what the property sidebar leaves beside it, where that stands beside the body.
+ *
+ * B and the rail are read from the laid-out boxes before the first paint, then on each resize of
+ * either box: B from its observed box, the rail from the row's own padding, which changes the
+ * row's content box and not B's. Outside a `BodyFrameSizeProvider` it reads nothing, and what it
+ * holds reads its nearest frame.
+ */
+export function BodyFrame({ children }: { children: ReactNode }): ReactNode {
+  const sizes = useContext(BodyFrameSizeContext);
+  const nearest = useContext(FrameSizeContext);
+  const frame = useRef<HTMLDivElement>(null);
+  const row = useRef<HTMLDivElement>(null);
+  const redraw = useRedrawBeforePaint();
+  useLayoutEffect(() => {
+    const body = frame.current;
+    const inner = row.current;
+    if (sizes === null || body === null || inner === null) return;
+    const readRail = () =>
+      sizes.rail.update(frameSize(Number.parseFloat(getComputedStyle(inner).paddingLeft) || 0));
+    const bodyEstimate = sizes.body.read();
+    const railEstimate = sizes.rail.read();
+    sizes.body.update(frameSize(body.getBoundingClientRect().width));
+    readRail();
+    if (sizes.body.read() !== bodyEstimate || sizes.rail.read() !== railEstimate) redraw();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === body) sizes.body.update(frameSize(entry.contentRect.width));
+      }
+      readRail();
+    });
+    observer.observe(body);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [redraw, sizes]);
+
+  return (
+    <div className="@container/frame min-w-0 flex-1" data-body-frame="" ref={frame}>
+      <FrameSizeContext.Provider value={sizes?.body ?? nearest}>
+        <div
+          className="flex min-w-0 flex-col items-stretch pl-[var(--issue-rail-width,0px)] @min-[64rem]/frame:flex-row @min-[64rem]/frame:items-start"
+          ref={row}
+        >
+          {children}
+        </div>
+      </FrameSizeContext.Provider>
+    </div>
+  );
+}
+
+/** Only the named frame is observed. A resize rerenders a reader only if its answer changes. A
+ *  reader reads its nearest frame, or the one it names: the view row, above the body frame,
+ *  names B where it decides for the body (`BodyFrameSizeContext`). */
+export function useFrameQuery(query: string, named?: FrameSizeSource): boolean {
+  const nearest = useContext(FrameSizeContext);
+  const frame = named ?? nearest;
   const [, negated, bound, length, unit] =
     /^(not all and )?\((min|max)-width: (\d+(?:\.\d+)?)(px|rem)\)$/.exec(query) ?? [];
   if (length === undefined) throw new Error(`Unsupported frame query: ${query}`);

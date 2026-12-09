@@ -11,7 +11,12 @@ import {
   pagePaperBg,
   pageRowBorder,
 } from "../../theme/classes";
-import { framePageInset, pageInkText, pageMutedText } from "../../theme/shell-classes";
+import {
+  framePageInset,
+  frameRailOffset,
+  pageInkText,
+  pageMutedText,
+} from "../../theme/shell-classes";
 import type { RefusedRow } from "../issue/IssueSidebar";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import { pageChrome } from "../issue/text-marks";
@@ -230,7 +235,7 @@ export function IssueHeader({
           (`IssuePropertiesRow`) holds the 4 px between the two that its 2 px and the band's
           stood for. */}
       <div
-        className={`z-20 flex min-w-0 flex-col pt-2 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 @min-[761px]/frame:pt-2 ${framePageInset} ${pagePaperBg} ${pageInkText} ${
+        className={`z-20 flex min-w-0 flex-col pt-2 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 @min-[761px]/frame:pt-2 ${frameRailOffset} ${framePageInset} ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3 shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
@@ -306,7 +311,7 @@ export function IssueHeader({
       {/* What the page says in answer to a write of the reader's, under the line it came from:
           drawn only while there is one, so the header is its three lines otherwise. */}
       <div
-        className={`flex min-w-0 flex-col gap-1 empty:hidden ${framePageInset}`}
+        className={`flex min-w-0 flex-col gap-1 empty:hidden ${frameRailOffset} ${framePageInset}`}
         data-issue-header-inset="refusals"
       >
         {/* A refusal a sidebar row holds, while the page has folded that sidebar away (from 761

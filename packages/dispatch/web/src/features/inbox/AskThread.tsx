@@ -154,13 +154,16 @@ function AskReply({
         </span>
         {/* A reply is a node like any other, so it carries the one copy control for its own
             reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do, at the
-            design language's one control height. Up to a thread 80 rem wide it stands at the
-            end of the byline's line, away from the thread head's own controls, so no finger's
-            target covers another's; in a wider thread (2560 and 3840 px) it stands beside the
-            byline, which it stood up to 1,877 px away from at the line's end. */}
+            design language's one control height, 36 px and 28 px from `layout-md`: the width of
+            the frame it stands in, the body frame's on the issue page and the window's
+            elsewhere, as every copy control's box switches (`copy-button-classes.ts`). Up to a
+            thread 80 rem wide it stands at the end of the byline's line, away from the thread
+            head's own controls, so no finger's target covers another's; in a wider thread (2560
+            and 3840 px) it stands beside the byline, which it stood up to 1,877 px away from at
+            the line's end. */}
         {reference === undefined ? null : (
           <CopyRefButton
-            className="ds-control ml-auto h-7 min-h-0! max-md:h-9 @min-[80rem]/ask-thread:ml-0"
+            className="ds-control ml-auto h-9 min-h-0! layout-md:h-7 @min-[80rem]/ask-thread:ml-0"
             route={reference}
           />
         )}

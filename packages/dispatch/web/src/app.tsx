@@ -132,6 +132,7 @@ import {
   canvasText,
   card,
   framePageInset,
+  frameRailOffset,
   linkHoverText,
   linkText,
   primaryButtonBg,
@@ -249,14 +250,15 @@ function IssueFrameBoundary({
  * What the new issue page's frame holds while the page's code loads (R10):
  * the header's two lines, the view row's five controls and the first rows, as boxes with no word
  * in them, so no name of a control flashes on screen and none of today's nine tab names does.
- * It takes the inset the page's own column takes, since the frame gives `<main>` no padding.
+ * It takes the inset the page's own column takes, since the frame gives `<main>` no padding, and
+ * keeps clear of the icon rail by its own margin, since the frame pads nothing for the rail.
  * `min-w-0` and `overflow-hidden`: the row of boxes neither wraps nor scrolls, so a chunk's load
  * never makes the page wider than a phone's window. Every other reader keeps
  * `IssuePageFallback`.
  */
 function IssueFrameFallback(): ReactNode {
   return (
-    <div aria-busy="true" className={`pt-2 ${framePageInset}`}>
+    <div aria-busy="true" className={`pt-2 ${frameRailOffset} ${framePageInset}`}>
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
       <div className={`mt-2 h-7 w-2/3 animate-pulse rounded ${skeletonBg}`} />
       <div
@@ -1254,14 +1256,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5">{navigation}</div>
           </aside>
         )}
-        {/* PageFrame gives the icon rail room without including that room in the issue page's
-            own box. The shell reserves open Details' width outside the frame. References in
-            the new page open no card on hover (R6). Outside the frame, on a page that does not fill the screen, `main`
-            carries `data-document-scroll`, so the foot's end room goes here; in the frame the
-            column beside the Contents pane carries it at every width, and the row that holds
-            the column carries it too at 760 px and below, where the sidebar and the page's own
-            foot stand after the column (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
-            `hooks/useFootInset.ts` says why). */}
+        {/* PageFrame's box includes the icon rail's room and pads nothing for it: each box the
+            issue page draws in the frame keeps clear of the rail by its own margin, and its body
+            frame's row deducts it once. The shell reserves open Details' width outside the
+            frame. References in the new page open no card on hover (R6). Outside the frame, on a
+            page that does not fill the screen, `main` carries `data-document-scroll`, so the
+            foot's end room goes here; in the frame the column beside the Contents pane carries it
+            at every width, and the body row that holds the body frame carries it too at 760 px
+            and below, where the sidebar and the page's own foot stand after the body frame
+            (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in `hooks/useFootInset.ts` says why). */}
         <main
           className={
             issueFrame
@@ -1279,7 +1282,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           tabIndex={-1}
         >
           <IssueFrameBoundary detailsWidth={detailsWidth} enabled={issueFrame}>
-            <ErrorBoundary region="this page" resetKey={location.pathname}>
+            {/* In the frame the error card keeps clear of the rail and takes the page's inset,
+                as the page's own failed states do; a page that renders is never wrapped. */}
+            <ErrorBoundary
+              fallbackClassName={issueFrame ? `${frameRailOffset} ${framePageInset}` : undefined}
+              region="this page"
+              resetKey={location.pathname}
+            >
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
                 {dashboardPage}
               </Suspense>

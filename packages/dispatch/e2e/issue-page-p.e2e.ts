@@ -1585,9 +1585,9 @@ async function openScrollingPage(page: Page, key: string, width: number): Promis
 
 // Row (9): the band, which holds the identity and the title, stays when the page scrolls. On
 // the phone it reads what the 390 px viewport decides, a layout claim "Phone acceptance" in
-// `packages/dispatch/AGENTS.md` tags `@phone` for: the title's 20 px type and its 362 px words
-// with no clamp, and the whole header scrolling off the screen with the page, where the band
-// stays from 761 px up.
+// `packages/dispatch/AGENTS.md` tags `@phone` for: the title's 20 px type and its words the
+// width the page's shared inset leaves, with no clamp, and the whole header scrolling off the
+// screen with the page, where the band stays from 761 px up.
 // SLOW(>=2s): 3,328 ms on chromium and 1,642 ms on iphone (one worker, Job e2e-rows-rdf2g at
 // 43949bc0): a load into a short window at each of four widths on chromium, each page scrolled
 // 320 px and polled until the band reads its stuck state.
@@ -1632,13 +1632,13 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       // never cut in the header"), so no width clamps it.
       expect(top.title.clamp, `the title is clamped at ${width} px`).toBe("none");
       if (width === IPHONE_13.width) {
-        // The words run the page's width less its inset, 16 px each side below 768 px (Part 3's
-        // spacing scale, `PAGE_INSET`), and less the 1 px rule the title's own box keeps on
-        // each side for its editor: 390 - 32 - 2 = 356 px. `main` drew them 362 px wide, on its
-        // own 14 px inset.
+        // The words run the page's width less the one shared inset, 14 px each side below a
+        // 48 rem page frame (`framePageInsetSource`; INFRA-6938's spec, "Inset basis and
+        // reference state"), and less the 1 px rule the title's own box keeps on each side for
+        // its editor: 390 - 28 - 2 = 360 px.
         expect(
-          Math.abs(top.title.wordsWidth - 356),
-          "the title's words are not 356 px wide"
+          Math.abs(top.title.wordsWidth - 360),
+          "the title's words are not 360 px wide"
         ).toBeLessThanOrEqual(1);
       }
       // Where the properties stand: from 761 px up the line is under the title, and at 760 px

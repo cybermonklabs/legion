@@ -9,6 +9,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   framePageInset,
+  frameRailOffset,
   linkHoverText,
   linkText,
   pageColumn,
@@ -26,6 +27,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
+import { BodyFrame, BodyFrameSizeProvider } from "./page-frame";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { FootSlot, OutlineEndSlot } from "./slots/foot";
@@ -40,6 +42,10 @@ import { ViewRowSlot } from "./slots/view-row";
  *  sidebar too, under About, and the line leaves them out: they are the facts of a row, not a
  *  property of the issue. */
 const SIDEBAR_FOLD_GROUPS = [...SIDEBAR_GROUPS, "History"] as const;
+
+/** The sidebar's width beside the body, the `xl:w-[22rem]` of its column below, in rem: the body
+ *  frame's width before it is laid out is the page frame's less this (`BodyFrameSizeProvider`). */
+const SIDEBAR_REM = 22;
 
 /** The new issue page's root, drawn at an issue's address for a reader who chose it. Everything
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
@@ -108,13 +114,14 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
-  // in place of its slots takes the inset its header would.
+  // The shell gives the page's column no padding of its own (`app.tsx`), and the page frame pads
+  // nothing for the rail (`PageFrame`), so what the page draws in place of its slots takes the
+  // rail's room and the inset its header would.
   // jscpd:ignore-start: a copy of today's failed states in `issue/IssuePage.tsx`, kept because R33 of INFRA-1196 changes today's page by additions alone; it goes when that page is removed.
   if (issue.isError) {
     const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section className={`pt-2 ${framePageInset}`}>
+      <section className={`pt-2 ${frameRailOffset} ${framePageInset}`}>
         <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
           {notFound ? "Issue not found" : "Couldn't load this issue"}
         </h1>
@@ -138,21 +145,28 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   }
   // jscpd:ignore-end
   if (issue.data === undefined) {
-    return <p className={`pt-2 ${framePageInset} ${textMutedOnCanvas}`}>Loading issue…</p>;
+    return (
+      <p className={`pt-2 ${frameRailOffset} ${framePageInset} ${textMutedOnCanvas}`}>
+        Loading issue…
+      </p>
+    );
   }
 
-  // The header and view row span the page. The stage, the outline's end and the foot fill the
-  // column beside Contents, if that pane is open. The column is at least as tall as the screen so
-  // the foot stays at the bottom even when the stage is short. The sidebar holds every property
-  // (`slots/sidebar.tsx`).
+  // The header and view row span the page frame P, each box of theirs clear of the rail by its
+  // own margin (`frameRailOffset`). Under them the body row spans P and holds the body frame B
+  // (`BodyFrame`) and, beside it from 1280 px, the sidebar's column; B's width is what that column
+  // leaves, and B's own row deducts the rail once and holds Contents and the column. The stage,
+  // the outline's end and the foot fill the column beside Contents, if that pane is open. The
+  // column is at least as tall as the screen so the foot stays at the bottom even when the stage
+  // is short. The sidebar holds every property (`slots/sidebar.tsx`).
   // The column carries `data-document-scroll`, so the foot's end room for the floats over the
   // outline goes here, above the box (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why). At 760
-  // px and below the sidebar and the page's own foot stand after the column, in the body row
-  // (`data-issue-body-row`) that holds the column's frame, so that row carries the attribute too:
-  // the hook's walk up from the outline stops at the column, and its walk up from the sidebar or
-  // the page's foot stops at the row, which takes its room as padding at the document's end. The
-  // row never carries it where the Contents pane stands in it, from 1024 px up: the pane is stuck
-  // in the row, and room at the row's end would carry it off its place at the end of the scroll.
+  // px and below the sidebar and the page's own foot stand after the body frame, in the body row
+  // (`data-issue-body-row`), so that row carries the attribute too: the hook's walk up from the
+  // outline stops at the column, and its walk up from the sidebar or the page's foot stops at the
+  // body row, which takes its room as padding at the document's end. The body row never carries
+  // it where the Contents pane stands: the pane is stuck in the body frame's own row, and room at
+  // the end of a row that holds it would carry it off its place at the end of the scroll.
   //
   // Where the sidebar stands (the design's Part 2, 11.2): beside the body from 1280 px up, in a
   // column of its own; from 761 to 1279 px under the header, folded to one line of its group
@@ -170,37 +184,29 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   return (
     <ProvidersSlot {...props}>
       <HeaderSlot {...props} sidebarFolded={sidebarFolded} sidebarRefusals={sidebarRefusals.rows} />
-      <ViewRowSlot {...props} />
-      {folded ? (
-        <div className={framePageInset} data-sidebar-fold-band="">
-          <SidebarFold
-            groups={SIDEBAR_FOLD_GROUPS}
-            onOpenChange={setSidebarOpen}
-            open={sidebarOpen}
-            slot={setSidebarBox}
-          />
-        </div>
-      ) : null}
-      {/* The row turns at the width the Contents pane mounts at (`CONTENTS_PANE_QUERY`, 1024
-          px, Tailwind's `lg:`), not at 1280: a column row that began at 1280 drew the pane over
-          the Conversation between the two widths (step 9's review, fix 1). The sidebar's own
-          column still begins at 1280 (`xl:` on the `aside` below), where it is no longer
-          folded. */}
-      <div
-        className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start"
-        data-issue-body-row=""
-        {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: afterTheBody ? "" : undefined }}
-      >
-        {/* A plain measurement host, not a frame-query provider: the baseline keeps its
-            original P queries, insets, Contents widths and text cut. Include the existing
-            rail room in this box without changing where any real child is laid out. */}
+      {/* Above the view row, which decides for the body whether the Contents pane or the
+          Outline control stands: the sources of P and B (`BodyFrameSizeContext`). */}
+      <BodyFrameSizeProvider sidebarRem={besideTheBody ? SIDEBAR_REM : 0}>
+        <ViewRowSlot {...props} />
+        {folded ? (
+          <div className={`${frameRailOffset} ${framePageInset}`} data-sidebar-fold-band="">
+            <SidebarFold
+              groups={SIDEBAR_FOLD_GROUPS}
+              onOpenChange={setSidebarOpen}
+              open={sidebarOpen}
+              slot={setSidebarBox}
+            />
+          </div>
+        ) : null}
+        {/* The body row turns where the sidebar's column stands beside the body, at 1280 px
+            (`xl:`), where it is no longer folded. The body frame's own row turns where the
+            Contents pane stands beside the column (`BodyFrame`). */}
         <div
-          className="min-w-0 flex-1"
-          data-body-frame=""
-          data-layout-proof-host=""
-          style={{ marginInlineStart: "calc(-1 * var(--issue-rail-width,0px))" }}
+          className="flex min-w-0 flex-col items-stretch xl:flex-row xl:items-start"
+          data-issue-body-row=""
+          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: afterTheBody ? "" : undefined }}
         >
-          <div className="flex min-w-0 flex-col items-stretch pl-[var(--issue-rail-width,0px)] lg:flex-row lg:items-start">
+          <BodyFrame>
             <IssueContentsPane {...props} />
             {/* The column carries no `data-issue-body`: that is the body's own mark, which tells it
                 from a view drawn in its place (`slots/body.tsx`, `StageSlot`), and on the column it
@@ -227,24 +233,24 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
               )}
               <FootSlot {...props} />
             </div>
-          </div>
+          </BodyFrame>
+          {folded ? null : (
+            <aside
+              aria-label={CONTROL_LABELS.issue_properties}
+              className={`order-last min-w-0 border-t pt-4 ${framePageInset} ${pageLineBorder} xl:sticky xl:top-[var(--issue-identity-height,0px)] xl:max-h-[calc(100dvh-var(--issue-identity-height,0px))] xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-t-0 xl:border-l xl:pt-2.5`}
+              data-issue-sidebar-slot=""
+              ref={setSidebarBox}
+            />
+          )}
+          {/* The page's own foot below 761 px: under the sidebar, 24 px under it, the room the
+              body's column gives it above 760 px (row 46). */}
+          {issue.data === undefined || !afterTheBody ? null : (
+            <div className={`order-last ${framePageInset}`}>
+              <IssueReferencedBy issue={issue.data} room="mt-6" />
+            </div>
+          )}
         </div>
-        {folded ? null : (
-          <aside
-            aria-label={CONTROL_LABELS.issue_properties}
-            className={`order-last min-w-0 border-t pt-4 ${framePageInset} ${pageLineBorder} xl:sticky xl:top-[var(--issue-identity-height,0px)] xl:max-h-[calc(100dvh-var(--issue-identity-height,0px))] xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-t-0 xl:border-l xl:pt-2.5`}
-            data-issue-sidebar-slot=""
-            ref={setSidebarBox}
-          />
-        )}
-        {/* The page's own foot below 761 px: under the sidebar, 24 px under it, the room the
-            body's column gives it above 760 px (row 46). */}
-        {issue.data === undefined || !afterTheBody ? null : (
-          <div className={`order-last ${framePageInset}`}>
-            <IssueReferencedBy issue={issue.data} room="mt-6" />
-          </div>
-        )}
-      </div>
+      </BodyFrameSizeProvider>
       <SidebarSlot {...props} place={{ box: sidebarBox, report: sidebarRefusals.report }} />
     </ProvidersSlot>
   );
