@@ -1,12 +1,7 @@
 kind: Fixed
 body: |-
-  `RowText` now renders through one `DrawnText` component whether drawing from the client parse or
-  a server `DisplayTree`, keeping the `DrawnText` component, its hooks, and its outer
-  `.dispatch-markdown` container mounted when a server `DisplayTree` arrives instead of unmounting
-  `ParsedText` and mounting `DrawnText` anew. `useRenderedMarkdown` now tracks the last painted
-  `tree` alongside `markdown` so a large (>500-node) body transitioning to a newly supplied server
-  `tree` with unchanged `markdown` preserves bounded sliced painting rather than falling back to a
-  synchronous full-body `replaceChildren`.
+  Issue rows keep their text container when the server's formatted reading arrives later.
+  Large content updates continue to draw in small batches.
 time: 2026-12-09T07:10:00Z
 custom:
     Issue: pr8366

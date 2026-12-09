@@ -6,13 +6,10 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
+import { stepPageTasks } from "../../__tests__/page-tasks";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import {
-  NOTHING_PUBLISHED,
-  PublishedReferenceNames,
-  ReferenceNamesProvider,
-} from "../refs/reference-names";
+import { NOTHING_PUBLISHED, ReferenceNamesProvider } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
@@ -192,18 +189,15 @@ function renderRowText(row: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const wrap = (node: ReactNode) => (
+  const wrap = (children: ReactNode) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ReferenceNamesProvider>
-          <PublishedReferenceNames published={NOTHING_PUBLISHED}>{node}</PublishedReferenceNames>
-        </ReferenceNamesProvider>
+        <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(wrap(row));
   return {
-    client,
     rerender: (next: ReactNode) => view.rerender(wrap(next)),
     unmount: () => {
       view.unmount();
@@ -288,6 +282,7 @@ test("a large row transitioning from client parse to server tree on unchanged ma
   const serverTree = displayTree(serverMarkdown);
   expect(serverTree, "the engine refused the large row's words").toBeDefined();
   const drawn = renderRowText(<RowText markdown={markdown} tabStops />);
+  let restoreTasks: (() => void) | undefined;
   try {
     const body = await waitFor(() => {
       const element = drawn.view.container.querySelector<HTMLElement>(".dispatch-markdown");
@@ -295,47 +290,30 @@ test("a large row transitioning from client parse to server tree on unchanged ma
       return element as HTMLElement;
     });
 
-    const queued: (() => void)[] = [];
-    const realSetTimeout = globalThis.setTimeout;
-    const setTimeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
-      fn: (...args: unknown[]) => void,
-      ms?: number,
-      ...args: unknown[]
-    ) => {
-      if (ms === 0) {
-        queued.push(() => fn(...args));
-        return queued.length as unknown as ReturnType<typeof setTimeout>;
-      }
-      return realSetTimeout(fn, ms, ...args);
-    }) as typeof setTimeout);
-    try {
-      act(() => {
-        drawn.rerender(<RowText markdown={markdown} tabStops tree={serverTree} />);
-      });
-      expect(drawn.view.container.querySelector(".dispatch-markdown")).toBe(body);
-      expect(
-        queued.length,
-        "large tree transition scheduled no sliced continuation task"
-      ).toBeGreaterThan(0);
-      expect(
-        body.textContent,
-        "large tree transition replaced all 520 paragraphs synchronously"
-      ).not.toContain("Server paragraph 520.");
+    const clock = stepPageTasks();
+    restoreTasks = clock.restore;
+    act(() => {
+      drawn.rerender(<RowText markdown={markdown} tabStops tree={serverTree} />);
+    });
+    expect(drawn.view.container.querySelector(".dispatch-markdown")).toBe(body);
+    expect(
+      clock.pending(),
+      "large tree transition scheduled no sliced continuation task"
+    ).toBeGreaterThan(0);
+    expect(
+      body.textContent,
+      "large tree transition replaced all 520 paragraphs synchronously"
+    ).not.toContain("Server paragraph 520.");
 
-      let sawPartialAttach = false;
-      while (queued.length > 0) {
-        const next = queued.shift();
-        act(() => next?.());
-        const count = body.querySelectorAll("p").length;
-        if (count > 0 && count < 520) sawPartialAttach = true;
-      }
-      expect(sawPartialAttach, "large tree transition attached without bounded batches").toBe(true);
-      expect(body.querySelectorAll("p").length).toBe(520);
-      expect(body.textContent).toContain("Server paragraph 520.");
-    } finally {
-      setTimeoutSpy.mockRestore();
-    }
+    clock.stepUntil(() => {
+      const count = body.querySelectorAll("p").length;
+      return count > 0 && count < 520;
+    });
+    clock.stepUntil(() => clock.pending() === 0);
+    expect(body.querySelectorAll("p").length).toBe(520);
+    expect(body.textContent).toContain("Server paragraph 520.");
   } finally {
     drawn.unmount();
+    restoreTasks?.();
   }
 });

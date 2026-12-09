@@ -597,7 +597,7 @@ class PreservingPaintRunner {
  * children in place, and finishes before the newest ready answer is allowed to paint.
  * If reconciliation fails, the body shows the failed frame's source as text with its references
  * linked. It stays pending if a newer frame is owed; otherwise the source is the final fallback.
- * A frame whose answer is still owed leaves either paint running. Repainting the same source
+ * A frame whose answer is still owed leaves either paint running. Repainting the same source and tree
  * normally takes one task, but still waits its turn if a preserving paint is running.
  */
 export function useRenderedMarkdown(
