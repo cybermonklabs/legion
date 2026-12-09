@@ -19,10 +19,8 @@ import (
 // EnsureWork finds an immutable origin or creates it with its graph node and facts.
 // Repeating an origin keeps its first id and definition provenance.
 func EnsureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (Work, error) {
-	if !slices.Contains(WorkKinds, in.Kind) || in.OriginProject == "" ||
-		!strings.HasPrefix(in.OriginIssue, in.OriginProject+"-") || in.OriginGeneration < 0 ||
-		in.DefinitionVersion < 0 || (in.Kind == KindTask && in.OriginBlock == "") {
-		return Work{}, invalid("work requires a kind, source project/issue and nonnegative generation/version; a task also requires its original block")
+	if err := CheckOrigin(in); err != nil {
+		return Work{}, err
 	}
 	if err := checkActor(in.Actor); err != nil {
 		return Work{}, err
@@ -31,9 +29,9 @@ func EnsureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (Work, error
 		return Work{}, ErrUnauthorized
 	}
 	if in.WorkID == "" {
-		in.WorkID = uuid.NewString()
+		in.WorkID = OriginID(in)
 	}
-	if err := checkID(in.WorkID); err != nil {
+	if err := CheckID(in.WorkID); err != nil {
 		return Work{}, err
 	}
 	var sourceExists bool
@@ -144,11 +142,11 @@ func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch
 }
 
 func validateBinding(in BindWorkInput) error {
-	if err := checkID(in.WorkID); err != nil {
+	if err := CheckID(in.WorkID); err != nil {
 		return err
 	}
 	if in.BindingID != "" {
-		if err := checkID(in.BindingID); err != nil {
+		if err := CheckID(in.BindingID); err != nil {
 			return err
 		}
 	}
@@ -157,7 +155,7 @@ func validateBinding(in BindWorkInput) error {
 		return invalid("binding requires a view, a nonnegative version and a complete manager session, claim issue and opaque claim reference, or no manager")
 	}
 	if in.ContainingWorkflowID != nil {
-		return checkID(*in.ContainingWorkflowID)
+		return CheckID(*in.ContainingWorkflowID)
 	}
 	return nil
 }
@@ -235,7 +233,33 @@ func checkRevision(expected, current int64) error {
 	return nil
 }
 
-func checkID(id string) error {
+// CheckOrigin checks the immutable coordinates and definition provenance of an original.
+func CheckOrigin(in EnsureWorkInput) error {
+	if !slices.Contains(WorkKinds, in.Kind) || in.OriginProject == "" ||
+		!strings.HasPrefix(in.OriginIssue, in.OriginProject+"-") || in.OriginGeneration < 0 ||
+		in.DefinitionVersion < 0 || (in.Kind == KindTask && in.OriginBlock == "") {
+		return invalid("work requires a kind, source project/issue and nonnegative generation/version; a task also requires its original block")
+	}
+	if in.Kind == KindWorkflow && in.OriginBlock != "" {
+		return invalid("a workflow names no original block")
+	}
+	return nil
+}
+
+// OriginID derives an original's identity from its coordinates, never its view,
+// parent, manager or selected definition.
+func OriginID(in EnsureWorkInput) string {
+	encoded, _ := json.Marshal(struct {
+		Kind       string
+		Issue      string
+		Block      string
+		Generation int64
+	}{in.Kind, in.OriginIssue, in.OriginBlock, in.OriginGeneration})
+	return uuid.NewSHA1(uuid.NameSpaceURL, append([]byte("canonical-work/"), encoded...)).String()
+}
+
+// CheckID requires the nonzero, canonical spelling used by canonical work records.
+func CheckID(id string) error {
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed == uuid.Nil || parsed.String() != id {
 		return invalid("work coordinates require a nonzero, canonical UUID")
@@ -255,7 +279,7 @@ func lockWorks(ctx context.Context, tx pgx.Tx, ids []string, registrations []Wor
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 	for _, id := range ids {
-		if err := checkID(id); err != nil {
+		if err := CheckID(id); err != nil {
 			return nil, err
 		}
 	}

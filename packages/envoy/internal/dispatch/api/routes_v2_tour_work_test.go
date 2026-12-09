@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
 func init() {
@@ -49,7 +50,7 @@ func canonicalTourOriginal(t *testing.T, tour *routeTour) canonicalTourWork {
 	source := canonicalWorkSource{Kind: "workflow", Issue: issue.Key}
 	selection := canonicalSelectionInput{OperationID: uuid.NewString(), PreparedState: json.RawMessage(`{"reference":"prepared-original-workflow"}`),
 		Composition: source, CompositionIssue: issue.Key, SelectedVersions: []canonicalSourceVersion{},
-		ExpectedManagementRevisions: map[string]int64{source.workID(): 0},
+		ExpectedManagementRevisions: map[string]int64{workgraph.OriginID(source.original()): 0},
 		Bindings:                    []canonicalBindingInput{{Source: source, ViewIssue: issue.Key, SourceWriter: answer.Session, ManagerSession: tourSession, ManagerClaim: claim, ManagerClaimIssue: issue.Key}}}
 	request := tourRequest{Body: selection, As: caller}
 	response := tour.send(t, tour.requireMounted(t, http.MethodPost, "/work-selections"), request, uuid.NewString())
@@ -60,7 +61,7 @@ func canonicalTourOriginal(t *testing.T, tour *routeTour) canonicalTourWork {
 
 func canonicalTourConsented(t *testing.T, tour *routeTour, original canonicalTourWork, pattern string, body any) tourRequest {
 	t.Helper()
-	request := tourRequest{Path: map[string]string{"id": original.source.workID()}, As: original.manager, Body: body}
+	request := tourRequest{Path: map[string]string{"id": workgraph.OriginID(original.source.original())}, As: original.manager, Body: body}
 	prepared := tour.send(t, tour.requireMounted(t, http.MethodPost, pattern), request, uuid.NewString())
 	canonicalStatus(t, prepared, http.StatusAccepted)
 	operation := decodeBody[model.WorkOperationReceipt](t, prepared)

@@ -179,6 +179,13 @@ type IssueWork struct {
 	MergeInclusions []MergeInclusion `json:"merge_inclusions"`
 }
 
+// Dependency is an original's current control state, read in one snapshot.
+type Dependency struct {
+	Work         Work          `json:"work"`
+	Binding      *Binding      `json:"binding"`
+	Reservations []Reservation `json:"reservations"`
+}
+
 // Consent names one exact participant in a prepared operation. The server
 // records acknowledgements only from credentials that prove this session and claim.
 type Consent struct {

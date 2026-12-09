@@ -11,6 +11,93 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// ReadWork reads an original by its canonical identity. Invalid identities, like
+// absent rows, answer ErrNotFound without a query.
+func ReadWork(ctx context.Context, q store.Queryer, id string) (Work, error) {
+	if CheckID(id) != nil {
+		return Work{}, ErrNotFound
+	}
+	var encoded []byte
+	if err := q.QueryRow(ctx, `select to_jsonb(w) from canonical_works w where work_id = $1::uuid`, id).Scan(&encoded); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Work{}, ErrNotFound
+		}
+		return Work{}, err
+	}
+	var work Work
+	err := json.Unmarshal(encoded, &work)
+	return work, err
+}
+
+// ReadDependency reads an original, its active binding and its live reservations
+// in one statement. The caller resolves its recorded progress writer separately.
+func ReadDependency(ctx context.Context, q store.Queryer, id string) (Dependency, error) {
+	if CheckID(id) != nil {
+		return Dependency{}, ErrNotFound
+	}
+	var data []byte
+	err := q.QueryRow(ctx, `select jsonb_build_object('work', to_jsonb(w),
+		'binding', (select to_jsonb(b) from canonical_work_bindings b where b.work_id = w.work_id and b.active),
+		'reservations', coalesce((select jsonb_agg(to_jsonb(r) order by r.kind, r.revision) from canonical_work_reservations r
+			where r.work_id = w.work_id and r.state in ('active','consumed')), '[]'::jsonb))
+		from canonical_works w where w.work_id = $1::uuid`, id).Scan(&data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Dependency{}, ErrNotFound
+	}
+	if err != nil {
+		return Dependency{}, err
+	}
+	var dependency Dependency
+	if err := json.Unmarshal(data, &dependency); err != nil {
+		return Dependency{}, err
+	}
+	return dependency, nil
+}
+
+// ResolveOrigin keeps an existing original's identity, including identities
+// supplied explicitly at registration, or derives the identity of an absent one.
+func ResolveOrigin(ctx context.Context, q store.Queryer, in EnsureWorkInput) (string, error) {
+	if err := CheckOrigin(in); err != nil {
+		return "", err
+	}
+	var id string
+	err := q.QueryRow(ctx, `select work_id::text from canonical_works where kind = $1 and origin_issue = $2
+		and origin_block = $3 and origin_generation = $4`, in.Kind, in.OriginIssue, in.OriginBlock, in.OriginGeneration).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OriginID(in), nil
+	}
+	return id, err
+}
+
+// ProjectForWork reads an original's project and its visibility, never a view's.
+// Before registration, durable selection registrations supply the project, also
+// for a refused operation whose HTTP-key recovery still needs its scope.
+func ProjectForWork(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
+	// The route's prefix layer canonicalizes UUID paths before its scope check.
+	if CheckID(id) != nil {
+		return "", false, nil
+	}
+	var project string
+	var private bool
+	err := q.QueryRow(ctx, `select p.key, p.visibility = 'private' from canonical_works w
+		join projects p on p.key = w.origin_project where w.work_id = $1::uuid`, id).Scan(&project, &private)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return project, private, err
+	}
+	err = q.QueryRow(ctx, `select p.key, p.visibility = 'private' from projects p where p.key = (
+		select min(i.project_key) from canonical_work_operations o
+		cross join lateral jsonb_array_elements(coalesce(nullif(o.intent #> '{decision,registrations}', 'null'::jsonb), '[]'::jsonb)) registration
+		join issues i on i.key = registration->>'origin_issue'
+		where o.operation_kind = 'selection' and o.work_ids @> array[$1::text::uuid]
+			and registration->>'work_id' = $1::text
+		having count(distinct i.project_key) = 1
+	)`, id).Scan(&project, &private)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return project, private, err
+}
+
 // GetOperation reads the durable decision. The API checks the returned actor and
 // source visibility before exposing it to an authenticated caller.
 func GetOperation(ctx context.Context, q store.Queryer, operationID string) (Operation, error) {

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -60,31 +59,6 @@ func canonicalIssueAccess(ctx context.Context, q queryer, viewer model.Viewer, k
 	return nil
 }
 
-// canonicalUUID is whether id is a uuid in its canonical spelling, the one spelling a uuid
-// column's text matches. A reader whose id a body or a stored record supplies answers any other
-// spelling as missing, with no query, and compares a canonical one with the column itself, so the
-// read uses the column's index.
-func canonicalUUID(id string) bool {
-	parsed, err := uuid.Parse(id)
-	return err == nil && parsed.String() == id
-}
-
-func readCanonicalWork(ctx context.Context, q queryer, id string) (workgraph.Work, error) {
-	if !canonicalUUID(id) {
-		return workgraph.Work{}, workgraph.ErrNotFound
-	}
-	var encoded []byte
-	if err := q.QueryRow(ctx, `select to_jsonb(w) from canonical_works w where work_id = $1::uuid`, id).Scan(&encoded); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return workgraph.Work{}, workgraph.ErrNotFound
-		}
-		return workgraph.Work{}, err
-	}
-	var work workgraph.Work
-	err := json.Unmarshal(encoded, &work)
-	return work, err
-}
-
 func (s *server) getIssueWork(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -126,25 +100,8 @@ func readVisibleIssueWork(ctx context.Context, q queryer, caller model.Actor, ke
 	if err != nil {
 		return workgraph.IssueWork{}, err
 	}
-	for _, work := range view.Works {
-		if err := canonicalRecordAccess(ctx, q, viewer, work); err != nil {
-			return workgraph.IssueWork{}, err
-		}
-	}
-	for _, binding := range view.Bindings {
-		if err := canonicalBindingAccess(ctx, q, viewer, binding); err != nil {
-			return workgraph.IssueWork{}, err
-		}
-		if binding.ContainingWorkflowID != nil {
-			if err := canonicalWorkAccess(ctx, q, viewer, *binding.ContainingWorkflowID); err != nil {
-				return workgraph.IssueWork{}, err
-			}
-		}
-	}
-	for _, reservation := range view.Reservations {
-		if err := canonicalIssueAccess(ctx, q, viewer, reservation.HolderClaimIssue); err != nil {
-			return workgraph.IssueWork{}, err
-		}
+	if err := canonicalRecordsAccess(ctx, q, viewer, view.Works, view.Bindings, view.Reservations); err != nil {
+		return workgraph.IssueWork{}, err
 	}
 	if view.Selection != nil {
 		if err := canonicalSelectionAccess(ctx, q, viewer, *view.Selection); err != nil {
@@ -164,8 +121,29 @@ func readVisibleIssueWork(ctx context.Context, q queryer, caller model.Actor, ke
 	return view, nil
 }
 
+// canonicalRecordsAccess applies the same visibility rules to an issue view and
+// an operation's work, active bindings (including their parents) and reservations.
+func canonicalRecordsAccess(ctx context.Context, q queryer, viewer model.Viewer, works []workgraph.Work, bindings []workgraph.Binding, reservations []workgraph.Reservation) error {
+	for _, work := range works {
+		if err := canonicalRecordAccess(ctx, q, viewer, work); err != nil {
+			return err
+		}
+	}
+	for _, binding := range bindings {
+		if err := canonicalBindingAccess(ctx, q, viewer, binding); err != nil {
+			return err
+		}
+	}
+	for _, reservation := range reservations {
+		if err := canonicalIssueAccess(ctx, q, viewer, reservation.HolderClaimIssue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // canonicalBindingAccess checks that viewer sees a binding's view issue, and its manager's claim
-// issue and its definition document where it names them.
+// issue, definition document and containing workflow where it names them.
 func canonicalBindingAccess(ctx context.Context, q queryer, viewer model.Viewer, binding workgraph.Binding) error {
 	if err := canonicalIssueAccess(ctx, q, viewer, binding.ViewIssue); err != nil {
 		return err
@@ -176,8 +154,12 @@ func canonicalBindingAccess(ctx context.Context, q queryer, viewer model.Viewer,
 		}
 	}
 	if binding.DefinitionDocument != "" {
-		_, err := canonicalDocumentAccess(ctx, q, viewer, binding.DefinitionDocument)
-		return err
+		if _, err := canonicalDocumentAccess(ctx, q, viewer, binding.DefinitionDocument); err != nil {
+			return err
+		}
+	}
+	if binding.ContainingWorkflowID != nil {
+		return canonicalWorkAccess(ctx, q, viewer, *binding.ContainingWorkflowID)
 	}
 	return nil
 }
@@ -260,7 +242,7 @@ func canonicalSelectionAccess(ctx context.Context, q queryer, viewer model.Viewe
 }
 
 func canonicalWorkAccess(ctx context.Context, q queryer, viewer model.Viewer, id string) error {
-	work, err := readCanonicalWork(ctx, q, id)
+	work, err := workgraph.ReadWork(ctx, q, id)
 	if err != nil {
 		return err
 	}
@@ -279,7 +261,7 @@ func canonicalRecordAccess(ctx context.Context, q queryer, viewer model.Viewer, 
 }
 
 func canonicalDocumentAccess(ctx context.Context, q queryer, viewer model.Viewer, id string) ([]store.Owner, error) {
-	if !canonicalUUID(id) {
+	if workgraph.CheckID(id) != nil {
 		return nil, workgraph.ErrNotFound
 	}
 	var issue, project *string
@@ -409,33 +391,19 @@ func (s *server) workOperationAccess(r *http.Request, q queryer, operation workg
 	}
 	// The binding's view is immutable, even when its manager changes.
 	for _, id := range operation.WorkIDs {
-		dependency, err := readCanonicalDependency(r.Context(), q, id)
-		if errors.Is(err, workgraph.ErrNotFound) {
-			for _, registration := range registrations {
-				if registration.WorkID == id {
-					dependency.Work, err = registration.Work(), nil
-					break
-				}
-			}
-		}
+		dependency, err := readCanonicalDependency(r.Context(), q, id, registrations)
 		if errors.Is(err, workgraph.ErrNotFound) && operation.Status == workgraph.StatusRefused {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if err := canonicalRecordAccess(r.Context(), q, viewer, dependency.Work); err != nil {
-			return err
-		}
+		var bindings []workgraph.Binding
 		if dependency.Binding != nil {
-			if err := canonicalBindingAccess(r.Context(), q, viewer, *dependency.Binding); err != nil {
-				return err
-			}
+			bindings = []workgraph.Binding{*dependency.Binding}
 		}
-		for _, reservation := range dependency.Reservations {
-			if err := canonicalIssueAccess(r.Context(), q, viewer, reservation.HolderClaimIssue); err != nil {
-				return err
-			}
+		if err := canonicalRecordsAccess(r.Context(), q, viewer, []workgraph.Work{dependency.Work}, bindings, dependency.Reservations); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -467,35 +435,22 @@ type canonicalBuild struct {
 type canonicalClaim struct{ Session, Claim, Issue string }
 
 type canonicalDependency struct {
-	Work         workgraph.Work          `json:"work"`
-	Binding      *workgraph.Binding      `json:"binding"`
-	Reservations []workgraph.Reservation `json:"reservations"`
-	Writer       string                  `json:"writer"`
+	workgraph.Dependency
+	Writer string `json:"writer"`
 }
 
-// readCanonicalDependency reads a work's row, its active binding and its live reservations. Its
-// recorded progress writer is canonicalSourceWriter's, which a resolution reads beside it.
-func readCanonicalDependency(ctx context.Context, q queryer, id string) (canonicalDependency, error) {
-	if !canonicalUUID(id) {
-		return canonicalDependency{}, workgraph.ErrNotFound
+// readCanonicalDependency falls back to a durable or resolved registration only
+// when the original has no row. A stored original always supplies its own state.
+func readCanonicalDependency(ctx context.Context, q queryer, id string, registrations []workgraph.WorkRegistration) (canonicalDependency, error) {
+	dependency, err := workgraph.ReadDependency(ctx, q, id)
+	if errors.Is(err, workgraph.ErrNotFound) {
+		for _, registration := range registrations {
+			if registration.WorkID == id {
+				return canonicalDependency{Dependency: workgraph.Dependency{Work: registration.Work()}, Writer: registration.SourceWriter}, nil
+			}
+		}
 	}
-	var data []byte
-	err := q.QueryRow(ctx, `select jsonb_build_object('work', to_jsonb(w),
-		'binding', (select to_jsonb(b) from canonical_work_bindings b where b.work_id = w.work_id and b.active),
-		'reservations', coalesce((select jsonb_agg(to_jsonb(r) order by r.kind, r.revision) from canonical_work_reservations r
-			where r.work_id = w.work_id and r.state in ('active','consumed')), '[]'::jsonb))
-		from canonical_works w where w.work_id = $1::uuid`, id).Scan(&data)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return canonicalDependency{}, workgraph.ErrNotFound
-	}
-	if err != nil {
-		return canonicalDependency{}, err
-	}
-	var dependency canonicalDependency
-	if err := json.Unmarshal(data, &dependency); err != nil {
-		return canonicalDependency{}, err
-	}
-	return dependency, nil
+	return canonicalDependency{Dependency: dependency}, err
 }
 
 func canonicalSourceWriter(ctx context.Context, q queryer, work workgraph.Work, binding *workgraph.Binding) (string, error) {
@@ -513,11 +468,9 @@ func canonicalSourceWriter(ctx context.Context, q queryer, work workgraph.Work, 
 }
 
 func resolveCanonicalSource(ctx context.Context, q queryer, source canonicalWorkSource) (string, error) {
-	var id string
-	err := q.QueryRow(ctx, `select work_id::text from canonical_works where kind = $1 and origin_issue = $2
-		and origin_block = $3 and origin_generation = $4`, source.Kind, source.Issue, source.Block, source.Generation).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return source.workID(), nil
+	id, err := workgraph.ResolveOrigin(ctx, q, source.original())
+	if errors.Is(err, workgraph.ErrInvalidInput) {
+		return "", workgraph.ErrInvalidInput
 	}
 	return id, err
 }
@@ -658,31 +611,16 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 	var sourceIssues []string
 	writers := make(map[string]string)
 	issues := slices.Clone(built.Issues)
+	registrations := make([]workgraph.WorkRegistration, 0, len(built.Sources))
+	for _, source := range built.Sources {
+		registrations = append(registrations, source.registration(source.Writer))
+	}
 	for _, id := range workgraph.DecisionWorkIDs(built.Input) {
-		dependency, err := readCanonicalDependency(ctx, q, id)
-		if errors.Is(err, workgraph.ErrNotFound) {
-			found := false
-			for _, source := range built.Sources {
-				if source.ID != id {
-					continue
-				}
-				found = true
-				dependency.Work = source.registration("").Work()
-				dependency.Writer = source.Writer
-				if dependency.Writer == "" {
-					dependency.Writer, err = canonicalSourceWriter(ctx, q, dependency.Work, nil)
-					if err != nil {
-						return resolved, err
-					}
-				}
-				break
-			}
-			if !found {
-				return resolved, err
-			}
-		} else if err != nil {
+		dependency, err := readCanonicalDependency(ctx, q, id, registrations)
+		if err != nil {
 			return resolved, err
-		} else {
+		}
+		if dependency.Writer == "" {
 			dependency.Writer, err = canonicalSourceWriter(ctx, q, dependency.Work, dependency.Binding)
 			if err != nil {
 				return resolved, err
@@ -711,10 +649,9 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 		}
 		resolved.Dependencies = append(resolved.Dependencies, dependency)
 	}
-	registrations := make([]workgraph.WorkRegistration, 0, len(built.Sources))
-	for _, source := range built.Sources {
+	for index, source := range built.Sources {
 		documents = append(documents, source.Source.DefinitionDocument)
-		registrations = append(registrations, source.registration(writers[source.ID]))
+		registrations[index].SourceWriter = writers[source.ID]
 	}
 	slices.Sort(documents)
 	for _, document := range slices.Compact(documents) {
@@ -764,6 +701,35 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 }
 
 func (s *server) writeCanonical(w http.ResponseWriter, r *http.Request, kind string, build func(context.Context, queryer) (canonicalBuild, error)) {
+	s.writeLockedCanonical(w, r, kind, build, func(ctx context.Context, tx pgx.Tx, locked canonicalResolution) (workgraph.Operation, error) {
+		input := locked.Built.Input
+		if prior, err := workgraph.LookupDecision(ctx, tx, input); err == nil && prior.Status != workgraph.StatusPending {
+			return prior, nil
+		} else if err != nil && !errors.Is(err, workgraph.ErrNotFound) {
+			return workgraph.Operation{}, err
+		}
+		if err := s.ensureCanonicalSources(ctx, tx, locked); err != nil {
+			return workgraph.Operation{}, err
+		}
+		switch in := input.(type) {
+		case workgraph.SelectionInput:
+			return workgraph.CommitSelection(ctx, tx, in)
+		case workgraph.ReservationInput:
+			return workgraph.ApplyReservation(ctx, tx, in)
+		case workgraph.TransitionInput:
+			return workgraph.ApplyTransition(ctx, tx, in)
+		}
+		return workgraph.Operation{}, nil
+	})
+}
+
+// writeLockedCanonical resolves and rechecks the same snapshot under all owner
+// locks, then commits an apply step with its HTTP-key recovery. Only a decision
+// kind records structural refusals; acknowledgements have no new decision.
+func (s *server) writeLockedCanonical(w http.ResponseWriter, r *http.Request, kind string,
+	build func(context.Context, queryer) (canonicalBuild, error),
+	apply func(context.Context, pgx.Tx, canonicalResolution) (workgraph.Operation, error),
+) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -803,28 +769,8 @@ func (s *server) writeCanonical(w http.ResponseWriter, r *http.Request, kind str
 		if !bytes.Equal(locked.Snapshot, resolved.Snapshot) {
 			return workgraph.Operation{}, errStaleResolution
 		}
-		input := locked.Built.Input
-		if prior, err := workgraph.LookupDecision(ctx, tx, input); err == nil && prior.Status != workgraph.StatusPending {
-			if err := bindRequestKeyRecovery(ctx, tx, workRecovery{prior}); err != nil {
-				return workgraph.Operation{}, err
-			}
-			return prior, tx.Commit(ctx)
-		} else if err != nil && !errors.Is(err, workgraph.ErrNotFound) {
-			return workgraph.Operation{}, err
-		}
 		refused = &locked
-		if err := s.ensureCanonicalSources(ctx, tx, locked); err != nil {
-			return workgraph.Operation{}, err
-		}
-		var result workgraph.Operation
-		switch in := input.(type) {
-		case workgraph.SelectionInput:
-			result, err = workgraph.CommitSelection(ctx, tx, in)
-		case workgraph.ReservationInput:
-			result, err = workgraph.ApplyReservation(ctx, tx, in)
-		case workgraph.TransitionInput:
-			result, err = workgraph.ApplyTransition(ctx, tx, in)
-		}
+		result, err := apply(ctx, tx, locked)
 		if err != nil {
 			return workgraph.Operation{}, err
 		}
@@ -833,7 +779,7 @@ func (s *server) writeCanonical(w http.ResponseWriter, r *http.Request, kind str
 		}
 		return result, tx.Commit(ctx)
 	}, workgraph.ErrRevisionConflict)
-	if err != nil && refused != nil {
+	if err != nil && refused != nil && kind != "" {
 		if errors.Is(err, workgraph.ErrRevisionConflict) || errors.Is(err, workgraph.ErrReservationConflict) || errors.Is(err, workgraph.ErrBindingConflict) {
 			if receipt, kept, keepErr := s.keepCanonicalRefusal(r, *refused, kind, err); keepErr != nil {
 				err = keepErr
@@ -866,8 +812,7 @@ func (s *server) ensureCanonicalSources(ctx context.Context, tx pgx.Tx, resolved
 	}
 	for _, registration := range resolved.Built.Sources {
 		source := registration.Source
-		if !slices.Contains(workgraph.WorkKinds, source.Kind) || source.Issue == "" || source.Generation < 0 ||
-			source.Kind == workgraph.KindWorkflow && source.Block != "" || source.Kind == workgraph.KindTask && source.Block == "" {
+		if err := workgraph.CheckOrigin(source.original()); err != nil {
 			return workgraph.ErrInvalidInput
 		}
 		plan, err := newestPlan(source.Issue)
@@ -977,31 +922,19 @@ func (s *server) keepCanonicalRefusal(r *http.Request, resolved canonicalResolut
 }
 
 func (s *server) acknowledgeCanonical(w http.ResponseWriter, r *http.Request, body canonicalReservationInput) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	if !s.deps.CanonicalWorkflowsEnabled {
-		writeError(w, r, apicode.CanonicalWorkflowsDisabled, "canonical workflow entry is disabled")
-		return
-	}
-	caller, actor, err := s.canonicalCaller(r)
-	if err != nil {
-		s.writeHandlerError(w, r, canonicalError(err))
-		return
-	}
 	// The operation's immutable target set determines the locks and authority.
 	// holder_claim_issue and holder_claim name a subject, never caller authority.
-	resolve := func(ctx context.Context, q queryer) (canonicalResolution, error) {
+	build := func(ctx context.Context, q queryer) (canonicalBuild, error) {
 		operation, err := workgraph.GetOperation(ctx, q, body.OperationID)
 		if err != nil {
-			return canonicalResolution{}, err
+			return canonicalBuild{}, err
 		}
 		if operation.PayloadSHA256 != body.Digest {
-			return canonicalResolution{}, workgraph.ErrOperationConflict
+			return canonicalBuild{}, workgraph.ErrOperationConflict
 		}
 		registrations, err := workgraph.SelectionRegistrations(operation)
 		if err != nil {
-			return canonicalResolution{}, err
+			return canonicalBuild{}, err
 		}
 		in := workgraph.SelectionInput{CompositionWorkID: r.PathValue("id")}
 		for _, id := range operation.WorkIDs {
@@ -1029,41 +962,12 @@ func (s *server) acknowledgeCanonical(w http.ResponseWriter, r *http.Request, bo
 				}
 			}
 		}
-		return s.canonicalResolution(ctx, r, q, built, caller, actor)
+		return built, nil
 	}
-	operation, err := resolveThenLock(r.Context(), func(ctx context.Context) (canonicalResolution, error) {
-		return resolve(ctx, s.deps.Store.Pool)
-	}, func(ctx context.Context, before canonicalResolution) (workgraph.Operation, error) {
-		tx, err := s.begin(ctx)
-		if err != nil {
-			return workgraph.Operation{}, err
-		}
-		defer tx.Rollback(ctx)
-		if err := store.LockOwners(ctx, tx, before.Owners...); err != nil {
-			return workgraph.Operation{}, err
-		}
-		locked, err := resolve(ctx, tx)
-		if err != nil {
-			return workgraph.Operation{}, err
-		}
-		if !bytes.Equal(locked.Snapshot, before.Snapshot) {
-			return workgraph.Operation{}, errStaleResolution
-		}
-		result, err := workgraph.AcknowledgeOperation(ctx, tx, workgraph.AcknowledgementInput{OperationID: body.OperationID,
+	s.writeLockedCanonical(w, r, "", build, func(ctx context.Context, tx pgx.Tx, locked canonicalResolution) (workgraph.Operation, error) {
+		return workgraph.AcknowledgeOperation(ctx, tx, workgraph.AcknowledgementInput{OperationID: body.OperationID,
 			Digest: body.Digest, WorkID: r.PathValue("id"), Kind: body.Kind, Claim: body.HolderClaim, ClaimIssue: body.HolderClaimIssue, Actor: locked.Actor})
-		if err != nil {
-			return workgraph.Operation{}, err
-		}
-		if err := bindRequestKeyRecovery(ctx, tx, workRecovery{result}); err != nil {
-			return workgraph.Operation{}, err
-		}
-		return result, tx.Commit(ctx)
-	}, workgraph.ErrRevisionConflict)
-	if err != nil {
-		s.writeHandlerError(w, r, canonicalError(err))
-		return
-	}
-	writeWorkOperation(w, operation)
+	})
 }
 
 // projectOfCanonicalWork resolves the immutable original project, never the view's.
@@ -1072,26 +976,7 @@ func (s *server) acknowledgeCanonical(w http.ResponseWriter, r *http.Request, bo
 // recovery. The handler checks the exact operation, writer and consent under
 // the owner locks.
 func (s *server) projectOfCanonicalWork(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	// The prefix layer has already written a whole id in its canonical spelling
-	// (canonicalizeUUIDPath), so a path that does not parse is no WorkID and names no
-	// original or registration: answer it as the missing original it is.
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		return "", false, nil
-	}
-	project, private, err := scanProjectKey(q.QueryRow(ctx, `select p.key, p.visibility = 'private' from canonical_works w
-		join projects p on p.key = w.origin_project where w.work_id = $1::uuid`, id.String()))
-	if err != nil || project != "" {
-		return project, private, err
-	}
-	return scanProjectKey(q.QueryRow(ctx, `select p.key, p.visibility = 'private' from projects p where p.key = (
-		select min(i.project_key) from canonical_work_operations o
-		cross join lateral jsonb_array_elements(coalesce(nullif(o.intent #> '{decision,registrations}', 'null'::jsonb), '[]'::jsonb)) registration
-		join issues i on i.key = registration->>'origin_issue'
-		where o.operation_kind = 'selection' and o.work_ids @> array[$1::text::uuid]
-			and registration->>'work_id' = $1::text
-		having count(distinct i.project_key) = 1
-	)`, id.String()))
+	return workgraph.ProjectForWork(ctx, q, r.PathValue("id"))
 }
 
 const canonicalWriteDescription = "New entry is disabled by default (409 CANONICAL_WORKFLOWS_DISABLED, with no canonical mutation). " +

@@ -96,7 +96,7 @@ func Intent(input any) (OperationInput, error) {
 	op.scopeIssues = slices.Compact(op.scopeIssues)
 	op.workIDs = DecisionWorkIDs(input)
 	for _, id := range op.workIDs {
-		if err := checkID(id); err != nil {
+		if err := CheckID(id); err != nil {
 			return OperationInput{}, err
 		}
 	}

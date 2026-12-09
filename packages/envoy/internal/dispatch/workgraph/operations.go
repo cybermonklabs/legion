@@ -27,7 +27,7 @@ func CommitSelection(ctx context.Context, tx pgx.Tx, in SelectionInput) (Operati
 	if in.CompositionIssue == "" {
 		return Operation{}, invalid("selection requires a composition issue")
 	}
-	if err := checkID(in.CompositionWorkID); err != nil {
+	if err := CheckID(in.CompositionWorkID); err != nil {
 		return Operation{}, err
 	}
 	// A selection writes one disposition row per work: a second one would meet the first at the
@@ -174,7 +174,17 @@ func CommitSelection(ctx context.Context, tx pgx.Tx, in SelectionInput) (Operati
 		}
 		seen[key] = true
 		reservation.Operation = in.Operation
-		if _, err := applyReservation(ctx, tx, reservation, works, &facts); err != nil {
+		if err := validateReservation(reservation); err != nil {
+			return Operation{}, err
+		}
+		if err := checkReservationWork(reservation, works[reservation.WorkID]); err != nil {
+			return Operation{}, err
+		}
+		binding, held, err := checkReservation(ctx, tx, reservation, works[reservation.WorkID])
+		if err != nil {
+			return Operation{}, err
+		}
+		if _, err := applyReservation(ctx, tx, reservation, binding, held, &facts); err != nil {
 			return Operation{}, err
 		}
 	}
@@ -236,7 +246,7 @@ func ApplyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput) (Oper
 		return Operation{}, err
 	}
 	// Refuse stale requests before storing a pending preparation.
-	held, err := latestReservation(ctx, tx, in.WorkID, in.Kind)
+	binding, held, err := checkReservation(ctx, tx, in, works[in.WorkID])
 	if err != nil {
 		return Operation{}, err
 	}
@@ -244,27 +254,16 @@ func ApplyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput) (Oper
 	if in.Action == ActionRelease {
 		participants = holderConsent(held)
 	}
-	revision := int64(0)
-	if held != nil {
-		revision = held.Revision
-	}
-	if err := checkRevision(in.ExpectedRevision, revision); err != nil {
-		return Operation{}, err
-	}
-	binding, err := activeBinding(ctx, tx, in.WorkID)
-	if err != nil {
-		return Operation{}, err
-	}
-	if err := authorizeReservation(in.Operation.Actor, works[in.WorkID], binding, held, in.Action); err != nil {
-		return Operation{}, err
-	}
 	if pending, err := collectConsent(ctx, tx, &in.Operation, works, participants, OperationReservation); pending != nil || err != nil {
 		if pending != nil {
 			return *pending, err
 		}
 		return Operation{}, err
 	}
-	reservation, err := applyReservation(ctx, tx, in, works, nil)
+	if err := checkReservationWork(in, works[in.WorkID]); err != nil {
+		return Operation{}, err
+	}
+	reservation, err := applyReservation(ctx, tx, in, binding, held, nil)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -272,7 +271,7 @@ func ApplyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput) (Oper
 }
 
 func validateReservation(in ReservationInput) error {
-	if err := checkID(in.WorkID); err != nil {
+	if err := CheckID(in.WorkID); err != nil {
 		return err
 	}
 	if !slices.Contains(ReservationKinds, in.Kind) {
@@ -315,35 +314,38 @@ func checkReservationAvailable(held *Reservation) error {
 	return nil
 }
 
-func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, works map[string]Work, facts *factBatch) (Reservation, error) {
-	if err := validateReservation(in); err != nil {
-		return Reservation{}, err
-	}
-	work := works[in.WorkID]
-	if in.Kind == ReservationExecution && work.Kind != KindTask {
-		return Reservation{}, invalid("only original tasks own execution reservations")
-	}
-	binding, err := activeBinding(ctx, tx, in.WorkID)
+// checkReservation checks locked control state once, with the exact revision
+// before binding authority. Both a standalone change and a selection use it.
+func checkReservation(ctx context.Context, q store.Queryer, in ReservationInput, work Work) (*Binding, *Reservation, error) {
+	held, err := latestReservation(ctx, q, in.WorkID, in.Kind)
 	if err != nil {
-		return Reservation{}, err
-	}
-	if binding == nil {
-		return Reservation{}, ErrNotFound
-	}
-	held, err := latestReservation(ctx, tx, in.WorkID, in.Kind)
-	if err != nil {
-		return Reservation{}, err
-	}
-	if err := authorizeReservation(in.Operation.Actor, work, binding, held, in.Action); err != nil {
-		return Reservation{}, err
+		return nil, nil, err
 	}
 	var revision int64
 	if held != nil {
 		revision = held.Revision
 	}
 	if err := checkRevision(in.ExpectedRevision, revision); err != nil {
-		return Reservation{}, err
+		return nil, nil, err
 	}
+	binding, err := activeBinding(ctx, q, in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := authorizeReservation(in.Operation.Actor, work, binding, held, in.Action); err != nil {
+		return nil, nil, err
+	}
+	return binding, held, nil
+}
+
+func checkReservationWork(in ReservationInput, work Work) error {
+	if in.Kind == ReservationExecution && work.Kind != KindTask {
+		return invalid("only original tasks own execution reservations")
+	}
+	return nil
+}
+
+func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, binding *Binding, held *Reservation, facts *factBatch) (Reservation, error) {
 	if in.Kind == ReservationManagement {
 		if in.Action == ActionAcquire && binding.ManagerSession != "" &&
 			(binding.ManagerSession != in.HolderSession || binding.ManagerClaim != in.HolderClaim || binding.ManagerClaimIssue != in.HolderClaimIssue) {
@@ -351,18 +353,12 @@ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, works
 		}
 	}
 	var written Reservation
+	var err error
 	if in.Action == ActionAcquire {
 		if err := checkReservationAvailable(held); err != nil {
 			return Reservation{}, err
 		}
-		written, err = readRecord[Reservation](ctx, tx, `insert into canonical_work_reservations
-			(reservation_id, work_id, kind, holder_session, holder_claim, holder_claim_issue, allocation, revision, state)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, 'active') on conflict do nothing
-			returning to_jsonb(canonical_work_reservations)`, uuid.NewString(), in.WorkID, in.Kind,
-			in.HolderSession, in.HolderClaim, in.HolderClaimIssue, in.Allocation, revision+1)
-		if errors.Is(err, ErrNotFound) {
-			return Reservation{}, ErrReservationConflict
-		}
+		written, err = insertReservation(ctx, tx, in, in.ExpectedRevision+1)
 	} else {
 		if held == nil || held.State == StateReleased {
 			return Reservation{}, ErrReservationConflict
@@ -390,9 +386,9 @@ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, works
 		if in.Action == ActionRelease {
 			session, claim, claimIssue = "", "", ""
 		}
-		updated, err := readRecord[Binding](ctx, tx, `update canonical_work_bindings set
-			manager_session = $2, manager_claim = $3, manager_claim_issue = $4, management_revision = management_revision + 1, updated_at = now()
-			where binding_id = $1 returning to_jsonb(canonical_work_bindings)`, binding.BindingID, session, claim, claimIssue)
+		updated, err := writeBindingManager(ctx, tx, TransitionInput{WorkID: in.WorkID,
+			ManagerSession: session, ManagerClaim: claim, ManagerClaimIssue: claimIssue,
+			ContainingWorkflowID: binding.ContainingWorkflowID, AssignedAllocation: binding.AssignedAllocation})
 		if err != nil {
 			return Reservation{}, err
 		}
@@ -406,11 +402,34 @@ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, works
 	return written, nil
 }
 
+// insertReservation writes a new live holder at the checked next revision.
+func insertReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, revision int64) (Reservation, error) {
+	written, err := readRecord[Reservation](ctx, tx, `insert into canonical_work_reservations
+		(reservation_id, work_id, kind, holder_session, holder_claim, holder_claim_issue, allocation, revision, state)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, 'active') on conflict do nothing
+		returning to_jsonb(canonical_work_reservations)`, uuid.NewString(), in.WorkID, in.Kind,
+		in.HolderSession, in.HolderClaim, in.HolderClaimIssue, in.Allocation, revision)
+	if errors.Is(err, ErrNotFound) {
+		return Reservation{}, ErrReservationConflict
+	}
+	return written, err
+}
+
+// writeBindingManager changes one active binding's management and parentage.
+// Reservation changes pass its current parent and allocation through unchanged.
+func writeBindingManager(ctx context.Context, tx pgx.Tx, in TransitionInput) (Binding, error) {
+	return readRecord[Binding](ctx, tx, `update canonical_work_bindings set manager_session = $2,
+		manager_claim = $3, manager_claim_issue = $4, containing_workflow_id = $5, assigned_allocation = $6,
+		management_revision = management_revision + 1, updated_at = now()
+		where work_id = $1 and active returning to_jsonb(canonical_work_bindings)`, in.WorkID,
+		in.ManagerSession, in.ManagerClaim, in.ManagerClaimIssue, in.ContainingWorkflowID, in.AssignedAllocation)
+}
+
 // ApplyTransition commits a prepared management/parent change, keeping execution
 // reservations untouched. A disposition is prepared as a pending receipt here;
 // CommitSelection is the sole writer of committed dispositions.
 func ApplyTransition(ctx context.Context, tx pgx.Tx, in TransitionInput) (Operation, error) {
-	if err := checkID(in.WorkID); err != nil {
+	if err := CheckID(in.WorkID); err != nil {
 		return Operation{}, err
 	}
 	if (in.ManagerSession == "") != (in.ManagerClaim == "") || (in.ManagerSession == "") != (in.ManagerClaimIssue == "") {
@@ -513,11 +532,7 @@ func ApplyTransition(ctx context.Context, tx pgx.Tx, in TransitionInput) (Operat
 	if in.Disposition != nil {
 		return finishOperation(ctx, tx, in.Operation, OperationTransition, StatusPending, 202, "", in.Disposition)
 	}
-	updated, err := readRecord[Binding](ctx, tx, `update canonical_work_bindings set manager_session = $2,
-		manager_claim = $3, manager_claim_issue = $4, containing_workflow_id = $5, assigned_allocation = $6,
-		management_revision = management_revision + 1, updated_at = now()
-		where binding_id = $1 returning to_jsonb(canonical_work_bindings)`, binding.BindingID,
-		in.ManagerSession, in.ManagerClaim, in.ManagerClaimIssue, in.ContainingWorkflowID, in.AssignedAllocation)
+	updated, err := writeBindingManager(ctx, tx, in)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -555,14 +570,9 @@ func transitionManagementReservation(ctx context.Context, tx pgx.Tx, in Transiti
 			where reservation_id = $1 returning to_jsonb(canonical_work_reservations)`, held.ReservationID,
 			session, claim, claimIssue, in.AssignedAllocation, state)
 	} else if in.ManagerSession != "" {
-		written, err = readRecord[Reservation](ctx, tx, `insert into canonical_work_reservations
-			(reservation_id, work_id, kind, holder_session, holder_claim, holder_claim_issue, allocation, revision, state)
-			values ($1, $2, 'management', $3, $4, $5, $6, $7, 'active') on conflict do nothing
-			returning to_jsonb(canonical_work_reservations)`, uuid.NewString(), in.WorkID,
-			in.ManagerSession, in.ManagerClaim, in.ManagerClaimIssue, in.AssignedAllocation, revision+1)
-		if errors.Is(err, ErrNotFound) {
-			return ErrReservationConflict
-		}
+		written, err = insertReservation(ctx, tx, ReservationInput{WorkID: in.WorkID, Kind: ReservationManagement,
+			HolderSession: in.ManagerSession, HolderClaim: in.ManagerClaim, HolderClaimIssue: in.ManagerClaimIssue,
+			Allocation: in.AssignedAllocation}, revision+1)
 	} else {
 		return nil
 	}
@@ -634,15 +644,12 @@ func commitDisposition(ctx context.Context, tx pgx.Tx, disposition Disposition, 
 		if destination == nil {
 			return Disposition{}, ErrNotFound
 		}
-		binding, err = readRecord[Binding](ctx, tx, `update canonical_work_bindings set containing_workflow_id = $2,
-			manager_session = $3, manager_claim = $4, manager_claim_issue = $5, assigned_allocation = $6,
-			management_revision = management_revision + 1, updated_at = now()
-			where work_id = $1 and active returning to_jsonb(canonical_work_bindings)`, disposition.WorkID,
-			disposition.DestinationWorkID, destination.ManagerSession, destination.ManagerClaim, destination.ManagerClaimIssue, destination.AssignedAllocation)
+		transition := TransitionInput{Operation: op, WorkID: disposition.WorkID,
+			ManagerSession: destination.ManagerSession, ManagerClaim: destination.ManagerClaim, ManagerClaimIssue: destination.ManagerClaimIssue,
+			ContainingWorkflowID: disposition.DestinationWorkID, AssignedAllocation: destination.AssignedAllocation}
+		binding, err = writeBindingManager(ctx, tx, transition)
 		if err == nil {
-			err = transitionManagementReservation(ctx, tx, TransitionInput{Operation: op, WorkID: disposition.WorkID,
-				ManagerSession: destination.ManagerSession, ManagerClaim: destination.ManagerClaim, ManagerClaimIssue: destination.ManagerClaimIssue,
-				AssignedAllocation: destination.AssignedAllocation}, facts)
+			err = transitionManagementReservation(ctx, tx, transition, facts)
 		}
 	}
 	if err != nil {

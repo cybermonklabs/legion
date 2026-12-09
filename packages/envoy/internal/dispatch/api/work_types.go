@@ -3,8 +3,6 @@ package api
 import (
 	"encoding/json"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
@@ -19,14 +17,10 @@ type canonicalWorkSource struct {
 	DefinitionVersion  int    `json:"definition_version"`
 }
 
-func (source canonicalWorkSource) workID() string {
-	encoded, _ := json.Marshal(struct {
-		Kind       string
-		Issue      string
-		Block      string
-		Generation int64
-	}{source.Kind, source.Issue, source.Block, source.Generation})
-	return uuid.NewSHA1(uuid.NameSpaceURL, append([]byte("canonical-work/"), encoded...)).String()
+func (source canonicalWorkSource) original() workgraph.EnsureWorkInput {
+	return workgraph.EnsureWorkInput{Kind: source.Kind, OriginProject: legionProjectOf(source.Issue), OriginIssue: source.Issue,
+		OriginBlock: source.Block, OriginGeneration: source.Generation,
+		DefinitionDocument: source.DefinitionDocument, DefinitionVersion: source.DefinitionVersion}
 }
 
 type canonicalSourceVersion struct {
