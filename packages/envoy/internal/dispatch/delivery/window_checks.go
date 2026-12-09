@@ -59,23 +59,26 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 	return runs
 }
 
-// windowSuccessfulChecks names the strict successes in a head's reduced view: a check run
-// concluded success or a commit status in state success. Neutral and skipped runs do not count
-// for the merge bot, even where windowCheckResults accepts them for the merge window.
+// windowSuccessfulChecks names checks whose every producer in a head's reduced view is a strict
+// success: each check run concluded success and each same-name commit status is in state success.
+// Neutral and skipped runs do not count for the merge bot, even where windowCheckResults accepts
+// them for the merge window.
 func windowSuccessfulChecks(s cistore.Summary) []string {
-	var names []string
+	notSuccessful := make(map[string]bool, len(s.CheckRuns)+len(s.Statuses))
 	for _, ref := range s.CheckRuns {
-		if ref.Conclusion == "success" {
-			names = append(names, ref.Name)
-		}
+		notSuccessful[ref.Name] = notSuccessful[ref.Name] || ref.Conclusion != "success"
 	}
 	for _, status := range s.Statuses {
-		if status.State == "success" {
-			names = append(names, status.Context)
+		notSuccessful[status.Context] = notSuccessful[status.Context] || status.State != "success"
+	}
+	var names []string
+	for name, refused := range notSuccessful {
+		if !refused {
+			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names)
+	return names
 }
 
 // reduceWindowChecks is the view of a head's checks once the observation in is applied to held,
