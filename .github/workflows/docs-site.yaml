@@ -74,8 +74,8 @@ jobs:
       # ci.yaml's docs job: the typecheck and the Starlight restorer's test with the job's step
       # files, and the site's build and screenshots, a unit of their own so the uploads of what the
       # build writes, and the private-name check of the built site, run where it ran.
-      # docs-pages.yaml's call passes no ci-ok-changes, lists no unit, and runs all three targets
-      # whole (the last Bazel step below).
+      # docs-pages.yaml's deploy call passes no ci-ok-changes and runs the typecheck and site build
+      # whole. The restorer's regression runs in CI's docs unit, not again during deployment.
       BAZEL_UNIT: docs/docs
       BAZEL_TARGETS: >-
         //docs/site:typecheck
@@ -205,10 +205,10 @@ jobs:
           unit: site
           flags: --test_env=HOME --test_env=DATABASE_URL
       # A caller other than ci.yaml (docs-pages.yaml, which deploys the site) lists no unit: it
-      # runs the typecheck, the Starlight restorer's test and the site's build whole.
-      - name: Typecheck, test and build the docs site with Bazel for the caller's deploy
+      # runs the typecheck and site's build whole. CI already ran the restorer's regression.
+      - name: Typecheck and build the docs site with Bazel for the caller's deploy
         if: inputs.ci-ok-changes == ''
-        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:bun_test //docs/site:build
+        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the
