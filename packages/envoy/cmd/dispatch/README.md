@@ -2394,6 +2394,8 @@ What the two processes share, and what each keeps to itself:
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
+  A Define's side question that a process left unsent, which has no attempt, is the sweep's too: it is sent once under the definition's key within its 60-second wait.
+  The first delivery sweep pass after that wait clears a question still owed with no answer ("Rewrite and Define", below).
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
   Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`).
   The delivery sweep retries the original attempt.
@@ -3461,6 +3463,32 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
+
+Dispatch's migration runner requires `current_schema()` to be `public` after it resets `session_authorization`, `role` and `search_path` to their connection defaults.
+It refuses another schema, or a null schema when no usable schema is on the path, before creating or changing `schema_migrations` or applying any migration.
+This applies to server startup, operator commands that migrate, and `dispatch-seed` unless `--no-migrate` is set.
+Some migrations name `public` explicitly.
+Allowing unqualified objects in another schema can leave the database partially migrated before a public-qualified statement fails.
+
+Set or replace the `search_path` query parameter in `DATABASE_URL` with `public`, or use `search_path=public` in a keyword/value connection string.
+Keep any other startup option that sets `search_path` consistent with it.
+Without a connection override, the login and database defaults decide the path.
+The default `"$user", public` selects the effective user's own schema first when it exists and is usable.
+A session `SET search_path` alone is not a remedy: the runner resets it.
+Check a fresh connection made as the service login with the same startup options:
+
+```sql
+begin read only;
+set local session_authorization to default;
+set local role to default;
+set local search_path to default;
+select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema;
+rollback;
+```
+
+`migration_schema` must be `public`.
+Another value or SQL null will refuse migration.
+Correcting the connection does not move or remove objects left by an earlier partial migration.
 
 After migrations succeed, Dispatch logs `dispatch: pg_textsearch` with the server's default version (`offered`) and this database's installed version (`installed`).
 Either field is `none` if that version is absent.
@@ -5621,6 +5649,12 @@ as a Kubernetes Job from the new image, or by hand as the one-off pod in `packag
 DATABASE_URL=postgres://... envoy-dispatch census
 ```
 
+Neither `envoy-dispatch census` (`store.Census`) nor `envoy-dispatch versions` (`store.CheckVersions`) applies the migration runner's public-schema guard.
+Both reject a null `current_schema()`, but an existing non-public schema is not itself a refusal.
+The census can report a fresh database for an empty unintended schema, and the versions check judges recorded identities rather than requiring `public`.
+A passing preflight does not establish the runner's public-schema requirement.
+Check the effective schema separately as described under "Database migrations".
+
 The census is one `repeatable read, read only` transaction over the migrations this binary carries that the database has not applied:
 every migration whose version `schema_migrations` does not record, the rule the runner applies them by (a database without that table records none, so everything is pending).
 For each it prints the tables the migration locks above ACCESS SHARE (`pgmigrate.CensusTables`), with each table's total size, its row count and the sessions holding locks on it;
@@ -7095,6 +7129,10 @@ The Rewrite and Define routes need the `person` scope; the reader's words route 
   The selections the ask's own text holds, a decision block's included, also send the session that asked it one side question when Envoy reads it live and its host advertises `btw`: a frame from Dispatch whose message id is the definition's id, with no message row and no event.
   The ask's own text is its question and options, and a rewrite's original question and options, each as stored and as shown, a `dispatch://` reference also as the card draws it (an issue's as its key), each run of white space read as one space; a decision block's is the block's own question and options, never the rest of its document, and the issue's title is no part of it.
   Its answer comes to `POST /api/v1/messages/{id}/reply` under that id within 60 seconds and is kept with the definition alone (`agent.state` none, waiting, answered or unanswered); a later answer is `409 DEFINITION_ANSWER_LATE`.
+  The definition's row records the side question as owed in the transaction that commits it (migration `20261208152428_definition_question_owed`), so a side question a stopped process left unsent is the delivery sweep's: within its 60 seconds, once it is older than the listener call's 5-second window, the sweep sends it once under the definition's key.
+  A send's successful settlement, the Define's own or the sweep's, clears the owed mark and keeps the writer and question.
+  That question reads unanswered once the 60 seconds have passed with no answer.
+  A side question still owed with no answer once the 60 seconds have passed is cleared by the first delivery sweep pass after them, so the definition then reads none.
   A selection the ask's own text does not hold, and words in a document of an issue or a project, get the record's definition alone; a Define none of whose selections that text holds sends no side question.
   A definition changes nothing in the record and appends no event; each one is recorded as the person's question about those words (`store.RecordDefineUse`, a `word_questions` row of source `define`).
 
@@ -7830,15 +7868,15 @@ each mounted `/api/v2` route, sorted by path then method.
 `GET /api/v1` answers every mounted `/api/v1` route with its `method`, `path`, `auth`, `scopes` (left out for none) and `description`, sorted by path then method.
 `envoy-dispatch routes` prints `GET /api/v1`'s body and `envoy-dispatch routes --version 2` prints `GET /api/v2`'s, from the table alone, with no database or listener and never a test hook;
 the docs site's HTTP API reference is generated from both, one page per version, the `/api/v1` page marked deprecated.
-`envoy-dispatch openapi` writes the OpenAPI 3.1 document of each version of the API where the repository commits it, each with that version's test hooks in and each hook's operation marked `x-test-hook`, from the table and the Go types its rows declare and nothing else:
-`packages/contracts/schemas/dispatch-openapi.json` for `/api/v1`, from the Shape each route's declaration states (`routeDecl.Shape`, in the Go types of `internal/dispatch/api/routes_shapes.go`),
-and `packages/contracts/schemas/dispatch-openapi-v2.json` for `/api/v2`, from each `/api/v2` row's declared query, body and answer types.
-`--check` writes nothing: it compares both committed documents with a fresh render, printing a unified diff for each that differs and exiting 1.
+`envoy-dispatch openapi` reflects the OpenAPI 3.1 documents from the route table and its Go types, including each version's marked test hooks.
+It commits neither aggregate: it writes one file per path and component under `packages/contracts/schemas/dispatch-openapi/` for `/api/v1` and `dispatch-openapi-v2/` for `/api/v2`, with fixed metadata apart.
+It also writes the ignored aggregates `dispatch-openapi.json` and `dispatch-openapi-v2.json`; every root `bun install` assembles these from the committed entries before generating TypeScript.
+`--check` writes nothing and exits 1 for a changed, missing or extra entry, naming the entry.
 `--version 1` or `--version 2` takes that version's document alone, and `--out <path>`, which needs `--version`, writes it to that file instead (`-` for standard output), or with `--check` compares that file.
 The `/api/v2` document lists, for the operation of a `/api/v2` row, the refusal codes it can answer with their statuses (`x-refusal-codes`), but those that no layer of the mount writes, and every code `/api/v2` can answer, once, under `components.x-refusal-codes`; the operations of the test hooks (`/api/v2/_test/…`) list none.
 The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their `/api/v1` shape, so their operations list no refusal codes, a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The test hooks keep their `/api/v1` rules the same way: a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
-The clients' TypeScript types are rendered from the committed documents (`@legion/contracts` from the `/api/v1` one, `@legion/contracts/dispatch-api-v2` from the `/api/v2` one), so a route added to the table reaches them with no type hand-written for it.
+The clients' TypeScript types are rendered from the assembled documents (`@legion/contracts` for `/api/v1`, `@legion/contracts/dispatch-api-v2` for `/api/v2`), so a route added to the table reaches them with no type hand-written for it.
 Each route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go` (`internal/dispatch/routefile` names it): each `/api/v1` route but the INFRA-979 tree's holds one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`), the `/api/v2` route that answers it among them (`Successor`), and each `/api/v2` route but a test hook's holds one `declareRow(func(s *server) routeRow { ... })`, whose named columns state every fact of it (`routes_versions.go`).
 A row of the INFRA-979 tree serves both versions from the one `declareRow` of its `route_api_v2_<path>+<method>.go` file, and a test hook's `/api/v2/_test` route comes from its `/api/v1` declaration, which names no `Successor`: `testHookRoutes` makes that route the successor of the hook's `/api/v1` path.
 A `/api/v1` route a merge on main added after `/api/v2`'s freeze names no `Successor` until its `/api/v2` route lands, and `internal/dispatch/api/testdata/v1-awaiting-v2-routes.txt` lists each such route, exactly (`TestAwaitingV2RoutesMatchTheAwaitingList`).
@@ -8536,7 +8574,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `CALL_NOT_MAINS`: a push run's referenced workflows name no call of its own repository's `ci-results.yaml` at `refs/heads/main` at a commit, the commit Dispatch reads the run's jobs at.
 
-  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape Dispatch takes (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`; rule 27 (p) of `check-ci-filters.sh` holds main's own caller to that shape with no `with:`.
+  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape Dispatch takes (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`; rule 19 (p) of `check-workflow-files.sh` holds main's own caller to that shape with no `with:`.
 
   - `SPEC_FILES_REFUSED`: the graph logic refuses the spec files at the run's commit.
 

@@ -74,3 +74,12 @@ Bun's test runtime reads one build of each pair, `lib/` and `dist/index.js`, so 
 `tests/patched-dependencies.test.ts` holds the patches to the lockfile and to this page: `every patchedDependencies key in root package.json resolves in bun.lock packages` fails for a key whose version `bun.lock` no longer resolves, a patch Bun would apply to nothing, and `every editor and parser patch in root package.json is listed in docs/upstream.md with named test rows` fails for an editor or parser patch the table above leaves out, or a test file it names that does not exist.
 
 `@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
+
+`src/caret-on-focus.ts` is legion's own module, not a patch.
+After the editable takes the focus, it has ProseMirror read the page in a microtask, before the focus hunk's timer runs.
+The timer then writes the caret a click put on the page, not the editor's older selection.
+The read waits for that microtask so that `EditorView.focus()` first writes the selection its caller asked for.
+It reads only where `canReadTheCaret` and `pageSelectionProseMirrorWouldTake` from `src/progressive-build.ts` allow it.
+So for keyboard focus without a recent pointer act, ProseMirror still writes the editor's selection over a caret at the document's start.
+`tests/progressive-build-host.test.ts`'s `a focus of the built editor over a caret the browser has not reported` holds these cases, and its click row fails without the module.
+In a browser, `packages/dispatch/e2e/markdown-table-width.e2e.ts`'s `a document table edits the clicked cells and saves their words` types into each cell right after its click.
