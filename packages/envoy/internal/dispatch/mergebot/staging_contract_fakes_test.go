@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 func (g *finalReviewReads) StagingRuns(ctx context.Context, repo, sha string) ([]StagingRun, error) {
@@ -122,4 +123,18 @@ func (s *finalReviewStore) AdvanceTreeCheck(ctx context.Context, repo string, id
 
 func (s *finalReviewStore) QueueReadHolding(ctx context.Context, repo, groupSHA string) (QueueRead, bool, error) {
 	return QueueRead{}, false, errors.ErrUnsupported
+}
+
+func (s *finalReviewStore) PassedStagingFor(context.Context, string, []Member) (Staging, Staging, bool, bool, error) {
+	return Staging{}, Staging{}, false, false, errors.ErrUnsupported
+}
+
+func (g *finalReviewReads) TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error) {
+	return nil, errors.ErrUnsupported
+}
+func (s *finalReviewStore) TreeChecksToReconcile(context.Context, string, int) ([]TreeCheck, time.Time, error) {
+	return nil, time.Time{}, errors.ErrUnsupported
+}
+func (s *finalReviewStore) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
+	return errors.ErrUnsupported
 }

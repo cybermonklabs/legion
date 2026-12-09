@@ -200,7 +200,11 @@ func parseConflictMessages(result *mergeResult, fields [][]byte, i int) (int, bo
 // squash writes tree as one commit on parent. The runner fixes the author, the committer and the
 // date, so a squash of the same tree on the same parent has the same SHA every time.
 func (g *gitRunner) squash(ctx context.Context, parent, tree string) (string, error) {
-	out, err := g.run(ctx, []byte("priority-conflicts\n"), "commit-tree", "-p", parent, "--", tree)
+	return g.squashMessage(ctx, parent, tree, "priority-conflicts\n")
+}
+
+func (g *gitRunner) squashMessage(ctx context.Context, parent, tree, message string) (string, error) {
+	out, err := g.run(ctx, []byte(message), "commit-tree", "-p", parent, "--", tree)
 	return strings.TrimSpace(string(out)), err
 }
 

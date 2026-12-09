@@ -2,6 +2,12 @@ package mergebot
 
 import (
 	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +24,7 @@ type TreeCheckState string
 const (
 	TreeBinding          TreeCheckState = "binding"
 	TreePostIntended     TreeCheckState = "post_intended"
+	TreePostSending      TreeCheckState = "post_sending"
 	TreeCIIntended       TreeCheckState = "ci_intended"
 	TreeCISending        TreeCheckState = "ci_sending"
 	TreeCIDispatched     TreeCheckState = "ci_dispatched"
@@ -31,23 +38,368 @@ type TreeCheck struct {
 	Repo                      string
 	ID                        uuid.UUID // UUIDv7: the check run's external_id and the dispatch's merge-bot-intent
 	Kind                      string    // merge_group or head
+	Number                    int       // pull-request number for a head check
 	HeadSHA, HeadRef, BaseSHA string
 	Members                   []QueueEntry // bound by CumulativeMembers; nil while binding or unbound after grace
 	Verdict                   string       // tested_tree, earlier_part, runs_ci or head_tested
 	Staging                   uuid.UUID
 	State                     TreeCheckState
 	CheckRun                  int64
+	CheckRuns                 []int64 // every known run of this intent, earliest first
+	Claimant                  uuid.UUID
+	SubjectActive             bool // derived by the reconciliation reader
 	CIRun                     int64
 	CISends                   int
 	Conclusion                string
 	IntendedAt                time.Time // database time
-	SendingAt                 time.Time // database time of the newest move to ci_sending
+	SendingAt                 time.Time // database time of the latest post or CI send claim
 }
 
 const (
 	MembershipGrace = 10 * time.Minute
 	DispatchGrace   = 5 * time.Minute
 	CISendLimit     = 3
+	// A claim outlives the lookup and POST, each bounded by OutcomeReadTimeout.
+	PostClaimGrace = 2 * OutcomeReadTimeout
 )
 
-func (b *Bot) treeStep(ctx context.Context, repo string) {}
+// treeStep is dormant outside land, including already persisted check and dispatch intents.
+func (b *Bot) treeStep(ctx context.Context, repo string) {
+	if b.Modes[repo] != ModeLand || b.Writes == nil || b.GitHub == nil || b.Store == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.treeClaimant == uuid.Nil {
+		id, err := uuid.NewV7()
+		if err != nil {
+			b.mu.Unlock()
+			b.log().Warn("dispatch: merge bot: create check claimant", "error", err)
+			return
+		}
+		b.treeClaimant = id
+	}
+	b.mu.Unlock()
+	resume := func() bool {
+		checks, now, err := b.Store.UnfinishedTreeChecks(ctx, repo, 64)
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: read tree checks", "repo", repo, "error", err)
+			return false
+		}
+		for _, c := range checks {
+			if err := b.resumeTreeCheck(ctx, c, now); err != nil {
+				b.log().Warn("dispatch: merge bot: advance tree check", "repo", repo, "id", c.ID, "error", err)
+			}
+		}
+		return true
+	}
+	if !resume() {
+		return
+	}
+	groups, err := b.Store.NewMergeGroups(ctx, repo, 64)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read new merge groups", "repo", repo, "error", err)
+		return
+	}
+	for _, g := range groups {
+		id, err := uuid.NewV7()
+		if err == nil {
+			_, err = b.Store.StartTreeCheck(ctx, TreeCheck{Repo: repo, ID: id, Kind: "merge_group",
+				HeadSHA: g.HeadSHA, HeadRef: g.HeadRef, BaseSHA: g.BaseSHA, State: TreeBinding})
+		}
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: start tree check", "repo", repo, "error", err)
+			return
+		}
+	}
+	resume()
+	b.reconcileTreeChecks(ctx, repo)
+}
+
+var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}$`)
+
+func (b *Bot) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time) (TreeCheck, bool, error) {
+	read, found, err := b.Store.QueueReadHolding(ctx, c.Repo, c.HeadSHA)
+	if err != nil {
+		return c, false, err
+	}
+	match := mergeGroupRef.FindStringSubmatch(c.HeadRef)
+	if found && match != nil {
+		last, _ := strconv.Atoi(match[1])
+		for i, g := range read.Groups {
+			if g.GroupSHA != c.HeadSHA {
+				continue
+			}
+			members := CumulativeMembers(read.Groups)[i]
+			valid := len(members) > 0 && members[len(members)-1].Number == last
+			for _, m := range members {
+				valid = valid && m.Number > 0 && m.Head != ""
+			}
+			if !valid {
+				break
+			}
+			c.Members = members
+			staged := make([]Member, len(members))
+			for j, m := range members {
+				staged[j] = Member{Number: m.Number, Head: m.Head}
+			}
+			exact, prefix, hasExact, hasPrefix, err := b.Store.PassedStagingFor(ctx, c.Repo, staged)
+			if err != nil {
+				return c, false, err
+			}
+			c.Verdict = "runs_ci"
+			if hasExact {
+				tree, err := b.GitHub.CommitTree(ctx, c.Repo, c.HeadSHA)
+				if err != nil {
+					return c, false, err
+				}
+				if exact.Tree != "" && tree == exact.Tree {
+					c.Verdict, c.Staging = "tested_tree", exact.ID
+				}
+			}
+			if c.Verdict != "tested_tree" && hasPrefix {
+				c.Verdict, c.Staging = "earlier_part", prefix.ID
+			}
+			c.State = TreePostIntended
+			return c, true, nil
+		}
+	}
+	if now.Sub(c.IntendedAt) >= MembershipGrace {
+		c.Verdict, c.State = "runs_ci", TreePostIntended
+		return c, true, nil
+	}
+	return c, false, nil
+}
+
+func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
+	p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: c.HeadSHA, ExternalID: c.ID.String(), Status: "completed", Conclusion: "success"}
+	switch c.Verdict {
+	case "tested_tree":
+		p.Title = fmt.Sprintf("the tested tree of staging %s", c.Staging)
+	case "head_tested":
+		p.Title = fmt.Sprintf("tested in staging %s at %s", c.Staging, c.BaseSHA)
+	case "earlier_part":
+		p.Conclusion, p.Title = "failure", "an earlier part of a tested group: the last merge group lands it"
+	default:
+		p.Status, p.Conclusion, p.Title = "in_progress", "", "testing this merge group's tree"
+	}
+	p.Summary = p.Title
+	return p
+}
+
+func (b *Bot) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) error {
+	for range 12 {
+		from, to := c.State, c
+		switch from {
+		case TreeBinding:
+			next, ready, err := b.bindTreeCheck(ctx, c, now)
+			if err != nil || !ready {
+				return err
+			}
+			to = next
+		case TreePostIntended, TreePostSending:
+			if from == TreePostSending && now.Sub(c.SendingAt) < PostClaimGrace {
+				return nil
+			}
+			to.State, to.Claimant = TreePostSending, b.treeClaimant
+			if c.Verdict != "runs_ci" {
+				to.Conclusion = treeCheckPost(c).Conclusion
+			}
+		case TreeCIIntended:
+			// Persist the send before making the request. A stopped sender resumes by lookup.
+			to.State = TreeCISending
+		case TreeCISending, TreeCIDispatched:
+			run, found, err := b.treeIntentRun(ctx, c)
+			if err != nil {
+				return err
+			}
+			if found {
+				to.CIRun, to.State = run.ID, TreeCIRunning
+			} else if now.Sub(c.SendingAt) < DispatchGrace {
+				return nil
+			} else if c.CISends < CISendLimit {
+				to.State = TreeCIIntended
+			} else {
+				to.State, to.Conclusion = TreeCompleteIntended, "failure"
+			}
+		case TreeCIRunning:
+			run, found, err := b.treeIntentRun(ctx, c)
+			if err != nil {
+				return err
+			}
+			if !found || !run.Completed {
+				return nil
+			}
+			jobs, err := b.GitHub.RunJobs(ctx, c.Repo, c.CIRun)
+			if err != nil {
+				return err
+			}
+			to.State, to.Conclusion = TreeCompleteIntended, "failure"
+			for _, job := range jobs {
+				if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && job.Conclusion != "" {
+					to.Conclusion = job.Conclusion
+				}
+			}
+		case TreeCompleteIntended:
+			title := "CI completed on this merge group"
+			if c.CIRun == 0 {
+				title = "CI could not be started on this merge group"
+			}
+			if err := b.Writes.CompleteCheck(ctx, c.Repo, c.CheckRun, c.Conclusion, title, title); err != nil {
+				return err
+			}
+			to.State = TreeDone
+		case TreeDone:
+			return nil
+		default:
+			return fmt.Errorf("unknown tree check state %q", from)
+		}
+		changed, err := b.Store.AdvanceTreeCheck(ctx, c.Repo, c.ID, from, to)
+		if err != nil || !changed {
+			return err
+		}
+		c = to
+		if c.State == TreePostSending {
+			next, err := b.postTreeCheck(ctx, c)
+			if err != nil {
+				return err
+			}
+			changed, err := b.Store.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreePostSending, next)
+			if err != nil || !changed {
+				return err
+			}
+			c = next
+		}
+		if from == TreeCIIntended {
+			c.CISends++
+			c.SendingAt = now
+			if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String()); err != nil {
+				return err
+			}
+			to = c
+			to.State = TreeCIDispatched
+			changed, err := b.Store.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreeCISending, to)
+			if err != nil || !changed {
+				return err
+			}
+			c = to
+		}
+	}
+	return nil
+}
+
+func (b *Bot) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, error) {
+	ids, err := b.GitHub.CheckRunsByExternalID(ctx, c.Repo, c.HeadSHA, c.ID.String())
+	if err != nil {
+		return c, err
+	}
+	if len(ids) == 0 {
+		id, err := b.Writes.PostCheck(ctx, c.Repo, treeCheckPost(c))
+		if err != nil {
+			return c, err
+		}
+		if id <= 0 {
+			return c, fmt.Errorf("check post answered no run id")
+		}
+		ids = []int64{id}
+	}
+	slices.Sort(ids)
+	c.CheckRuns = slices.Compact(ids)
+	c.CheckRun = c.CheckRuns[0]
+	c.State = TreeDone
+	if c.Verdict == "runs_ci" {
+		c.State = TreeCIIntended
+	}
+	return c, nil
+}
+
+// The first follow fixes the canonical run. A later-visible earlier id is still an extra.
+func (b *Bot) treeIntentRun(ctx context.Context, c TreeCheck) (StagingRun, bool, error) {
+	runs, err := b.GitHub.IntentRuns(ctx, c.Repo, c.HeadSHA, c.ID.String())
+	if err != nil {
+		return StagingRun{}, false, err
+	}
+	chosen := c.CIRun
+	if chosen == 0 && c.State != TreeDone {
+		for _, run := range runs {
+			if chosen == 0 || run.ID < chosen {
+				chosen = run.ID
+			}
+		}
+	}
+	var canonical StagingRun
+	found := false
+	for _, run := range runs {
+		if run.ID == chosen {
+			canonical, found = run, true
+			continue
+		}
+		if !run.Completed {
+			if err := b.Writes.CancelCI(ctx, c.Repo, run.ID); err != nil {
+				return StagingRun{}, false, err
+			}
+		}
+	}
+	return canonical, found, nil
+}
+
+func (b *Bot) reconcileTreeChecks(ctx context.Context, repo string) {
+	checks, _, err := b.Store.TreeChecksToReconcile(ctx, repo, 64)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read check reconciliation batch", "repo", repo, "error", err)
+		return
+	}
+	for _, c := range checks {
+		if err := b.reconcileTreeCheck(ctx, c); err != nil {
+			b.log().Warn("dispatch: merge bot: reconcile check runs", "head", c.HeadSHA, "error", err)
+		}
+	}
+}
+
+func (b *Bot) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
+	active := c.SubjectActive
+	if c.Kind == "head" {
+		pr, err := b.GitHub.PullRequest(ctx, c.Repo, c.Number)
+		if err != nil {
+			return err
+		}
+		active = !pr.Closed && !pr.Merged && pr.Head == c.HeadSHA
+	}
+	if !active {
+		b.log().Info("dispatch: merge bot: stop reconciling an inactive check head", "head", c.HeadSHA)
+		return b.Store.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
+	}
+	runs, err := b.GitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", c.ID.String())
+	if err != nil {
+		return err
+	}
+	ids := slices.Clone(c.CheckRuns)
+	if c.CheckRun != 0 {
+		ids = append(ids, c.CheckRun)
+	}
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	for i, id := range ids {
+		if i > 0 && (!slices.Contains(c.CheckRuns, id) || id == c.CheckRun) {
+			b.log().Warn("dispatch: merge bot: duplicate check run", "head", c.HeadSHA, "check_run", id)
+		}
+	}
+	if c.Conclusion != "" {
+		for _, run := range runs {
+			if run.Status != "completed" || run.Conclusion != c.Conclusion {
+				title := "the recorded result for this head"
+				if err := b.Writes.CompleteCheck(ctx, c.Repo, run.ID, c.Conclusion, title, title); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if c.Verdict == "runs_ci" {
+		if _, _, err := b.treeIntentRun(ctx, c); err != nil {
+			return err
+		}
+	}
+	return b.Store.RecordTreeReconciled(ctx, c.Repo, c.ID, ids, true)
+}
