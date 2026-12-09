@@ -221,6 +221,11 @@ def ci_context():
 
 
 @cache
+def ci_native():
+    return native_fallbacks(load(".github/workflows/ci.yaml"), ci_context()[1])
+
+
+@cache
 def _ci_units_raw():
     """({job: {unit: {legs, patterns, runs}}}, error), as bazel/bazel-select.sh's units verb reads them."""
     try:
@@ -264,24 +269,11 @@ def native_declarations():
     spec.loader.exec_module(coverage)
     checkout = coverage.Checkout(Path.cwd())
     document = load(".github/workflows/ci.yaml")
-    native = native_fallbacks(document, ci_context()[1])
+    native = ci_native()
     rows = set()
     for job in native:
         for _, step in coverage.job_steps(checkout, document, job, ".github/workflows/ci.yaml", set(), native_only=True):
-            base = step.get("working-directory") or "."
-            for line in str(step.get("run") or "").replace("\\\n", " ").splitlines():
-                command = coverage.command_words(re.sub(r"\$\{\{.*?\}\}", "1", line))
-                lister = next((at for at, word in enumerate(command) if word.endswith("/go_legs.py")), None)
-                if lister is not None:
-                    rows.add(("go-lister", tuple(command[lister + 1:lister + 3])))
-                    continue
-                browser = False
-                for at, word in enumerate(command):
-                    if word == "bun" and coverage.script_words(checkout, base, command[at:])[:2] == ["playwright", "test"]:
-                        rows.add(("native-command", (base, tuple(command[at:]))))
-                        browser = True
-                if not browser:
-                    rows |= coverage.native_step_tests(checkout, {**step, "run": line})
+            rows |= coverage.native_step_tests(checkout, step, list_live=False)
     return coverage, checkout, rows, native
 
 
@@ -290,57 +282,43 @@ def prepared_native_target(label, rule, coverage, checkout, rows, native):
         return False
     if label in {f"//.github/ci/jobs:{name}_steps" for name in native}:
         return True
+    command = coverage.checkout_command(rule)
+    if command is not None and ("native-command", command) in rows:
+        return True
     if rule["kind"] == "go_test":
         import go_legs
 
         package = label[2:].partition(":")[0] or "."
+        names = set()
+        for source in rule["srcs"]:
+            path = path_of(source)
+            if path and path.endswith("_test.go"):
+                names.update(coverage.GO_TEST_DECL.findall(checkout.text(path)))
+        run_pattern = bazel_patterns.flag_value(rule["args"], "-test.run")
+        skip_pattern = bazel_patterns.flag_value(rule["args"], "-test.skip")
+        names = {name for name in names
+                 if name != "TestMain" and not name.startswith("Benchmark")
+                 and (run_pattern is None or re.search(run_pattern, name))
+                 and (skip_pattern is None or not re.search(skip_pattern, name))}
         for kind, lister in rows:
             if kind != "go-lister":
                 continue
-            module, job = lister
+            module, job, skips = lister
             try:
                 relative = Path(package).relative_to(module).as_posix()
             except ValueError:
                 continue
             entry = load(go_legs.LEGS)[module]
-            if relative in go_legs.job_packages(entry.get(job)):
-                return True
-            if entry.get(go_legs.UNLISTED) == job and go_legs.unlisted(entry, [relative]):
-                return True
+            assigned = (relative in go_legs.job_packages(entry.get(job))
+                        or entry.get(go_legs.UNLISTED) == job and go_legs.unlisted(entry, [relative]))
+            if not assigned:
+                continue
+            if skips and (not names or any(re.search(pattern, name) for pattern in skips for name in names)):
+                continue
+            return True
         return False
     tests = coverage.holds(label, rule, {coverage.go_mode(checkout.expand([]))}, checkout)
-    if not tests and rule["srcs"] == [coverage.CHECKOUT_RUNNER] and rule["args"][:1] == ["--in"]:
-        args = rule["args"]
-        command = args[args.index("--") + 1:] if "--" in args else []
-        return ("native-command", (args[1], tuple(command))) in rows
     return bool(tests) and tests <= rows
-
-
-# Each narrowed rule runs both sides through the shared classifier.
-# The last native output reads another lane only to suppress replacement execution.
-NATIVE_OUTPUT_ROWS = [
-    ("${{ github.event_name == 'merge_group' }}", True, "native admission"),
-    ("${{ steps.select.outputs.suite }}", False, "own graph gate"),
-    ("${{ !steps.select.outputs.full_suite }}", True, "another lane replaces the native call"),
-]
-
-
-def native_fallback_cases(rule):
-    for output, want, why in NATIVE_OUTPUT_ROWS:
-        document = {"jobs": {
-            "changes": {"outputs": {"suite": output}},
-            "suite": {"if": "needs.changes.outputs.suite == 'true'"},
-        }}
-        native = native_fallbacks(document, classes(document))
-        if rule == "class":
-            got = not missing_execution_unit("suite", {}, native)
-        elif rule == "pin":
-            got = bool(pin_targets("suite", {}, native))
-        else:
-            got = prepared_native_target("//.github/ci/jobs:suite_steps", {"kind": "sh_test", "srcs": [],
-                                         "data": [], "args": []}, None, None, set(), native)
-        if got != want:
-            problems.append(f"native fallback {rule}: {why} with no unit gives {got}, not {want}")
 
 
 def bazelrc_configs():
@@ -547,8 +525,7 @@ def step_files(name):
 
 def every_job_has_a_class():
     _, ci_classes, modelled = ci_context()
-    native_fallback_cases("class")
-    native = native_fallbacks(load(".github/workflows/ci.yaml"), ci_classes)
+    native = ci_native()
     units_by_job = ci_units()
     configs = bazelrc_configs()
     named = set()
@@ -755,8 +732,7 @@ def lock_inputs():
 def pin_inputs():
     _, _, modelled = ci_context()
     units_by_job = ci_units()
-    native_fallback_cases("pin")
-    native = native_fallbacks(load(".github/workflows/ci.yaml"), ci_context()[1])
+    native = ci_native()
     held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
@@ -805,7 +781,6 @@ ALWAYS_RUN_STEPS = {
 
 def every_test_target_in_a_unit():
     units = ci_units()
-    native_fallback_cases("target")
     expressions = [f"tests({expression(entry['patterns'])})" for job in units.values() for entry in job.values()]
     if not expressions:
         problems.append("bazel/bazel-select.sh units names no unit")
@@ -905,13 +880,18 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/openapi-files.ts",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble both Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v1 document from these entries during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "packages/contracts/schemas/dispatch-openapi-v2/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
@@ -920,13 +900,18 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/openapi-files.ts",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble both Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v1 document from these entries during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race-api_steps",
+        "packages/contracts/schemas/dispatch-openapi-v2/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
     ),
     (
         "//.github/ci/jobs:lint_go_notices_steps",

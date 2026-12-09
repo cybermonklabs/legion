@@ -1720,7 +1720,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
-        "//packages/contracts:files_schemas_dispatch_openapiany_json",  # keep
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
         "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
@@ -1728,8 +1728,6 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
-        "//packages/contracts:schemas/dispatch-openapi.json",  # keep
-        "//packages/contracts:schemas/dispatch-openapi-v2.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
@@ -1851,6 +1849,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
