@@ -907,9 +907,9 @@ type answerRun struct {
 	// lies past the wait's end (its waitable), so the window never ends a run there, and only a stop
 	// does.
 	callOut atomic.Bool
-	// pacer is the answerer's pacer, nil where the deployment names no quota, and drawn the
-	// tokens it drew for the HTTP attempts of the model call in flight, which that call is
-	// charged against as it ends (settle).
+	// pacer is the answerer's pacer, AnswererConfig.Pace: nil where the answerer was configured
+	// with none, so no attempt is paced or charged, and drawn the tokens it drew for the HTTP
+	// attempts of the model call in flight, which that call is charged against as it ends (settle).
 	pacer *modelpace.Caller
 	drawn atomic.Int64
 

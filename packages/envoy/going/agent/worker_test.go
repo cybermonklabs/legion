@@ -1828,9 +1828,9 @@ func TestFindToolsAnswersWhatACallNeedsWithinTheBound(t *testing.T) {
 		}
 	}
 	// The preview answered these three needs with 24 specs, each with its whole description and
-	// schema: 76,767 bytes at the specs of d88f3cca's parent. The same 24 specs are 102,405 bytes at
-	// the specs of main at 8e961beb, whose doc-edit list batch (#6307) grew dispatch_doc_edit's
-	// schema, which the preview answered twice.
+	// schema, dispatch_doc_edit's twice: 102,405 bytes. A run gives every later model call those
+	// answers again, so find_tools, which answers a spec's first sentence and not its whole
+	// description, must answer the same three needs in under half those bytes.
 	const previewBytes = 102_405
 	if total > previewBytes/2 {
 		t.Errorf("the preview's three needs are answered %d bytes, want under half the %d the preview's 24 specs are", total, previewBytes)

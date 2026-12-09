@@ -643,8 +643,8 @@ func (rig blockRig) seedHiddenProject(t *testing.T) {
 // is the row GET /api/v1/agents answers, while that route's own answer names neither
 // the claims nor the gone session. The claim query binds the issue kind's visibility predicate
 // (refs.VisibleKind), which hides only a node reserved for its author, and the store takes no
-// such node of an issue (graphstore.VisibilityNotAdmittedError, #4193), so every claim on an open
-// issue is one the run's person may read and is listed. The bar agent's read_roster, which reads
+// such node of an issue (graphstore.VisibilityNotAdmittedError), so every claim on an open issue
+// is one the run's person may read and is listed. The bar agent's read_roster, which reads
 // that route (goingRosterTold), and the answer run's read (readRoster), list the same, and each
 // counts the gone session in its total.
 func TestTheRosterReadNamesEverySessionThatHoldsAClaim(t *testing.T) {

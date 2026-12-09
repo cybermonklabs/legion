@@ -160,9 +160,10 @@ func ActingCredential(actor model.Actor) any {
 // states in SQL exactly what provedAuthor states of a credential, so a read and a route cannot
 // answer differently. A login is compared in the form user_threads_login gives it on both sides,
 // the stored one and the bound one, so one function canonicalizes both.
-// Every kind registered by cybermonklabs/legion#3178 uses this rule, as do lenses,
-// findings, risks and constraints (spec R19). Background turns use it with a
-// person-scope check in refs. Short-answer interactions compare whole credentials.
+// Every node kind refs registers uses this rule but an interaction: each kind resolvedKind or
+// unresolvedKind registers, and lenses, findings, risks and constraints (spec R19). A background
+// turn uses it with a person-scope check in refs; a short-answer interaction compares whole
+// credentials.
 //
 // The whole test is wrapped in coalesce so it is false rather than unknown for an acting
 // credential that binds null, and for a stored author that names nobody: a reader that proves no

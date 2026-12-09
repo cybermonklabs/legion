@@ -22,32 +22,36 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// goldenRecordCommand is the command, run from the repository's root, that recorded both goldens
-// at goldenRecorderCommit, each naming base as the commit whose server answered it: the
-// collaborators parity golden, which TestRecordTheCollaboratorsParityGoldens recorded, and the
-// agents list golden, which TestTheAgentsListAnswersTheSameBytes recorded. Each recorder is
-// deleted once its golden is committed: run at any later head, it would record that head's own
-// answers under a base that did not answer them. The run needs a test database
-// (DISPATCH_TEST_DATABASE_URL), as every test of this package does.
+// goldenRecordCommand is the command, run from the repository's root at goldenRecorderCommit,
+// that records the collaborators parity golden through TestRecordTheCollaboratorsParityGoldens,
+// naming base as the commit whose server answered it: the command that golden's recorded_by
+// names. Its pattern also names TestTheAgentsListAnswersTheSameBytes, which at that commit records
+// the agents list as base answers it; agentsListGoldenPath holds the bodies of its own
+// base_commit, captured as its recorded_by says, so this command does not reproduce that golden.
+// No recorder is in this tree: one run here would record this tree's answers under a base that
+// did not answer them. The run needs a test database (DISPATCH_TEST_DATABASE_URL), as every test
+// of this package does.
 func goldenRecordCommand(base string) string {
 	return "cd packages/envoy && DISPATCH_RECORD_GOLDENS=1 DISPATCH_RECORD_BASE=" + base +
 		" go test -count=1 -v -run '^(TestRecordTheCollaboratorsParityGoldens|TestTheAgentsListAnswersTheSameBytes)$' ./internal/dispatch/api/"
 }
 
-// goldenRecorderCommit is the commit the goldens were recorded at (goldenRecordCommand): the base
-// 5da5c22c plus the two recorders. It is an ancestor of the pull request's head, so after the
-// squash merge `git fetch origin pull/6804/head` reaches it.
+// goldenRecorderCommit is the commit the collaborators parity golden was recorded at
+// (goldenRecordCommand): that golden's base_commit plus the recorders the command runs. It is an
+// ancestor of the pull request's head, so after the squash merge `git fetch origin
+// pull/6804/head` reaches it.
 const goldenRecorderCommit = "6d15ed3e7f87"
 
 // readGolden decodes the golden at path into golden, failing t when there is none: a golden is
-// recorded at goldenRecorderCommit (goldenRecordCommand) and committed, so a missing one is a test
-// that cannot compare anything.
+// committed, and its recorded_by names how its bodies were captured, so a missing one is a test
+// that cannot compare anything. The failure also names how the collaborators parity golden was
+// recorded: goldenRecordCommand, the command its recorded_by names, at goldenRecorderCommit.
 func readGolden(t *testing.T, path string, golden any) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("%s is missing: it is recorded at commit %s, the base plus the recorders (`git fetch origin pull/6804/head` reaches it), with %s, and committed",
-			path, goldenRecorderCommit, goldenRecordCommand("5da5c22c384523dc03c95239debba563dee69f17"))
+		t.Fatalf("%s is missing: restore it from version control, where its recorded_by names how its bodies were captured (the collaborators parity golden's names %s, run at commit %s)",
+			path, goldenRecordCommand("5da5c22c384523dc03c95239debba563dee69f17"), goldenRecorderCommit)
 	}
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
@@ -108,8 +112,8 @@ func indentedJSONBody(body string) string {
 // /api/v2/agents answered at the base commit over agentsListSessions.
 const agentsListGoldenPath = "testdata/agents_list.json"
 
-// agentsListGolden is agentsListGoldenPath: the base commit the bodies were recorded at, the
-// command that recorded them, and each route's body.
+// agentsListGolden is agentsListGoldenPath: the base commit whose server answered the bodies, how
+// they were captured (recorded_by), and each route's body.
 type agentsListGolden struct {
 	BaseCommit string            `json:"base_commit"`
 	RecordedBy string            `json:"recorded_by"`
