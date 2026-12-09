@@ -105,13 +105,24 @@ type PullRequestVerdict struct {
 	Line       string
 }
 
-// CapWait is what a pull request that waits for the queue cap (WaitsForCap) waits on: the
-// queue's length and its cap when it was judged, and Above, how many pull requests, ready or not,
-// wait above it: each that waits for the cap before it, and each layer that waits for layers below
-// it that each wait for the cap or are so counted, since that layer takes a place right after
+// CapWait is what a pull request that waits for the queue cap (WaitsForCap) waits on when judged.
+// Length is the queue's length and Cap is its cap. Length may reach or pass Cap.
+//
+// Taken lists the numbers of the pull requests that take a place first.
+// Given counts the places given to heads above it in this pass.
+// Needed counts the places its own head needs.
+// Taken is complete before any wait is made and shared by the pass's waits.
+//
+// Above counts pull requests, ready or not,
+// that wait above it: each that waits for the cap before it, and each layer that waits for layers
+// below it that each wait for the cap or are so counted, since that layer takes a place right after
 // them. A layer that waits for a layer below it that cannot be freed in the pass, or that is Not
 // judged, takes no next place and is not counted.
-type CapWait struct{ Length, Cap, Above int }
+type CapWait struct {
+	Length, Cap, Above int
+	Taken              []int
+	Given, Needed      int
+}
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
 // requests that share a head share it. Rank is the delivery rank its post is ordered by
