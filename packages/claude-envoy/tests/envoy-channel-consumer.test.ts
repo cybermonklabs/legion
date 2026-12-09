@@ -299,14 +299,19 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.withdrawn" })
     await waitFor(async () => inbox.lines.length === 1, "the inbox line")
     expect(inbox.lines[0]).toMatchObject({ message: messageId, content: "Dispatch's stored body" })
-    // The stop's answer names the message, which Dispatch marks Not run from; so the bridge's
-    // withdrawal of it, answered on the delivery's own connection, settles the frame unshown.
+    // The stop's answer names the message and the attempt the bridge withdrew, which Dispatch marks
+    // Not run from; so the bridge's withdrawal of it, answered on the delivery's own connection,
+    // settles the frame unshown.
     const stopped = turnStop.stopTurn("bridge-turn")
     await waitFor(async () => inbox.lines.length === 2, "the stop line")
     expect(inbox.lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
     inbox.lines[0]?.answer("withdrawn")
     inbox.lines[1]?.stopped([messageId])
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId] })
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId],
+      withdrawn_attempts: [1],
+    })
     expect(await nats.settled("_INBOX.withdrawn")).toBe("done")
     expect(nats.repliesOn("_INBOX.withdrawn")).toEqual(["received", "done"])
 
