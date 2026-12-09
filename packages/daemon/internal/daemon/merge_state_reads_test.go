@@ -120,11 +120,16 @@ func ladders(w *workflowRuntime) (running, waiting int) {
 // testwait.Until's deadline with the armed deadlines in its diagnostic. what names the wait.
 func moveLadderTo(t *testing.T, ladder *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
-	testwait.Until(t, what+", the one wait armed on the ladders' clock", func() ([]time.Time, bool) {
+	waitForLadderTimer(t, ladder, what+", the one wait armed on the ladders' clock", at)
+	ladder.Set(at)
+}
+
+func waitForLadderTimer(t *testing.T, ladder *clocktest.Fake, what string, at time.Time) {
+	t.Helper()
+	testwait.Until(t, what, func() ([]time.Time, bool) {
 		armed := ladder.Armed()
 		return armed, len(armed) == 1 && armed[0].Equal(at)
 	})
-	ladder.Set(at)
 }
 
 // endedWithNoRead holds that the reads after the ladder end, logging their end, with nothing
@@ -269,10 +274,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		for _, due := range []int{1, 2, 3, 4, 6, 10} {
 			moveLadderTo(t, ladder, fmt.Sprintf("the wait that ends %d of the ladder's waits after the climb's first read", due), after(due))
 		}
-		testwait.Until(t, "the third read after the ladder to wait, eight of the ladder's waits after the second", func() ([]time.Time, bool) {
-			armed := ladder.Armed()
-			return armed, len(armed) == 1 && armed[0].Equal(after(18))
-		})
+		waitForLadderTimer(t, ladder, "the third read after the ladder to wait, eight of the ladder's waits after the second", after(18))
 		if follows := rig.follows(t); len(follows) != 2 {
 			t.Fatalf("the reads after the ladder logged %v before the third one's wait, want two", follows)
 		}

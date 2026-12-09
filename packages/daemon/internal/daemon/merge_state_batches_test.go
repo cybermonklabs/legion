@@ -812,10 +812,7 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 	for _, due := range []int{2, 6, 14} {
 		moveLadderTo(t, ladder, fmt.Sprintf("86's read due %d of the ladder's waits after its handover", due), after(due))
 	}
-	testwait.Until(t, "86's fourth read to wait, sixteen of the ladder's waits after its third", func() ([]time.Time, bool) {
-		armed := ladder.Armed()
-		return armed, len(armed) == 1 && armed[0].Equal(after(30))
-	})
+	waitForLadderTimer(t, ladder, "86's fourth read to wait, sixteen of the ladder's waits after its third", after(30))
 	if follows := followsOf("CAPTURE-1"); len(follows) != 3 {
 		t.Fatalf("86's reads after its handover logged %v before its fourth one's wait, want three", follows)
 	}

@@ -375,16 +375,12 @@ func (w *workflowRuntime) mergeStateWait() time.Duration {
 }
 
 // ladderClock is the runtime-owned clock for the merge-state ladders, the real clock when none is
-// set. It times the climbs (climbMergeState, climbBase), each batch's due-time wait
-// (baseFollowWait), and the due times those waits and reads compare (queueBaseReads, firstDue,
-// readBase, missed). It also stamps REST ladder answers (readMergeState) and GraphQL answers
-// (queryChunk): a pull request's climb and its base's batch can read it concurrently, and the
-// workflow drops an answer older than the one it holds (workflow's mergeability). Both must use
-// this clock so a fake-clock answer is not dropped merely for its distance from real time.
-// The per-issue read keeps its real REST timestamp (readIssuePullRequest), but a whole answer
-// replacing it carries queryChunk's timestamp. HTTP and token contexts, GraphQL elapsed-time
-// measurement and timeout classification, installation pacing and rate-limit holds stay real:
-// those bounds and waits are GitHub's, not the ladders'.
+// set. REST and GraphQL ladder answers share its timestamps because the workflow drops an answer
+// older than the one it holds: a fake-clock answer must not be dropped for its distance from real
+// time. readIssuePullRequest keeps its real timestamp unless a whole GraphQL answer replaces both
+// answer and timestamp. readMergeState uses the ladder clock. HTTP and token contexts, GraphQL
+// elapsed-time measurement and timeout classification, installation pacing and rate-limit holds
+// stay real: those bounds and waits are GitHub's, not the ladders'.
 func (w *workflowRuntime) ladderClock() legionclock.Clock {
 	if w.mergeStateClock == nil {
 		return legionclock.Real()
