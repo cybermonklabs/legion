@@ -1,6 +1,5 @@
 package textcheck
 
-
 import (
 	"regexp"
 	"strings"

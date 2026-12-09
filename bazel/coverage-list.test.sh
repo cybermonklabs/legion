@@ -412,7 +412,10 @@ check "a set whose configuration passes no race config lists its packages with r
 check "a wildcard of a set holds the targets under it" \
   "$(has "$list" "go${tab}tools/moves/registry tags=- race=off${tab}text-checks/text-checks${tab}//tools/moves/registry:registry_test")"
 check "every test target is in a set, so none is listed under no unit" "$(lacks "$list" "${tab}no-unit${tab}")"
-check "each Go target's package once: five" "$(is "$(count "$list" "^go${tab}")" 5)"
+check "the second textcheck target shares its package, mode and unit's inventory row" \
+  "$(is "$(count "$list" "^go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}")" 1)"
+check "the supervise target's package is held" \
+  "$(has "$list" "go${tab}packages/daemon/internal/supervise tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/supervise:supervise_table_pins_test")"
 check "the job's step files hold no test" "$(lacks "$list" "text-checks_steps")"
 check "the selected job has a job line with its units" \
   "$(has "$list" "job${tab}text-checks${tab}text-checks${tab}units repository-walks, text-checks")"

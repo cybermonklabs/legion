@@ -7,11 +7,21 @@ filegroup(
 
 # The status command of daemon-go's merge-order targets (--workspace_status_command), which the
 # flags of their configuration in .github/ci/configurations.json name, held by the step target
-# //.github/ci/jobs:daemon-go_steps.
+# //.github/ci/jobs:daemon-go_steps, and which scripts/daemon-contract-order.test.sh tests.
 # keep
 exports_files(
     ["contract-order-status.sh"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin step to the build tags
+# go_build_tags.py prints.
+exports_files(
+    ["defs.bzl"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The src of every go_test_report target (defs.bzl), in the BUILD file of each package that has one.

@@ -694,18 +694,25 @@ harness_test(
     data = [
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
     ],
 )
 
 # Job test: the merge queue's cancel acts and their report (a stand-in gh).
+# The harness does not read the shared table. The table is an input so that a change to the
+# shared decision contract also runs these act-level compatibility checks.
 harness_test(
     name = "cancel_started_act_test",
     src = "cancel-started-act.test.sh",
     data = [
         "cancel-started-act.sh",
+        "cancel-started-act-workflow-test-lib.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/merge-group-removed.yaml",
     ],
 )
 
@@ -910,6 +917,23 @@ harness_test(
         "//packages/daemon:go.mod",
         "//packages/envoy:go.mod",
     ],
+    tools = ["go"],
+)
+
+# Job test: go_build_tags.py's tag sets over fixture modules, listed with the go of the Go SDK the
+# target holds, first on its PATH (bazel/tools/defs.bzl), GOPROXY=off and GOWORK=off, and the
+# command bazel/go/defs.bzl's go_vet_darwin builds, run over a fixture module whose negated tag
+# hides a file from one set. Its go list and go vet write the job's build cache (GOCACHE): the
+# sandbox mounts that read-only, so no-sandbox.
+harness_test(
+    name = "go_build_tags_test",
+    src = "go-build-tags.test.sh",
+    data = [
+        "go_build_tags.py",
+        "test-lib.sh",
+        "//bazel/go:defs.bzl",
+    ],
+    tags = ["no-sandbox"],
     tools = ["go"],
 )
 
@@ -1795,7 +1819,6 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
 

@@ -169,6 +169,17 @@ The image's temporary setup server can answer on the Unix socket while Postgres'
 `dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
 CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
 
+## dev-broker.sh
+
+`dev-broker.sh` starts the local broker stack.
+See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
+Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
+It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
+The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
+
+`dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
+CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container
@@ -849,15 +860,18 @@ five refusals (a package whose tests all skip, an unknown `-drop` point, an empt
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
 package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline.
-CI runs that test, then the script three times: with no `-server`,
-so on the version the workspace links, and with `-server 2.15.3`, each on
-`./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
-`dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
-version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
-every forced-order test skipped. CI also runs it with `-C packages/daemon`, with no
-`-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
-`go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
-ported. Each job that runs it counts the 10 minutes of each step in its time budget.
+CI runs that test and three forced-order targets (the configuration `arm64-forced-order` of
+`.github/ci/configurations.json`).
+The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
+The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./cmd/listener/` and `./internal/dispatch/legion/`.
+The Legion package's two regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting` wait for an acknowledged message that the durable has not counted.
+They run on the linked server alone and need the shard job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
+The v2.15.3 target runs hooktest and listener; listener's row holds `dedupe.reset`.
+The v2.10.29 target runs hooktest alone, since that version has no `dedupe.reset`, so the listener row would skip there and leave a package whose every forced-order test skipped.
+CI also runs the script with `-C packages/daemon`, with no `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
+Each package keeps its 10-minute deadline (`GO_TEST_TIMEOUT=10m`), and the configuration caps each complete target at 900 seconds (`--test_timeout=900`).
+`.github/ci-notes/ci-job-envoy-go-race.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes

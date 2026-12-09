@@ -7,6 +7,7 @@ exports_files(
     [
         "affected.sh",
         "bazel_patterns.py",
+        "cache-fill.sh",
     ],
     visibility = ["//visibility:public"],
 )

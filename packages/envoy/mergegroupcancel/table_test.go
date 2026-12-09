@@ -1,4 +1,3 @@
-
 package mergegroupcancel_test
 
 import (

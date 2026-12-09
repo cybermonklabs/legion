@@ -73,12 +73,11 @@
 #      where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
-#      row exists or the file does. .github/actions/setup-bazel places that row's binary where
-#      bazelisk looks for the version the file names, so a row at another version is a Bazel
-#      bazelisk never runs, and bazelisk would download the pinned one with no digest held to
-#      it; a .bazelversion with no bazel row is that same download, and is refused too, as is a
-#      bazel row with no readable .bazelversion. The `bazel-aarch64` row answers to it through
-#      the -aarch64 clause below.
+#      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
+#      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
+#      any download to that row's digest, so another version's download fails rather than runs.
+#      A .bazelversion with no bazel row, or a bazel row with no readable, nonempty .bazelversion,
+#      is refused too. The `bazel-aarch64` row answers to it through the -aarch64 clause below.
 #      The crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp
 #      and bazelisk rows are their own pins. The worker image takes its pins of mise, jj, uv, Oh
 #      My Pi, bazelisk and Bazel from these rows too: its Dockerfile declares them as ARGs with no
@@ -995,8 +994,8 @@ if "helm" in rows_by_name:
                 f"{CI_TOOLS} carries what it pins"
             )
 
-# .bazelversion is read where a bazel row exists or the file does: the row and the file are one
-# pin, and a file with no row is a Bazel bazelisk would download with no digest held to it.
+# .bazelversion is read where a bazel row exists or the file does: setup-bazel needs both pins
+# and refuses a mismatch before installing anything.
 bazel_pin = ""
 if "bazel" in rows_by_name or BAZEL_PIN.exists():
     bazel_text = read_text(BAZEL_PIN)
@@ -1005,12 +1004,16 @@ if "bazel" in rows_by_name or BAZEL_PIN.exists():
             f"{BAZEL_PIN}:1: this file is missing or is not readable as text, and the bazel row "
             f"of {CI_TOOLS} carries the version it pins"
         )
+    elif not bazel_text.strip():
+        problems.append(
+            f"{BAZEL_PIN}:1: this file pins no Bazel version, and the bazel row of {CI_TOOLS} "
+            f"carries the version it pins"
+        )
     elif "bazel" not in rows_by_name:
         problems.append(
             f"{BAZEL_PIN}:1: this file pins Bazel {one_line(bazel_text)} and {CI_TOOLS} holds no "
-            f"bazel row, so bazelisk would download a Bazel no digest is held to: add the bazel "
-            f"row and its bazel-aarch64 row at that version, which .github/actions/setup-bazel "
-            f"installs"
+            f"bazel row, so .github/actions/setup-bazel cannot install it: add the bazel row "
+            f"and its bazel-aarch64 row at that version"
         )
     else:
         bazel_pin = bazel_text.strip()
@@ -1049,10 +1052,9 @@ for row in readable:
     if name == "bazel" and bazel_pin and version != bazel_pin:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the bazel row's version is {version} and "
-            f"{BAZEL_PIN} pins {bazel_pin}. .github/actions/setup-bazel places this row's binary "
-            f"where bazelisk looks for the version that file names, so bazelisk would run none "
-            f"of this row's bytes and download {bazel_pin} with no digest held to it: move this "
-            f"row and the bazel-aarch64 row to {bazel_pin}, or the file to the row's version."
+            f"{BAZEL_PIN} pins {bazel_pin}. .github/actions/setup-bazel refuses that mismatch "
+            f"before installing anything: move this row and the bazel-aarch64 row to {bazel_pin}, "
+            f"or the file to the row's version."
         )
     if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
         base_name = name[: -len(ARM64_SUFFIX)]

@@ -8,11 +8,11 @@
 # step "Fetch the git history this entry's groups read, and read the contract-order stamp their
 # git_reads ask for", for each entry whose groups run this script as their workspace status
 # command (the configuration x86-64-stamped); a shallow clone fails here, and Bazel fails the
-# build with this script. The order is assigned before it is printed: a failure inside echo's own
-# command substitution would leave echo's exit 0, and the unit would link an empty order, which
-# reads the entries by id, unstamped.
+# build with this script. scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# The assignment stands alone so that set -e ends this script when the order script fails: inside
+# an argument of printf or echo, its failure would leave the key with an empty value and exit 0.
 order=$(bash scripts/daemon-contract-order.sh --stamp HEAD)
-echo "STABLE_DAEMON_CONTRACT_ORDER $order"
+printf 'STABLE_DAEMON_CONTRACT_ORDER %s\n' "$order"

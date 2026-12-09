@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "grants": {
+      "items": {
+        "$ref": "#/components/schemas/ApproverGrantResp"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "grants"
+  ],
+  "type": "object"
+}

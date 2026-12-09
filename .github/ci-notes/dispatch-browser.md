@@ -132,7 +132,6 @@ The wait script runs its `prepare` once the S3 port answers and before the first
 Every request to the store has a bound, and every wait ends by its seconds: each request goes through the script's `s3`, under curl's `--max-time` of 10 s, where the store answered every request of CI run 44425048628's four shard legs within 0.29 s.
 The S3 port's wait has 2 minutes: over 77 starts the port opened 16.0 to 23.0 s after the master's start but once, 66.2 s (run 44755108072's shard 1), and 66.2 s plus 15 per cent rounds up to 2 minutes, which is also the rule's floor.
 The suite's 3 minutes hold that wait and the 24 s the script takes once the store answers.
-`packages/envoy/internal/tests3/storesteps_test.go` holds the suite's two store lines to their timeouts and to running as statements of their own under `set -euo pipefail`, the wait script to `set -eu` and to running the prepare and the check of one-collection.sh each as a line of its own, and the S3 port's wait to the Go tests' bound for the same start.
 
 ## Why the file store is checked again after the browser step
 

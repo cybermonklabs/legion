@@ -1,6 +1,5 @@
 package cancel_test
 
-
 import (
 	"slices"
 	"testing"

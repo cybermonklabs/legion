@@ -75,7 +75,8 @@ TREES=(
 )
 
 # The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
-# packages/envoy, for lint's boundary target (//.github/scripts:dispatch_envoy_boundary).
+# packages/envoy, for lint's boundary target (//.github/scripts:dispatch_envoy_boundary), the docs
+# site's build (//docs/site:build), and the tests of internal/dispatch/api.
 GO_TREES=(
   packages/envoy
 )
