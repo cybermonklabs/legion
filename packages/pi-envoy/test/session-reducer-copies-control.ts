@@ -5,7 +5,7 @@
 // exact source bytes, then runs the same whole file again. No host or existing test is changed.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { RESUME_PROOF_ROOT } from "./resume-host-contract";
 
