@@ -893,14 +893,21 @@ func seededDrives(database *store.Store) []StoreDrive {
 				return workgraph.OperationInput{ID: id, Actor: actor,
 					SourceIssues: actor.Sources, PreparedState: json.RawMessage(`{"source_state":"prepared"}`)}
 			}
+			commit := func(tx pgx.Tx, input workgraph.Decision) (model.WorkOperationReceipt, error) {
+				intent, err := workgraph.Intent(input)
+				if err != nil {
+					return model.WorkOperationReceipt{}, err
+				}
+				return workgraph.Commit(ctx, tx, intent)
+			}
 			refusal := workgraph.SelectionInput{Operation: operation("first-refusal"), CompositionIssue: "ACME-3",
-				CompositionWorkID: uuid.NewString(), ExpectedCompositionRevision: 1, SelectedVersions: json.RawMessage(`[]`)}
+				CompositionWorkID: uuid.NewString(), ExpectedCompositionRevision: 1, SelectedVersions: []workgraph.CanonicalSourceVersion{}}
 			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				if _, err := workgraph.EnsureWork(ctx, tx, workgraph.EnsureWorkInput{WorkID: refusal.CompositionWorkID, Kind: workgraph.KindWorkflow,
 					OriginProject: "ACME", OriginIssue: "ACME-3", Actor: actor}); err != nil {
 					return err
 				}
-				_, err := workgraph.CommitSelection(ctx, tx, refusal)
+				_, err := commit(tx, refusal)
 				return err
 			})
 			if !errors.Is(err, workgraph.ErrRevisionConflict) {
@@ -936,7 +943,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 					if kind == workgraph.ReservationExecution {
 						holder, claim = "worker", "worker-claim"
 					}
-					if _, err := workgraph.ApplyReservation(ctx, tx, workgraph.ReservationInput{Operation: operation("acquire-" + kind),
+					if _, err := commit(tx, workgraph.ReservationInput{Operation: operation("acquire-" + kind),
 						WorkID: work.WorkID, Kind: kind, Action: "acquire", HolderSession: holder, HolderClaim: claim, HolderClaimIssue: "ACME-1"}); err != nil {
 						return err
 					}
@@ -944,13 +951,13 @@ func seededDrives(database *store.Store) []StoreDrive {
 				op := operation("cancel-selection")
 				selection := workgraph.SelectionInput{Operation: op,
 					CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
-					SelectedVersions: json.RawMessage(`[]`), ExpectedManagementRevisions: map[string]int64{work.WorkID: 1},
+					SelectedVersions: []workgraph.CanonicalSourceVersion{}, ExpectedManagementRevisions: map[string]int64{work.WorkID: 1},
 					Reservations: []workgraph.ReservationInput{
 						{WorkID: work.WorkID, Kind: workgraph.ReservationManagement, Action: "release", ExpectedRevision: 1},
 						{WorkID: work.WorkID, Kind: workgraph.ReservationExecution, Action: "release", ExpectedRevision: 1},
 					},
-					Dispositions: []workgraph.Disposition{{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required"}}}
-				pending, err := workgraph.CommitSelection(ctx, tx, selection)
+					Dispositions: []model.WorkDispositionRecord{{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required"}}}
+				pending, err := commit(tx, selection)
 				if err != nil {
 					return err
 				}
@@ -965,7 +972,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 						return err
 					}
 				}
-				_, err = workgraph.CommitSelection(ctx, tx, selection)
+				_, err = commit(tx, selection)
 				return err
 			}); err != nil {
 				t.Fatal(err)

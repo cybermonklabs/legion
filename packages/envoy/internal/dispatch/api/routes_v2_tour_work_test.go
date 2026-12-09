@@ -49,8 +49,8 @@ func canonicalTourOriginal(t *testing.T, tour *routeTour) canonicalTourWork {
 	claim := "canonical-owner-" + uuid.NewString()
 	source := canonicalWorkSource{Kind: "workflow", Issue: issue.Key}
 	selection := canonicalSelectionInput{OperationID: uuid.NewString(), PreparedState: json.RawMessage(`{"reference":"prepared-original-workflow"}`),
-		Composition: source, CompositionIssue: issue.Key, SelectedVersions: []canonicalSourceVersion{},
-		ExpectedManagementRevisions: map[string]int64{workgraph.OriginID(source.original()): 0},
+		Composition: source, CompositionIssue: issue.Key, SelectedVersions: []workgraph.CanonicalSourceVersion{},
+		ExpectedManagementRevisions: map[string]int64{source.workID(): 0},
 		Bindings:                    []canonicalBindingInput{{Source: source, ViewIssue: issue.Key, SourceWriter: answer.Session, ManagerSession: tourSession, ManagerClaim: claim, ManagerClaimIssue: issue.Key}}}
 	request := tourRequest{Body: selection, As: caller}
 	response := tour.send(t, tour.requireMounted(t, http.MethodPost, "/work-selections"), request, uuid.NewString())
@@ -61,7 +61,7 @@ func canonicalTourOriginal(t *testing.T, tour *routeTour) canonicalTourWork {
 
 func canonicalTourConsented(t *testing.T, tour *routeTour, original canonicalTourWork, pattern string, body any) tourRequest {
 	t.Helper()
-	request := tourRequest{Path: map[string]string{"id": workgraph.OriginID(original.source.original())}, As: original.manager, Body: body}
+	request := tourRequest{Path: map[string]string{"id": original.source.workID()}, As: original.manager, Body: body}
 	prepared := tour.send(t, tour.requireMounted(t, http.MethodPost, pattern), request, uuid.NewString())
 	canonicalStatus(t, prepared, http.StatusAccepted)
 	operation := decodeBody[model.WorkOperationReceipt](t, prepared)
@@ -118,7 +118,7 @@ func (w *driveWorld) seedCanonicalWork(t *testing.T) {
 	w.rig.broker.Says(token, answer)
 	source := canonicalWorkSource{Kind: "workflow", Issue: issue}
 	body := canonicalSelectionInput{OperationID: uuid.NewString(), PreparedState: json.RawMessage(`{"reference":"read-drive-source-state"}`),
-		Composition: source, CompositionIssue: issue, SelectedVersions: []canonicalSourceVersion{}}
+		Composition: source, CompositionIssue: issue, SelectedVersions: []workgraph.CanonicalSourceVersion{}}
 	response := w.rig.serve(key.presenting(t, http.MethodPost, "/api/v2/work-selections", token, body))
 	canonicalStatus(t, response, http.StatusOK)
 	w.values["workOperation"] = decodeBody[model.WorkOperationReceipt](t, response).OperationID

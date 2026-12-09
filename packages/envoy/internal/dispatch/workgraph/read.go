@@ -8,23 +8,24 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ReadWork reads an original by its canonical identity. Invalid identities, like
 // absent rows, answer ErrNotFound without a query.
-func ReadWork(ctx context.Context, q store.Queryer, id string) (Work, error) {
+func ReadWork(ctx context.Context, q store.Queryer, id string) (model.WorkRecord, error) {
 	if CheckID(id) != nil {
-		return Work{}, ErrNotFound
+		return model.WorkRecord{}, ErrNotFound
 	}
 	var encoded []byte
 	if err := q.QueryRow(ctx, `select to_jsonb(w) from canonical_works w where work_id = $1::uuid`, id).Scan(&encoded); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return Work{}, ErrNotFound
+			return model.WorkRecord{}, ErrNotFound
 		}
-		return Work{}, err
+		return model.WorkRecord{}, err
 	}
-	var work Work
+	var work model.WorkRecord
 	err := json.Unmarshal(encoded, &work)
 	return work, err
 }
@@ -100,32 +101,32 @@ func ProjectForWork(ctx context.Context, q store.Queryer, id string) (string, bo
 
 // GetOperation reads the durable decision. The API checks the returned actor and
 // source visibility before exposing it to an authenticated caller.
-func GetOperation(ctx context.Context, q store.Queryer, operationID string) (Operation, error) {
+func GetOperation(ctx context.Context, q store.Queryer, operationID string) (model.WorkOperationReceipt, error) {
 	if err := checkOperationID(operationID); err != nil {
-		return Operation{}, err
+		return model.WorkOperationReceipt{}, err
 	}
-	return readRecord[Operation](ctx, q, `select to_jsonb(o) from canonical_work_operations o where operation_id = $1`, operationID)
+	return readRecord[model.WorkOperationReceipt](ctx, q, `select to_jsonb(o) from canonical_work_operations o where operation_id = $1`, operationID)
 }
 
 // LookupOperation never lets another person reuse an operation key. An equal
 // payload returns the original decision, including a refusal or pending receipt.
-func LookupOperation(ctx context.Context, q store.Queryer, operationID, actorLogin, payloadSHA256 string) (Operation, error) {
+func LookupOperation(ctx context.Context, q store.Queryer, operationID, actorLogin, payloadSHA256 string) (model.WorkOperationReceipt, error) {
 	held, err := GetOperation(ctx, q, operationID)
 	if err != nil {
-		return Operation{}, err
+		return model.WorkOperationReceipt{}, err
 	}
 	if held.ActorLogin != actorLogin {
-		return Operation{}, ErrUnauthorized
+		return model.WorkOperationReceipt{}, ErrUnauthorized
 	}
 	if held.PayloadSHA256 != payloadSHA256 {
-		return Operation{}, ErrOperationConflict
+		return model.WorkOperationReceipt{}, ErrOperationConflict
 	}
 	return held, nil
 }
 
 // SelectionRegistrations reads the immutable source coordinates and writers from
 // the durable intent, including originals that a pending selection has not created.
-func SelectionRegistrations(operation Operation) ([]WorkRegistration, error) {
+func SelectionRegistrations(operation model.WorkOperationReceipt) ([]WorkRegistration, error) {
 	if operation.OperationKind != OperationSelection {
 		return nil, nil
 	}
@@ -144,8 +145,8 @@ func SelectionRegistrations(operation Operation) ([]WorkRegistration, error) {
 // an index (canonical_works_origin_issue_idx, canonical_work_bindings_active_view_idx).
 // Canonical control state is a present-only read; callers must not serve it at a
 // historical cut without a history projection.
-func ReadIssueWork(ctx context.Context, q store.Queryer, issueKey string) (IssueWork, error) {
-	return readRecord[IssueWork](ctx, q, `with works as materialized (
+func ReadIssueWork(ctx context.Context, q store.Queryer, issueKey string) (model.IssueWorkView, error) {
+	return readRecord[model.IssueWorkView](ctx, q, `with works as materialized (
 		select w.* from canonical_works w where w.origin_issue = $1
 		union
 		select w.* from canonical_works w join canonical_work_bindings b on b.work_id = w.work_id

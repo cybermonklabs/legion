@@ -1,6 +1,7 @@
 package workgraph
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -48,9 +50,9 @@ func inTransaction(t *testing.T, database *store.Store, write func(pgx.Tx) error
 	}
 }
 
-func makeWork(t *testing.T, database *store.Store, kind, block string) Work {
+func makeWork(t *testing.T, database *store.Store, kind, block string) model.WorkRecord {
 	t.Helper()
-	var work Work
+	var work model.WorkRecord
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
 		work, err = EnsureWork(t.Context(), tx, EnsureWorkInput{Kind: kind, OriginProject: "ACME",
 			OriginIssue: "ACME-1", OriginBlock: block, OriginGeneration: 1,
@@ -60,9 +62,9 @@ func makeWork(t *testing.T, database *store.Store, kind, block string) Work {
 	return work
 }
 
-func makeComposition(t *testing.T, database *store.Store, issue string) Work {
+func makeComposition(t *testing.T, database *store.Store, issue string) model.WorkRecord {
 	t.Helper()
-	var work Work
+	var work model.WorkRecord
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
 		work, err = EnsureWork(t.Context(), tx, EnsureWorkInput{Kind: KindWorkflow, OriginProject: "ACME",
 			OriginIssue: issue, OriginGeneration: 1, DefinitionDocument: issue + "/plan-md",
@@ -72,15 +74,15 @@ func makeComposition(t *testing.T, database *store.Store, issue string) Work {
 	return work
 }
 
-func bindingFor(work Work, view string) BindWorkInput {
+func bindingFor(work model.WorkRecord, view string) BindWorkInput {
 	return BindWorkInput{WorkID: work.WorkID, ViewIssue: view, SourceWriter: sourceDaemon.Session,
 		DefinitionDocument: work.DefinitionDocument, DefinitionVersion: work.DefinitionVersion,
 		ManagerSession: "manager-a", ManagerClaim: "claim-a", ManagerClaimIssue: work.OriginIssue, AssignedAllocation: "allocation-a", Actor: sourceDaemon}
 }
 
-func bind(t *testing.T, database *store.Store, in BindWorkInput) Binding {
+func bind(t *testing.T, database *store.Store, in BindWorkInput) model.WorkBindingRecord {
 	t.Helper()
-	var binding Binding
+	var binding model.WorkBindingRecord
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
 		binding, err = BindWork(t.Context(), tx, in)
 		return err
@@ -93,7 +95,7 @@ func operation(id string) OperationInput {
 		SourceIssues: sourceDaemon.Sources, PreparedState: json.RawMessage(`{"source_state":"prepared"}`)}
 }
 
-func registrationsFor(works ...Work) []WorkRegistration {
+func registrationsFor(works ...model.WorkRecord) []WorkRegistration {
 	registrations := make([]WorkRegistration, 0, len(works))
 	for _, work := range works {
 		registrations = append(registrations, WorkRegistration{WorkID: work.WorkID, Kind: work.Kind,
@@ -104,7 +106,7 @@ func registrationsFor(works ...Work) []WorkRegistration {
 	return registrations
 }
 
-func issueWork(t *testing.T, database *store.Store, issue string) IssueWork {
+func issueWork(t *testing.T, database *store.Store, issue string) model.IssueWorkView {
 	t.Helper()
 	view, err := ReadIssueWork(t.Context(), database.Pool, issue)
 	if err != nil {
@@ -113,18 +115,26 @@ func issueWork(t *testing.T, database *store.Store, issue string) IssueWork {
 	return view
 }
 
-func reserve(t *testing.T, database *store.Store, in ReservationInput) Reservation {
+func reserve(t *testing.T, database *store.Store, in ReservationInput) model.WorkReservationRecord {
 	t.Helper()
-	var result Operation
+	var result model.WorkOperationReceipt
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
-		result, err = ApplyReservation(t.Context(), tx, in)
+		result, err = commitDecision(t.Context(), tx, in)
 		return err
 	})
-	var reservation Reservation
+	var reservation model.WorkReservationRecord
 	if err := json.Unmarshal(result.Receipt, &reservation); err != nil {
 		t.Fatal(err)
 	}
 	return reservation
+}
+
+func commitDecision(ctx context.Context, tx pgx.Tx, input Decision) (model.WorkOperationReceipt, error) {
+	intent, err := Intent(input)
+	if err != nil {
+		return model.WorkOperationReceipt{}, err
+	}
+	return Commit(ctx, tx, intent)
 }
 
 func requireRefusal(t *testing.T, database *store.Store, want error, write func(pgx.Tx) error) {
@@ -201,28 +211,28 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 	composition := makeComposition(t, database, "ACME-3")
 	selection := SelectionInput{Operation: operation("select-first"), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
 		Registrations:      registrationsFor(composition, work),
-		SelectedVersions:   json.RawMessage(`[{"issue":"ACME-1","version":1}]`),
+		SelectedVersions:   []CanonicalSourceVersion{{Issue: "ACME-1", Version: 1}},
 		AgreedVerification: json.RawMessage(`[{"issue":"ACME-1","check":"build","version":1}]`),
 		Bindings:           []BindWorkInput{bindingFor(work, "ACME-2")},
 		Reservations:       []ReservationInput{{WorkID: work.WorkID, Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1"}}}
 	absentStale := selection
 	absentStale.ExpectedCompositionRevision = 1
 	requireRefusal(t, database, ErrRevisionConflict, func(tx pgx.Tx) error {
-		_, err := CommitSelection(t.Context(), tx, absentStale)
+		_, err := commitDecision(t.Context(), tx, absentStale)
 		return err
 	})
 	if view := issueWork(t, database, "ACME-3"); view.Selection != nil || len(view.Bindings) != 0 {
 		t.Fatalf("stale absent composition activated %+v", view)
 	}
 	inTransaction(t, database, func(tx pgx.Tx) error {
-		_, err := CommitSelection(t.Context(), tx, selection)
+		_, err := commitDecision(t.Context(), tx, selection)
 		return err
 	})
 	before := issueWork(t, database, "ACME-1")
 	stale := selection
 	stale.Operation = operation("select-stale")
 	requireRefusal(t, database, ErrRevisionConflict, func(tx pgx.Tx) error {
-		_, err := CommitSelection(t.Context(), tx, stale)
+		_, err := commitDecision(t.Context(), tx, stale)
 		return err
 	})
 	if after := issueWork(t, database, "ACME-1"); !reflect.DeepEqual(before, after) {
@@ -244,10 +254,10 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 	for i := range 2 {
 		candidate := SelectionInput{Operation: operation(fmt.Sprintf("race-%d", i)), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
 			Registrations:               registrationsFor(composition),
-			ExpectedCompositionRevision: 1, SelectedVersions: json.RawMessage(`[]`)}
+			ExpectedCompositionRevision: 1, SelectedVersions: []CanonicalSourceVersion{}}
 		go func() {
 			results <- result{id: candidate.Operation.ID, err: pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-				_, err := CommitSelection(t.Context(), tx, candidate)
+				_, err := commitDecision(t.Context(), tx, candidate)
 				return err
 			})}
 		}()
@@ -284,18 +294,18 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 			OriginIssue: "ACME-1", OriginBlock: "build", OriginGeneration: 1, SourceWriter: "source-daemon:OTHER"}
 		request := SelectionInput{Operation: operation("unregistered-source"), CompositionIssue: composition.OriginIssue,
 			CompositionWorkID: composition.WorkID, Registrations: []WorkRegistration{composition, source},
-			SelectedVersions: json.RawMessage(`[]`)}
+			SelectedVersions: []CanonicalSourceVersion{}}
 		request.Operation.Actor.Sources = []string{composition.OriginIssue}
 		binding := bindingFor(source.Work(), "ACME-2")
 		binding.SourceWriter = source.SourceWriter
 		request.Bindings = []BindWorkInput{binding}
-		var pending Operation
+		var pending model.WorkOperationReceipt
 		inTransaction(t, database, func(tx pgx.Tx) (err error) {
-			pending, err = CommitSelection(t.Context(), tx, request)
+			pending, err = commitDecision(t.Context(), tx, request)
 			return err
 		})
 		if pending.Status != "pending" || pending.HTTPStatus != 202 || !slices.Contains(pending.Required,
-			Consent{WorkID: source.WorkID, Kind: "source", Session: source.SourceWriter}) {
+			model.WorkConsent{WorkID: source.WorkID, Kind: "source", Session: source.SourceWriter}) {
 			t.Fatalf("unregistered source preparation = %+v", pending)
 		}
 		for _, issue := range []string{composition.OriginIssue, source.OriginIssue} {
@@ -305,7 +315,7 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 		}
 		acknowledgePending(t, database, pending.OperationID)
 		inTransaction(t, database, func(tx pgx.Tx) error {
-			committed, err := CommitSelection(t.Context(), tx, request)
+			committed, err := commitDecision(t.Context(), tx, request)
 			if err == nil && committed.Status != "committed" {
 				return fmt.Errorf("consented registration = %+v", committed)
 			}
@@ -332,7 +342,7 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 		ExpectedManagementRevision: binding.ManagementRevision, ManagerSession: "manager-b", ManagerClaim: "claim-b", ManagerClaimIssue: "ACME-4", AssignedAllocation: "allocation-b"}
 	before := issueWork(t, database, "ACME-1")
 	inTransaction(t, database, func(tx pgx.Tx) error {
-		pending, err := ApplyTransition(t.Context(), tx, transition)
+		pending, err := commitDecision(t.Context(), tx, transition)
 		if err == nil && (pending.Status != "pending" || pending.HTTPStatus != 202) {
 			return fmt.Errorf("unacknowledged handover = %+v, want pending", pending)
 		}
@@ -342,13 +352,13 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 		t.Fatal("unacknowledged handover changed canonical work")
 	}
 	acknowledgePending(t, database, transition.Operation.ID)
-	var committed Operation
+	var committed model.WorkOperationReceipt
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
-		committed, err = ApplyTransition(t.Context(), tx, transition)
+		committed, err = commitDecision(t.Context(), tx, transition)
 		return err
 	})
 	inTransaction(t, database, func(tx pgx.Tx) error {
-		replay, err := ApplyTransition(t.Context(), tx, transition)
+		replay, err := commitDecision(t.Context(), tx, transition)
 		if err == nil && !reflect.DeepEqual(replay, committed) {
 			return fmt.Errorf("replayed receipt differs: %+v != %+v", replay, committed)
 		}
@@ -397,7 +407,7 @@ func TestWorkOwnershipIsNotAnIssueAnnotation(t *testing.T) {
 	empty.ManagerSession, empty.ManagerClaim, empty.ManagerClaimIssue = "", "", ""
 	bind(t, database, empty)
 	requireRefusal(t, database, ErrUnauthorized, func(tx pgx.Tx) error {
-		_, err := ApplyTransition(t.Context(), tx, TransitionInput{Operation: OperationInput{ID: operation("annotation").ID,
+		_, err := commitDecision(t.Context(), tx, TransitionInput{Operation: OperationInput{ID: operation("annotation").ID,
 			Actor: unbound.Actor, PreparedState: operation("annotation").PreparedState}, WorkID: work.WorkID,
 			ManagerSession: "annotated-owner", ManagerClaim: "claimed-in-body", ManagerClaimIssue: "ACME-1"})
 		return err
@@ -421,7 +431,7 @@ func TestWorkReservationRefusesAnUnauthorizedSource(t *testing.T) {
 			Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1"}
 		request.Operation.Actor = actor
 		requireRefusal(t, database, ErrUnauthorized, func(tx pgx.Tx) error {
-			_, err := ApplyReservation(t.Context(), tx, request)
+			_, err := commitDecision(t.Context(), tx, request)
 			return err
 		})
 	}
@@ -441,14 +451,14 @@ func TestReservationLifecycleUsesExactRevisions(t *testing.T) {
 	request.Operation = operation("competing-acquire")
 	request.ExpectedRevision = acquired.Revision
 	requireRefusal(t, database, ErrReservationConflict, func(tx pgx.Tx) error {
-		_, err := ApplyReservation(t.Context(), tx, request)
+		_, err := commitDecision(t.Context(), tx, request)
 		return err
 	})
 	// A holder consents to a specific release operation, not to its standing reservation.
 	release := request
 	release.Action, release.Operation = "release", operation("prepared-release")
 	inTransaction(t, database, func(tx pgx.Tx) error {
-		pending, err := ApplyReservation(t.Context(), tx, release)
+		pending, err := commitDecision(t.Context(), tx, release)
 		if err == nil && pending.Status != "pending" {
 			return fmt.Errorf("release = %+v, want pending", pending)
 		}
@@ -462,7 +472,7 @@ func TestReservationLifecycleUsesExactRevisions(t *testing.T) {
 	request.Action, request.StepRef, request.Operation = "consume", "ACME-1/1/build/1/worker-claim", operation("consume")
 	request.ExpectedRevision = 0
 	requireRefusal(t, database, ErrRevisionConflict, func(tx pgx.Tx) error {
-		_, err := ApplyReservation(t.Context(), tx, request)
+		_, err := commitDecision(t.Context(), tx, request)
 		return err
 	})
 	request.ExpectedRevision = acknowledged.Revision
@@ -492,11 +502,11 @@ func TestSelectionFailureRollsBackBindingsAndReservations(t *testing.T) {
 	composition := makeComposition(t, database, "ACME-3")
 	request := SelectionInput{Operation: operation("partial-selection"), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
 		Registrations:    registrationsFor(composition, first, second),
-		SelectedVersions: json.RawMessage(`[]`), ExpectedManagementRevisions: map[string]int64{first.WorkID: 0, second.WorkID: 0},
+		SelectedVersions: []CanonicalSourceVersion{}, ExpectedManagementRevisions: map[string]int64{first.WorkID: 0, second.WorkID: 0},
 		Bindings: []BindWorkInput{bindingFor(first, "ACME-4"), bindingFor(second, "ACME-4")}}
 	before := issueWork(t, database, "ACME-1")
 	requireRefusal(t, database, ErrBindingConflict, func(tx pgx.Tx) error {
-		_, err := CommitSelection(t.Context(), tx, request)
+		_, err := commitDecision(t.Context(), tx, request)
 		return err
 	})
 	if after := issueWork(t, database, "ACME-1"); !reflect.DeepEqual(before, after) {
@@ -515,9 +525,9 @@ func TestSelectionCommitsPreparedDispositionAndDefinition(t *testing.T) {
 	binding := bind(t, database, bindingInput)
 	prepared := TransitionInput{Operation: operation("prepare-cancel"), WorkID: work.WorkID,
 		ExpectedManagementRevision: binding.ManagementRevision,
-		Disposition:                &Disposition{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required", ArchivalRefs: json.RawMessage(`[{"repository":"acme/widget","head":"abc"}]`)}}
+		Disposition:                &model.WorkDispositionRecord{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required", ArchivalRefs: json.RawMessage(`[{"repository":"acme/widget","head":"abc"}]`)}}
 	inTransaction(t, database, func(tx pgx.Tx) error {
-		receipt, err := ApplyTransition(t.Context(), tx, prepared)
+		receipt, err := commitDecision(t.Context(), tx, prepared)
 		if err == nil && receipt.Status != "pending" {
 			return fmt.Errorf("prepared status = %q, want pending", receipt.Status)
 		}
@@ -531,8 +541,8 @@ func TestSelectionCommitsPreparedDispositionAndDefinition(t *testing.T) {
 	composition := makeComposition(t, database, "ACME-3")
 	selection := SelectionInput{Operation: operation("cancel-selection"), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
 		Registrations:    registrationsFor(composition, work),
-		SelectedVersions: json.RawMessage(`[]`), ExpectedManagementRevisions: map[string]int64{work.WorkID: 0},
-		Bindings: []BindWorkInput{bindingInput}, Dispositions: []Disposition{*prepared.Disposition}}
+		SelectedVersions: []CanonicalSourceVersion{}, ExpectedManagementRevisions: map[string]int64{work.WorkID: 0},
+		Bindings: []BindWorkInput{bindingInput}, Dispositions: []model.WorkDispositionRecord{*prepared.Disposition}}
 	prepareTestConsent(t, database, selection)
 	inTransaction(t, database, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
@@ -540,7 +550,7 @@ func TestSelectionCommitsPreparedDispositionAndDefinition(t *testing.T) {
 			returning id`).Scan(&selection.Operation.SourceEvent); err != nil {
 			return err
 		}
-		_, err := CommitSelection(t.Context(), tx, selection)
+		_, err := commitDecision(t.Context(), tx, selection)
 		return err
 	})
 	view := issueWork(t, database, "ACME-1")
@@ -574,7 +584,7 @@ func TestDurableRefusalKeepsTheFirstDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var first Operation
+	var first model.WorkOperationReceipt
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
 		first, err = RecordRefusal(t.Context(), tx, in, "reservation",
 			409, "WORK_REVISION_CONFLICT", map[string]string{"error": "revision changed"})
@@ -652,7 +662,7 @@ func readFactHistory[T any](t *testing.T, database *store.Store, workID, kind st
 	return history
 }
 
-func reservationInUTC(reservation Reservation) Reservation {
+func reservationInUTC(reservation model.WorkReservationRecord) model.WorkReservationRecord {
 	reservation.CreatedAt = reservation.CreatedAt.UTC()
 	reservation.UpdatedAt = reservation.UpdatedAt.UTC()
 	return reservation
@@ -662,12 +672,12 @@ func TestEverySelectionIsAGraphFactOnItsCompositionWorkflow(t *testing.T) {
 	t.Parallel()
 	database := newDatabase(t)
 	composition := makeComposition(t, database, "ACME-3")
-	vectors := []json.RawMessage{
-		json.RawMessage(`[]`),
-		json.RawMessage(`[{"issue":"ACME-1","version":2}]`),
-		json.RawMessage(`[]`),
+	vectors := [][]CanonicalSourceVersion{
+		{},
+		{{Issue: "ACME-1", Version: 2}},
+		{},
 	}
-	var committed []Selection
+	var committed []model.WorkSelectionRecord
 	for index, vector := range vectors {
 		request := SelectionInput{Operation: operation(fmt.Sprintf("selection-history-%d", index)),
 			Registrations:    registrationsFor(composition),
@@ -679,11 +689,11 @@ func TestEverySelectionIsAGraphFactOnItsCompositionWorkflow(t *testing.T) {
 				returning id`, index+1).Scan(&request.Operation.SourceEvent); err != nil {
 				return err
 			}
-			receipt, err := CommitSelection(t.Context(), tx, request)
+			receipt, err := commitDecision(t.Context(), tx, request)
 			if err != nil {
 				return err
 			}
-			var selection Selection
+			var selection model.WorkSelectionRecord
 			if err := json.Unmarshal(receipt.Receipt, &selection); err != nil {
 				return err
 			}
@@ -692,7 +702,7 @@ func TestEverySelectionIsAGraphFactOnItsCompositionWorkflow(t *testing.T) {
 			return nil
 		})
 	}
-	history := readFactHistory[Selection](t, database, composition.WorkID, "composition_selection")
+	history := readFactHistory[model.WorkSelectionRecord](t, database, composition.WorkID, "composition_selection")
 	for index := range history {
 		history[index].UpdatedAt = history[index].UpdatedAt.UTC()
 	}
@@ -730,10 +740,10 @@ func TestEverySelectionIsAGraphFactOnItsCompositionWorkflow(t *testing.T) {
 	task := makeWork(t, database, KindTask, "not-a-composition")
 	bind(t, database, bindingFor(task, "ACME-3"))
 	requireRefusal(t, database, ErrInvalidInput, func(tx pgx.Tx) error {
-		_, err := CommitSelection(t.Context(), tx, SelectionInput{Operation: operation("task-as-composition"),
+		_, err := commitDecision(t.Context(), tx, SelectionInput{Operation: operation("task-as-composition"),
 			Registrations:    registrationsFor(task),
 			CompositionIssue: "ACME-3", CompositionWorkID: task.WorkID,
-			ExpectedCompositionRevision: 3, SelectedVersions: json.RawMessage(`[]`)})
+			ExpectedCompositionRevision: 3, SelectedVersions: []CanonicalSourceVersion{}})
 		return err
 	})
 }
@@ -749,7 +759,7 @@ func TestDefinitionSelectionFencesStaleContendersAcrossCompositions(t *testing.T
 	running = reserve(t, database, ReservationInput{Operation: operation("definition-worker-consume"), WorkID: work.WorkID,
 		Kind: ReservationExecution, Action: "consume", ExpectedRevision: running.Revision,
 		HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1", StepRef: "ACME-1/1/build/1/worker-claim"})
-	compositions := []Work{makeComposition(t, database, "ACME-3"), makeComposition(t, database, "ACME-4")}
+	compositions := []model.WorkRecord{makeComposition(t, database, "ACME-3"), makeComposition(t, database, "ACME-4")}
 	requests := make([]SelectionInput, len(compositions))
 	for index, composition := range compositions {
 		definition := bindingInput
@@ -757,7 +767,7 @@ func TestDefinitionSelectionFencesStaleContendersAcrossCompositions(t *testing.T
 		requests[index] = SelectionInput{Operation: operation(fmt.Sprintf("definition-contender-%d", index)),
 			Registrations:    registrationsFor(composition, work),
 			CompositionIssue: composition.OriginIssue, CompositionWorkID: composition.WorkID,
-			SelectedVersions:            json.RawMessage(fmt.Sprintf(`[{"issue":"ACME-1","version":%d}]`, definition.DefinitionVersion)),
+			SelectedVersions:            []CanonicalSourceVersion{{Issue: "ACME-1", Version: definition.DefinitionVersion}},
 			ExpectedManagementRevisions: map[string]int64{work.WorkID: binding.ManagementRevision},
 			Bindings:                    []BindWorkInput{definition}}
 	}
@@ -774,7 +784,7 @@ func TestDefinitionSelectionFencesStaleContendersAcrossCompositions(t *testing.T
 	for index, request := range requests {
 		go func() {
 			results <- result{index: index, err: pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				_, err := CommitSelection(ctx, tx, request)
+				_, err := commitDecision(ctx, tx, request)
 				return err
 			})}
 		}()
@@ -819,7 +829,7 @@ func TestDefinitionSelectionFencesStaleContendersAcrossCompositions(t *testing.T
 		t.Fatalf("stale contender receipt = %v, want no committed receipt", err)
 	}
 	requireRefusal(t, database, ErrRevisionConflict, func(tx pgx.Tx) error {
-		_, err := ApplyTransition(t.Context(), tx, TransitionInput{Operation: operation("stale-definition-preparation"),
+		_, err := commitDecision(t.Context(), tx, TransitionInput{Operation: operation("stale-definition-preparation"),
 			WorkID: work.WorkID, ExpectedManagementRevision: binding.ManagementRevision,
 			ManagerSession: "manager-b", ManagerClaim: "claim-b", ManagerClaimIssue: "ACME-4"})
 		return err
@@ -831,7 +841,7 @@ func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
 	database := newDatabase(t)
 	work := makeWork(t, database, KindTask, "build")
 	bind(t, database, bindingFor(work, "ACME-2"))
-	compositions := []Work{makeComposition(t, database, "ACME-3"), makeComposition(t, database, "ACME-4")}
+	compositions := []model.WorkRecord{makeComposition(t, database, "ACME-3"), makeComposition(t, database, "ACME-4")}
 	managers := []string{"manager-b", "manager-c"}
 	claims := []string{"claim-b", "claim-c"}
 	for index, composition := range compositions {
@@ -846,14 +856,14 @@ func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
 		Kind: ReservationExecution, Action: "consume", ExpectedRevision: running.Revision,
 		HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1", StepRef: "ACME-1/1/build/1/worker-claim"})
 	// Each transfer gathers fresh consent; the previous transfer supplies none.
-	var receipts []Operation
+	var receipts []model.WorkOperationReceipt
 	for index, composition := range compositions {
 		destinationID := composition.WorkID
-		disposition := Disposition{WorkID: work.WorkID, Kind: "transfer", Reason: "Continue under the destination workflow",
+		disposition := model.WorkDispositionRecord{WorkID: work.WorkID, Kind: "transfer", Reason: "Continue under the destination workflow",
 			DestinationWorkID: &destinationID}
 		preparation := operation(fmt.Sprintf("prepare-transfer-%d", index))
 		inTransaction(t, database, func(tx pgx.Tx) error {
-			receipt, err := ApplyTransition(t.Context(), tx, TransitionInput{Operation: preparation,
+			receipt, err := commitDecision(t.Context(), tx, TransitionInput{Operation: preparation,
 				WorkID: work.WorkID, ExpectedManagementRevision: int64(index), Disposition: &disposition,
 				ExpectedManagementRevisions: map[string]int64{destinationID: 0}})
 			if err == nil && receipt.Status != "pending" {
@@ -865,11 +875,11 @@ func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
 		acknowledgePending(t, database, preparation.ID)
 		selection := SelectionInput{Operation: commit, CompositionIssue: composition.OriginIssue, CompositionWorkID: composition.WorkID,
 			Registrations:    registrationsFor(composition, work),
-			SelectedVersions: json.RawMessage(`[]`), ExpectedManagementRevisions: map[string]int64{work.WorkID: int64(index), destinationID: 0},
-			Dispositions: []Disposition{disposition}}
+			SelectedVersions: []CanonicalSourceVersion{}, ExpectedManagementRevisions: map[string]int64{work.WorkID: int64(index), destinationID: 0},
+			Dispositions: []model.WorkDispositionRecord{disposition}}
 		prepareTestConsent(t, database, selection)
 		inTransaction(t, database, func(tx pgx.Tx) error {
-			receipt, err := CommitSelection(t.Context(), tx, selection)
+			receipt, err := commitDecision(t.Context(), tx, selection)
 			if err == nil {
 				receipts = append(receipts, receipt)
 			}
@@ -877,13 +887,13 @@ func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
 		})
 	}
 	view := issueWork(t, database, "ACME-1")
-	history := readFactHistory[Disposition](t, database, work.WorkID, "canonical_disposition")
+	history := readFactHistory[model.WorkDispositionRecord](t, database, work.WorkID, "canonical_disposition")
 	if len(view.Dispositions) != 2 || len(history) != 2 {
 		t.Fatalf("transfers retained %d projection rows and %d graph decisions, want both transfers",
 			len(view.Dispositions), len(history))
 	}
 	for index, composition := range compositions {
-		for _, disposition := range []Disposition{view.Dispositions[index], history[index]} {
+		for _, disposition := range []model.WorkDispositionRecord{view.Dispositions[index], history[index]} {
 			if disposition.WorkID != work.WorkID || disposition.SelectionIssue != composition.OriginIssue ||
 				disposition.SelectionRevision != 1 || disposition.Kind != "transfer" ||
 				disposition.DestinationWorkID == nil || *disposition.DestinationWorkID != composition.WorkID ||
@@ -905,7 +915,7 @@ func TestTransferHistoryKeepsCompositionQualifiedRevisions(t *testing.T) {
 		*view.Bindings[0].ContainingWorkflowID != compositions[1].WorkID {
 		t.Fatalf("latest transfer binding = %+v", view.Bindings)
 	}
-	var execution *Reservation
+	var execution *model.WorkReservationRecord
 	for index := range view.Reservations {
 		if view.Reservations[index].Kind == ReservationExecution {
 			execution = &view.Reservations[index]
@@ -940,20 +950,11 @@ func acknowledgePending(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-func prepareTestConsent(t *testing.T, database *store.Store, input any) {
+func prepareTestConsent(t *testing.T, database *store.Store, input Decision) {
 	t.Helper()
-	var pending Operation
+	var pending model.WorkOperationReceipt
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
-		switch in := input.(type) {
-		case SelectionInput:
-			pending, err = CommitSelection(t.Context(), tx, in)
-		case ReservationInput:
-			pending, err = ApplyReservation(t.Context(), tx, in)
-		case TransitionInput:
-			pending, err = ApplyTransition(t.Context(), tx, in)
-		default:
-			return errors.New("unknown decision")
-		}
+		pending, err = commitDecision(t.Context(), tx, input)
 		if err == nil && pending.Status != "pending" {
 			return fmt.Errorf("preparation = %+v, want pending", pending)
 		}

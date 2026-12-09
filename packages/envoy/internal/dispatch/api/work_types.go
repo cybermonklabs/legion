@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
@@ -23,12 +24,7 @@ func (source canonicalWorkSource) original() workgraph.EnsureWorkInput {
 		DefinitionDocument: source.DefinitionDocument, DefinitionVersion: source.DefinitionVersion}
 }
 
-type canonicalSourceVersion struct {
-	Issue      string `json:"issue"`
-	Generation int64  `json:"generation"`
-	Document   string `json:"document"`
-	Version    int    `json:"version"`
-}
+func (source canonicalWorkSource) workID() string { return workgraph.OriginID(source.original()) }
 
 type canonicalBindingInput struct {
 	Source               canonicalWorkSource `json:"source"`
@@ -49,8 +45,8 @@ type canonicalDispositionInput struct {
 	DestinationWorkID *string         `json:"destination_work_id"`
 }
 
-func (in canonicalDispositionInput) write() workgraph.Disposition {
-	return workgraph.Disposition{WorkID: in.WorkID, Kind: in.Kind, Reason: in.Reason,
+func (in canonicalDispositionInput) write() model.WorkDispositionRecord {
+	return model.WorkDispositionRecord{WorkID: in.WorkID, Kind: in.Kind, Reason: in.Reason,
 		ArchivalRefs: in.ArchivalRefs, DestinationWorkID: in.DestinationWorkID}
 }
 
@@ -73,17 +69,17 @@ func (in canonicalReservationChange) write() workgraph.ReservationInput {
 }
 
 type canonicalSelectionInput struct {
-	OperationID                 string                       `json:"operation_id"`
-	PreparedState               json.RawMessage              `json:"prepared_state"`
-	Composition                 canonicalWorkSource          `json:"composition"`
-	CompositionIssue            string                       `json:"composition_issue"`
-	ExpectedCompositionRevision int64                        `json:"expected_composition_revision"`
-	SelectedVersions            []canonicalSourceVersion     `json:"selected_versions"`
-	ExpectedManagementRevisions map[string]int64             `json:"expected_management_revisions"`
-	AgreedVerification          json.RawMessage              `json:"agreed_verification,omitempty"`
-	Bindings                    []canonicalBindingInput      `json:"bindings"`
-	Reservations                []canonicalReservationChange `json:"reservations"`
-	Dispositions                []canonicalDispositionInput  `json:"dispositions"`
+	OperationID                 string                             `json:"operation_id"`
+	PreparedState               json.RawMessage                    `json:"prepared_state"`
+	Composition                 canonicalWorkSource                `json:"composition"`
+	CompositionIssue            string                             `json:"composition_issue"`
+	ExpectedCompositionRevision int64                              `json:"expected_composition_revision"`
+	SelectedVersions            []workgraph.CanonicalSourceVersion `json:"selected_versions"`
+	ExpectedManagementRevisions map[string]int64                   `json:"expected_management_revisions"`
+	AgreedVerification          json.RawMessage                    `json:"agreed_verification,omitempty"`
+	Bindings                    []canonicalBindingInput            `json:"bindings"`
+	Reservations                []canonicalReservationChange       `json:"reservations"`
+	Dispositions                []canonicalDispositionInput        `json:"dispositions"`
 }
 
 // Acknowledgements use this same reservations route. operation_id and digest

@@ -5,14 +5,20 @@
 // any event, and roll back a transaction when a writer fails. No writer opens a
 // transaction or calls another service. Workflow plans and task progress remain
 // workflowstore's concern.
+//
+// Intent prepares the only input accepted by Commit and RecordRefusal. Read and
+// write results use model records directly, including their JSON wire forms.
 package workgraph
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -88,136 +94,11 @@ type ClaimReference struct {
 	Reference string
 }
 
-// Work identifies original work independently of its current parent or manager.
-// The records below decode the JSON that Postgres builds from their rows, and the
-// API answers each one as the model record with the same fields and JSON names.
-type Work struct {
-	WorkID             string    `json:"work_id"`
-	Kind               string    `json:"kind"`
-	OriginProject      string    `json:"origin_project"`
-	OriginIssue        string    `json:"origin_issue"`
-	OriginBlock        string    `json:"origin_block"`
-	OriginGeneration   int64     `json:"origin_generation"`
-	DefinitionDocument string    `json:"definition_document"`
-	DefinitionVersion  int       `json:"definition_version"`
-	CreatedAt          time.Time `json:"created_at"`
-}
-
-type Binding struct {
-	BindingID            string    `json:"binding_id"`
-	WorkID               string    `json:"work_id"`
-	ViewIssue            string    `json:"view_issue"`
-	ContainingWorkflowID *string   `json:"containing_workflow_id"`
-	DefinitionDocument   string    `json:"definition_document"`
-	DefinitionVersion    int       `json:"definition_version"`
-	SourceWriter         string    `json:"source_writer"`
-	ManagerSession       string    `json:"manager_session"`
-	ManagerClaim         string    `json:"manager_claim"`
-	ManagerClaimIssue    string    `json:"manager_claim_issue"`
-	ManagementRevision   int64     `json:"management_revision"`
-	AssignedAllocation   string    `json:"assigned_allocation"`
-	Active               bool      `json:"active"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
-}
-
-type Reservation struct {
-	ReservationID    string    `json:"reservation_id"`
-	WorkID           string    `json:"work_id"`
-	Kind             string    `json:"kind"`
-	HolderSession    string    `json:"holder_session"`
-	HolderClaim      string    `json:"holder_claim"`
-	HolderClaimIssue string    `json:"holder_claim_issue"`
-	Allocation       string    `json:"allocation"`
-	Revision         int64     `json:"revision"`
-	StepRef          string    `json:"step_ref"`
-	State            string    `json:"state"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
-}
-
-// Selection keeps the source-version vector and agreed checks as public
-// coordinate JSON. Neither vector contains private task or workflow handles.
-type Selection struct {
-	CompositionIssue    string          `json:"composition_issue"`
-	CompositionWorkID   string          `json:"composition_work_id"`
-	CompositionRevision int64           `json:"composition_revision"`
-	SelectedVersions    json.RawMessage `json:"selected_versions"`
-	AgreedVerification  json.RawMessage `json:"agreed_verification"`
-	Dispositions        []Disposition   `json:"dispositions"`
-	OperationID         string          `json:"operation_id"`
-	UpdatedAt           time.Time       `json:"updated_at"`
-}
-
-type Disposition struct {
-	WorkID            string          `json:"work_id"`
-	SelectionIssue    string          `json:"selection_issue"`
-	SelectionRevision int64           `json:"selection_revision"`
-	Kind              string          `json:"kind"`
-	Reason            string          `json:"reason"`
-	ArchivalRefs      json.RawMessage `json:"archival_refs"`
-	DestinationWorkID *string         `json:"destination_work_id"`
-	CommittedAt       time.Time       `json:"committed_at"`
-}
-
-type MergeInclusion struct {
-	InclusionID       string          `json:"inclusion_id"`
-	WorkID            string          `json:"work_id"`
-	Repository        string          `json:"repository"`
-	SourceHeads       json.RawMessage `json:"source_heads"`
-	PullRequestNumber int             `json:"pull_request_number"`
-	MergeCommit       string          `json:"merge_commit"`
-	RecordedAt        time.Time       `json:"recorded_at"`
-}
-
-type IssueWork struct {
-	Works           []Work           `json:"works"`
-	Bindings        []Binding        `json:"bindings"`
-	Reservations    []Reservation    `json:"reservations"`
-	Selection       *Selection       `json:"selection"`
-	Dispositions    []Disposition    `json:"dispositions"`
-	MergeInclusions []MergeInclusion `json:"merge_inclusions"`
-}
-
 // Dependency is an original's current control state, read in one snapshot.
 type Dependency struct {
-	Work         Work          `json:"work"`
-	Binding      *Binding      `json:"binding"`
-	Reservations []Reservation `json:"reservations"`
-}
-
-// Consent names one exact participant in a prepared operation. The server
-// records acknowledgements only from credentials that prove this session and claim.
-type Consent struct {
-	WorkID     string `json:"work_id"`
-	Kind       string `json:"kind"`
-	Session    string `json:"session"`
-	Claim      string `json:"claim"`
-	ClaimIssue string `json:"claim_issue"`
-	Revision   int64  `json:"revision"`
-}
-
-// Operation is a durable decision, including its exact public result.
-// A pending transition has not activated its prepared disposition.
-type Operation struct {
-	OperationID       string          `json:"operation_id"`
-	ActorLogin        string          `json:"actor_login"`
-	ActorSession      string          `json:"actor_session"`
-	OperationKind     string          `json:"operation_kind"`
-	PayloadSHA256     string          `json:"payload_sha256"`
-	ExpectedRevisions json.RawMessage `json:"expected_revisions"`
-	PreparedState     json.RawMessage `json:"prepared_state"`
-	Intent            json.RawMessage `json:"intent"`
-	WorkIDs           []string        `json:"work_ids"`
-	ScopeIssues       []string        `json:"scope_issues"`
-	Required          []Consent       `json:"required"`
-	Acknowledgements  []Consent       `json:"acknowledgements"`
-	Status            string          `json:"status"`
-	HTTPStatus        int             `json:"http_status"`
-	ErrorCode         string          `json:"error_code"`
-	Receipt           json.RawMessage `json:"receipt"`
-	CreatedAt         time.Time       `json:"created_at"`
-	UpdatedAt         time.Time       `json:"updated_at"`
+	Work         model.WorkRecord              `json:"work"`
+	Binding      *model.WorkBindingRecord      `json:"binding"`
+	Reservations []model.WorkReservationRecord `json:"reservations"`
 }
 
 type EnsureWorkInput struct {
@@ -248,8 +129,8 @@ type WorkRegistration struct {
 }
 
 // Work returns the original's coordinates without asserting a durable identity.
-func (registration WorkRegistration) Work() Work {
-	return Work{WorkID: registration.WorkID, Kind: registration.Kind, OriginProject: registration.OriginProject,
+func (registration WorkRegistration) Work() model.WorkRecord {
+	return model.WorkRecord{WorkID: registration.WorkID, Kind: registration.Kind, OriginProject: registration.OriginProject,
 		OriginIssue: registration.OriginIssue, OriginBlock: registration.OriginBlock, OriginGeneration: registration.OriginGeneration,
 		DefinitionDocument: registration.DefinitionDocument, DefinitionVersion: registration.DefinitionVersion}
 }
@@ -277,14 +158,14 @@ type OperationInput struct {
 	SourceIssues  []string          `json:"source_issues"`
 	SourceEvent   int64             `json:"-"`
 	SourceWriters map[string]string `json:"-"`
+}
 
-	payloadSHA256     string
-	intent            json.RawMessage
-	workIDs           []string
-	scopeIssues       []string
-	expected          json.RawMessage
-	required          []Consent
-	acknowledgements  []Consent
+// preparedOperation can only be prepared by Intent or resumed from a durable
+// operation. Request fields alone cannot be passed to a commit or refusal writer.
+type preparedOperation struct {
+	OperationInput
+	state             model.WorkOperationReceipt
+	decision          Decision
 	workID            string
 	compositionIssue  string
 	reservationKind   string
@@ -293,21 +174,38 @@ type OperationInput struct {
 	existing          bool
 }
 
+// Decision is one of the three canonical mutations. Its private methods seal the
+// set of decisions and keep preparation and commit dispatch inside this package.
+type Decision interface {
+	WithAuthority(Actor, []string, map[string]string, []WorkRegistration) Decision
+	workIDs() []string
+	commit(context.Context, pgx.Tx, preparedOperation) (model.WorkOperationReceipt, error)
+}
+
+// CanonicalSourceVersion names the public workflow and definition selected by a
+// decision. Its name is also the public OpenAPI schema name.
+type CanonicalSourceVersion struct {
+	Issue      string `json:"issue"`
+	Generation int64  `json:"generation"`
+	Document   string `json:"document"`
+	Version    int    `json:"version"`
+}
+
 // SelectionInput names a canonical composition workflow and its validated sources.
 // Missing originals are registered only after the operation has every consent.
 type SelectionInput struct {
-	Operation                   OperationInput     `json:"operation"`
-	CompositionIssue            string             `json:"composition_issue"`
-	CompositionWorkID           string             `json:"composition_work_id"`
-	ExpectedCompositionRevision int64              `json:"expected_composition_revision"`
-	SelectedVersions            json.RawMessage    `json:"selected_versions"`
-	SourceWorkIDs               []string           `json:"source_work_ids"`
-	Registrations               []WorkRegistration `json:"registrations"`
-	ExpectedManagementRevisions map[string]int64   `json:"expected_management_revisions"`
-	AgreedVerification          json.RawMessage    `json:"agreed_verification"`
-	Bindings                    []BindWorkInput    `json:"bindings"`
-	Reservations                []ReservationInput `json:"reservations"`
-	Dispositions                []Disposition      `json:"dispositions"`
+	Operation                   OperationInput                `json:"operation"`
+	CompositionIssue            string                        `json:"composition_issue"`
+	CompositionWorkID           string                        `json:"composition_work_id"`
+	ExpectedCompositionRevision int64                         `json:"expected_composition_revision"`
+	SelectedVersions            []CanonicalSourceVersion      `json:"selected_versions"`
+	SourceWorkIDs               []string                      `json:"source_work_ids"`
+	Registrations               []WorkRegistration            `json:"registrations"`
+	ExpectedManagementRevisions map[string]int64              `json:"expected_management_revisions"`
+	AgreedVerification          json.RawMessage               `json:"agreed_verification"`
+	Bindings                    []BindWorkInput               `json:"bindings"`
+	Reservations                []ReservationInput            `json:"reservations"`
+	Dispositions                []model.WorkDispositionRecord `json:"dispositions"`
 }
 
 type ReservationInput struct {
@@ -325,18 +223,18 @@ type ReservationInput struct {
 
 // TransitionInput is a prepared change of management or parentage. The exact
 // prepared source state and source/destination acknowledgements are kept on its
-// operation. Dispositions are prepared here and committed only by CommitSelection.
+// operation. Dispositions are prepared here and committed only by a selection.
 type TransitionInput struct {
-	Operation                   OperationInput   `json:"operation"`
-	WorkID                      string           `json:"work_id"`
-	ExpectedManagementRevision  int64            `json:"expected_management_revision"`
-	CompositionIssue            string           `json:"composition_issue"`
-	ExpectedCompositionRevision *int64           `json:"expected_composition_revision"`
-	ManagerSession              string           `json:"manager_session"`
-	ManagerClaim                string           `json:"manager_claim"`
-	ManagerClaimIssue           string           `json:"manager_claim_issue"`
-	ContainingWorkflowID        *string          `json:"containing_workflow_id"`
-	AssignedAllocation          string           `json:"assigned_allocation"`
-	Disposition                 *Disposition     `json:"disposition"`
-	ExpectedManagementRevisions map[string]int64 `json:"expected_management_revisions"`
+	Operation                   OperationInput               `json:"operation"`
+	WorkID                      string                       `json:"work_id"`
+	ExpectedManagementRevision  int64                        `json:"expected_management_revision"`
+	CompositionIssue            string                       `json:"composition_issue"`
+	ExpectedCompositionRevision *int64                       `json:"expected_composition_revision"`
+	ManagerSession              string                       `json:"manager_session"`
+	ManagerClaim                string                       `json:"manager_claim"`
+	ManagerClaimIssue           string                       `json:"manager_claim_issue"`
+	ContainingWorkflowID        *string                      `json:"containing_workflow_id"`
+	AssignedAllocation          string                       `json:"assigned_allocation"`
+	Disposition                 *model.WorkDispositionRecord `json:"disposition"`
+	ExpectedManagementRevisions map[string]int64             `json:"expected_management_revisions"`
 }
