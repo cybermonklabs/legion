@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // Each field reaches a path or a git argument only after its check, so a request with a field
@@ -851,7 +852,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	t.Cleanup(letGo)
 	stub := filepath.Join(dir, "upload-pack")
 	script := fmt.Sprintf("#!/bin/sh\n: > '%s'\nread -r line < '%s'\n: > '%s'\nexit 1\n", started, fifo, ended)
-	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	clone := conflicts.CloneDir(t, h, "o/r")
