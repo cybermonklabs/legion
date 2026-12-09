@@ -54,7 +54,7 @@ func isCheckViolation(err error) bool {
 	return store.ReadSQLState(err).Is(pgerrcode.CheckViolation)
 }
 
-func slackChannelsOf(t *testing.T, q Querier, key string) []string {
+func slackChannelsOf(t *testing.T, q store.Queryer, key string) []string {
 	t.Helper()
 	var channels []string
 	if err := q.QueryRow(context.Background(), `select slack_channels from projects where key = $1`, key).Scan(&channels); err != nil {
@@ -116,7 +116,7 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 }
 
 // changedAtOf reads project key's slack_channels_changed_at, nil while it is null.
-func changedAtOf(t *testing.T, q Querier, key string) *time.Time {
+func changedAtOf(t *testing.T, q store.Queryer, key string) *time.Time {
 	t.Helper()
 	var changedAt *time.Time
 	if err := q.QueryRow(context.Background(), `select slack_channels_changed_at from projects where key = $1`, key).Scan(&changedAt); err != nil {
