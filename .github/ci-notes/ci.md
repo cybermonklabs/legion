@@ -3795,7 +3795,7 @@ Completed gh calls, including untraced calls, clear it and can set it sequential
 The last completed gh decides the marker, but a successful wrapped command still returns 0.
 Run-list stderr is buffered until gh ends, then gh's own lines are forwarded without the trace.
 
-The multi-request parser, .github/scripts/gh-read.sh#_gh_read_json_pages, consumes prior successful
+The multi-request parser, `.github/scripts/gh-read.sh#_gh_read_json_pages`, consumes prior successful
 frames line by line and replaces current
 page and header state. At the first non-2xx, nonredirect failure, `stream.read().splitlines()`
 materializes the remaining completed trace tail. An offsets list and joined evidence add linear
