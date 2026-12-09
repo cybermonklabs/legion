@@ -18,15 +18,14 @@ import (
 // referencesClosureBound is the budget every statement of one GET of an issue's references shares
 // (inClosureRead). A read that reaches it answers 503 REFERENCES_TIMEOUT, which the CLI prints as
 // references unavailable, rather than holding a connection and a CPU for as long as the read
-// takes. On 2026-11-20 from 00:27Z the eight-hop walk this read replaced held Dispatch's Cloud SQL
-// instance at full CPU: every `dispatch read --issue` and the Artifacts tab ask for it, and Query
-// Insights gave that one statement 31,299 s of execution in 20 minutes, 12 times every other
-// statement together (cybermonklabs/legion#4554).
+// takes. The eight-hop walk this read replaced held Dispatch's Cloud SQL instance at full CPU:
+// every `dispatch read --issue` and the Artifacts tab ask for it, and Query Insights gave that one
+// statement 31,299 s of execution in 20 minutes, 12 times every other statement together.
 const referencesClosureBound = 2 * time.Second
 
 // referencesClosureAllowance is the bound one GET of an issue's references runs under
-// (inClosureRead): referencesClosureBound, production's 2 s, on every server the deployment
-// builds, since register sets no referencesBound, and whatever a test set otherwise.
+// (inClosureRead): referencesClosureBound on every server the deployment builds, since register
+// sets no referencesBound, and whatever a test set otherwise.
 func (s *server) referencesClosureAllowance() time.Duration {
 	return cmp.Or(s.referencesBound, referencesClosureBound)
 }
@@ -48,12 +47,12 @@ func (s *server) referencesClosureAllowance() time.Duration {
 //
 // JIT is off because compiling the read's statements costs more than running them. Each is index
 // probes and sub-plans, and over a large issue the planner's estimate passes jit_inline_above_cost
-// and jit_optimize_above_cost (500,000 each, Postgres's defaults). At c3173dd3, over c-read-cost's
+// and jit_optimize_above_cost (500,000 each, Postgres's defaults). Over c-read-cost's
 // shape "a person with 50,000 rows of unrelated history" (50,412 blocks in the issue's documents),
 // the out statement was costed at up to 989,065 and the in statement at up to 976,409, and Postgres
 // compiled each on every read: JIT took a p50 of 1,328 ms of the out statement's 1,352 ms and
 // 1,283 ms of the in statement's 1,308 ms, so the read passed its 2 s bound and answered 503
-// REFERENCES_TIMEOUT (cybermonklabs/legion#4193). Production's database is Cloud SQL, which does
+// REFERENCES_TIMEOUT. Production's database is Cloud SQL, which does
 // not support PostgreSQL's LLVM JIT (benchtime.Open says the same), so this setting makes the read
 // on any other database what it is in production. The setting starts with refs.ClosureTag, as
 // every other statement of the read does, so that pg_stat_activity names it as the read's.

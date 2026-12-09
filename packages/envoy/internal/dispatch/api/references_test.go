@@ -408,9 +408,7 @@ func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
 // A closure read that runs past referencesClosureBound answers 503 REFERENCES_TIMEOUT naming that
 // bound, and gives its connection back. refs is locked in another connection until the test ends,
 // so the read, which reads refs, waits however fast it would run, and only the bound can end it: a
-// read with no bound never answers, and the wait for the answer fails. The server is given
-// referencesClosureBound, production's, in place of the test servers' own (testServerOptions'
-// referencesBound).
+// read with no bound never answers, and the wait for the answer fails.
 //
 // What ended the read is told by the server's own statements on the read's connection, not by how
 // long it took (requireReadEndedAtItsBudget). The server runs on a clock that stands still until
@@ -688,9 +686,7 @@ func startRead(t *testing.T, handler http.Handler, target string) <-chan *httpte
 // out statement. The read gives its connection back: the pool then holds exactly the connections
 // it held with events locked, the lock's own among them. That count is taken after CORE's
 // term-statistics refresh ends, so it cannot return a connection during the read. The control is
-// the first read, before the lock: the same request answers 200. The server is given
-// referencesClosureBound, production's, in place of the test servers' own (testServerOptions'
-// referencesBound).
+// the first read, before the lock: the same request answers 200.
 //
 // The lock on events, not the bound's length, ends the loader's statement: it holds the statement
 // until the statement_timeout the read set, which Postgres keeps on its own clock in another
@@ -765,6 +761,17 @@ func (r *recordingTx) Query(ctx context.Context, sql string, args ...any) (pgx.R
 func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.Tx.QueryRow(ctx, sql, args...)
+}
+
+// The deployment's own bound is the documented one: the references routes' descriptions promise
+// one 2 s budget for the read, and the literal, not the constant, is the pin. It reads the server
+// register mounts, which is the only one a deployment runs, so a test server's own bound cannot
+// hide a fallback that changed.
+func TestTheDeploymentsReferencesClosureAllowanceIsTheDocumentedBound(t *testing.T) {
+	t.Parallel()
+	if got := register(http.NewServeMux(), t.Context(), Deps{}).referencesClosureAllowance(); got != 2*time.Second {
+		t.Fatalf("the server a deployment runs bounds an issue's references read at %s, want 2s as the route descriptions promise", got)
+	}
 }
 
 // The budget function of the read's statements (setStatementBudget) refuses with the bound's

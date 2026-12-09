@@ -11,8 +11,7 @@ import (
 // one hop in each direction, under the same bound (issueClosure): a read that reaches
 // referencesClosureBound answers 503 REFERENCES_TIMEOUT at about that bound, as /api/v1 does. refs
 // is locked in another connection, so the read waits however fast it would run; the read before
-// the lock answers 200. The server is given referencesClosureBound, production's, in place of the
-// test servers' own (testServerOptions' referencesBound).
+// the lock answers 200.
 func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	// Not parallel: it holds the read to a wall-clock budget, the route's 2 s
 	// (referencesClosureBound), which the package's parallel tests would share the machine with.

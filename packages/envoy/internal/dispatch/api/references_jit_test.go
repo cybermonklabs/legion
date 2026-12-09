@@ -105,8 +105,6 @@ func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, 
 	deps.Store = jitOn
 	routes := http.NewServeMux()
 	served := register(routes, t.Context(), deps)
-	// The issue references read runs under the test servers' bound, as on the server
-	// buildTestServer built (testReferencesClosureBound).
 	served.referencesBound = testReferencesClosureBound
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.

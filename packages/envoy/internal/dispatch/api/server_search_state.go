@@ -93,7 +93,7 @@ type serverSearchState struct {
 	nearCopyRowID func() string
 	// referencesBound overrides the bound an issue's references read runs under
 	// (referencesClosureAllowance); zero, which every server the deployment builds leaves it,
-	// means referencesClosureBound, production's 2 s. Only a test sets it: a test server that sets
+	// means referencesClosureBound. Only a test sets it: a test server that sets
 	// none runs under testReferencesClosureBound (testServerOptions' referencesBound), so a read a
 	// loaded machine slows is not refused, and a test of the bound itself passes
 	// referencesClosureBound.

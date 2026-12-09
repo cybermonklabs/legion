@@ -309,7 +309,7 @@ type testServerOptions struct {
 	duplicateBound time.Duration
 	// referencesBound is the bound an issue's references read runs under
 	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
-	// passes referencesClosureBound, production's 2 s.
+	// passes referencesClosureBound.
 	referencesBound time.Duration
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
@@ -394,12 +394,10 @@ type testServerOptions struct {
 const testTakeoverWindow = 750 * time.Millisecond
 
 // testReferencesClosureBound is the bound an issue's references read runs under on a test server
-// that sets none (buildTestServer; newInteractionServer and jitOnRoutes, which register theirs
-// apart from it, set it too). Production's referencesClosureBound, 2 s, measures the machine as
-// much as the read: beside the package's other tests on a shared CI database, a read in
-// TestBodyModeReachesEveryReferenceTextOfAComment took 3,247 ms and was refused 503
-// REFERENCES_TIMEOUT while a write of the same test spent 3,268 ms in the database (CI run
-// 48287483289). A product bound a test does not mean to race takes a value past any run
+// that sets none. Production's referencesClosureBound measures the machine as much as the read: on
+// a CI database the package's other tests share, a read with nothing wrong in it can pass it and
+// be refused 503 REFERENCES_TIMEOUT. A product bound a test does not mean to race takes a value
+// past any run
 // (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md),
 // so a read that hangs is ended by the test binary's deadline, not by this bound.
 const testReferencesClosureBound = pastTheRun
