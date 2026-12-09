@@ -1060,6 +1060,10 @@ type stepRecordRead struct {
 	// where the record holds none.
 	Rating       *int    `json:"rating"`
 	RatingReason *string `json:"rating_reason"`
+	// StartCommit and EndCommit are the commits the record's run started and ended at, nil where
+	// the record names none.
+	StartCommit *string `json:"start_commit"`
+	EndCommit   *string `json:"end_commit"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.
