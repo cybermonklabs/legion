@@ -31,12 +31,15 @@ import (
 // returning, and process-ready, from there to the first pass of its readiness check, a pair for
 // each start with the pid of its startup command; and process-prepare, a preparation the test
 // binary pays once outside every start. No part overlaps another, so each counts once.
+// Optional server text is opaque. NATS readiness can also carry stage and cluster members.
+// Rows without those fields remain readable as historical unattributed observations.
 var (
-	postgresParts   = []string{"initdb", "start", "healthy", "template"}
-	natsParts       = []string{"nats-start", "nats-ready", "nats-jetstream", "nats-accounts"}
-	phaseParts      = append(slices.Clone(postgresParts), natsParts...)
-	processParts    = []string{"process-start", "process-ready", "process-prepare"}
-	processServices = []string{"postgres", "nats", "pgbouncer", "seaweedfs"}
+	postgresParts        = []string{"initdb", "start", "healthy", "template"}
+	natsParts            = []string{"nats-start", "nats-ready", "nats-jetstream", "nats-accounts"}
+	phaseParts           = append(slices.Clone(postgresParts), natsParts...)
+	processParts         = []string{"process-start", "process-ready", "process-prepare"}
+	processServices      = []string{"postgres", "nats", "pgbouncer", "seaweedfs"}
+	natsConstructorParts = []string{"nats-admission", "nats-cluster"}
 )
 
 // startTimes are one test action's parts, each summed over its lines: a target starts a server for
@@ -47,9 +50,6 @@ type startTimes struct {
 	Lines map[string]int
 	// First gives each part the number of its first line in the file.
 	First map[string]int
-	// PhasePIDs gives each part of a rules_itest Postgres service or an embedded NATS server the
-	// pids of its lines.
-	PhasePIDs map[string][]int
 	// Processes are the servers started as processes, in the file's order, each the pair of one
 	// service and pid: by its test, or by svcinit for an itest_service that writes the process parts
 	// (SeaweedFS). A second server and a restart are pairs of their own, so each start counts once
@@ -57,12 +57,16 @@ type startTimes struct {
 	Processes []processStart
 	// Prepares are its process-prepare lines, in the file's order.
 	Prepares []processPrepare
+	// Observations preserve each line's identity and position, including historical unattributed rows.
+	Observations []timingObservation
 }
 
 // processStart is one start of a server that a test started itself: its service, the pid of its
 // startup command, and the seconds of its process-start and its process-ready.
 type processStart struct {
 	Service      string
+	Server       string
+	Ordinal      int
 	PID          int
 	Start, Ready float64
 }
@@ -70,12 +74,89 @@ type processStart struct {
 // processPrepare is one process-prepare line: a preparation paid once, outside every start.
 type processPrepare struct {
 	Service string
+	Server  string
+	Ordinal int
 	PID     int
 	Seconds float64
 }
 
+type timingObservation struct {
+	Service, Part, Server, Stage string
+	Seconds                      float64
+	PID, Ordinal                 int
+	Members                      []string
+}
+
+func (o timingObservation) part() string {
+	if o.Stage != "" {
+		return "nats-" + o.Stage
+	}
+	return o.Part
+}
+
+// serverTiming joins attributed Postgres rows by opaque endpoint, never by a template writer's PID.
+// Process restarts remain separate rows. NATS identities also include their test process's PID.
+type serverTiming struct {
+	Service, Server string
+	PIDs, Ordinals  []int
+	Members         []string
+	Parts           map[string]float64
+	Started         bool
+}
+
+func (s startTimes) servers() []serverTiming {
+	type identity struct {
+		service, server string
+		pid             int
+	}
+	var rows []serverTiming
+	joined := map[identity]int{}
+	open := map[identity]int{}
+	for _, o := range s.Observations {
+		process := identity{o.Service, o.Server, o.PID}
+		key := process
+		if o.Service != "nats" {
+			key.pid = 0
+		}
+		index, found := joined[key]
+		if o.Server == "" || o.Stage == "cluster" || o.Part == "process-prepare" {
+			found = false
+		}
+		switch o.Part {
+		case "process-ready":
+			index, found = open[process]
+		case "process-start":
+			if found {
+				_, alreadyStarted := rows[index].Parts["process-start"]
+				found = !alreadyStarted
+			}
+		}
+		if !found {
+			index = len(rows)
+			rows = append(rows, serverTiming{Service: o.Service, Server: o.Server, Members: o.Members, Parts: map[string]float64{}})
+			if o.Server != "" && o.Stage != "cluster" && o.Part != "process-prepare" {
+				if _, exists := joined[key]; !exists {
+					joined[key] = index
+				}
+			}
+		}
+		switch o.Part {
+		case "process-start":
+			open[process] = index
+		case "process-ready":
+			delete(open, process)
+		}
+		row := &rows[index]
+		addOnce(&row.PIDs, o.PID)
+		row.Ordinals = append(row.Ordinals, o.Ordinal)
+		row.Parts[o.part()] += o.Seconds
+		row.Started = row.Started || o.Part == "initdb" || o.Part == "process-start" || o.Part == "nats-start"
+	}
+	return rows
+}
+
 func newStartTimes() startTimes {
-	return startTimes{Parts: map[string]float64{}, Lines: map[string]int{}, First: map[string]int{}, PhasePIDs: map[string][]int{}}
+	return startTimes{Parts: map[string]float64{}, Lines: map[string]int{}, First: map[string]int{}}
 }
 
 // startOf is true when the file holds a whole start of the server whose pid svcinit names: the
@@ -85,12 +166,21 @@ func (s startTimes) startOf(pid int) bool {
 	if slices.ContainsFunc(s.Processes, func(p processStart) bool { return p.PID == pid }) {
 		return true
 	}
-	for _, part := range []string{"initdb", "start", "healthy"} {
-		if !slices.Contains(s.PhasePIDs[part], pid) {
-			return false
+	for _, first := range s.Observations {
+		if first.Part != "initdb" || first.PID != pid {
+			continue
+		}
+		whole := true
+		for _, part := range []string{"start", "healthy"} {
+			whole = whole && slices.ContainsFunc(s.Observations, func(o timingObservation) bool {
+				return o.Service == first.Service && o.Server == first.Server && o.PID == pid && o.Part == part
+			})
+		}
+		if whole {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func (s startTimes) has(part string) bool { return s.Lines[part] > 0 }
@@ -107,6 +197,9 @@ func (s startTimes) postgres() float64 {
 func (s startTimes) nats() float64 {
 	var sum float64
 	for _, part := range natsParts {
+		sum += s.Parts[part]
+	}
+	for _, part := range natsConstructorParts {
 		sum += s.Parts[part]
 	}
 	return sum
@@ -131,6 +224,25 @@ func (s startTimes) inProcess() float64 { return s.nats() + s.process() }
 // natsLines is true when the file holds a line of an embedded NATS server.
 func (s startTimes) natsLines() bool {
 	return slices.ContainsFunc(natsParts, s.has)
+}
+
+// hasLaunchReady requires launch readiness for each embedded server, not admission or cluster readiness.
+func (s startTimes) hasLaunchReady() bool {
+	if !s.has("nats-start") {
+		return false
+	}
+	for _, o := range s.Observations {
+		if o.Service != "nats" || slices.Contains(processParts, o.Part) || o.Stage == "cluster" {
+			continue
+		}
+		if !slices.ContainsFunc(s.Observations, func(ready timingObservation) bool {
+			return ready.Part == "nats-ready" && ready.Stage == "" &&
+				ready.Server == o.Server && ready.PID == o.PID
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // started is true when the test started a server of service itself, with its readiness measured.
@@ -166,11 +278,12 @@ func readTiming(path string) (s startTimes, found bool, err error) {
 	}
 	defer func() { _ = f.Close() }()
 	type server struct {
-		service string
-		pid     int
+		service, endpoint string
+		pid               int
 	}
 	type opened struct{ line, index int }
-	open := map[server]opened{} // each start that waits for its process-ready
+	open := map[server]opened{}
+	attributedNATS, unattributedNATS := false, false
 	scanner := bufio.NewScanner(f)
 	for n := 1; scanner.Scan(); n++ {
 		if strings.TrimSpace(scanner.Text()) == "" {
@@ -181,6 +294,9 @@ func readTiming(path string) (s startTimes, found bool, err error) {
 			Part    string   `json:"part"`
 			Seconds *float64 `json:"seconds"`
 			PID     int      `json:"pid"`
+			Server  string   `json:"server"`
+			Stage   string   `json:"stage"`
+			Members []string `json:"members"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
 			return s, true, fmt.Errorf("%s:%d: %w", path, n, err)
@@ -188,15 +304,40 @@ func readTiming(path string) (s startTimes, found bool, err error) {
 		if !timingLine(line.Service, line.Part, line.PID) || line.Seconds == nil || *line.Seconds < 0 {
 			return s, true, fmt.Errorf("%s:%d: %q is no timing line: a service postgres with a part of %v, nats with a part of %v, or one of %v with a part of %v and its startup command's pid, and its seconds", path, n, scanner.Text(), postgresParts, natsParts, processServices, processParts)
 		}
+		if line.Stage != "" && (line.Service != "nats" || line.Part != "nats-ready") {
+			return s, true, fmt.Errorf("%s:%d: stage is valid only on nats-ready", path, n)
+		}
+		if line.Service == "nats" && slices.Contains(natsParts, line.Part) {
+			attributed := line.Server != "" || line.Stage != "" || len(line.Members) > 0
+			attributedNATS = attributedNATS || attributed
+			unattributedNATS = unattributedNATS || !attributed
+			if attributedNATS && unattributedNATS {
+				return s, true, fmt.Errorf("%s:%d: attributed and unattributed embedded NATS rows cannot mix", path, n)
+			}
+			switch line.Stage {
+			case "cluster":
+				if line.Server != "" || len(line.Members) < 2 {
+					return s, true, fmt.Errorf("%s:%d: cluster readiness requires at least two members and no server", path, n)
+				}
+			case "", "admission":
+				if len(line.Members) > 0 || (attributed && line.Server == "") {
+					return s, true, fmt.Errorf("%s:%d: NATS launch, admission, JetStream and account rows require one server and no members", path, n)
+				}
+			default:
+				return s, true, fmt.Errorf("%s:%d: invalid NATS readiness stage %q", path, n, line.Stage)
+			}
+		} else if line.Stage != "" || len(line.Members) > 0 {
+			return s, true, fmt.Errorf("%s:%d: stage and members are valid only on embedded NATS readiness rows", path, n)
+		}
 		seconds := *line.Seconds
-		key := server{line.Service, line.PID}
+		key := server{line.Service, line.Server, line.PID}
 		switch line.Part {
 		case "process-start":
 			if at, ok := open[key]; ok {
 				return s, true, fmt.Errorf("%s:%d: the process-start of %s pid %d at line %d has no process-ready before this next process-start of it: a start without its readiness is no ready server", path, n, key.service, key.pid, at.line)
 			}
 			open[key] = opened{line: n, index: len(s.Processes)}
-			s.Processes = append(s.Processes, processStart{Service: line.Service, PID: line.PID, Start: seconds})
+			s.Processes = append(s.Processes, processStart{Service: line.Service, Server: line.Server, Ordinal: n, PID: line.PID, Start: seconds})
 		case "process-ready":
 			at, ok := open[key]
 			if !ok {
@@ -205,11 +346,12 @@ func readTiming(path string) (s startTimes, found bool, err error) {
 			s.Processes[at.index].Ready = seconds
 			delete(open, key)
 		case "process-prepare":
-			s.Prepares = append(s.Prepares, processPrepare{Service: line.Service, PID: line.PID, Seconds: seconds})
-		default:
-			s.PhasePIDs[line.Part] = append(s.PhasePIDs[line.Part], line.PID)
+			s.Prepares = append(s.Prepares, processPrepare{Service: line.Service, Server: line.Server, Ordinal: n, PID: line.PID, Seconds: seconds})
 		}
-		s.Parts[line.Part] += seconds
+		observation := timingObservation{Service: line.Service, Part: line.Part, Server: line.Server, Stage: line.Stage,
+			Seconds: seconds, PID: line.PID, Ordinal: n, Members: line.Members}
+		s.Observations = append(s.Observations, observation)
+		s.Parts[observation.part()] += seconds
 		s.Lines[line.Part]++
 		if s.First[line.Part] == 0 {
 			s.First[line.Part] = n
@@ -222,7 +364,7 @@ func readTiming(path string) (s startTimes, found bool, err error) {
 		// Each open start once, in the file's order.
 		var halves []string
 		for i, p := range s.Processes {
-			if at := open[server{p.Service, p.PID}]; at.index == i && at.line > 0 {
+			if at := open[server{p.Service, p.Server, p.PID}]; at.index == i && at.line > 0 {
 				halves = append(halves, fmt.Sprintf("%s:%d: the process-start of %s pid %d has no process-ready", path, at.line, p.Service, p.PID))
 			}
 		}

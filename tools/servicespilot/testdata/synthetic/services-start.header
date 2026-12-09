@@ -1,18 +1,16 @@
-Synthetic: written by hand on 2026-12-06, since no pilot run has run yet, for the timing rows of
-tools/servicespilot's tests. Each line has the exact shape its writer prints:
-- initdb and start: bazel/postgres/pg_server.sh, printf '{"service":"postgres","part":"%s","seconds":%d.%06d,"pid":%d}\n'
-  with the server's pid;
-- healthy: bazel/postgres/pg_ready.sh, the same printf, with the server's pid;
-- template: json.Marshal of {Service, Part, Seconds float64, PID int} in packages/daemon/internal/testpg/testdb/timing.go
-  and the two storetest/timing.go of packages/envoy, with the test process's pid;
-- nats-start, nats-jetstream, nats-ready, nats-accounts: the same json.Marshal in
-  packages/envoy/internal/testnats/timing.go and nats.go, with the test process's pid;
-- process-start, process-ready and process-prepare, with the service postgres, nats, pgbouncer or
-  seaweedfs: json.Encoder.Encode of the same {Service, Part, Seconds float64, PID int}, with
-  Seconds a time.Duration's Seconds(), in packages/envoy/testservicetiming/testservicetiming.go,
-  the helper of the servers a test starts itself, with the pid of the server's startup command;
-  Process appends a start's process-start, then its process-ready, in one write, and Preparation
-  one process-prepare.
+Historical synthetic controls, written by hand on 2026-12-06 for tools/servicespilot's timing tests.
+These files preserve the older, unattributed shape. They are not promises about current writers.
+The original producer captures and their provenance are under testdata/captured/producer-timing/.
+Those captures exercise the optional server, stage and members fields.
+
+The historical lines have service, part, seconds and pid:
+- initdb, start and healthy describe a Postgres launcher, with the server's pid.
+- template describes a template helper, with the test process's pid.
+- nats-start, nats-jetstream, nats-ready and nats-accounts describe embedded NATS, with the test process's pid.
+- process-start and process-ready form one process launch, with the startup command's pid.
+- process-prepare describes preparation outside a launch.
+
+No endpoint can be recovered from these historical rows. The reader must show them as unattributed.
 The files of services-start/ are:
 - postgres.jsonl: a Postgres target's server and one template;
 - postgres-no-template.jsonl: a Postgres target that makes no template (pgmigrate, roundtrips,
@@ -33,6 +31,4 @@ The files of services-start/ are:
   process-start and process-ready that //bazel/seaweedfs:server's launcher would write with the pid
   svcinit names for it, 38287 (its own $$, which execs weed); the SeaweedFS seconds are made up,
   and process-ready ends at that capture's "healthy!" line, 9.75 s after the start.
-Task pilot replaces them with the first pilot run's captures:
-  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>
-  cp <dir>/testlogs/<package>/<target>/test.outputs/services-start.jsonl <file>
+These files remain historical controls. Current writer shapes are tested with the original producer captures.

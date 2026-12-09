@@ -31,8 +31,10 @@ func render(rec *record) string {
 	line("A round is the resolved original job's `(run_id, run_attempt)`, not a job ID, snapshot alias, Bazel invocation, run number or retry attempt.")
 	line("All distinct executed attempts stay in the median, failed retries included; missing original job identity supplies no qualifying round.")
 	line("Its start is, for Postgres, `initdb` + `healthy` + `template` (`start` is the part of `healthy` before the server first answers),")
-	line("for NATS the sum of `nats-start`, `nats-jetstream`, `nats-ready` and `nats-accounts`, each summed over its servers,")
-	line("and for each server its test started itself as a process (Postgres, NATS, PgBouncer or SeaweedFS), `process-start` + `process-ready`, paired by service and pid, with each `process-prepare`, from its `services-start.jsonl`.")
+	line("For NATS, launch is `nats-start` + `nats-jetstream` + launch `nats-ready`. Constructor admission, constructor cluster readiness and `nats-accounts` also count once.")
+	line("Admission and cluster readiness cannot replace launch readiness. Later restarts, readiness calls and pool reuse write no startup rows.")
+	line("For each server started as a process, its start is `process-start` + `process-ready`, with each `process-prepare` counted once.")
+	line("Process pairs use service, server when present, PID and observation order from `services-start.jsonl`.")
 	line("Those are separate servers and separate times, so each line counts once: a second server and a restart are starts of their own, and no start is averaged with another.")
 	line("The reader refuses a `process-start` with no `process-ready` of its service and pid, or one with no `process-start`.")
 	line("A target that starts its servers itself and takes no Postgres or NATS server measured its start only in a result where a server started; a `process-prepare` alone readies none.")
@@ -109,12 +111,15 @@ func render(rec *record) string {
 	line("")
 	line("S is the sum of the measured starts the suite's moved targets add to the job of its longest chain, the servers their tests started themselves among them;")
 	line("a waiting Postgres target adds what its results on the job's Postgres started in their tests, its NATS in its process and the servers it started as processes, the state it keeps.")
+	line("When the cohort has no retained-state sample for that action and configuration, S derives those components from its M' owned samples.")
+	line("Shared Postgres `initdb`, `start`, `healthy` and `template` do not enter that derivation.")
+	line("Measured retained samples take precedence. Derived amounts are not measurements at F'.")
 	line("B = S / J + max(s), a diagnostic: J is that job's test concurrency and max(s) the largest single start.")
 	line("J is the `--local_test_jobs` of the job's BEP, else the CPU count its log's `servicespilot: runner_cpus=` line gives (.github/actions/setup-bazel);")
 	line("a job with neither, such as a run from before the action printed that line, has J and B unknown.")
 	line("")
-	line("| suite | run | job of the longest chain | S (s) | J | max(s) (s) | B (s) |")
-	line("| --- | --- | --- | --- | --- | --- | --- |")
+	line("| suite | run | job of the longest chain | S (s) | J | max(s) (s) | B (s) | measured S (s) | derived from M' owned samples (s) | derived samples |")
+	line("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, rule := range rec.Rules {
 		if !rule.Over {
 			continue
@@ -130,26 +135,38 @@ func render(rec *record) string {
 				if a.Job != nil {
 					job = a.Job.Name
 				}
+				sum, largest, measured, derived := "—", "—", "—", "—"
+				if a.Measured || a.DerivedSamples > 0 {
+					sum, largest = seconds3(a.S), seconds3(a.Max)
+					if a.J > 0 {
+						diagnostic = seconds3(a.S/float64(a.J) + a.Max)
+					}
+				}
 				if a.J > 0 {
 					concurrency = strconv.Itoa(a.J)
-					diagnostic = seconds3(a.S/float64(a.J) + a.Max)
 				}
-				line("| %s | %s | %s | %s | %s | %s | %s |", rule.Suite, sr.Run.name(), job, seconds3(a.S), concurrency, seconds3(a.Max), diagnostic)
+				if a.Measured {
+					measured = seconds3(a.S - a.Derived)
+				}
+				if a.DerivedSamples > 0 {
+					derived = seconds3(a.Derived)
+				}
+				line("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %d |", rule.Suite, sr.Run.name(), job, sum, concurrency, largest, diagnostic, measured, derived, a.DerivedSamples)
 			}
 		}
 		if !listed {
-			line("| %s | — | not measured: no run read in which the suite finished ran a target of it on its own servers | — | — | — | — |", rule.Suite)
+			line("| %s | — | not measured: no run read in which the suite finished ran a target of it on its own servers | — | — | — | — | — | — | 0 |", rule.Suite)
 		}
 	}
 	line("")
 
 	line("## Targets")
 	line("")
-	line("| target | shard | services | size | limit (s) | configuration | suites | runs | executed | with its start | median on the job's servers (s) | median with its start (s) | its start (s) | initdb | start | healthy | template | nats-start | nats-ready | nats-jetstream | nats-accounts | margin to 30 s (s) | strategy | NATS and process start with the job's Postgres (s) | process-start | process-ready | process-prepare |")
-	line("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	line("| target | shard | services | size | limit (s) | configuration | suites | runs | executed | with its start | median on the job's servers (s) | median with its start (s) | its start (s) | initdb | start | healthy | template | nats-start | nats-ready (launch) | nats-jetstream | nats-accounts | margin to 30 s (s) | strategy | NATS and process start with the job's Postgres (s) | process-start | process-ready | process-prepare | nats-ready admission | nats-ready cluster |")
+	line("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, a := range rec.Actions {
 		if len(a.Configs) == 0 {
-			line("| `%s` | %s | %s | — | — | — | — | — | 0 | 0 | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |", a.Key.Label, a.Key.shard(), a.Member.services())
+			line("| `%s` | %s | %s |%s", a.Key.Label, a.Key.shard(), a.Member.services(), " — | — | — | — | — | 0 | 0 |"+strings.Repeat(" — |", 19))
 			continue
 		}
 		size := strings.ToLower(a.Size)
@@ -185,6 +202,13 @@ func render(rec *record) string {
 					continue
 				}
 				cells = append(cells, startOrDash(c.Starts, func(s startTimes) float64 { return s.Parts[part] }))
+			}
+			for _, part := range natsConstructorParts {
+				if !slices.ContainsFunc(c.Starts, startTimes.natsLines) {
+					cells = append(cells, "—")
+				} else {
+					cells = append(cells, startOrDash(c.Starts, func(s startTimes) float64 { return s.Parts[part] }))
+				}
 			}
 			line("| %s |", strings.Join(cells, " | "))
 		}
@@ -238,6 +262,52 @@ func render(rec *record) string {
 			}
 			line("| `%s` | %s | %s | %s | %d | %s | %s | %s | %s |", p.Key.Label, p.Key.shard(), p.Config, p.Meas.run.name(), p.Meas.res.Attempt,
 				dash(strings.Join(starts, "; ")), dash(strings.Join(prepares, "; ")), seconds3(p.Meas.start.process()), counted)
+		}
+	}
+	line("")
+
+	line("## Per-execution server phases")
+	line("")
+	line("Postgres phases and templates join only on equal service and opaque server text, including socket endpoints.")
+	line("A template without an observed start on that endpoint remains unjoined. Historical rows remain unattributed.")
+	line("NATS IDs belong to one test process. PID distinguishes identical IDs from different child test binaries.")
+	line("Ordinals are original file line numbers. A process restart has its own start and readiness observations.")
+	line("")
+	serverParts := []string{"initdb", "start", "healthy", "template", "nats-start", "nats-ready",
+		"nats-admission", "nats-cluster", "nats-jetstream", "nats-accounts", "process-start", "process-ready", "process-prepare"}
+	line("| action | shard | configuration | CI run | CI attempt | Bazel run | Bazel attempt | service | server or members | PIDs | observation ordinals | attribution | initdb | start | healthy | template | nats-start | nats-ready (launch) | admission | cluster | nats-jetstream | nats-accounts | process-start | process-ready | process-prepare |")
+	line("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	for _, a := range rec.Actions {
+		for _, c := range a.Configs {
+			for _, meas := range c.Results {
+				if meas.timing == nil {
+					continue
+				}
+				for _, server := range meas.timing.servers() {
+					identity, attribution := server.Server, "attributed"
+					switch {
+					case len(server.Members) > 0:
+						identity, attribution = strings.Join(server.Members, ", "), "cluster members"
+					case server.Server == "":
+						identity, attribution = "unattributed", "unattributed"
+					case !server.Started:
+						if _, template := server.Parts["template"]; template {
+							attribution = "unjoined template"
+						}
+					}
+					cells := []string{"`" + a.Key.Label + "`", a.Key.shard(), c.Config, meas.run.name(),
+						strconv.Itoa(meas.run.attempt()), strconv.Itoa(meas.res.Run), strconv.Itoa(meas.res.Attempt),
+						server.Service, identity, integers(server.PIDs), integers(server.Ordinals), attribution}
+					for _, part := range serverParts {
+						value := "—"
+						if seconds, ok := server.Parts[part]; ok {
+							value = seconds3(seconds)
+						}
+						cells = append(cells, value)
+					}
+					line("| %s |", strings.Join(cells, " | "))
+				}
+			}
 		}
 	}
 	line("")
@@ -411,4 +481,12 @@ func startOrDash(starts []startTimes, part func(startTimes) float64) string {
 		values[i] = part(s)
 	}
 	return seconds3(median(values))
+}
+
+func integers(values []int) string {
+	parts := make([]string, len(values))
+	for i, value := range values {
+		parts[i] = strconv.Itoa(value)
+	}
+	return strings.Join(parts, ", ")
 }

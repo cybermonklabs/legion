@@ -45,7 +45,7 @@ type fakeResult struct {
 	status         string // "" reads as PASSED
 	cachedLocally  bool
 	cachedRemotely bool
-	timing         string   // a file of testdata/synthetic/services-start, the action's services-start.jsonl
+	timing         string   // a synthetic timing filename, a testdata path, or an absolute mutation path
 	drop           []string // parts left out of that copy
 	omit           []int    // lines of that file, from 1, left out of that copy
 	xml            string   // the action's test.xml
@@ -334,7 +334,7 @@ func writeArtifact(t *testing.T, runDir string, began time.Time, a fakeArtifact)
 		if r.timing != "" {
 			// A timing file named by its path under testdata, else one of the synthetic ones.
 			path := r.timing
-			if !strings.HasPrefix(path, "testdata/") {
+			if !filepath.IsAbs(path) && !strings.HasPrefix(path, "testdata/") {
 				path = filepath.Join("testdata/synthetic/services-start", path)
 			}
 			var kept []string
@@ -910,9 +910,9 @@ func TestAnExceptionsLineExceptsItsTargetBeforeAnyMeasurement(t *testing.T) {
 	coreLine := core + " docker-subject " + approvedSpec
 	// The lines the reader wrote for these runs before it read an exceptions file.
 	targets := []string{
-		"| `" + pgTarget + "` | — | postgres | medium | 300 | plain@x86-64 | daemon-go | 2, 3 | 2 | 2 | — | 25.000 | 4.828 | 1.402 | 0.732 | 0.912 | 2.513 | — | — | — | — | — | linux-sandbox | — | — | — | — |",
-		"| `" + pgTarget + "` | — | postgres | medium | 300 | race@x86-64 | daemon-go | 2, 3 | 2 | 2 | — | 165.000 | 4.828 | 1.402 | 0.732 | 0.912 | 2.513 | — | — | — | — | — | linux-sandbox | — | — | — | — |",
-		"| `" + core + "` | — | postgres, nats | — | — | — | — | — | 0 | 0 | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |",
+		"| `" + pgTarget + "` | — | postgres | medium | 300 | plain@x86-64 | daemon-go | 2, 3 | 2 | 2 | — | 25.000 | 4.828 | 1.402 | 0.732 | 0.912 | 2.513 | — | — | — | — | — | linux-sandbox | — | — | — | — | — | — |",
+		"| `" + pgTarget + "` | — | postgres | medium | 300 | race@x86-64 | daemon-go | 2, 3 | 2 | 2 | — | 165.000 | 4.828 | 1.402 | 0.732 | 0.912 | 2.513 | — | — | — | — | — | linux-sandbox | — | — | — | — | — | — |",
+		"| `" + core + "` | — | postgres, nats | — | — | — | — | — | 0 | 0 |" + dashes(19),
 	}
 	pgWaits := "| `" + pgTarget + "` | postgres | waits | " + bar + " | its median with its start in race@x86-64, 165.000 s, is over half its limit of 300 s: it keeps the job's server until a cut brings it within its bars |"
 	coreNotMeasured := "| `" + core + "` | postgres, nats | not measured | — | no executed result in the runs read |"
@@ -1414,7 +1414,7 @@ func TestAConfigurationThatSelectedATargetAndRanNoAttemptIsNotMeasured(t *testin
 			}, []string{pgTarget + "\tpostgres"}, nil)
 			r.wantCode(t, 0)
 			r.wantDecision(t, pgTarget, row.decision)
-			race := "| `" + pgTarget + "` | — | postgres | medium | 300 | race@x86-64 | — | — | 0 | 0 |" + dashes(17) + "\n"
+			race := "| `" + pgTarget + "` | — | postgres | medium | 300 | race@x86-64 | — | — | 0 | 0 |" + dashes(19) + "\n"
 			if got := strings.Contains(r.record, race); got != (row.decision == missing) {
 				t.Errorf("the record holds the race line %q: %v, want %v; record:\n%s", race, got, row.decision == missing, r.record)
 			}
@@ -1762,6 +1762,506 @@ func TestAnUnfinishedSuiteJobGivesNoWorkPath(t *testing.T) {
 			)
 			if strings.Contains(r.record, "| daemon-go | 2 | daemon-go / daemon-go (leg 1) |") {
 				t.Errorf("the record gives S for a run whose suite did not finish:\n%s", r.record)
+			}
+		})
+	}
+}
+
+func timingInput(t *testing.T, data string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "services-start.jsonl")
+	writeFile(t, path, []byte(data))
+	return path
+}
+
+// mutateTimingRows derives test controls from original bytes. Returning false removes a row.
+func mutateTimingRows(t *testing.T, data string, mutate func(int, map[string]any) bool) string {
+	t.Helper()
+	var result strings.Builder
+	for i, text := range strings.Split(strings.TrimSpace(data), "\n") {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(text), &row); err != nil {
+			t.Fatal(err)
+		}
+		if mutate(i+1, row) {
+			result.WriteString(jsonLine(t, row))
+		}
+	}
+	return result.String()
+}
+
+func serviceLogInput(t *testing.T, services ...startedService) string {
+	t.Helper()
+	var log strings.Builder
+	for _, service := range services {
+		fmt.Fprintf(&log, "00:00:00.000001 Starting @@%s []\n", service.Label)
+		fmt.Fprintf(&log, "00:00:00.000002 CMD Healthchecking @@%s (pid %d) : ready\n", service.Label, service.PID)
+	}
+	path := filepath.Join(t.TempDir(), "test.log")
+	writeFile(t, path, []byte(log.String()))
+	return path
+}
+
+func TestWaitingStartsFromOwnedSamples(t *testing.T) {
+	pgData := readFile(t, "testdata/synthetic/services-start/postgres.jsonl")
+	natsData := readFile(t, "testdata/captured/producer-timing/nats-embedded.jsonl")
+	processData := readFile(t, "testdata/synthetic/services-start/storetest.jsonl")
+	weedData := readFile(t, "testdata/synthetic/services-start/files-seaweedfs.jsonl")
+	const bar = "half-limit plain@x86-64 165.0s/300s"
+	for _, row := range []struct {
+		name, data string
+		part       string
+		want       float64
+	}{
+		{"shared Postgres phases and template are excluded", pgData, "", 0},
+		{"embedded launch", natsData, "nats-start", 0.001828776 + 0.000363037 + 0.000442228 + 0.000394548 + 0.0005169 + 0.000556698 + 0.000431719 + 0.000445223 + 0.000534031 + 0.000463721 + 0.000418268 + 0.000453907},
+		{"launch readiness", natsData, "nats-ready", 0.012055861 + 0.011664761 + 0.011564346 + 0.011547989 + 0.010900051 + 0.010840792 + 0.012362895 + 0.008731932 + 0.009340308 + 0.008584999 + 0.010836835 + 0.011643431},
+		{"JetStream", natsData, "nats-jetstream", 0.000431606 + 0.000323024 + 0.000349955 + 0.013365292 + 0.002824109 + 0.002534547 + 0.002524211 + 0.000326325 + 0.000426386},
+		{"accounts", natsData, "nats-accounts", 0.011144854},
+		{"constructor admission", natsData, "nats-admission", 0.000875211 + 0.001026837 + 0.000718891 + 0.000693208 + 0.000632947 + 0.000586183},
+		{"constructor cluster", natsData, "nats-cluster", 0.125014286 + 0.644414414},
+		{"test-owned process start", processData, "process-start", 0.610338027 + 0.598201776},
+		{"test-owned process readiness", processData, "process-ready", 0.301926114 + 0.288114503},
+		{"preparation", processData, "process-prepare", 1.204417352},
+		{"SeaweedFS", weedData, "seaweedfs", 0.014233871 + 9.751080916},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// This mutation isolates one component. Other observed components remain measured at zero.
+			components := mutateTimingRows(t, row.data, func(_ int, line map[string]any) bool {
+				part, _ := line["part"].(string)
+				if stage, _ := line["stage"].(string); stage != "" {
+					part = "nats-" + stage
+				}
+				if slices.Contains(postgresParts, part) {
+					return false
+				}
+				if part != row.part && !(row.part == "seaweedfs" && line["service"] == "seaweedfs") {
+					line["seconds"] = 0
+				}
+				return true
+			})
+			input := timingInput(t, pgData+components)
+			own := fakeResult{label: bothTarget, seconds: 160, timing: input}
+			run2 := withCPUs(daemonRun(2, 640, 0, moved(bothTarget), []fakeResult{own}, nil), 4)
+			own.seconds = 170
+			run3 := withCPUs(daemonRun(3, 650, 0, moved(bothTarget), []fakeResult{own}, nil), 4)
+			r := read(t, []fakeRun{run2, run3}, []string{bothTarget + "\tpostgres,nats,runfiles-binary"}, []string{bothTarget + "\tpostgres\t" + bar})
+			r.wantCode(t, 0)
+			r.wantDecision(t, bothTarget, "| `"+bothTarget+"` | postgres, nats, runfiles-binary | waits | "+bar+" |")
+			added := r.section(t, "## Added start of each suite over 480 s")
+			for _, id := range []int{2, 3} {
+				want := fmt.Sprintf("| daemon-go | %d | %s | %s | 4 | %s | %s | — | %s | 1 |", id, leg1, seconds3(row.want), seconds3(row.want), seconds3(row.want*1.25), seconds3(row.want))
+				if !strings.Contains(added, want) {
+					t.Errorf("missing derived start %q:\n%s", want, added)
+				}
+			}
+			targets := r.section(t, "## Targets")
+			if !strings.Contains(targets, "| linux-sandbox | — |") {
+				t.Errorf("an owned sample invented a measured retained result:\n%s", targets)
+			}
+			s, found, err := readTiming(input)
+			if err != nil || !found || math.Abs(s.inProcess()-row.want) > 1e-12 {
+				t.Fatalf("component total %v, want %v, found %v, error %v", s.inProcess(), row.want, found, err)
+			}
+		})
+	}
+	t.Run("measured retained samples take precedence", func(t *testing.T) {
+		own := fakeResult{label: bothTarget, seconds: 165, timing: timingInput(t, pgData+natsData)}
+		retained := fakeResult{label: bothTarget, seconds: 20, timing: "nats.jsonl"}
+		r := read(t, []fakeRun{
+			withCPUs(daemonRun(2, 640, 0, moved(bothTarget), []fakeResult{own}, nil), 4),
+			withCPUs(daemonRun(3, 650, 0, moved(bothTarget), []fakeResult{own}, nil), 4),
+			withCPUs(daemonRun(4, 650, 0, nil, []fakeResult{retained}, nil), 4),
+		}, []string{bothTarget + "\tpostgres,nats"}, []string{bothTarget + "\tpostgres\t" + bar})
+		r.wantCode(t, 0)
+		added := r.section(t, "## Added start of each suite over 480 s")
+		for _, id := range []int{2, 3} {
+			want := fmt.Sprintf("| daemon-go | %d | %s | — | 4 | — | unknown | — | — | 0 |", id, leg1)
+			if !strings.Contains(added, want) {
+				t.Errorf("owned sample was counted beside retained evidence:\n%s", added)
+			}
+		}
+		r.wantRecord(t, "| daemon-go | 4 | "+leg1+" | 0.113 | 4 | 0.113 | 0.142 | 0.113 | — | 0 |")
+	})
+	t.Run("retained preparation is measured without a process pair", func(t *testing.T) {
+		preparation := mutateTimingRows(t, processData, func(_ int, row map[string]any) bool {
+			return row["part"] == "process-prepare"
+		})
+		own := fakeResult{label: pgTarget, seconds: 165, timing: "storetest.jsonl"}
+		r := read(t, []fakeRun{
+			daemonRun(2, 640, 0, moved(pgTarget), []fakeResult{own}, nil),
+			daemonRun(3, 650, 0, moved(pgTarget), []fakeResult{own}, nil),
+			withCPUs(daemonRun(4, 650, 0, nil, []fakeResult{{label: pgTarget, seconds: 20, timing: timingInput(t, preparation)}}, nil), 4),
+		}, pgMembers, []string{pgTarget + "\tpostgres\t" + bar})
+		r.wantCode(t, 0)
+		r.wantRecord(t, "| daemon-go | 4 | "+leg1+" | 1.204 | 4 | 1.204 | 1.506 | 1.204 | — | 0 |")
+	})
+	t.Run("retained precedence stays within its action and configuration", func(t *testing.T) {
+		s, _, err := readTiming(timingInput(t, pgData+natsData))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []struct {
+			name, label, config string
+			shard               int
+			derived             bool
+		}{
+			{"same action", bothTarget, "plain@x86-64", 1, false},
+			{"another target", pgTarget, "plain@x86-64", 1, true},
+			{"another shard", bothTarget, "plain@x86-64", 2, true},
+			{"another configuration", bothTarget, "race@x86-64", 1, true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				job := &apiJob{}
+				art := &artifact{Job: job, LocalTestJobs: 4}
+				run := &runData{Artifacts: []*artifact{art}}
+				own := &measurement{run: run, art: art, member: member{Classes: []string{"postgres"}},
+					res: bepResult{Label: bothTarget, Shard: 1}, config: "plain@x86-64", pgOwn: true, start: &s}
+				retained := &measurement{run: run, art: art, member: member{Classes: []string{"postgres"}},
+					res: bepResult{Label: row.label, Shard: row.shard}, config: row.config, natsOwn: true, start: &s}
+				additions := added(&suiteRun{Run: run, Path: chain{Jobs: []*apiJob{job}}}, []*measurement{own, retained}, map[string]string{bothTarget: "waits", pgTarget: "waits"})
+				want, samples := s.inProcess(), 0
+				if row.derived {
+					want *= 2
+					samples = 1
+				}
+				if len(additions) != 1 || math.Abs(additions[0].S-want) > 1e-12 || additions[0].DerivedSamples != samples {
+					t.Fatalf("retained cohort suppressed the wrong owned sample: %+v, want %.12f and %d derived samples", additions, want, samples)
+				}
+			})
+		}
+	})
+}
+
+func TestServerPhasesKeepTheirIdentity(t *testing.T) {
+	const capture = "testdata/captured/producer-timing/"
+	const socket = "/scratch/controls/tmp/lg4255559593:5432"
+	originals := map[string]startTimes{}
+	for _, row := range []struct {
+		file                   string
+		lines, servers, starts int
+	}{
+		{"postgres-launcher.jsonl", 6, 2, 0},
+		{"nats-embedded.jsonl", 42, 14, 0},
+		{"broker-templates.jsonl", 8, 3, 1},
+	} {
+		s, found, err := readTiming(capture + row.file)
+		if err != nil || !found || len(s.Observations) != row.lines || len(s.servers()) != row.servers || len(s.Processes) != row.starts {
+			t.Fatalf("original %s: found %v, observations %d, servers %+v, processes %+v, error %v", row.file, found, len(s.Observations), s.servers(), s.Processes, err)
+		}
+		originals[row.file] = s
+	}
+	postgres := originals["postgres-launcher.jsonl"]
+	for part, want := range map[string]float64{
+		"initdb": 0.931506 + 0.945542, "start": 0.136879 + 0.152469, "healthy": 0.136879 + 0.152469,
+	} {
+		if math.Abs(postgres.Parts[part]-want) > 1e-12 {
+			t.Errorf("original Postgres %s = %.12f, want %.12f", part, postgres.Parts[part], want)
+		}
+	}
+	if !postgres.startOf(23) || !postgres.startOf(28) {
+		t.Errorf("lost original Postgres PIDs: %+v", postgres)
+	}
+	broker := originals["broker-templates.jsonl"]
+	for _, row := range broker.servers() {
+		switch row.Server {
+		case "127.0.0.1:36261":
+			if row.Parts["template"] != 0.192996186 || row.Parts["process-start"] != 0 || !slices.Equal(row.PIDs, []int{23, 69}) {
+				t.Errorf("job template joined the wrong server: %+v", row)
+			}
+		case socket:
+			if row.Parts["template"] != 0.266342754 || row.Parts["process-start"] != 0.059290634 ||
+				row.Parts["process-ready"] != 0.025844453 || !slices.Equal(row.PIDs, []int{93, 69}) ||
+				!slices.Equal(row.Ordinals, []int{6, 7, 8}) {
+				t.Errorf("socket process and template lost identity: %+v", row)
+			}
+		case "":
+			if row.Parts["process-prepare"] != 0.42067519 || !slices.Equal(row.Ordinals, []int{4}) {
+				t.Errorf("unattributed preparation changed: %+v", row)
+			}
+		default:
+			t.Errorf("invented Postgres endpoint: %+v", row)
+		}
+	}
+	if math.Abs(broker.process()-(0.42067519+0.059290634+0.025844453)) > 1e-12 {
+		t.Errorf("socket process pair was counted twice: %+v", broker)
+	}
+	nats := originals["nats-embedded.jsonl"]
+	if !nats.hasLaunchReady() || nats.Lines["nats-start"] != 12 || nats.Lines["nats-ready"] != 20 ||
+		math.Abs(nats.Parts["nats-cluster"]-(0.125014286+0.644414414)) > 1e-12 ||
+		math.Abs(nats.Parts["nats-admission"]-(0.000875211+0.001026837+0.000718891+0.000693208+0.000632947+0.000586183)) > 1e-12 {
+		t.Fatalf("original NATS launches and constructor stages changed: %+v", nats)
+	}
+	var observedNATS float64
+	for _, row := range nats.Observations {
+		observedNATS += row.Seconds
+	}
+	if math.Abs(nats.nats()-observedNATS) > 1e-12 {
+		t.Errorf("NATS total %.12f, original observations %.12f", nats.nats(), observedNATS)
+	}
+	for _, event := range []struct {
+		part, stage string
+		count       int
+	}{
+		{"nats-start", "", 12}, {"nats-ready", "", 12}, {"nats-ready", "admission", 6},
+		{"nats-ready", "cluster", 2}, {"nats-jetstream", "", 9}, {"nats-accounts", "", 1},
+	} {
+		count := 0
+		for _, observation := range nats.Observations {
+			if observation.Part == event.part && observation.Stage == event.stage {
+				count++
+			}
+		}
+		if count != event.count {
+			t.Errorf("original %s stage %q has %d observations, want %d", event.part, event.stage, count, event.count)
+		}
+	}
+	pgLog := serviceLogInput(t, startedService{Label: pgService, PID: 23}, startedService{Label: pgStatService, PID: 28})
+	brokerLog := serviceLogInput(t, startedService{Label: pgService, PID: 23})
+	results := []fakeResult{
+		{label: pgTarget, seconds: 20, timing: capture + "postgres-launcher.jsonl", log: pgLog},
+		{label: natsTarget, seconds: 20, timing: capture + "nats-embedded.jsonl"},
+		{label: brokerStore, seconds: 20, timing: capture + "broker-templates.jsonl", log: brokerLog},
+	}
+	r := read(t, []fakeRun{
+		daemonRun(1, 600, 0, nil, []fakeResult{{label: pgTarget, seconds: 10}, {label: natsTarget, seconds: 10}, {label: brokerStore, seconds: 10}}, nil),
+		daemonRun(2, 600, 0, moved(pgTarget, brokerStore), results, nil),
+		daemonRun(3, 600, 0, moved(pgTarget, brokerStore), results, nil),
+	}, []string{pgTarget + "\tpostgres", natsTarget + "\tnats", brokerStore + "\tpostgres,runfiles-binary"}, nil)
+	r.wantCode(t, 0)
+	for _, label := range []string{pgTarget, natsTarget, brokerStore} {
+		if !strings.Contains(r.decision(t, label), "| moves |") {
+			t.Errorf("original capture did not form an owned measurement for %s", label)
+		}
+	}
+	for _, sample := range []struct {
+		label, classes string
+		timing         startTimes
+	}{
+		{pgTarget, "postgres", postgres}, {natsTarget, "nats", nats}, {brokerStore, "postgres, runfiles-binary", broker},
+	} {
+		r.wantRecord(t, fmt.Sprintf("| `%s` | — | %s | medium | 300 | plain@x86-64 | daemon-go | 1, 2, 3 | 3 | 2 | 10.000 | 20.000 | %s |", sample.label, sample.classes, seconds3(sample.timing.total())))
+	}
+	r.wantRecord(t,
+		"| `"+brokerStore+"` | — | plain@x86-64 | 2 | 1 | 1 | 1 | postgres | "+socket+" | 93, 69 | 6, 7, 8 | attributed | — | — | — | 0.266 |",
+		"| postgres | 127.0.0.1:36261 | 23, 69 | 1, 2, 3, 5 | attributed | 0.442 | 0.191 | 0.191 | 0.193 |",
+		"| nats | nats-7, nats-8 | 22 | 26 | cluster members |"+dashes(7)+" 0.125 |",
+		"| nats | nats-3 | 22 | 6, 7, 8 | attributed |"+dashes(4)+" 0.000 | 0.012 | 0.001 |",
+	)
+	originalNATS := readFile(t, capture+"nats-embedded.jsonl")
+	for _, mutation := range []struct {
+		name, want string
+		change     func(int, map[string]any) bool
+		decode     bool
+	}{
+		{"invalid stage", "invalid NATS readiness stage", func(n int, row map[string]any) bool {
+			if n == 8 {
+				row["stage"] = "later"
+			}
+			return true
+		}, false},
+		{"cluster with a single server", "cluster readiness requires at least two members and no server", func(n int, row map[string]any) bool {
+			if n == 26 {
+				row["server"] = "nats-7"
+			}
+			return true
+		}, false},
+		{"cluster with one member", "cluster readiness requires at least two members and no server", func(n int, row map[string]any) bool {
+			if n == 26 {
+				row["members"] = []string{"nats-7"}
+			}
+			return true
+		}, false},
+		{"cluster with no members", "cluster readiness requires at least two members and no server", func(n int, row map[string]any) bool {
+			if n == 26 {
+				delete(row, "members")
+			}
+			return true
+		}, false},
+		{"admission without server", "require one server and no members", func(n int, row map[string]any) bool {
+			if n == 8 {
+				delete(row, "server")
+			}
+			return true
+		}, false},
+		{"mixed attributed and unattributed rows", "attributed and unattributed embedded NATS rows cannot mix", func(n int, row map[string]any) bool {
+			if n == 1 {
+				delete(row, "server")
+			}
+			return true
+		}, false},
+		{"ordinary row with cluster members", "require one server and no members", func(n int, row map[string]any) bool {
+			if n == 1 {
+				row["members"] = []string{"nats-1", "nats-2"}
+			}
+			return true
+		}, false},
+		{"stage on launch start", "stage is valid only on nats-ready", func(n int, row map[string]any) bool {
+			if n == 1 {
+				row["stage"] = "admission"
+			}
+			return true
+		}, false},
+		{"launch with only admission readiness", "no nats-ready line for launch", func(n int, _ map[string]any) bool { return n != 7 }, true},
+		{"launch with only cluster readiness", "no nats-ready line for launch", func(n int, _ map[string]any) bool { return n != 22 }, true},
+		{"one server missing its start", `server "nats-1"`, func(n int, _ map[string]any) bool { return n != 1 }, true},
+	} {
+		t.Run("mutation "+mutation.name, func(t *testing.T) {
+			input := timingInput(t, mutateTimingRows(t, originalNATS, mutation.change))
+			s, found, err := readTiming(input)
+			if !found || (err == nil) != mutation.decode {
+				t.Fatalf("mutation decoder: found %v, error %v", found, err)
+			}
+			if mutation.decode && strings.Contains(mutation.name, "readiness") && s.hasLaunchReady() {
+				t.Error("constructor readiness replaced missing launch readiness")
+			}
+			r := read(t, []fakeRun{daemonRun(2, 600, 0, nil, []fakeResult{{label: natsTarget, seconds: 20, timing: input}}, nil)}, []string{natsTarget + "\tnats"}, nil)
+			r.wantCode(t, 1)
+			r.wantStderr(t, natsTarget, mutation.want)
+			if r.record != "" {
+				t.Error("a refused mutation wrote a record")
+			}
+		})
+	}
+	t.Run("mutation identical NATS IDs in different child binaries", func(t *testing.T) {
+		child := mutateTimingRows(t, originalNATS, func(_ int, row map[string]any) bool { row["pid"] = 23; return true })
+		input := timingInput(t, originalNATS+child)
+		s, found, err := readTiming(input)
+		if err != nil || !found || len(s.servers()) != 28 || math.Abs(s.nats()-2*nats.nats()) > 1e-12 {
+			t.Fatalf("child identities merged: %+v, found %v, error %v", s.servers(), found, err)
+		}
+		r := read(t, []fakeRun{daemonRun(2, 600, 0, nil, []fakeResult{{label: natsTarget, seconds: 20, timing: input}}, nil)}, []string{natsTarget + "\tnats"}, nil)
+		r.wantCode(t, 0)
+		r.wantRecord(t, "| nats | nats-1 | 22 | 1, 2 |", "| nats | nats-1 | 23 | 43, 44 |")
+		missing := mutateTimingRows(t, child, func(n int, _ map[string]any) bool { return n != 2 })
+		r = read(t, []fakeRun{daemonRun(2, 600, 0, nil, []fakeResult{{label: natsTarget, seconds: 20, timing: timingInput(t, originalNATS+missing)}}, nil)}, []string{natsTarget + "\tnats"}, nil)
+		r.wantCode(t, 1)
+		r.wantStderr(t, `server "nats-1", pids [23] has no nats-ready line for launch`)
+	})
+	t.Run("mutation retained job template stays unjoined", func(t *testing.T) {
+		input := timingInput(t, mutateTimingRows(t, readFile(t, capture+"broker-templates.jsonl"), func(n int, _ map[string]any) bool { return n > 3 }))
+		r := read(t, []fakeRun{daemonRun(2, 600, 0, nil, []fakeResult{{label: brokerStore, seconds: 20, timing: input}}, nil)}, []string{brokerStore + "\tpostgres,runfiles-binary"}, nil)
+		r.wantCode(t, 0)
+		r.wantRecord(t, "| postgres | 127.0.0.1:36261 | 69 | 2 | unjoined template | — | — | — | 0.193 |",
+			"| postgres | "+socket+" | 93, 69 | 3, 4, 5 | attributed | — | — | — | 0.266 |")
+	})
+	t.Run("mutation job template without any observed server stays unjoined", func(t *testing.T) {
+		input := timingInput(t, mutateTimingRows(t, readFile(t, capture+"broker-templates.jsonl"), func(n int, _ map[string]any) bool { return n == 5 }))
+		r := read(t, []fakeRun{daemonRun(2, 600, 0, nil, []fakeResult{{label: brokerStore, seconds: 20, timing: input}}, nil)}, []string{brokerStore + "\tpostgres,runfiles-binary"}, nil)
+		r.wantCode(t, 0)
+		r.wantDecision(t, brokerStore, "| `"+brokerStore+"` | postgres, runfiles-binary | not measured |")
+		r.wantRecord(t, "| postgres | 127.0.0.1:36261 | 69 | 1 | unjoined template | — | — | — | 0.193 |")
+	})
+	t.Run("mutation Postgres phases on different endpoints do not form one server", func(t *testing.T) {
+		input := timingInput(t, mutateTimingRows(t, readFile(t, capture+"postgres-launcher.jsonl"), func(n int, row map[string]any) bool {
+			if n == 4 {
+				row["server"] = "another opaque endpoint"
+			}
+			return true
+		}))
+		r := read(t, []fakeRun{daemonRun(2, 600, 0, moved(pgTarget), []fakeResult{{label: pgTarget, seconds: 20, timing: input, log: pgLog}}, nil)}, pgMembers, nil)
+		r.wantCode(t, 1)
+		r.wantStderr(t, "svcinit started "+pgService+" (pid 23)", "holds no start of that pid")
+	})
+	t.Run("mutation process readiness cannot join another endpoint", func(t *testing.T) {
+		input := timingInput(t, mutateTimingRows(t, readFile(t, capture+"broker-templates.jsonl"), func(n int, row map[string]any) bool {
+			if n == 7 {
+				row["server"] = "another opaque endpoint"
+			}
+			return true
+		}))
+		if _, found, err := readTiming(input); !found || err == nil || !strings.Contains(err.Error(), "process-ready of postgres pid 93 follows no process-start") {
+			t.Fatalf("different process endpoints joined: found %v, error %v", found, err)
+		}
+	})
+	t.Run("mutation zero-time restart keeps its ordinal", func(t *testing.T) {
+		original := readFile(t, capture+"broker-templates.jsonl")
+		pair := mutateTimingRows(t, original, func(n int, row map[string]any) bool {
+			if n == 6 {
+				row["seconds"] = 0
+			}
+			return n == 6 || n == 7
+		})
+		data := mutateTimingRows(t, original, func(n int, row map[string]any) bool {
+			if n == 6 {
+				row["seconds"] = 0
+			}
+			return true
+		}) + pair
+		s, found, err := readTiming(timingInput(t, data))
+		if err != nil || !found || len(s.Processes) != 2 || len(s.servers()) != 4 ||
+			s.Processes[0].Ordinal != 6 || s.Processes[1].Ordinal != 9 ||
+			s.Processes[0].Server != socket || s.Processes[1].Server != socket ||
+			math.Abs(s.Parts["process-ready"]-2*0.025844453) > 1e-12 {
+			t.Fatalf("restart observations collapsed: %+v, found %v, error %v", s, found, err)
+		}
+		r := read(t, []fakeRun{daemonRun(2, 600, 0, nil, []fakeResult{{label: brokerStore, seconds: 20, timing: timingInput(t, data)}}, nil)}, []string{brokerStore + "\tpostgres,runfiles-binary"}, nil)
+		r.wantCode(t, 0)
+		r.wantRecord(t, "| postgres | "+socket+" | 93, 69 | 6, 7, 8 |", "| postgres | "+socket+" | 93 | 9, 10 |")
+		unattributed := mutateTimingRows(t, data, func(_ int, row map[string]any) bool {
+			if row["part"] == "process-start" || row["part"] == "process-ready" {
+				delete(row, "server")
+			}
+			return true
+		})
+		s, found, err = readTiming(timingInput(t, unattributed))
+		if err != nil || !found || len(s.Processes) != 2 || s.Processes[0].Server != "" ||
+			s.Processes[1].Server != "" || s.Processes[0].PID != s.Processes[1].PID ||
+			s.Processes[0].Ordinal != 6 || s.Processes[1].Ordinal != 9 {
+			t.Fatalf("unattributed process ordinals collapsed: %+v, found %v, error %v", s.Processes, found, err)
+		}
+	})
+	t.Run("historical phases remain unattributed", func(t *testing.T) {
+		r := read(t, []fakeRun{daemonRun(2, 600, 0, moved(pgTarget), []fakeResult{pg(20)}, nil)}, pgMembers, nil)
+		r.wantCode(t, 0)
+		phases := r.section(t, "## Per-execution server phases")
+		if !strings.Contains(phases, "| postgres | unattributed | 7665 | 1 | unattributed |") ||
+			strings.Contains(phases, "127.0.0.1:") {
+			t.Errorf("historical phases acquired an endpoint:\n%s", phases)
+		}
+	})
+}
+
+func TestMixedServiceOwnershipUsesSvcinitLabels(t *testing.T) {
+	original := readFile(t, smokeDir+"/test.txt")
+	// This mutation keeps the real SeaweedFS svcinit lines and removes the job-owned Postgres service.
+	var seaweedLog strings.Builder
+	for line := range strings.Lines(original) {
+		if !strings.Contains(line, "//bazel/postgres:") {
+			seaweedLog.WriteString(line)
+		}
+	}
+	log := filepath.Join(t.TempDir(), "mixed-service-mutation.log")
+	writeFile(t, log, []byte(seaweedLog.String()))
+	for _, row := range []struct {
+		name string
+		drop []string
+		omit []int
+		want string
+	}{
+		{"SeaweedFS-only wrapper retains job Postgres", nil, nil, ""},
+		{"mutation missing SeaweedFS readiness", nil, []int{5}, "process-start of seaweedfs pid 38287 has no process-ready"},
+		{"mutation missing SeaweedFS output", []string{"process-start", "process-ready"}, nil, "svcinit started //bazel/seaweedfs:server (pid 38287)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			result := fakeResult{label: filesTarget, seconds: 20, log: log, timing: "files-seaweedfs.jsonl",
+				drop: append([]string{"initdb", "start", "healthy"}, row.drop...), omit: row.omit}
+			r := read(t, []fakeRun{
+				daemonRun(2, 600, 0, moved(filesTarget), []fakeResult{result}, nil),
+				daemonRun(3, 600, 0, moved(filesTarget), []fakeResult{result}, nil),
+			}, []string{filesTarget + "\tpostgres,runfiles-binary"}, nil)
+			if row.want != "" {
+				r.wantCode(t, 1)
+				r.wantStderr(t, filesTarget, row.want)
+				return
+			}
+			r.wantCode(t, 0)
+			r.wantDecision(t, filesTarget, "| `"+filesTarget+"` | postgres, runfiles-binary | not measured |")
+			r.wantRecord(t, "| 2, 3 | 2 | 0 | 20.000 |", "| linux-sandbox | 9.765 |",
+				"| seaweedfs | unattributed | 38287 | 1, 2 | unattributed |",
+				"| its start with the job's Postgres |")
+			if strings.Contains(r.record, "unjoined template") {
+				t.Error("an unattributed historical template acquired a server")
 			}
 		})
 	}

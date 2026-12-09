@@ -29,8 +29,9 @@ type measurement struct {
 	member  member
 	config  string // the --config values and the runner's CPU: plain@x86-64, race@arm64
 	seconds float64
-	moved   bool        // the target ran wrapped in a service_test of its own Postgres
+	moved   bool        // the target ran wrapped in a service_test, which may own only non-Postgres services
 	start   *startTimes // its start's parts; nil when this result measured none
+	timing  *startTimes // observed phases, including templates that join no measured start
 	pgOwn   bool        // its Postgres ran on its own server, with initdb, start and healthy measured
 	natsOwn bool        // its NATS servers ran in its process (or as processes it started), with their start measured
 	process bool        // its test started a server itself, each process-start with its process-ready
@@ -46,6 +47,7 @@ type measurement struct {
 	serviceJob bool
 	// unrelatedSkips are the cases of such a result that skipped for a reason naming no service.
 	unrelatedSkips []string
+	services       []startedService
 }
 
 // own is true for a result that measured the start of the services its target moves: a Postgres
@@ -68,7 +70,8 @@ func (m *measurement) own() bool {
 // servers in its test all the same, its NATS servers in its process or servers as processes: the
 // state a waiting target keeps, whose start is its start's inProcess.
 func (m *measurement) retained() bool {
-	return m.member.postgres() && !m.pgOwn && (m.natsOwn || m.process)
+	return m.member.postgres() && !m.pgOwn && m.start != nil &&
+		(m.natsOwn || m.process || m.start.has("process-prepare"))
 }
 
 type actionKey struct {
@@ -135,9 +138,12 @@ type suiteRun struct {
 // addedStart is S, the start a suite's moved targets add to the job of its longest chain, and the
 // diagnostic B = S / J + max(s).
 type addedStart struct {
-	Job    *apiJob
-	S, Max float64
-	J      int
+	Job            *apiJob
+	S, Max         float64
+	J              int
+	Measured       bool
+	Derived        float64
+	DerivedSamples int
 }
 
 // suiteRule is the suite rule's outcome for one suite, over the runs read.
@@ -465,7 +471,7 @@ func readStart(meas *measurement, where string) []string {
 	if meas.res.Log != "" {
 		path = filepath.Join(meas.art.Dir, "testlogs", outputsDir(meas.res.Log), "services-start.jsonl")
 	} else if meas.moved {
-		return []string{where + " ran on its own Postgres server, and its BEP TestResult names no test.log beside which its services-start.jsonl would be"}
+		return []string{where + " ran in a service_test, and its BEP TestResult names no test.log beside which its services-start.jsonl would be"}
 	}
 	s := newStartTimes()
 	found := false
@@ -475,10 +481,11 @@ func readStart(meas *measurement, where string) []string {
 			return []string{fmt.Sprintf("%s: %v", where, err)}
 		}
 	}
-	var missing []string
+	pids, problems := serviceStarts(meas, where, s)
+	missing := problems
 	needs := func(why string, parts ...string) {
 		for _, part := range parts {
-			if !s.has(part) {
+			if !s.has(part) || (part == "nats-ready" && !s.hasLaunchReady()) {
 				state := ""
 				if !found {
 					state = " (it wrote no services-start.jsonl)"
@@ -487,8 +494,22 @@ func readStart(meas *measurement, where string) []string {
 			}
 		}
 	}
+	if s.natsLines() {
+		for _, server := range s.servers() {
+			if server.Service != "nats" || server.Server == "" ||
+				!slices.ContainsFunc(natsParts, func(part string) bool { _, ok := server.Parts[part]; return ok }) {
+				continue
+			}
+			if _, ok := server.Parts["nats-start"]; !ok {
+				missing = append(missing, fmt.Sprintf("%s: server %q, pids %v has no nats-start line", where, server.Server, server.PIDs))
+			}
+			if _, ok := server.Parts["nats-ready"]; !ok {
+				missing = append(missing, fmt.Sprintf("%s: server %q, pids %v has no nats-ready line for launch (admission and cluster readiness do not replace it)", where, server.Server, server.PIDs))
+			}
+		}
+	}
 	switch {
-	case m.postgres() && meas.moved:
+	case m.postgres() && ownsPostgres(meas):
 		needs("ran on its own Postgres server (a service_test)", "initdb", "start", "healthy")
 		if m.natsLike() && s.natsLines() {
 			needs("ran its NATS server in its own process beside its own Postgres", "nats-start", "nats-ready")
@@ -503,19 +524,20 @@ func readStart(meas *measurement, where string) []string {
 		meas.natsOwn = true
 	case m.natsLike() && s.started("nats"):
 		meas.natsOwn = true
-	case m.inside() && meas.moved && (s.has("initdb") || s.has("start") || s.has("healthy")):
+	case m.inside() && ownsPostgres(meas):
 		needs("ran on its own Postgres server (a service_test)", "initdb", "start", "healthy")
 		meas.pgOwn = true
 	}
-	pids, problems := serviceStarts(meas, where, s)
-	missing = append(missing, problems...)
 	missing = append(missing, checkDeclared(meas, where, s, pids)...)
 	if len(missing) > 0 {
 		meas.pgOwn, meas.natsOwn = false, false
 		return missing
 	}
+	if len(s.Observations) > 0 {
+		meas.timing = &s
+	}
 	meas.process = len(s.Processes) > 0
-	if meas.pgOwn || meas.natsOwn || meas.process {
+	if meas.pgOwn || meas.natsOwn || meas.process || (m.postgres() && s.has("process-prepare")) {
 		meas.start = &s
 	}
 	return nil
@@ -534,6 +556,7 @@ func serviceStarts(meas *measurement, where string, s startTimes) ([]int, []stri
 	if err != nil {
 		return nil, []string{fmt.Sprintf("%s ran in a service_test, and its test.log, whose svcinit lines name the servers started for it, cannot be read: %v", where, err)}
 	}
+	meas.services = started
 	if len(started) == 0 {
 		return nil, []string{where + ` ran in a service_test, and its test.log holds no svcinit line that starts a service ("<time> Starting @@<label>")`}
 	}
@@ -550,6 +573,13 @@ func serviceStarts(meas *measurement, where string, s startTimes) ([]int, []stri
 		}
 	}
 	return pids, problems
+}
+
+// ownsPostgres uses svcinit's actual labels, not the wrapper's rule kind.
+func ownsPostgres(meas *measurement) bool {
+	return slices.ContainsFunc(meas.services, func(s startedService) bool {
+		return s.Label == pgService || s.Label == pgStatService
+	})
 }
 
 // checkDeclared answers each server that a passing test of a result starts itself by its target's
@@ -906,6 +936,9 @@ func decide(m member, actions []*action, ruleOf map[string]*suiteRule, excepted 
 	return d
 }
 
+// pgService is the itest_service of the primary job server's settings.
+const pgService = "//bazel/postgres:server"
+
 // pgStatService is the itest_service of the second job server's settings.
 const pgStatService = "//bazel/postgres:server_pg_stat"
 
@@ -920,8 +953,7 @@ func waitingService(actions []*action) string {
 				if !meas.own() || !meas.moved || meas.res.Log == "" {
 					continue
 				}
-				started, err := readSvcinit(filepath.Join(meas.art.Dir, "testlogs", meas.res.Log))
-				if err == nil && slices.ContainsFunc(started, func(s startedService) bool { return s.Label == pgStatService }) {
+				if slices.ContainsFunc(meas.services, func(s startedService) bool { return s.Label == pgStatService }) {
 					return "postgres-5433"
 				}
 			}
@@ -930,18 +962,27 @@ func waitingService(actions []*action) string {
 	return "postgres"
 }
 
-// added records S and B separately for each job of the longest chain. The sum for one job must
-// not use another job's concurrency. A target that moves adds its whole measured start, the
-// servers its test started itself among it; a waiting Postgres target adds what its retained
-// results (the job's Postgres) started in their test, its NATS in its process and the servers it
-// started as processes, the state it keeps. J is the job's --local_test_jobs from its BEP, else the
-// CPU count its log's "servicespilot: runner_cpus=" line gives (.github/actions/setup-bazel); a job
-// with neither has J, and so B, unknown.
+// added records S and B separately for each job of the longest chain.
+// Waiting targets use measured retained starts when the cohort has them for that action and configuration.
+// Otherwise, their owned samples supply only inProcess components, explicitly marked as derived.
+// J is the job's --local_test_jobs, else its observed CPU count. Without either, J and B are unknown.
 func added(sr *suiteRun, all []*measurement, status map[string]string) []*addedStart {
+	type cohortAction struct {
+		label, config string
+		shard         int
+	}
+	key := func(m *measurement) cohortAction {
+		return cohortAction{m.res.Label, m.config, m.res.Shard}
+	}
+	retained := map[cohortAction]bool{}
+	for _, meas := range all {
+		if meas.retained() {
+			retained[key(meas)] = true
+		}
+	}
 	var rows []*addedStart
 	for _, job := range sr.Path.Jobs {
 		a := &addedStart{Job: job, J: concurrency(sr.Run, job)}
-		found := false
 		for _, meas := range all {
 			if meas.run != sr.Run || meas.art.Job != job {
 				continue
@@ -950,16 +991,21 @@ func added(sr *suiteRun, all []*measurement, status map[string]string) []*addedS
 			switch {
 			case status[meas.res.Label] == "moves" && meas.own():
 				start = meas.start.total()
+				a.Measured = true
 			case status[meas.res.Label] == "waits" && meas.retained():
 				start = meas.start.inProcess()
+				a.Measured = true
+			case status[meas.res.Label] == "waits" && meas.member.postgres() && meas.pgOwn && !retained[key(meas)]:
+				start = meas.start.inProcess()
+				a.Derived += start
+				a.DerivedSamples++
 			default:
 				continue
 			}
-			found = true
 			a.S += start
 			a.Max = max(a.Max, start)
 		}
-		if found {
+		if a.Measured || a.DerivedSamples > 0 {
 			rows = append(rows, a)
 		}
 	}
