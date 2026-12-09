@@ -1270,11 +1270,26 @@ func stallSessionReadsWhen(t *testing.T, delivery *sessionDelivery, sessions *se
 
 // serveOnItsOwn serves request with handler on a goroutine of its own and hands its answer over,
 // for a request whose answer waits on a clock the test moves once the request is under way.
-func serveOnItsOwn(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
+// Cleanup cancels the request before joining its handler.
+func serveOnItsOwn(t *testing.T, handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	ctx, cancel := context.WithCancel(request.Context())
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		bound := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			bound = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(returned, bound); !ok {
+			t.Errorf("%s %s did not return after request cancellation", request.Method, request.URL.Path)
+		}
+	})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
+		defer close(returned)
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, request)
+		handler.ServeHTTP(recorder, request.WithContext(ctx))
 		answered <- recorder
 	}()
 	return answered
@@ -1389,7 +1404,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
 		observer.clock = fake
-		answered := serveOnItsOwn(roleGetHandler(observer, logging.New("test")), httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
+		answered := serveOnItsOwn(t, roleGetHandler(observer, logging.New("test")), httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
 		recorder := pastStalledRead(t, fake, began, "ses_holder", directGet, answered, "GET /v1/roles/unread")
 		const read = "read role holder session: read session ses_holder from the bucket: context deadline exceeded"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
@@ -1409,7 +1424,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
 		observer.clock = fake
-		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+		answered := serveOnItsOwn(t, roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_resumer","role":"unread","soft":true}`)))
 		recorder := pastStalledRead(t, fake, began, "ses_holder", leaderRead, answered, "the soft claim of role unread")
 		const read = "read role holder liveness: read session ses_holder from the bucket: context deadline exceeded"
@@ -1437,6 +1452,20 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		// (startHandover), which reads ses_holder's session through the harness's registry too:
 		// it has ended before the stall, so the one read the stall holds is the role lane's.
 		awaitKeptHandoversIdle(t, &harness.config, "unread")
+		var delivered chan struct{}
+		t.Cleanup(func() {
+			// stallSessionReads registers its release after this join, so it runs first.
+			if delivered == nil {
+				return
+			}
+			bound := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(delivered, bound); !ok {
+				t.Error("the role delivery did not return after the session read was released")
+			}
+		})
 		began := stallSessionReads(t, nil, harness.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
 		var forwards atomic.Int32
@@ -1453,11 +1482,11 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 			t.Fatalf("subscribe exception probe: %v", err)
 		}
 		t.Cleanup(func() { _ = probe.Unsubscribe() })
-		if err := harness.client.Conn.Flush(); err != nil {
+		if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush exception probe: %v", err)
 		}
 		data := marshalListenerEnvelope(t, item)
-		delivered := make(chan struct{})
+		delivered = make(chan struct{})
 		go func() {
 			defer close(delivered)
 			coreNATSDeliveryHandler(cfg)(&nats.Msg{Data: data})
@@ -1476,6 +1505,20 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		t.Parallel()
 		claimant, observer := trailingListeners(t)
 		claimRole(t, claimant, "ses_holder", "unread")
+		var returned chan struct{}
+		t.Cleanup(func() {
+			// Release the stalled read before joining the sweep.
+			if returned == nil {
+				return
+			}
+			bound := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(returned, bound); !ok {
+				t.Error("the role reaper did not return after the session read was released")
+			}
+		})
 		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_holder")
 		fake := clocktest.New(time.Now())
 		live := func(sessionID string) bool {
@@ -1486,7 +1529,9 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 			err   error
 		}
 		swept := make(chan sweepAnswer, 1)
+		returned = make(chan struct{})
 		go func() {
+			defer close(returned)
 			// A live window of zero so the claim's own renewal keeps nothing here: what must
 			// keep it is the session bucket the reaper cannot read.
 			sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), 0)
@@ -1525,7 +1570,19 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 			err   error
 		}
 		answered := make(chan holderAnswer, 1)
+		returned := make(chan struct{})
+		t.Cleanup(func() {
+			cancel()
+			bound := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(returned, bound); !ok {
+				t.Error("holderRecord did not return after cancellation")
+			}
+		})
 		go func() {
+			defer close(returned)
 			entry, err := holderRecord(ctx, fake, sessions, "ses_holder", read)
 			answered <- holderAnswer{entry: entry, err: err}
 		}()
@@ -1563,7 +1620,7 @@ func TestPublishHandler_ReportsRoleHolderOnlyWhenLive(t *testing.T) {
 			t.Fatalf("subscribe to unheld-role exception lane: %v", err)
 		}
 		t.Cleanup(func() { _ = exceptionProbe.Unsubscribe() })
-		if err := client.Conn.Flush(); err != nil {
+		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush unheld-role subscriptions: %v", err)
 		}
 
@@ -2165,7 +2222,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		began := stallSessionReads(t, observer.consumers, observer.sessions, "ses_pred")
 		fake := clocktest.New(time.Now())
 		observer.clock = fake
-		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+		answered := serveOnItsOwn(t, roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_claimant","role":"unread-predecessor","soft":true,"previous_session_id":"ses_pred"}`)))
 		recorder := pastStalledRead(t, fake, began, "ses_pred", leaderRead, answered, "the soft claim naming ses_pred")
 		const read = "read role predecessor registration: read session ses_pred from the bucket: context deadline exceeded"
@@ -2329,7 +2386,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -2574,7 +2631,7 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 		streamInfo: lookup,
 	}
 
-	answered := serveOnItsOwn(subscribeHandler(state, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{
+	answered := serveOnItsOwn(t, subscribeHandler(state, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{
 		"session_id":"ses_subscriber",
 		"self_subscribed":true,
 		"delivery":{"consumer":true,"epoch":"e"},
@@ -2623,7 +2680,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 		t.Fatalf("open interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	routeClient, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	routeClient, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open session registry connection: %v", err)
 	}
@@ -3304,7 +3361,7 @@ func TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect(t *testing.T)
 				t.Fatalf("subscribe %s: %v", tc.subject, err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			if err := client.Conn.Flush(); err != nil {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the probe on %s: %v", tc.subject, err)
 			}
 			recorder := httptest.NewRecorder()
@@ -3396,7 +3453,7 @@ func TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413(t *testing.T) {
 // NATS cannot take, and the connection stays up.
 func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	t.Parallel()
-	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -3487,7 +3544,7 @@ func TestPublishHandler_DedupeKeySelection(t *testing.T) {
 		t.Fatalf("subscribe topic probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	minted := func(key string) bool { return strings.HasPrefix(key, "publish.") && len(key) > len("publish.") }
@@ -3540,7 +3597,7 @@ func TestPublishHandler_RejectsDedupeKeyWithIdempotencyKey(t *testing.T) {
 		t.Fatalf("subscribe topic probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	recorder := httptest.NewRecorder()
@@ -3577,7 +3634,7 @@ func TestPublishHandler_RejectsReservedDedupeKeyPrefix(t *testing.T) {
 				t.Fatalf("subscribe topic probe: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			if err := client.Conn.Flush(); err != nil {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush: %v", err)
 			}
 			recorder := httptest.NewRecorder()
@@ -3618,7 +3675,7 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 				t.Fatalf("subscribe topic probe: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			if err := client.Conn.Flush(); err != nil {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush: %v", err)
 			}
 			recorder := publish(topic)
@@ -3662,7 +3719,7 @@ func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 		t.Fatalf("subscribe topic probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// publish is one POST /v1/messages/publish of body, from Dispatch's own verified principal
@@ -4649,7 +4706,7 @@ func TestSessionEntryRouteAnswersServiceUnavailableWhenTheStoreReadDoesNotAnswer
 	began := stallSessionReads(t, observer.consumers, observer.sessions)
 	fake := clocktest.New(time.Now())
 	observer.clock = fake
-	answered := serveOnItsOwn(sessionEntryHandler(observer), httptest.NewRequest(http.MethodGet, "/v1/registry/ses_unread", nil))
+	answered := serveOnItsOwn(t, sessionEntryHandler(observer), httptest.NewRequest(http.MethodGet, "/v1/registry/ses_unread", nil))
 	answer := pastStalledRead(t, fake, began, "ses_unread", directGet, answered, "GET /v1/registry/ses_unread")
 	if answer.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /v1/registry/ses_unread while the session bucket cannot be read: status %d %s, want 503",
@@ -5112,7 +5169,7 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 		t.Fatalf("envoy_sends_unresponsive_total = %s after a duplicate the stream stored nothing new for, want 1", got)
 	}
 
-	closed, err := bus.Connect([]string{testnats.URL(t)}, bus.WithName("closed-sender"))
+	closed, err := bus.Connect([]string{testnats.URL(t)}, heldClient(t, bus.WithName("closed-sender"))...)
 	if err != nil {
 		t.Fatalf("connect the sender that will be stopped: %v", err)
 	}

@@ -48,7 +48,7 @@ type roleClaimRetryRig struct {
 func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig {
 	t.Helper()
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}

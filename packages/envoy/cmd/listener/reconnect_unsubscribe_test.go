@@ -80,7 +80,7 @@ func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 // It waits for the registries' first scans through the shared test deadline.
 func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *sessionConsumerRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{streamURL}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	client, err := bus.ConnectOwningStream([]string{streamURL}, heldClient(t, bus.WithReplicas(1), bus.WithPromptReconnect())...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -113,7 +113,7 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }}
 	delivery, err := connectSessionDelivery([]string{consumerURL},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
+		client, logger, heldClient(t, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))...)
 	if err != nil {
 		t.Fatalf("connect the listener's session consumers: %v", err)
 	}
@@ -183,8 +183,9 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 	rig.deps.clock = fake
 	rig.deps.consumers.clock = fake
 	arrived := fake.Now()
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	disconnected := make(chan struct{})
+	releaseDisconnect := sync.OnceFunc(func() { close(disconnected) })
 	rig.deps.consumers.afterStoredRowRead = sync.OnceFunc(func() {
 		rig.proxy.Cut()
 		select {
@@ -201,11 +202,27 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 	defer rig.deps.consumers.consumers.SetInfoFault(nil)
 	from := rig.harness.logs.Len()
 	answered := make(chan *httptest.ResponseRecorder, 1)
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		releaseDisconnect()
+		cancel()
+		rig.proxy.Restore()
+		bound := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			bound = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(returned, bound); !ok {
+			t.Error("the unsubscribe did not return after release and cancellation")
+			return
+		}
+		rig.deps.consumers.afterStoredRowRead = nil
+	})
 	go func() {
+		defer close(returned)
 		answered <- serveReconnectRequest(ctx, rig.sessionConsumerRig, http.MethodPost, "/v1/interests/unsubscribe", body)
 	}()
 	waitConsumerConnectionEvent(t, rig.sessionConsumerRig, from, "envoy nats disconnected")
-	close(disconnected)
+	releaseDisconnect()
 	testwait.Receive(t, "the filter write to enter the consumer Info call", info)
 	deadline := arrived.Add(sendRequestBudget)
 	fake.AwaitArmedAt(t, "the unsubscribe route budget", deadline)

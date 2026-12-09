@@ -309,7 +309,7 @@ func TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing(t *testing.
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 
@@ -399,8 +399,21 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			err  error
 		}
 		done := make(chan keepResult, 1)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		returned := make(chan struct{})
+		t.Cleanup(func() {
+			cancel()
+			bound := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(returned, bound); !ok {
+				t.Error("the keep did not return after cancellation")
+			}
+		})
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, publish, bus.Keep{})
+			defer close(returned)
+			kept, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
 			done <- keepResult{kept: kept, err: err}
 		}()
 		// After each refusal the keep pauses inProcessPause on its clock before it publishes again:
@@ -461,7 +474,19 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		ctx, cancel := clk.WithTimeout(testwait.Context(t), window)
 		defer cancel()
 		done := make(chan error, 1)
+		returned := make(chan struct{})
+		t.Cleanup(func() {
+			cancel()
+			bound := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(returned, bound); !ok {
+				t.Error("the keep did not return after cancellation")
+			}
+		})
 		go func() {
+			defer close(returned)
 			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
 			done <- err
 		}()
@@ -545,7 +570,7 @@ func startRawKeptStandIn(t *testing.T, uri, sessionID string) <-chan []byte {
 		t.Fatalf("stand-in %s subscribe: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("stand-in %s flush: %v", sessionID, err)
 	}
 	return frames
@@ -813,7 +838,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				t.Fatalf("start the durable subscription: %v", err)
 			}
 			t.Cleanup(func() { _ = durable.Unsubscribe() })
-			if err := harness.client.Conn.Flush(); err != nil {
+			if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the probes: %v", err)
 			}
 
@@ -992,6 +1017,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 		}
 	}
 	started, release := make(chan struct{}), make(chan struct{})
+	releaseForward := sync.OnceFunc(func() { close(release) })
 	var once sync.Once
 	toFirst := hand("first")
 	first := harness.config
@@ -1021,28 +1047,60 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	second.forwardRole = inlineForward(hand("second"))
 
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := startDrain(ctx, first, role, time.Now)
+	firstRead, secondRead := false, false
+	var ended <-chan error
+	var cancelSecond context.CancelFunc
+	t.Cleanup(func() {
+		cancel()
+		if cancelSecond != nil {
+			cancelSecond()
+		}
+		releaseForward()
+		if !firstRead {
+			bound := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(done, bound); !ok {
+				t.Error("the first drain did not return after release and cancellation")
+			}
+		}
+		if ended != nil && !secondRead {
+			bound := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(ended, bound); !ok {
+				t.Error("the second drain did not return after release and cancellation")
+			}
+		}
+	})
 	testwait.Receive(t, "the first listener's drain to hold its first forward", started)
 	// The second listener's handover reads the claim the first is holding and leaves the lane to
 	// it, pausing bus.KeptRoleClaimWindow before it walks the lane again. That pause, waited on the
 	// handover's clock, begins only once its walk has returned, and the handover is ended there,
 	// since what the test is about has happened by then. A handover that returned with no pause
 	// armed is judged by the error it returned, as one its pause ended.
-	secondCtx, cancelSecond := context.WithCancel(ctx)
-	defer cancelSecond()
-	ended := startDrain(secondCtx, second, role, clk.Now)
+	secondCtx, cancelSecondRun := context.WithCancel(ctx)
+	cancelSecond = cancelSecondRun
+	ended = startDrain(secondCtx, second, role, clk.Now)
 	end := endedOrClaimPaused(t, clk, ended)
+	secondRead = !end.paused
 	err := end.err
 	if end.paused {
 		cancelSecond()
 		err = testwait.Receive(t, "the second listener's drain to end once its pause is cut short", ended)
+		secondRead = true
 	}
 	if err != nil {
 		t.Fatalf("the second listener's drain of role %s's kept lane: %v", role, err)
 	}
-	close(release)
-	if err := testwait.Receive(t, "the first listener's drain to end", done); err != nil {
+	releaseForward()
+	err = testwait.Receive(t, "the first listener's drain to end", done)
+	firstRead = true
+	if err != nil {
 		t.Fatalf("the first listener's drain of role %s's kept lane: %v", role, err)
 	}
 
@@ -1258,7 +1316,7 @@ func TestTheRoleLaneKeepsARawRolePublishForTheRolesNextHolder(t *testing.T) {
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 
@@ -1300,7 +1358,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 

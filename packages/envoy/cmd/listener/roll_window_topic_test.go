@@ -33,7 +33,7 @@ const (
 	// rollRereadGap is bus.streamSubjectsRereadGap, the least time between the end of one read
 	// of the deployed subjects a judgement makes and the start of the next.
 	rollRereadGap = 250 * time.Millisecond
-	// rollPull is how long a pull of a session's consumer waits for its messages.
+	// rollPull is the quiet window for a pull that expects no messages.
 	rollPull = 300 * time.Millisecond
 )
 
@@ -48,7 +48,7 @@ func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption)
 		t.Fatalf("this build compiles a subject capturing %s; the rows need a topic only a newer build's subject captures", rollTopic)
 	}
 	deployNewerBuildsStream(t, url)
-	client, err := bus.ConnectOwningStream([]string{dial}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{dial}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -56,7 +56,7 @@ func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption)
 	rig := newSessionConsumerRigOn(t, client, url)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
@@ -85,22 +85,16 @@ func publishOn(handler http.Handler, topic string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// requireStored fails the row unless the stream holds a message on topic within 5 s. The
+// requireStored waits for the stream to hold a message on topic using the shared wait. The
 // publish's 200 says the server took it. In the roll window the route can send it over core NATS
 // (bus.Client.PublishTakesJetStream), confirmed by a flush alone, and the stream stores it just
-// after, so the row waits for the stored copy, at most 5 s, and past that fails with the stream's
-// last answer and how long it waited.
+// after, so the row waits for the stored copy.
 func requireStored(t *testing.T, js natsgo.JetStreamContext, topic string) {
 	t.Helper()
-	started := time.Now()
-	var err error
-	if !testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool {
-		_, err = js.GetLastMsg(bus.Stream, topic)
-		return err == nil
-	}) {
-		t.Fatalf("the stream holds no message on %s after a publish answered 200 and a wait of %s for its stored copy: %v",
-			topic, time.Since(started).Round(time.Millisecond), err)
-	}
+	testwait.Until(t, "the stream to hold a message on "+topic, func() (error, bool) {
+		_, err := js.GetLastMsg(bus.Stream, topic)
+		return err, err == nil
+	})
 }
 
 // A publish through the older pod on a topic only the subject the newer build added captures is
@@ -175,7 +169,7 @@ func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) 
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t, bus.WithRequestWait(0))...)
+	rig, js := rollWindowRig(t, url, relay.URL(), bus.WithRequestWait(0))
 	onStillClock(rig.deps, clocktest.New(time.Now()))
 	addStreamSubject(t, js, rollNewerSubject)
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {
@@ -212,7 +206,7 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 	}
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	deployNewerBuildsStream(t, granted.AdminURL, rollNewerSubject)
-	admin, err := bus.ConnectOwningStream([]string{granted.AdminURL}, bus.WithReplicas(1))
+	admin, err := bus.ConnectOwningStream([]string{granted.AdminURL}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the admin: %v", err)
 	}
@@ -230,7 +224,7 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 	t.Cleanup(sessions.StopWatch)
 
 	t.Setenv("NATS_NKEY_SEED", seed)
-	refused, err := bus.Connect([]string{granted.URL()})
+	refused, err := bus.Connect([]string{granted.URL()}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect as the user that may not read the stream: %v", err)
 	}
@@ -248,8 +242,9 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 }
 
 // pullOnce sends one pull request to sessionID's consumer, as a session's relay does, acks what it
-// delivers, and returns the subjects of those messages.
-func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string) []string {
+// delivers, and returns the subjects of those messages. A positive want waits for exactly that
+// many messages using the shared context; zero observes the quiet window rollPull.
+func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string, want int) []string {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
@@ -260,8 +255,13 @@ func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string) []stri
 		t.Fatalf("bind the consumer of %s: %v", sessionID, err)
 	}
 	defer func() { _ = pull.Unsubscribe() }()
-	messages, err := pull.Fetch(10, natsgo.MaxWait(rollPull))
-	if err != nil && !errors.Is(err, natsgo.ErrTimeout) {
+	var messages []*natsgo.Msg
+	if want == 0 {
+		messages, err = pull.Fetch(10, natsgo.MaxWait(rollPull))
+	} else {
+		messages, err = pull.Fetch(want, natsgo.Context(testnats.Context(t)))
+	}
+	if err != nil && !(want == 0 && errors.Is(err, natsgo.ErrTimeout)) {
 		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
 	}
 	subjects := make([]string, 0, len(messages))
@@ -286,7 +286,7 @@ func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string) []stri
 // registration's wider filter kept that position (consumer.go:2695-2754): the message was never
 // delivered.
 func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
+	t.Parallel()
 	const sessionID = "ses_roll_empty_pull"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -294,9 +294,9 @@ func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.
 	rig.subscribe(t, consumerRegistration(sessionID, "e", rollTopic))
 	addStreamSubject(t, js, rollNewerSubject)
 	sequence := rig.store(t, rollTopic)
-	delivered := pullOnce(t, js, sessionID)
+	delivered := pullOnce(t, js, sessionID, 1)
 	rig.subscribe(t, consumerRegistration(sessionID, "e", rollTopic))
-	delivered = append(delivered, pullOnce(t, js, sessionID)...)
+	delivered = append(delivered, pullOnce(t, js, sessionID, 0)...)
 
 	if !slices.Contains(delivered, rollTopic) {
 		t.Fatalf("the message stored on %s at stream sequence %d, after the newer build added %s, was never delivered to %s across one pull and its next registration: the consumer delivered %v, and filters on %v",
@@ -312,7 +312,7 @@ func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.
 // moved the consumer past the message on the topic, and the next registration's wider filter kept
 // that position: the message on the topic was never delivered.
 func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAMessageDeliveredBeforeTheNextRegistration(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
+	t.Parallel()
 	const sessionID = "ses_roll_delivered_between"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -322,12 +322,12 @@ func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAMessageDeliveredBefore
 	addStreamSubject(t, js, rollNewerSubject)
 	sequence := rig.store(t, rollTopic)
 	rig.store(t, own)
-	delivered := pullOnce(t, js, sessionID)
+	delivered := pullOnce(t, js, sessionID, 2)
 	if !slices.Contains(delivered, own) {
 		t.Fatalf("the pull before the next registration delivered %v, want the message on %s among them; the row needs a message delivered in between", delivered, own)
 	}
 	rig.subscribe(t, consumerRegistration(sessionID, "e", rollTopic))
-	delivered = append(delivered, pullOnce(t, js, sessionID)...)
+	delivered = append(delivered, pullOnce(t, js, sessionID, 0)...)
 
 	if !slices.Contains(delivered, rollTopic) {
 		t.Fatalf("the message stored on %s at stream sequence %d, after the newer build added %s, was never delivered to %s across a delivery on %s and its next registration: the consumer delivered %v, and filters on %v",
@@ -374,10 +374,10 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 	if err := rig.harness.client.Conn.Publish(topic, []byte("stored by no stream")); err != nil {
 		t.Fatalf("publish on %s: %v", topic, err)
 	}
-	if err := rig.harness.client.Conn.Flush(); err != nil {
+	if err := rig.harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	if delivered := pullOnce(t, js, sessionID); len(delivered) != 0 {
+	if delivered := pullOnce(t, js, sessionID, 0); len(delivered) != 0 {
 		t.Fatalf("the consumer of %s delivered %v, want nothing: no stream stores %s", sessionID, delivered, topic)
 	}
 }
@@ -431,7 +431,7 @@ func TestAStoppedRowKeepsAnUncapturedTopicAndWakesOnceASubjectCapturesIt(t *test
 // its filter does not match, would skip what the stream stores on that form after the newer
 // build's start until a later write of the filter took the form in.
 func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInTheFilter(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
+	t.Parallel()
 	const (
 		sessionID   = "ses_roll_second_form"
 		olderIssues = "notifications.dispatch.issue.INFRA-12.>"
@@ -445,7 +445,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
@@ -465,7 +465,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	}); err != nil {
 		t.Fatalf("the older build creates %s: %v", bus.Stream, err)
 	}
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -487,7 +487,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	addStreamSubject(t, js, newerIssues)
 	stored := contracts.DispatchIssueSubject("INFRA", "INFRA-12", "comment.created")
 	sequence := rig.store(t, stored)
-	if delivered := pullOnce(t, js, sessionID); !slices.Contains(delivered, stored) {
+	if delivered := pullOnce(t, js, sessionID, 1); !slices.Contains(delivered, stored) {
 		t.Fatalf("the message stored on %s at stream sequence %d, after the newer build added %s, was not delivered to %s: the consumer delivered %v, and filters on %v",
 			stored, sequence, newerIssues, sessionID, delivered, rig.filters(t, sessionID))
 	}

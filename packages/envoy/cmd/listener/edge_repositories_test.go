@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -398,13 +399,24 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 				t.Fatalf("mark %s's entry: %v", sessionID, err)
 			}
 			readStarted := stall.apply(t, rig, sessionID)
-			ends := func(what string, write func()) {
+			ends := func(what string, write func(context.Context)) {
 				t.Helper()
 				due := fake.Now().Add(repositoryGapWriteTimeout)
+				ctx, cancel := context.WithCancel(t.Context())
 				done := make(chan struct{})
+				t.Cleanup(func() {
+					cancel()
+					bound := testwait.UntilGiveUp(t)
+					if t.Failed() {
+						bound = testwait.CleanupShare
+					}
+					if _, ok := testwait.Within(done, bound); !ok {
+						t.Errorf("%s did not return after cancellation", what)
+					}
+				})
 				go func() {
 					defer close(done)
-					write()
+					write(ctx)
 				}()
 				fake.AwaitArmedAt(t, what+"'s deadline", due)
 				var readCtx context.Context
@@ -426,11 +438,11 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 				testwait.Receive(t, what+" to return after its deadline", done)
 			}
 			var markErr error
-			ends("the relay's mark of a withheld event", func() { _, markErr = rig.relays.noteRepositoryGap(t.Context(), sessionID) })
+			ends("the relay's mark of a withheld event", func(ctx context.Context) { _, markErr = rig.relays.noteRepositoryGap(ctx, sessionID) })
 			if !errors.Is(markErr, context.DeadlineExceeded) {
 				t.Errorf("the relay's mark of a withheld event while %s does not answer ended with %v, want its deadline", stall.name, markErr)
 			}
-			ends("the relay's clear of the mark a frame carried", func() { rig.relays.repositoryGapSent(t.Context(), sessionID, "an-earlier-mark") })
+			ends("the relay's clear of the mark a frame carried", func(ctx context.Context) { rig.relays.repositoryGapSent(ctx, sessionID, "an-earlier-mark") })
 		})
 	}
 	t.Run("the stream leader's read on a frozen connection", func(t *testing.T) {
@@ -464,6 +476,16 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 			defer cancel()
 			due := fake.Now().Add(repositoryGapWriteTimeout)
 			done := make(chan struct{})
+			defer func() {
+				cancel()
+				bound := testwait.UntilGiveUp(t)
+				if t.Failed() {
+					bound = testwait.CleanupShare
+				}
+				if _, ok := testwait.Within(done, bound); !ok {
+					t.Errorf("%s did not return after cancellation", what)
+				}
+			}()
 			go func() {
 				defer close(done)
 				write(runCtx)
@@ -1306,12 +1328,25 @@ func TestAnEdgeRefreshReadsEachProjectOnItsOwn(t *testing.T) {
 		newEdgeWithheldCounter(metrics.New()), logging.New("test"))
 	reader.client = &http.Client{Transport: transport}
 	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	releaseSlow := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() {
+		cancel()
+		releaseSlow()
+		bound := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			bound = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, bound); !ok {
+			t.Error("the repository refresh did not return after release and cancellation")
+		}
+	})
 	go func() {
 		defer close(done)
-		reader.refresh(t.Context())
+		reader.refresh(ctx)
 	}()
 	testwait.Receive(t, "PRIV's repository read", privRead)
-	close(release)
+	releaseSlow()
 	testwait.Receive(t, "the repository refresh to finish", done)
 	if !readWhileSlowWaited.Load() {
 		t.Fatal("the refresh read PRIV's answer only once SLOW's read had ended: a project whose read hangs holds back every project after it")
@@ -1486,7 +1521,7 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const ended = "listener: the relay socket decides its session's GitHub frames by a fresh repository answer again"
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -1659,7 +1694,7 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const failed, again = "edge listener could not list the interests a repository may have left", "edge listener lists the interests again"
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -1669,9 +1704,7 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 		t.Fatalf("open the interest store: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	if err := registry.WaitForCacheReady(t.Context()); err != nil {
-		t.Fatalf("warm the interest cache: %v", err)
-	}
+	waitForRegistry(t, registry)
 	clock := &listenerClock{now: time.Now()}
 	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV, kvwatch.WithNow(clock.Now))
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
@@ -1724,16 +1757,11 @@ func TestAHungRepositoryReadStillRenewsTheEdgeSession(t *testing.T) {
 
 	useHungEdgeRepositoryRead(rig)
 	request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token, consumerRegistration(sessionID, "epoch-1", pub))
-	heartbeat := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		rig.handler.ServeHTTP(heartbeat, request.WithContext(t.Context()))
-	}()
+	answered := serveOnItsOwn(t, rig.handler, request.WithContext(t.Context()))
 	deadline := fake.Now().Add(sendRequestBudget - edgeRegistrationReserve)
 	fake.AwaitArmedAt(t, "the heartbeat's repository read deadline", deadline)
 	fake.Set(deadline)
-	testwait.Receive(t, "the heartbeat to answer after the repository read ends", done)
+	heartbeat := testwait.Receive(t, "the heartbeat to answer after the repository read ends", answered)
 	requireEdgeRefusal(t, heartbeat, http.StatusServiceUnavailable, "repositories_unknown", "the heartbeat while the broker never answers")
 	if _, got := storedEdgeSessionRecord(t, rig, sessionID); got <= registered {
 		t.Fatalf("the heartbeat while the broker never answers left the session entry at revision %d, the registration's %d: the entry ages out", got, registered)
@@ -1766,16 +1794,11 @@ func TestAnEdgeRepositoryReadReservesTimeBeforeTheEarlierDeadline(t *testing.T) 
 				rig.personToken(sessionID, "PRIV"), consumerRegistration(sessionID, "epoch-1", "notifications.github.acme.pub.>"))
 			ctx, cancel := context.WithDeadline(t.Context(), start.Add(row.requestEnds))
 			defer cancel()
-			answer := httptest.NewRecorder()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				rig.handler.ServeHTTP(answer, request.WithContext(ctx))
-			}()
+			answered := serveOnItsOwn(t, rig.handler, request.WithContext(ctx))
 			deadline := start.Add(row.expectedEnds)
 			fake.AwaitArmedAt(t, "the repository read deadline", deadline)
 			fake.Set(deadline)
-			testwait.Receive(t, "the registration to answer after the repository read ends", done)
+			answer := testwait.Receive(t, "the registration to answer after the repository read ends", answered)
 			requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, "repositories_unknown", "the registration while the broker never answers")
 		})
 	}

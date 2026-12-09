@@ -89,23 +89,45 @@ func (c *listenerClock) Advance(d time.Duration) {
 type heldScanKV struct {
 	jetstream.KeyValue
 	release <-chan struct{}
+	t       *testing.T
 }
 
 func (kv heldScanKV) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	ctx, cancel := context.WithCancel(ctx)
 	watcher, err := kv.KeyValue.Watch(ctx, keys, opts...)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	held := &heldScanWatcher{KeyWatcher: watcher, updates: make(chan jetstream.KeyValueEntry)}
+	held := &heldScanWatcher{KeyWatcher: watcher, updates: make(chan jetstream.KeyValueEntry), done: make(chan struct{}), cancel: cancel, t: kv.t}
 	go func() {
+		defer close(held.done)
 		defer close(held.updates)
 		scanning := true
-		for entry := range watcher.Updates() {
+		for {
+			var entry jetstream.KeyValueEntry
+			select {
+			case next, ok := <-watcher.Updates():
+				if !ok {
+					return
+				}
+				entry = next
+			case <-ctx.Done():
+				return
+			}
 			if entry == nil && scanning {
 				scanning = false
-				<-kv.release
+				select {
+				case <-kv.release:
+				case <-ctx.Done():
+					return
+				}
 			}
-			held.updates <- entry
+			select {
+			case held.updates <- entry:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 	return held, nil
@@ -115,9 +137,27 @@ func (kv heldScanKV) Watch(ctx context.Context, keys string, opts ...jetstream.W
 type heldScanWatcher struct {
 	jetstream.KeyWatcher
 	updates chan jetstream.KeyValueEntry
+	done    chan struct{}
+	cancel  context.CancelFunc
+	t       *testing.T
 }
 
 func (w *heldScanWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
+
+// Stop releases a held scan or send before joining the forwarding goroutine.
+func (w *heldScanWatcher) Stop() error {
+	w.cancel()
+	err := w.KeyWatcher.Stop()
+	bound := testwait.UntilGiveUp(w.t)
+	if w.t.Failed() {
+		bound = testwait.CleanupShare
+	}
+	if _, ok := testwait.Within(w.done, bound); !ok {
+		w.t.Error("the held scan forwarder did not return after cancellation")
+		return errors.Join(err, errors.New("the held scan forwarder did not return after cancellation"))
+	}
+	return err
+}
 
 // replaceWatcher ends the cache watcher in owner's field named field (the watcher of a
 // *session.SessionRegistry, a *store.Registry or a *session.KnownSessions, or a *store.Registry's
@@ -228,7 +268,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		// the row sees is one a list read made (TestTheListsMakeNoNATSReadWhileNATSStalls).
 		connectOptions = append(connectOptions, bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	}
-	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, connectOptions...)...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -270,7 +310,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		}
 		wrap := unwrappedKV
 		if release, ok := options.release[name]; ok {
-			wrap = func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: release} }
+			wrap = func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: release, t: t} }
 		}
 		watcherName := map[string]string{"interest": "interest registry", "session": "session registry"}[name]
 		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now)}

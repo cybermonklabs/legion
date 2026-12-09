@@ -322,7 +322,7 @@ func roleMessageCreated(t *testing.T, role string, created *httptest.ResponseRec
 func dispatchRoleMessageOnClock(t *testing.T, handler http.Handler, fake *clocktest.Fake, key, role, body string, paused func(pause int)) rigMessage {
 	t.Helper()
 	// The request ends with the test, so a send a failed row left paused on fake returns.
-	answered := serveOnItsOwn(handler, roleMessageRequest(t, key, role, body).WithContext(t.Context()))
+	answered := serveOnItsOwn(t, handler, roleMessageRequest(t, key, role, body).WithContext(t.Context()))
 	pauses := takeoverPauses()
 	first := fake.Now()
 	end := first

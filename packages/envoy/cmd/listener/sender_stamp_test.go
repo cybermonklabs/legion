@@ -47,7 +47,7 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 		title     = "the sender's title"
 	)
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
@@ -353,9 +353,23 @@ func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption)
 
 func (r stampRig) startStamp(t *testing.T, clk clock.Clock, sender string) <-chan *contracts.EnvelopeSender {
 	t.Helper()
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	answered := make(chan *contracts.EnvelopeSender, 1)
-	go func() { answered <- senderStamp(ctx, clk, r.registry, r.sessions, sender) }()
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		bound := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			bound = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(returned, bound); !ok {
+			t.Errorf("the sender stamp of %s did not return after cancellation", sender)
+		}
+	})
+	go func() {
+		defer close(returned)
+		answered <- senderStamp(ctx, clk, r.registry, r.sessions, sender)
+	}()
 	return answered
 }
 

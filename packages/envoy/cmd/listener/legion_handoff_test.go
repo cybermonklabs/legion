@@ -46,11 +46,10 @@ type handoffRig struct {
 // newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
 // test can put a session that is unresponsive but not gone. Its interest and session registries
 // and its Legion agent registry store take the time left to the shared give-up (untilGiveUp), and
-// so do the JetStream requests and the start's hang guard of its bus client (answeredRequests,
-// startGuardAtGiveUp), which keeps its own clock.
+// so do its bus client's requests and bounds (heldClient), held until the shared give-up.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

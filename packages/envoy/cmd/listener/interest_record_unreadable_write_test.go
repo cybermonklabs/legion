@@ -26,7 +26,7 @@ import (
 func TestTheInterestWriteRoutesAnswerOverAnUnreadableInterestRecord(t *testing.T) {
 	t.Parallel()
 	const unreadableRecord = "not a json interest record"
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

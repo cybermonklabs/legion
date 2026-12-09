@@ -40,7 +40,7 @@ type sessionConsumerReapRig struct {
 func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -65,14 +65,14 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	waitForSessions(t, sessions)
 	logger := logging.NewWithWriter("test", io.Discard)
 	delivery, err := connectSessionDelivery([]string{url},
-		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, logger)
+		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, logger, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.relay = &recordingRelay{}
-	consumers, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	consumers, err := bus.ConnectSessionConsumers([]string{url}, 0, nil, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
@@ -88,13 +88,13 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 // delivery field names what it is delivered to through.
 func (rig *sessionConsumerReapRig) register(t *testing.T, sessionID string) listenerwire.SubscribeResponse {
 	t.Helper()
-	return requireReapRegistration(t, sessionID, rig.postRegistration(sessionID))
+	return requireReapRegistration(t, sessionID, rig.postRegistration(testwait.Context(t), sessionID))
 }
 
-func (rig *sessionConsumerReapRig) postRegistration(sessionID string) *httptest.ResponseRecorder {
+func (rig *sessionConsumerReapRig) postRegistration(ctx context.Context, sessionID string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	body := strings.NewReader(consumerRegistration(sessionID, "e"))
-	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", body))
+	rig.mux.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/interests/subscribe", body))
 	return recorder
 }
 
@@ -132,9 +132,9 @@ func (rig *sessionConsumerReapRig) requireConsumer(t *testing.T, sessionID, when
 // reap runs one pass of the session reaper wired as main wires it (main.go hands the pass a
 // delete over the listener's own session consumers and stores) and returns the records it
 // deleted.
-func (rig *sessionConsumerReapRig) reap(t *testing.T) int {
+func (rig *sessionConsumerReapRig) reap(t *testing.T, ctx context.Context) int {
 	t.Helper()
-	return rig.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
+	return rig.sessions.ReapSessions(ctx, session.SessionReaper{
 		DeleteConsumer: func(ctx context.Context, sessionID string) {
 			rig.delivery.deleteConsumer(ctx, rig.deps, sessionID, nil)
 		},
@@ -165,7 +165,7 @@ func TestAReaperPassDeletesTheReapedSessionsConsumerAndKeepsTheOthers(t *testing
 		rig.requireConsumer(t, sessionID, "after its registration")
 	}
 
-	if reaped := rig.reap(t); reaped != 1 {
+	if reaped := rig.reap(t, testwait.Context(t)); reaped != 1 {
 		t.Fatalf("the pass reaped %d records, want the one past the gone horizon", reaped)
 	}
 
@@ -207,11 +207,41 @@ func TestARegistrationThatRacesTheReapOfItsRecordKeepsItsConsumer(t *testing.T) 
 			<-release
 		})
 	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	registered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { registered <- rig.postRegistration("ses_back") }()
+	registrationReturned := make(chan struct{})
+	var reaperReturned chan struct{}
+	t.Cleanup(func() {
+		cancel()
+		releaseRegistration()
+		bound := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			bound = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(registrationReturned, bound); !ok {
+			t.Error("the racing registration did not return after release and cancellation")
+		}
+		if reaperReturned != nil {
+			bound = testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(reaperReturned, bound); !ok {
+				t.Error("the racing reaper did not return after release and cancellation")
+			}
+		}
+	})
+	go func() {
+		defer close(registrationReturned)
+		registered <- rig.postRegistration(ctx, "ses_back")
+	}()
 	testwait.Receive(t, "the registration to write the consumer filter", filterWritten)
 	reaped := make(chan int, 1)
-	go func() { reaped <- rig.reap(t) }()
+	reaperReturned = make(chan struct{})
+	go func() {
+		defer close(reaperReturned)
+		reaped <- rig.reap(t, ctx)
+	}()
 	// Wait outside the hook so a failed wait still releases the held registration.
 	rig.waitForRecordDeleted(t, "ses_back")
 	releaseRegistration()

@@ -605,7 +605,7 @@ func TestAPIAuthRefusesANarrowedTokenOfEveryKindOnEveryV1Route(t *testing.T) {
 func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -658,7 +658,7 @@ func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 	// A server of this test's own with no -js, connected to directly: testnats.Connect waits for
 	// JetStream, which this one will never have.
 	_, uri := testnats.StartConfig(t, "", nil, true)
-	conn, err := natsgo.Connect(uri)
+	conn, err := natsgo.Connect(uri, natsgo.Timeout(testwait.UntilGiveUp(t)/2))
 	if err != nil {
 		t.Fatalf("connect to a bus with no JetStream: %v", err)
 	}

@@ -405,7 +405,7 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	connect := func() *bus.Client {
-		client, err := bus.Connect([]string{uri}, bus.WithReplicas(1))
+		client, err := bus.Connect([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -611,15 +611,9 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest(t *testing.T) {
 	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
-	closed, err := natsgo.Connect(testnats.URL(t))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	closed := testnats.Connect(t, testnats.URL(t))
 	closed.Close()
-	latest, err := natsgo.Connect(testnats.URL(t))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	latest := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(latest.Close)
 
 	firstStore := l.deps.legionAgents.store()
