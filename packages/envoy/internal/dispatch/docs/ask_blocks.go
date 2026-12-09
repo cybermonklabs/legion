@@ -1199,7 +1199,6 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 	var fingerprint func(*pmdoc.Node) (string, error)
 	// passed is each ask of after that check took since after's last fingerprint.
 	var passed []*pmdoc.Node
-	// heldInPlace and writtenInPlace are inPlace's answers for before and after.
 	var heldInPlace, writtenInPlace map[string]string
 	var refusal, walkErr error
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {

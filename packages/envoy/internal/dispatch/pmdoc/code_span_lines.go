@@ -212,26 +212,24 @@ type codeLineRun struct {
 // safe rule decides it. It reports false where a writing fails (r.err).
 func (run *codeLineRun) decide() bool {
 	r := run.r
-	for {
-		safe := r.codeWork.spent
+	for !r.codeWork.spent {
 		joins := r.codeLinesJoined(run.written, run.from, run.probe)
-		if joins != nil && !r.codeWork.spent {
-			r.spendCodeLineWriting(r.b.Len() - run.from)
-		}
-		if !safe && r.codeWork.spent {
-			joins = r.codeLinesJoined(run.written, run.from, run.probe)
+		if r.codeWork.spent {
+			break
 		}
 		if joins == nil {
 			return true
+		}
+		r.spendCodeLineWriting(r.b.Len() - run.from)
+		if r.codeWork.spent {
+			break
 		}
 		run.join(joins)
 		if !run.write() {
 			return false
 		}
-		if r.codeWork.spent {
-			return true
-		}
 	}
+	return run.safe()
 }
 
 // restore tries each line ending the run writes as a space as it is again, from the first, each
@@ -355,9 +353,6 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe
 	breaks := r.codeBreaks
 	if len(breaks) == 0 {
 		return nil
-	}
-	if r.codeWork.spent {
-		return r.codeLinesSafeJoined(nodes, from, probe)
 	}
 	written := r.b.Bytes()
 	prefix := probe.prefix

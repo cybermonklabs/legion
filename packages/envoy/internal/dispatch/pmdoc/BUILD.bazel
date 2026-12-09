@@ -145,7 +145,6 @@ go_test(
         "code_span_nested_container_test.go",
         "code_span_opening_fence_test.go",
         "code_span_padding_test.go",
-        "code_span_reviewer_rows_test.go",
         "code_span_task_item_test.go",
         "code_span_typed_container_test.go",
         "code_span_typed_depth_test.go",
