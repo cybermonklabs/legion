@@ -18,6 +18,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/recon"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 type rawRepoData struct {
@@ -32,6 +35,11 @@ type rawRepoData struct {
 	gitMissing      []GitMissing
 	pairVerdicts    []PairVerdictLine
 	pairMissing     []PairVerdictLine
+	pullFacts       map[int]RawPullFacts
+	checkRuns       map[string][]window.HeadCheckRun
+	statuses        map[string][]window.HeadStatus
+	rules           *RulesFacts
+	grants          *GrantsFacts
 }
 
 func (r *rawRepoData) ensureMaps() {
@@ -59,6 +67,7 @@ type rawDirData struct {
 	settings     []SettingsEvent
 	provider     []ProviderMinute
 	repos        map[string]*rawRepoData
+	audit        map[string][]recon.AuditEntry
 }
 
 func (d *rawDirData) repo(name string) *rawRepoData {
@@ -145,6 +154,36 @@ func (r *rawRepoData) absorb(folded *rawRepoData) int {
 		if _, held := r.gitPulls[num]; !held {
 			r.gitPulls[num] = pull
 		}
+	}
+	if r.pullFacts == nil {
+		r.pullFacts = folded.pullFacts
+	}
+	if r.checkRuns == nil {
+		r.checkRuns = folded.checkRuns
+	}
+	if r.statuses == nil {
+		r.statuses = folded.statuses
+	}
+	for number, facts := range folded.pullFacts {
+		if _, held := r.pullFacts[number]; !held {
+			r.pullFacts[number] = facts
+		}
+	}
+	for head, runs := range folded.checkRuns {
+		if _, held := r.checkRuns[head]; !held {
+			r.checkRuns[head] = runs
+		}
+	}
+	for head, statuses := range folded.statuses {
+		if _, held := r.statuses[head]; !held {
+			r.statuses[head] = statuses
+		}
+	}
+	if r.rules == nil {
+		r.rules = folded.rules
+	}
+	if r.grants == nil {
+		r.grants = folded.grants
 	}
 	runID := func(run Run) int64 { return run.ID }
 	r.mergeGroupRuns = keptOnce(r.mergeGroupRuns, folded.mergeGroupRuns, runID)
@@ -261,6 +300,22 @@ func readRawDir(dir string) (*rawDirData, error) {
 	if !manifest.From.Before(manifest.To) {
 		return nil, fmt.Errorf("%s: from %s is not before to %s", filepath.Join(dir, RawManifestFile), manifest.From, manifest.To)
 	}
+	for i, record := range manifest.Recorded {
+		if (record.Repo == "") == (record.Owner == "") || record.From.IsZero() || record.To.IsZero() || record.To.Before(record.From) ||
+			(!factKind(record.Kind) && record.Kind != "audit") {
+			return nil, fmt.Errorf("raw.json recorded entry %d has invalid scope, kind or interval", i+1)
+		}
+	}
+	for i, unread := range manifest.Unread {
+		if !factKind(unread.Kind) {
+			continue
+		}
+		repo, owner, _ := unreadScope(unread)
+		if (repo == "" && owner == "") || unread.Reason == "" ||
+			(!unread.From.IsZero() && !unread.To.IsZero() && !unread.From.Before(unread.To)) {
+			return nil, fmt.Errorf("raw.json unread entry %d has no scope or reason, or an invalid interval", i+1)
+		}
+	}
 
 	// Verify no unmanifested input files exist in the known raw directory tree.
 	present, err := listRawInputFiles(dir)
@@ -287,6 +342,11 @@ func readRawDir(dir string) (*rawDirData, error) {
 		}
 		if err := data.readFile(name, filepath.Join(dir, filepath.FromSlash(name)), manifest.Files[name]); err != nil {
 			return nil, err
+		}
+	}
+	for _, unread := range manifest.Unread {
+		if repo, _, _ := unreadScope(unread); factKind(unread.Kind) && repo != "" {
+			data.repo(repo) // keep a wholly refused repository's named fact gaps
 		}
 	}
 	return data, nil
@@ -430,6 +490,9 @@ func (k KeptStrings) GitLine(gl *GitLine) {
 }
 
 func (d *rawDirData) loadFile(name string, source *rawSource) error {
+	if recognized, err := d.loadRecordedFile(name, source); recognized {
+		return err
+	}
 	switch name {
 	case RawLogFile:
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
@@ -734,6 +797,12 @@ func listRawInputFiles(dir string) ([]string, error) {
 		RawMergesDir:    true,
 		RawGitDir:       true,
 		RawGitPairsDir:  true,
+		RawPullFactsDir: true,
+		RawChecksDir:    true,
+		RawStatusesDir:  true,
+		RawRulesDir:     true,
+		RawGrantsDir:    true,
+		RawAuditDir:     true,
 		"launcher":      true,
 		"settings":      true,
 		"signals":       true,

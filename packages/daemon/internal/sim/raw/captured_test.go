@@ -147,6 +147,9 @@ func capturedRows(t *testing.T) map[string]capturedRow {
 	for name, row := range capturedGitHubRows(t) {
 		rows["github/"+name] = row
 	}
+	for name, row := range capturedRecordedRows(t) {
+		rows["recorded/"+name] = row
+	}
 	rows["launcher/memory-guard.json"] = capturedRow{route: memoryGuardPrefix, read: readLauncherFile, want: launcherReadings(t)}
 	rows["provider/minutes.jsonl"] = capturedRow{read: readProviderFile, want: providerReadings(t)}
 	return rows

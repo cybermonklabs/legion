@@ -17,6 +17,9 @@ go_library(
         "log.go",
         "priorities.go",
         "rawdir.go",
+        "recorded.go",
+        "recordedbuild.go",
+        "recordedfiles.go",
         "removal.go",
         "routes.go",
         "settings.go",
@@ -30,6 +33,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/signals",
+        "//packages/daemon/internal/sim/recon",
         "//packages/daemon/internal/sim/window",
     ],
 )
@@ -47,6 +51,8 @@ go_test(
         "pods_test.go",
         "reader_repairs_test.go",
         "reader_state_test.go",
+        "recorded_test.go",
+        "recordedbuild_test.go",
         "removal_test.go",
         "runtime_exit_test.go",
         "settings_test.go",
@@ -59,6 +65,7 @@ go_test(
     embed = [":raw"],
     deps = [
         "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/recon",
         "//packages/daemon/internal/sim/window",
     ],
 )

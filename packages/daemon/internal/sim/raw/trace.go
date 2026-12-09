@@ -133,7 +133,7 @@ type issueTrace struct {
 	mergeStateReads    []window.MergeStateRead
 	freshRetries       []window.FreshRetry
 	launches           []launch
-	linkedPullRequests map[string]int
+	linkedPullRequests map[PullKey]bool
 	attributions       []DispatchAttribution
 	// podUID is the UID of the pod of the last of pods, as a launch in it named it; "" where only
 	// a pod's start line named that pod (podStarted).
@@ -171,12 +171,12 @@ func (t *traceResult) ruleAt(at time.Time) ruleSpec {
 
 type readEvent struct {
 	event DispatchEvent
-	// repo is the repository an issue event's payload names and linked the pull request of
-	// each repository its external links name (readIssueExtra); conflictPost says the event
+	// repo is the repository an issue event's payload names and linked every pull
+	// request its external links name (readIssueExtra); conflictPost says the event
 	// is the merger's own post of a move a conflict made (mergerConflictPost). Each is read
 	// as the line is read, so that no raw line is held until the window is built.
 	repo         string
-	linked       map[string]int
+	linked       map[PullKey]bool
 	conflictPost bool
 }
 
@@ -588,11 +588,11 @@ func (b *traceBuilder) onEvent(read readEvent) {
 		if iss.repo == "" && read.repo != "" {
 			iss.repo = read.repo
 		}
-		for r, n := range read.linked {
+		for pull := range read.linked {
 			if iss.linkedPullRequests == nil {
-				iss.linkedPullRequests = make(map[string]int)
+				iss.linkedPullRequests = make(map[PullKey]bool)
 			}
-			iss.linkedPullRequests[r] = n
+			iss.linkedPullRequests[pull] = true
 		}
 		b.childFiled(iss, ev)
 		b.maybeEnter(iss, ev)
@@ -613,7 +613,7 @@ func (b *traceBuilder) onEvent(read readEvent) {
 	}
 }
 
-func readIssueExtra(raw json.RawMessage) (repo string, linked map[string]int) {
+func readIssueExtra(raw json.RawMessage) (repo string, linked map[PullKey]bool) {
 	var p struct {
 		Payload struct {
 			Repo          *string           `json:"repo"`
@@ -650,9 +650,9 @@ func readIssueExtra(raw json.RawMessage) (repo string, linked map[string]int) {
 			continue
 		}
 		if linked == nil {
-			linked = make(map[string]int)
+			linked = make(map[PullKey]bool)
 		}
-		linked[strings.ToLower(m[1])] = n
+		linked[PullKey{Repo: strings.ToLower(m[1]), Number: n}] = true
 	}
 	return repo, linked
 }

@@ -58,12 +58,13 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 
 	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.carriedSlots, data.events)
 	data.events = nil // the trace took them
-	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues)
 
 	// A repository GitHub renamed is one repository, and the window names it by the name it has
 	// now: an issue whose events, or whose lines, name it by a name it had before names the
 	// canonical one.
 	trace.canonicalRepos(renames)
+	prToIssue := pullIssues(manifest.Project, &trace, renames, headRefs(data))
+	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues, prToIssue)
 
 	killMatch, err := MatchKills(data.launcher, data.logLines)
 	if err != nil {
@@ -157,7 +158,6 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	//
 	// The issue each pull request is of is read from the same trace, through the reading a
 	// collection takes of its own record before it merges anything (pullIssues, RecordedWork).
-	prToIssue := pullIssues(manifest.Project, &trace, renames, headRefs(data))
 	var signalAsks []window.SignalAsk
 	for _, key := range slices.Sorted(maps.Keys(trace.issues)) {
 		iss := trace.issues[key]
@@ -188,6 +188,22 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 			repoData := data.repos[repoName]
 			wr, unreadable, valReasons, err := buildWindowRepo(repoName, repoData, prToIssue, removalReasons, intern)
 			if err != nil {
+				return window.Window{}, fmt.Errorf("raw.Build: repository %s: %w", repoName, err)
+			}
+			for i := range wr.PullRequests {
+				pull := &wr.PullRequests[i]
+				if issue := trace.issues[pull.Issue]; issue != nil {
+					_, hasFacts := repoData.pullFacts[pull.Number]
+					if issue.project != manifest.Project || hasFacts {
+						pull.LinkedIssue = pull.Issue
+					}
+					if issue.project != manifest.Project {
+						pull.Issue = ""
+						pull.OtherProject = false
+					}
+				}
+			}
+			if err := buildRecordedFacts(repoName, repoData, wr, data, renames); err != nil {
 				return window.Window{}, fmt.Errorf("raw.Build: repository %s: %w", repoName, err)
 			}
 			w.Repositories[repoName] = wr
@@ -222,6 +238,9 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	}
 	reach := manifest.From.Add(-time.Duration(manifest.Before)).UTC()
 	for _, entry := range manifest.Unread {
+		if factKind(entry.Kind) {
+			continue // scoped failures are Repository.UnreadSpans
+		}
 		if listed[entry.Kind+"\x00"+entry.Subject] || historyCoversTheReach(entry, data, reach) {
 			continue
 		}
@@ -575,6 +594,9 @@ func buildWindowRepo(
 	wr := &window.Repository{BaseBranch: defaultBranch(r.pulls)}
 	var unreadable []window.UnreadableInput
 	var valReasons []window.ValidationRemovalReason
+	if r.rules != nil {
+		wr.BaseBranch = r.rules.DefaultBranch
+	}
 	if wr.BaseBranch == "" {
 		unreadable = append(unreadable, window.UnreadableInput{Kind: "base-branch", Subject: repoName, Reason: "unrecorded",
 			Detail: "no pull request of the repository records its default branch"})
@@ -687,6 +709,9 @@ func buildWindowRepo(
 		prNums[n] = true
 	}
 	for n := range r.gitPulls {
+		prNums[n] = true
+	}
+	for n := range r.pullFacts {
 		prNums[n] = true
 	}
 

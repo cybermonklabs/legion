@@ -29,6 +29,7 @@ type priorityLink struct {
 
 type priorityWalker struct {
 	project  string
+	linked   map[string]bool
 	from     time.Time
 	end      time.Time
 	issues   map[string]*issueTrace
@@ -43,8 +44,9 @@ type priorityWalker struct {
 // stands from then on and its stretch of the course reads as recorded; before an issue's first
 // such event, the walk follows the Dispatch parent chain up to AncestorLevels levels to the
 // nearest ancestor with an own priority, and those stretches read as rebuilt. An ancestor on that
-// chain whose events are absent from the raw directory is recorded in lacking.
-func resolvePriorities(project string, from, end time.Time, issues map[string]*issueTrace) resolvedPriorities {
+// chain whose events are absent is recorded in lacking for the window's project
+// and for linked pull requests' issues in any other read project.
+func resolvePriorities(project string, from, end time.Time, issues map[string]*issueTrace, linked map[PullKey]string) resolvedPriorities {
 	type change struct {
 		at    time.Time
 		id    int64
@@ -64,6 +66,14 @@ func resolvePriorities(project string, from, end time.Time, issues map[string]*i
 			courses: make(map[string][]window.ResolvedAt),
 			lacking: make(map[string][]string),
 		},
+	}
+	for _, key := range linked {
+		if iss := issues[key]; iss != nil && iss.project != project {
+			if w.linked == nil {
+				w.linked = make(map[string]bool)
+			}
+			w.linked[key] = true
+		}
 	}
 	for key, iss := range issues {
 		for _, event := range iss.dispatch {
@@ -160,7 +170,7 @@ func (w *priorityWalker) settle(at time.Time, keys []string) {
 		}
 		prio, missing, recorded := w.resolve(key)
 		w.p.note(key, at, prio.String(), recorded)
-		if iss := w.issues[key]; !counts || iss == nil || iss.project != w.project {
+		if iss := w.issues[key]; !counts || iss == nil || (iss.project != w.project && !w.linked[key]) {
 			continue
 		}
 		if missing != "" {

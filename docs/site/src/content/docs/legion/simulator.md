@@ -518,6 +518,12 @@ It writes `collect.json` with the paths given now only once the files given hold
 ```
 
 `build` checks every file of the raw directory against its manifest, rebuilds the recorded timeline, the resolved priorities, the merge queue stays and the git verdicts, and writes one gzip-compressed window file.
+Optional recorded-fact inputs also supply draft, named-base and native-stack courses, exact force-push before and after commits, per-head check runs and commit statuses.
+`build` reconstructs reviewer permission and required contexts from collection-time snapshots by undoing later audit events with `internal/sim/recon`.
+A pull request's linked Dispatch issue can be in any project whose `events/<KEY>.jsonl` is present.
+Its `linkedIssue` names that issue, and the window retains its priority, resolved-priority and rank courses.
+The existing `issue` member continues to identify work of the window's own project.
+An unlinked pull request keeps `otherProject`; a read link to another project no longer means its issue and rank are unknown.
 It prints that file's sha256 and its size.
 The reader reconstructs admitted parents' children waits from their live tree, gate and open-child state.
 A notice proves a wait but is not required to begin one, and a renewed notice is no phase move.
@@ -547,7 +553,108 @@ It names the format it was written in, and every command that reads a window ref
 A repository may hold `completeReads`: each moment at which a read of its merge queue and approvals began that completed in full, in time order, the read clock of the merge window's R8.
 The field is optional, and no collection writes it yet, so a collected window holds none and every reader names that clock unknown.
 Every command that reads a window refuses complete reads out of time order or holding the zero time, naming the repository and the place.
+The same reader refuses new courses with zero event times or steps out of time order, invalid recorded intervals, overlapping permission spans of one login, and unread spans with no reason.
+It does not order a check run's start before its completion: GitHub can return the reverse for a skipped run.
 `feed`, `run`, `score` and `forecast` take `--sha256`, which refuses a file that is not the one you mean.
+
+## Recorded facts and their limits
+
+The raw layout remains format 1, and the built window remains format 3.
+All new window members are optional.
+Old raw directories build without the new facts, and old committed windows read without regeneration.
+The presence of a `RecordedFacts` entry distinguishes “collected, nothing happened” from “not collected”.
+The collector must name both the completed interval and each failed subject; a coverage claim never substitutes for a missing file.
+These are raw-reader contracts, not a claim that every collector or consumer already supplies or uses every kind.
+
+### Optional raw inputs
+
+Every input below is listed by its relative path and SHA-256 in `raw.json.files`, like the older inputs.
+`packages/daemon/internal/sim/raw/recorded.go` documents the exact JSON wrappers, including the complete GraphQL node selections, so a collector need not infer a shape from a window file.
+
+| Raw path | Contents and window destination |
+|---|---|
+| `prfacts/<owner>__<repo>/<number>.json` | One extracted GraphQL `pullRequest` selection, selected timeline nodes oldest first, final `pageInfo`, `complete`, and current reads of historical stack numbers; becomes `headRef`, `drafts`, `bases`, `stacks`, and force-push `heads[].before` |
+| `checks/<owner>__<repo>/<sha>.jsonl` | One REST `{total_count,check_runs:[...]}` page per line; becomes that head's `checkRuns`, with name, id, App id and slug, status, conclusion, start and completion |
+| `statuses/<owner>__<repo>/<sha>.jsonl` | One REST status-array page per line; becomes that head's `statuses`, dated by `created_at`; `[]` is a successful empty read |
+| `rules/<owner>__<repo>.json` | `readAt`, repository id, default branch, full applicable repository and organization rulesets, and classic protection or its absence or refusal for each branch; supplies `requiredChecks` through reconstruction |
+| `grants/<owner>__<repo>.json` | `readAt`, direct collaborators, repository teams and parent chains with members, organization base permission and role-filtered members, and App installations with permissions and selection; supplies reviewer `permissions` through reconstruction |
+| `audit/<owner>.jsonl` | Retained audit objects oldest first, one per line, with millisecond `@timestamp`, action and reconstruction fields; JSON-valued fields can be JSON text inside strings |
+
+`raw.json.recorded` is a list of `{repo,kind,from,to}` or `{owner,kind,from,to}` intervals.
+The eight fact kinds are `draft`, `head`, `base`, `stack`, `checks`, `statuses`, `required-checks` and `reviewer-permission`.
+An owner's audit coverage uses `{owner,kind:"audit",from,to,families:[...]}`.
+Permission reconstruction needs the `repo`, `team`, `org` and `integration_installation` families through the grants' `readAt`.
+Required-context reconstruction needs `repository_ruleset` and `protected_branch` through the rules' `readAt`.
+An empty audit file with every needed family covered is different from an absent audit file.
+A missing family or an interval ending before the snapshot leaves the reconstruction unread.
+
+`raw.json.unread` can scope a failed read with `repo` or `owner`, `kind`, `subject`, `from`, `to` and `reason`, with optional `detail`.
+Subjects are `#<number>`, a head SHA, a branch or a reviewer login.
+The builder maps head failures onto the intervals in which each pull request stood on that head.
+An unplaced failed head remains a repository-scoped unread fact whose reason names its SHA.
+It stores scoped failures as repository `unreadSpans`, with their reasons, rather than treating an empty response as success.
+Zero unread endpoints extend to the corresponding end of the window; explicit unread and permission intervals are half-open.
+Recorded coverage includes its end moment.
+Every page retains the raw reader's 32 MiB line bound, and malformed files name their path and line.
+
+### Reconstruction inferences
+
+- **Drafts.**
+  The initial state at creation is the inverse of the first draft event: ready before `ConvertToDraftEvent`, draft before `ReadyForReviewEvent`.
+  With no event, the builder uses the collected `isDraft`.
+  This requires a complete selected timeline; partial paging supplies no clean initial course.
+
+- **Bases.**
+  The initial base is the first `BaseRefChangedEvent.previousRefName`, or the collected base when there is no change.
+  Each event supplies its `currentRefName` from that moment.
+  The old `baseChanges` times remain available.
+
+- **Native stacks.**
+  A first addition implies prior nonmembership; a first removal implies prior membership of the stack it names.
+  With no membership event, the current stack selection supplies the state.
+  A stack's trunk is read at collection for each historical stack number.
+  Applying that trunk to past membership assumes that the stack's trunk did not change.
+  A missing or refused trunk remains `""`, meaning “not placed”, and its membership interval is named unread.
+  Number zero means the pull request was not in a native stack.
+
+- **Heads and branch names.**
+  GraphQL force-push events supply exact event times and before and after commits, including a later return to an earlier commit.
+  An ordinary REST commit's committer time still only estimates when it was pushed.
+  `headRef` is the branch name read at collection, not a reconstructed rename history.
+  Using it at earlier moments assumes the head branch name did not change.
+
+- **Checks and statuses.**
+  A collected check run supplies its conclusion only from `completed_at`, even when a skipped run's `started_at` is later.
+  Between a known start and completion, the lookup infers that the run was in progress and withholds its future conclusion.
+  A queued run with no start has no known historical queue-entry time and is not backdated.
+  A commit status becomes available at its `created_at`, never at an unrelated later update.
+  The files are keyed by head, so a successful read of one head supplies no result for another.
+
+- **Required contexts.**
+  The reconstruction starts with every read ruleset and the branch's classic protection, then undoes later audit changes.
+  It uses the default branch and repository id read at collection when evaluating historical conditions.
+  Applying `~DEFAULT_BRANCH` through the week therefore assumes that default branch name did not change.
+  Only branch-target rulesets with enforcement `active` or `enabled` require contexts; `evaluate`, `disabled` and tag-target rulesets do not.
+  A classic-protection 404 means known absence, while 403 means unread.
+  A refused organization ruleset read is unread applicability, not proof of no organization rules.
+  Ref matching supports literal full refs, `~ALL`, `~DEFAULT_BRANCH`, `*` within one path component and `**` across slashes, including zero directories for a whole `**/` component.
+  Character classes, `?`, braces, escapes and unknown `~` tokens are unsupported and make applicability unread rather than a guessed mismatch.
+  A change with no reversible old value leaves the branch unread from that event back to the week start.
+
+- **Reviewer permission.**
+  The reconstruction considers every reviewer named by the repository's recorded reviews, from the manifest's week start through the grants' `readAt`.
+  Effective permission is the maximum direct, organization and inherited-team grant; an organization owner has admin.
+  An App bot needs a readable installation that reaches the repository with `contents:write`.
+  A selected installation's repository reach is not inferred from its listing; a matching audit entry must establish it.
+  Applying the current grants to earlier moments assumes that every later relevant grant change is covered by the completed audit families and can be undone.
+  A missing old value, an unknown relevant action or an unplaceable grant leaves the affected reviewer unread, never “none”.
+  That failure names the reviewer and interval independently of other reviewers' readable permissions.
+
+- **Issue links.**
+  External links and `legion/<KEY>` head refs bind only issues the raw directory actually read, in any project.
+  When several read issues claim a pull request, the existing window-project claim takes precedence.
+  The binding is not a new historical issue-link course; the linked issue's priority and rank retain their own event times.
+  A missing priority ancestor of a linked issue in another project is named just as one of the window project's issues is.
 
 ## Export chronological recorded facts
 

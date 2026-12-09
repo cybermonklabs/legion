@@ -604,9 +604,9 @@ func TestBuildListsEachSkippedRepositoryAndEachUnreadInput(t *testing.T) {
 	}
 }
 
-// A pull request that only another project's issue links is that project's: the window's own
-// project's issues alone claim a pull request, so the entry reads as another project's.
-func TestAPullRequestLinkedFromAnotherProjectIsOfAnotherProject(t *testing.T) {
+// A read issue of another project supplies the link and rank without claiming
+// the pull request as work of the window's project.
+func TestAPullRequestLinkedFromAnotherProjectKeepsItsReadIssue(t *testing.T) {
 	t.Parallel()
 	dir := writeRawDir(t, shortWindow(t), map[string]string{
 		RawLogFile: jsonLines(bootLine),
@@ -628,8 +628,8 @@ func TestAPullRequestLinkedFromAnotherProjectIsOfAnotherProject(t *testing.T) {
 	if len(pulls) != 1 {
 		t.Fatalf("PullRequests = %+v, want one", pulls)
 	}
-	if pulls[0].Issue != "" || !pulls[0].OtherProject {
-		t.Errorf("PR #20 = (issue=%q otherProject=%v), want (issue=\"\" otherProject=true)", pulls[0].Issue, pulls[0].OtherProject)
+	if pulls[0].Issue != "" || pulls[0].LinkedIssue != "OTHERA-5" || pulls[0].OtherProject {
+		t.Errorf("PR #20 = %+v; want linked OTHERA-5, no window-project issue and no unknown-project marker", pulls[0])
 	}
 }
 

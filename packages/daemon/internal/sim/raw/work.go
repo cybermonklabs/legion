@@ -29,8 +29,8 @@ type RecordedWork struct {
 }
 
 // ReadWork is the recorded work of the raw directory dir, read under the manifest the caller
-// holds it by: the daemon's log, each issue's Dispatch events and each pull request, read as
-// Build reads them, through the reader's own trace of them. Two callers read it before the
+// holds it by: the daemon's log, each issue's Dispatch events, each pull request
+// and its optional GraphQL head-ref facts, through Build's own trace. Two callers read it before the
 // directory's manifest names its files as they stand, where it holds one at all: a collection,
 // when its git phase starts, of the directory it writes, where those files stand whole on disk
 // and nothing of the git phase is written yet; and GitWants (collect.GitWants), of the raw
@@ -79,22 +79,29 @@ func recordedWork(project string, trace *traceResult, renames repoRenames, heads
 }
 
 // pullIssues is the issue each pull request is of, as the trace of a record gives it.
-//
-// Only the window's project's issues claim a pull request: one that another project's issue
-// links is that project's, and the window records it as such (window's PullRequest). An issue
-// claims the pull request its Dispatch events link in a repository, the one each read of its
-// merge state names, and the one each move of a pull request brings to it, which takes the
-// pull request away where it moves to an issue outside the project; and a pull request none of
-// those names is the issue's whose branch its head stands on.
+// Issues whose events were read may claim a pull request in any project.
+// The window project's claims take precedence, preserving its existing binding.
+// A claim comes from external links, merge-state reads, explicit attribution or
+// a legion/<KEY> head ref. No unread issue is inferred from a branch name.
 func pullIssues(project string, trace *traceResult, renames repoRenames, heads map[PullKey]string) map[PullKey]string {
 	issues := make(map[PullKey]string)
-	for _, key := range slices.Sorted(maps.Keys(trace.issues)) {
+	keys := slices.Sorted(maps.Keys(trace.issues))
+	slices.SortStableFunc(keys, func(a, b string) int {
+		if (trace.issues[a].project == project) == (trace.issues[b].project == project) {
+			return 0
+		}
+		if trace.issues[a].project == project {
+			return 1
+		}
+		return -1
+	})
+	for _, key := range keys {
 		iss := trace.issues[key]
-		if !iss.inWindow() || iss.project != project {
+		if !iss.inWindow() || (iss.project != project && len(iss.dispatch) == 0) {
 			continue
 		}
-		for repo, number := range iss.linkedPullRequests {
-			issues[PullKey{Repo: renames.key(repo), Number: number}] = key
+		for pull := range iss.linkedPullRequests {
+			issues[PullKey{Repo: renames.key(pull.Repo), Number: pull.Number}] = key
 		}
 		for _, read := range iss.mergeStateReads {
 			if read.Repo != "" && read.PullRequest > 0 {
@@ -106,7 +113,7 @@ func pullIssues(project string, trace *traceResult, renames repoRenames, heads m
 				continue
 			}
 			moved := PullKey{Repo: renames.key(attr.Repo), Number: attr.Number}
-			if to, held := trace.issues[attr.To]; held && to.project == project {
+			if to, held := trace.issues[attr.To]; held && to.inWindow() {
 				issues[moved] = attr.To
 			} else {
 				delete(issues, moved)
@@ -118,7 +125,7 @@ func pullIssues(project string, trace *traceResult, renames repoRenames, heads m
 		if _, held := issues[pull]; held || !named {
 			continue
 		}
-		if iss, held := trace.issues[candidate]; held && iss.project == project {
+		if iss, held := trace.issues[candidate]; held && iss.inWindow() && (iss.project == project || len(iss.dispatch) > 0) {
 			issues[pull] = candidate
 		}
 	}
@@ -134,13 +141,18 @@ func headRefs(data *rawDirData) map[PullKey]string {
 		for number, pull := range repo.pulls {
 			refs[PullKey{Repo: lower, Number: number}] = pull.HeadRef
 		}
+		for number, facts := range repo.pullFacts {
+			if facts.HeadRefName != nil {
+				refs[PullKey{Repo: lower, Number: number}] = *facts.HeadRefName
+			}
+		}
 	}
 	return refs
 }
 
 // readWorkDir reads from dir the files the recorded work rests on, as readRawDir reads them:
-// the daemon's log, each issue's Dispatch events and each pull request. It checks no digest: a
-// collection writes the manifest that gives them last, so the directory either caller reads
+// the daemon's log, each issue's Dispatch events, each pull request and its optional
+// GraphQL head-ref facts. It checks no digest: a collection writes the manifest last, so the directory either caller reads
 // (ReadWork) holds none of its files as they stand — none at all while a collection writes it,
 // or a finished collection's, which a resume carrying the directory on writes again — and each
 // file under its own name is one a collection renamed into place whole.
@@ -171,7 +183,7 @@ func workFile(name string) bool {
 	switch {
 	case len(parts) == 2 && parts[0] == RawEventsDir && strings.HasSuffix(parts[1], ".jsonl"):
 		return true
-	case len(parts) == 3 && parts[0] == RawPullsDir && strings.HasSuffix(parts[2], ".json"):
+	case len(parts) == 3 && (parts[0] == RawPullsDir || parts[0] == RawPullFactsDir) && strings.HasSuffix(parts[2], ".json"):
 		return true
 	}
 	return false

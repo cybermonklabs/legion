@@ -97,7 +97,11 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 		},
 		Repositories: map[string]*Repository{
 			"acme/repo-1": {
-				BaseBranch: "main",
+				BaseBranch:     "main",
+				RecordedFacts:  []RecordedFact{{Kind: "draft", From: at(t, "2001-03-05T10:00:00Z"), To: at(t, "2001-03-05T16:00:00Z")}},
+				UnreadSpans:    []UnreadSpan{{Kind: "stack", Subject: "#10", From: at(t, "2001-03-05T13:00:00Z"), To: at(t, "2001-03-05T13:30:00Z"), Why: "stack trunk unavailable"}},
+				RequiredChecks: []RequiredChecksAt{{Branch: "main", From: at(t, "2001-03-05T10:00:00Z"), Contexts: []string{"ci/test"}, Read: true}},
+				Permissions:    []PermissionSpan{{Login: "alice", From: at(t, "2001-03-05T10:00:00Z"), To: at(t, "2001-03-05T16:00:00Z"), Level: "write"}},
 				BaseCommits: []BaseCommit{
 					{SHA: "0000000000000000000000000000000000000001", At: at(t, "2001-03-05T09:00:00Z"), Committed: at(t, "2001-03-05T08:59:00Z"), Branch: "main", PR: 5, Event: true, PathSet: baseSet},
 				},
@@ -114,9 +118,15 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 						Number: 10, Issue: "ACME-1", State: "closed", Author: "person-agent[bot]", Base: "main",
 						Created: at(t, "2001-03-05T11:00:00Z"), Closed: at(t, "2001-03-05T14:00:00Z"), Merged: at(t, "2001-03-05T14:00:00Z"),
 						MergeCommit: "3333333333333333333333333333333333333333",
+						HeadRef:     "legion/ACME-1", LinkedIssue: "ACME-1",
+						Drafts:    []DraftAt{{At: at(t, "2001-03-05T11:00:00Z"), Draft: true}, {At: at(t, "2001-03-05T11:05:00Z")}},
+						Bases:     []BaseAt{{At: at(t, "2001-03-05T11:00:00Z"), Name: "main"}},
+						Stacks:    []StackAt{{At: at(t, "2001-03-05T11:00:00Z"), Number: 7, Trunk: "main"}, {At: at(t, "2001-03-05T12:00:00Z")}},
+						CheckRuns: []HeadCheckRun{{Head: "1111111111111111111111111111111111111111", ID: 401, Name: "ci/test", AppID: 7, AppSlug: "legion-reviewer", Status: "completed", Conclusion: "success", Started: at(t, "2001-03-05T11:01:00Z"), Completed: at(t, "2001-03-05T11:10:00Z")}},
+						Statuses:  []HeadStatus{{Head: "1111111111111111111111111111111111111111", Context: "ci/status", State: "success", At: at(t, "2001-03-05T11:10:00Z")}},
 						Heads: []PRHead{
 							{SHA: "1111111111111111111111111111111111111111", At: at(t, "2001-03-05T11:00:00Z"), From: "commit", Tip: "0000000000000000000000000000000000000001", MergeBase: "0000000000000000000000000000000000000001", PathSet: headSet,
-								Verdicts: []HeadVerdict{{Base: 0, Conflict: true, PathCount: 1}}},
+								Before: "0000000000000000000000000000000000000002", Verdicts: []HeadVerdict{{Base: 0, Conflict: true, PathCount: 1}}},
 						},
 						Reviews: []Review{
 							{ID: 699, At: at(t, "2001-03-05T12:00:00Z"), Actor: "person-2", Head: "1111111111111111111111111111111111111111", State: "approved", Dismissed: at(t, "2001-03-05T12:10:00Z")},

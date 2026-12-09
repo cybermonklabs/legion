@@ -479,10 +479,10 @@ type FreshRetry struct {
 
 // Repository holds all GitHub, merge-queue and git facts for one owner/repo.
 //
-// BaseBranch is the repository's default branch, as the recorded pull requests give it
-// (base.repo.default_branch): the branch of its merge queue and of that queue's settings. It is
-// "" where no pull request records one, and the window then lists the base branch among the
-// inputs it lacks (Unreadable, kind base-branch); no merge names it.
+// BaseBranch is the repository's default branch from its recorded rules snapshot,
+// or from its pull requests (base.repo.default_branch) where no such snapshot is
+// held. It is "" where neither records one, which Unreadable names as a missing
+// base-branch input; no merge names the repository's default branch.
 type Repository struct {
 	BaseBranch    string          `json:"baseBranch,omitempty"`
 	BaseCommits   []BaseCommit    `json:"baseCommits,omitempty"`
@@ -502,6 +502,49 @@ type Repository struct {
 	// coverage unknown (windowfeed). Read refuses a course out of time order or holding the zero
 	// time (CheckCompleteReads).
 	CompleteReads []time.Time `json:"completeReads,omitempty"`
+	// RecordedFacts distinguishes a complete collection from an older file with no facts.
+	// UnreadSpans names the subjects and intervals a collection could not read.
+	RecordedFacts  []RecordedFact     `json:"recordedFacts,omitempty"`
+	UnreadSpans    []UnreadSpan       `json:"unreadSpans,omitempty"`
+	RequiredChecks []RequiredChecksAt `json:"requiredChecks,omitempty"`
+	Permissions    []PermissionSpan   `json:"permissions,omitempty"`
+}
+
+// RecordedFact says a kind was collected over [From, To], except for UnreadSpans.
+// Kinds are draft, head, base, stack, checks, statuses, required-checks and reviewer-permission.
+type RecordedFact struct {
+	Kind string    `json:"kind"`
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+// UnreadSpan names a fact that cannot be supplied on [From, To).
+// Subject is a pull request (#number), branch or reviewer; "" means every subject.
+// A zero endpoint extends to that end of the window.
+type UnreadSpan struct {
+	Kind    string    `json:"kind"`
+	Subject string    `json:"subject,omitempty"`
+	From    time.Time `json:"from,omitzero"`
+	To      time.Time `json:"to,omitzero"`
+	Why     string    `json:"why"`
+}
+
+// RequiredChecksAt is a branch's required contexts from From until its next step.
+// Read false is unread, never a known empty set of required checks.
+type RequiredChecksAt struct {
+	Branch   string    `json:"branch"`
+	From     time.Time `json:"from"`
+	Contexts []string  `json:"contexts,omitempty"`
+	Read     bool      `json:"read"`
+}
+
+// PermissionSpan is a reviewer's effective level on [From, To).
+// Level is none, read, triage, write, maintain or admin.
+type PermissionSpan struct {
+	Login string    `json:"login"`
+	From  time.Time `json:"from"`
+	To    time.Time `json:"to"`
+	Level string    `json:"level"`
 }
 
 // BaseCommit is one first-parent commit of one of the repository's base branches, the one Branch
@@ -564,23 +607,74 @@ type MergeGroup struct {
 }
 
 // PullRequest holds all recorded facts of one pull request in a repository.
-// Issue is "" and OtherProject is true for queue entries that belong to another project.
+// Issue names work of the window's project; LinkedIssue can name any read project.
+// OtherProject marks a pull request that no read issue names.
 type PullRequest struct {
-	Number       int         `json:"number"`
-	Issue        string      `json:"issue,omitempty"`
-	OtherProject bool        `json:"otherProject,omitempty"`
-	State        string      `json:"state,omitempty"`
-	Author       string      `json:"author,omitempty"`
-	Base         string      `json:"base,omitempty"`
-	Created      time.Time   `json:"created,omitzero"`
-	Closed       time.Time   `json:"closed,omitzero"`
-	Merged       time.Time   `json:"merged,omitzero"`
-	MergeCommit  string      `json:"mergeCommit,omitempty"`
-	BaseChanges  []time.Time `json:"baseChanges,omitempty"`
-	Heads        []PRHead    `json:"heads,omitempty"`
-	Reviews      []Review    `json:"reviews,omitempty"`
-	Checks       []CheckRun  `json:"checks,omitempty"`
-	QueueStays   []QueueStay `json:"queueStays,omitempty"`
+	Number       int            `json:"number"`
+	Issue        string         `json:"issue,omitempty"`
+	OtherProject bool           `json:"otherProject,omitempty"`
+	State        string         `json:"state,omitempty"`
+	Author       string         `json:"author,omitempty"`
+	Base         string         `json:"base,omitempty"`
+	Created      time.Time      `json:"created,omitzero"`
+	Closed       time.Time      `json:"closed,omitzero"`
+	Merged       time.Time      `json:"merged,omitzero"`
+	MergeCommit  string         `json:"mergeCommit,omitempty"`
+	BaseChanges  []time.Time    `json:"baseChanges,omitempty"`
+	Heads        []PRHead       `json:"heads,omitempty"`
+	Reviews      []Review       `json:"reviews,omitempty"`
+	Checks       []CheckRun     `json:"checks,omitempty"`
+	QueueStays   []QueueStay    `json:"queueStays,omitempty"`
+	HeadRef      string         `json:"headRef,omitempty"`
+	LinkedIssue  string         `json:"linkedIssue,omitempty"`
+	Drafts       []DraftAt      `json:"drafts,omitempty"`
+	Bases        []BaseAt       `json:"bases,omitempty"`
+	Stacks       []StackAt      `json:"stacks,omitempty"`
+	CheckRuns    []HeadCheckRun `json:"checkRuns,omitempty"`
+	Statuses     []HeadStatus   `json:"statuses,omitempty"`
+}
+
+// DraftAt is the draft state from At until the next step.
+type DraftAt struct {
+	At    time.Time `json:"at"`
+	Draft bool      `json:"draft"`
+}
+
+// BaseAt is the base branch name from At until the next step.
+type BaseAt struct {
+	At   time.Time `json:"at"`
+	Name string    `json:"name"`
+}
+
+// StackAt is native stack membership from At until the next step.
+// Number zero means no stack; an empty Trunk means its placement was unread.
+type StackAt struct {
+	At     time.Time `json:"at"`
+	Number int       `json:"number"`
+	Trunk  string    `json:"trunk,omitempty"`
+}
+
+// HeadCheckRun is a REST check run of one head, not an Actions workflow run.
+// ID orders reruns of the same name. Completed, not Started, dates its conclusion:
+// GitHub can give a skipped run a Started later than Completed.
+type HeadCheckRun struct {
+	Head       string    `json:"head"`
+	ID         int64     `json:"id,omitempty"`
+	Name       string    `json:"name"`
+	AppID      int64     `json:"appId"`
+	AppSlug    string    `json:"appSlug,omitempty"`
+	Status     string    `json:"status"`
+	Conclusion string    `json:"conclusion,omitempty"`
+	Started    time.Time `json:"started,omitzero"`
+	Completed  time.Time `json:"completed,omitzero"`
+}
+
+// HeadStatus is a commit status from its creation time, not its last update.
+type HeadStatus struct {
+	Head    string    `json:"head"`
+	Context string    `json:"context"`
+	State   string    `json:"state"`
+	At      time.Time `json:"at"`
 }
 
 // PRHead is one head commit of a pull request over time.
@@ -594,6 +688,7 @@ type PRHead struct {
 	MergeBase string        `json:"mergeBase,omitempty"`
 	PathSet   int           `json:"pathSet"`
 	Verdicts  []HeadVerdict `json:"verdicts,omitempty"`
+	Before    string        `json:"before,omitempty"`
 }
 
 // HeadVerdict is git's merge verdict of a head against BaseCommits[Base], a commit of the branch
@@ -717,6 +812,12 @@ type UnreadableInput struct {
 	Subject string `json:"subject,omitempty"`
 	Reason  string `json:"reason"`
 	Detail  string `json:"detail,omitempty"`
+	// Repo, Owner and the endpoints scope a collector's failed recorded-fact read.
+	// Older unreadable inputs leave them empty.
+	Repo  string    `json:"repo,omitempty"`
+	Owner string    `json:"owner,omitempty"`
+	From  time.Time `json:"from,omitzero"`
+	To    time.Time `json:"to,omitzero"`
 }
 
 // Validation holds ground-truth data kept apart from every simulation run.

@@ -1,6 +1,6 @@
 # Captured samples for `legion-sim`
 
-Real output of each system a recorded window is read from, read once and neutralized for a public repository.
+Neutralized output of each system a recorded window is read from, plus synthetic recorded-fact examples of the observed GitHub shapes.
 Every path below is relative to `packages/daemon/internal/sim/raw/testdata/captured/`.
 `TestTheParsersReadEveryCapturedShape` (`captured_test.go`) reads every file here with the parser of its route and holds it to the reading written out by hand from the file, so a file added here needs its row there.
 `TestEveryCapturedShapeHasItsReading` fails for a file with no row, a row with no file, and each entry of `Routes` (`routes.go`) that no file here holds.
@@ -170,6 +170,26 @@ The reader keeps a `review_dismissed` event as the time of its review's dismissa
 The ruleset's history and its versions could not be read.
 GitHub refuses both to the pod's token and to the broker's `GITHUB_ADMIN_READ` (`agent-secrets GITHUB_ADMIN_READ --target cybermonklabs/legion -- sh -c '…curl…'`, the same 403 at 2026-12-01T20:14:38Z), and names `X-Accepted-GitHub-Permissions: administration=write`, which no credential of the collection holds.
 So the two refusals are the captures of those routes, and `ParseRulesetHistory` and `ParseRulesetVersion` read the envelope GitHub's documentation gives around the ruleset `github/ruleset.json` holds.
+
+## Recorded-fact shapes
+
+These files are synthetic, not new network captures.
+Their GitHub key names and boundaries follow the answers observed on 2026-12-09.
+`recorded/pull-facts.json` is one alias's `pullRequest` selection from a batched GraphQL answer, with the collector's `complete` and historical `stacks` reads added.
+The rules and grants files join several REST answers in the raw wrappers documented by `RawRules` and `RawGrants`.
+Their inventory rows have no single route because those wrappers combine reads; the collector's route table remains separate.
+No token, actor metadata or private value was copied.
+
+| File | Shape and boundary |
+|---|---|
+| `recorded/pull-facts.json` | All six selected GraphQL node types, `stack:null`, non-null final `endCursor`, and `totalCount` larger than the filtered node count |
+| `recorded/check-runs.json` | REST `total_count` and `check_runs`, App id and slug, a skipped run whose start follows completion, and a queued run with null times |
+| `recorded/statuses.json` | REST status array, using `created_at` rather than the later `updated_at` |
+| `recorded/statuses-empty.json` | An empty status list is a successful read |
+| `recorded/rules.json` | Full REST branch and tag rulesets, rules with no ids, keyed conditions, classic contexts and checks, a 404-equivalent `none`, and a 403 refusal |
+| `recorded/grants.json` | Direct role and permission flags, parent-chain teams and members, organization base permission and role-filtered members, and an App installation's `app_id`, `app_slug` and selection |
+| `recorded/grants-refused.json` | Successful empty grant lists and a separately refused installation read |
+| `recorded/audit.json` | Millisecond `@timestamp` and JSON text inside `old_permissions` |
 
 ## Kinds with no line in 30 days
 

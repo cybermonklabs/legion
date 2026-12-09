@@ -198,10 +198,11 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 
 // Read reads a window file from path (either gzip-compressed JSON or uncompressed JSON), checks
 // its sha256 against expectedSHA256 when expectedSHA256 is non-empty, and refuses any format
-// number other than Format (3), any unknown JSON field, and a repository's complete reads out of
-// time order or holding the zero time (Repository.CheckCompleteReads). It returns the decoded
-// Window, whose path sets hold the plain increasing indices again, and the file's lower-case hex
-// sha256 digest.
+// number other than Format (3), unknown JSON fields, complete reads out of time
+// order or holding zero time, and invalid recorded-fact courses or intervals
+// (Repository.CheckCompleteReads, Repository.CheckRecordedFacts). It returns the
+// decoded Window and the file's lower-case hex sha256 digest, with path sets
+// holding plain increasing indices again.
 //
 // The file and its JSON text are each read whole into memory, so that the text is read by the
 // fast reading of decode.go, and by json/v2 where that reading leaves it (decodeJSON).
@@ -248,6 +249,9 @@ func Read(path, expectedSHA256 string) (Window, string, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
 		if err := w.Repositories[name].CheckCompleteReads(); err != nil {
+			return Window{}, "", fmt.Errorf("window: %s: the repository %s: %w", path, name, err)
+		}
+		if err := w.Repositories[name].CheckRecordedFacts(); err != nil {
 			return Window{}, "", fmt.Errorf("window: %s: the repository %s: %w", path, name, err)
 		}
 	}

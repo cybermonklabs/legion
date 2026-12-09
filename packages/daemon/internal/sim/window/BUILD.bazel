@@ -7,6 +7,7 @@ go_library(
         "doc.go",
         "io.go",
         "reading.go",
+        "recorded.go",
         "types.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/sim/window",
@@ -19,6 +20,7 @@ go_test(
     srcs = [
         "decode_test.go",
         "reading_test.go",
+        "recorded_test.go",
         "window_test.go",
     ],
     embed = [":window"],

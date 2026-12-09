@@ -52,6 +52,37 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 			fast: true,
 		},
 		{
+			name: "recorded facts and unread intervals",
+			text: `{"format":3,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z","tickInterval":"5m0s",` +
+				`"repositories":{"acme/repo-1":{"recordedFacts":[{"kind":"draft","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z"}],` +
+				`"unreadSpans":[{"kind":"stack","subject":"#10","why":"trunk unread"}],` +
+				`"requiredChecks":[{"branch":"main","from":"2001-03-05T10:00:00Z","contexts":["ci"],"read":true}],` +
+				`"permissions":[{"login":"alice","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z","level":"write"}],` +
+				`"pullRequests":[{"number":10,"headRef":"legion/ACME-1","linkedIssue":"ACME-1",` +
+				`"drafts":[{"at":"2001-03-05T10:00:00Z","draft":false}],"bases":[{"at":"2001-03-05T10:00:00Z","name":"main"}],` +
+				`"stacks":[{"at":"2001-03-05T10:00:00Z","number":7,"trunk":"main"}],` +
+				`"heads":[{"sha":"after","at":"2001-03-05T10:00:00Z","before":"before","pathSet":-1}],` +
+				`"checkRuns":[{"head":"after","id":1,"name":"ci","appId":7,"appSlug":"legion-reviewer","status":"completed","conclusion":"skipped","started":"2001-03-05T12:00:00Z","completed":"2001-03-05T10:00:00Z"}],` +
+				`"statuses":[{"head":"after","context":"ci/status","state":"success","at":"2001-03-05T10:00:00Z"}]}]}}}`,
+			want: func() Window {
+				w := plain("ACME")
+				w.Repositories = map[string]*Repository{"acme/repo-1": {
+					RecordedFacts:  []RecordedFact{{Kind: "draft", From: from, To: to}},
+					UnreadSpans:    []UnreadSpan{{Kind: "stack", Subject: "#10", Why: "trunk unread"}},
+					RequiredChecks: []RequiredChecksAt{{Branch: "main", From: from, Contexts: []string{"ci"}, Read: true}},
+					Permissions:    []PermissionSpan{{Login: "alice", From: from, To: to, Level: "write"}},
+					PullRequests: []PullRequest{{Number: 10, HeadRef: "legion/ACME-1", LinkedIssue: "ACME-1",
+						Drafts: []DraftAt{{At: from}}, Bases: []BaseAt{{At: from, Name: "main"}}, Stacks: []StackAt{{At: from, Number: 7, Trunk: "main"}},
+						Heads:     []PRHead{{SHA: "after", At: from, Before: "before", PathSet: -1}},
+						CheckRuns: []HeadCheckRun{{Head: "after", ID: 1, Name: "ci", AppID: 7, AppSlug: "legion-reviewer", Status: "completed", Conclusion: "skipped", Started: to, Completed: from}},
+						Statuses:  []HeadStatus{{Head: "after", Context: "ci/status", State: "success", At: from}},
+					}},
+				}}
+				return w
+			},
+			fast: true,
+		},
+		{
 			name: "escaped strings",
 			text: `{"format":3,"project":"AC\u004dE","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
 				`"tickInterval":"5m0s","defaultAssignee":"person-1 \"the first\"\n"}`,

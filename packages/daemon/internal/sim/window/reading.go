@@ -133,3 +133,130 @@ func (r *Repository) CheckCompleteReads() error {
 	}
 	return nil
 }
+
+// The optional-course lookups report values held by the window. A consumer must
+// also check RecordedAt and the subject's UnreadAt before supplying a fact.
+
+// DraftAt returns the last draft state at or before at, false in the second
+// result where the course has not begun. It does not infer from today's state.
+func (p PullRequest) DraftAt(at time.Time) (bool, bool) {
+	end := sort.Search(len(p.Drafts), func(i int) bool { return p.Drafts[i].At.After(at) })
+	if end == 0 {
+		return false, false
+	}
+	return p.Drafts[end-1].Draft, true
+}
+
+// BaseNameAt returns the recorded base name at at, never today's Base as a fallback.
+func (p PullRequest) BaseNameAt(at time.Time) (string, bool) {
+	end := sort.Search(len(p.Bases), func(i int) bool { return p.Bases[i].At.After(at) })
+	if end == 0 {
+		return "", false
+	}
+	return p.Bases[end-1].Name, true
+}
+
+// StackAt returns the stack place at at. Number zero is known nonmembership;
+// a nonzero number with an empty trunk has unread placement.
+func (p PullRequest) StackAt(at time.Time) (StackAt, bool) {
+	end := sort.Search(len(p.Stacks), func(i int) bool { return p.Stacks[i].At.After(at) })
+	if end == 0 {
+		return StackAt{}, false
+	}
+	return p.Stacks[end-1], true
+}
+
+// RequiredContextsAt returns branch's last step at or before at, read only
+// where that step and the branch's unread spans allow it.
+// The returned contexts belong to the window and must not be changed.
+func (r *Repository) RequiredContextsAt(branch string, at time.Time) ([]string, bool) {
+	if r == nil || r.UnreadAt("required-checks", branch, at) {
+		return nil, false
+	}
+	var found *RequiredChecksAt
+	for i := range r.RequiredChecks {
+		step := &r.RequiredChecks[i]
+		if step.Branch == branch && !step.From.After(at) {
+			found = step
+		}
+	}
+	if found == nil || !found.Read {
+		return nil, false
+	}
+	return found.Contexts, true
+}
+
+// PermissionAt returns login's level on its half-open recorded span.
+func (r *Repository) PermissionAt(login string, at time.Time) (string, bool) {
+	if r == nil || r.UnreadAt("reviewer-permission", login, at) {
+		return "", false
+	}
+	for _, span := range r.Permissions {
+		if span.Login == login && !at.Before(span.From) && at.Before(span.To) {
+			return span.Level, true
+		}
+	}
+	return "", false
+}
+
+// CheckRunsAt returns only runs of head observed by at, with a conclusion only
+// once Completed is reached. A skipped run may complete before its Started.
+// Runs with no Started are not backdated from the collection-time queued state.
+func (p PullRequest) CheckRunsAt(head string, at time.Time) []HeadCheckRun {
+	var runs []HeadCheckRun
+	for _, run := range p.CheckRuns {
+		if run.Head != head {
+			continue
+		}
+		complete := !run.Completed.IsZero() && !run.Completed.After(at)
+		started := !run.Started.IsZero() && !run.Started.After(at)
+		if !complete && !started {
+			continue
+		}
+		if !complete {
+			run.Status, run.Conclusion, run.Completed = "in_progress", "", time.Time{}
+		} else if run.Started.After(at) {
+			run.Started = time.Time{}
+		}
+		runs = append(runs, run)
+	}
+	return runs
+}
+
+// StatusesAt returns the statuses of head whose creation time has been reached.
+func (p PullRequest) StatusesAt(head string, at time.Time) []HeadStatus {
+	var statuses []HeadStatus
+	for _, status := range p.Statuses {
+		if status.Head == head && !status.At.After(at) {
+			statuses = append(statuses, status)
+		}
+	}
+	return statuses
+}
+
+// RecordedAt says whether the collection read kind over the closed interval
+// containing at. A subject's failed read is checked separately with UnreadAt.
+func (r *Repository) RecordedAt(kind string, at time.Time) bool {
+	if r != nil {
+		for _, fact := range r.RecordedFacts {
+			if fact.Kind == kind && !at.Before(fact.From) && !at.After(fact.To) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// UnreadAt reports whether kind for subject is unread at at.
+// An empty subject in a span covers every subject; zero endpoints are open.
+func (r *Repository) UnreadAt(kind, subject string, at time.Time) bool {
+	if r != nil {
+		for _, span := range r.UnreadSpans {
+			if span.Kind == kind && (span.Subject == "" || span.Subject == subject) &&
+				(span.From.IsZero() || !at.Before(span.From)) && (span.To.IsZero() || at.Before(span.To)) {
+				return true
+			}
+		}
+	}
+	return false
+}

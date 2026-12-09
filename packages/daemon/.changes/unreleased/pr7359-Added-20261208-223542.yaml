@@ -62,4 +62,11 @@ body: |-
   `merge-window-replay commits` and `answer` read too, a file of it alone included, and a recorded
   questions file is refused at once past the 5,000,000 entries one file holds. These observations
   alone do not establish full recorded-history parity.
+  Optional raw inputs and format-3 window members retain recorded draft, base and native-stack
+  courses, head refs, force-push before commits, check runs and statuses per head, required-check
+  contexts and reviewer permission rebuilt from grants, rules and owner audit entries.
+  Recorded intervals distinguish facts not collected from successful empty reads, and scoped
+  unread spans name failed pull requests, heads, branches and reviewers without clean defaults.
+  Read Dispatch issues in any project can supply a pull request's linked issue and its priority
+  and board-rank courses. Old raw directories and window files remain readable without these facts.
 time: 2026-12-08T22:35:42Z
