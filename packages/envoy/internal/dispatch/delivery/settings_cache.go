@@ -89,7 +89,7 @@ func (c *SettingsCache) Load() *DeliverySettings {
 // Run reads delivery_settings at once, then each time the wake is signalled, until ctx ends. A read
 // that fails is made again settingsRetryInterval after it ended, on the cache's clock, unless a
 // wake comes first. After each read it runs its settingsWaiting hook, when a test set one, told
-// whether a retry is armed.
+// whether the read requested a retry.
 func (c *SettingsCache) Run(ctx context.Context) {
 	duty.RunWoken(ctx, c.loop())
 }
@@ -99,7 +99,7 @@ func (c *SettingsCache) Run(ctx context.Context) {
 // already waiting at the start, after the boot read. A read that answered asks for nothing more,
 // so the loop then holds no timer and waits for its wake alone; one that failed asks to read again
 // settingsRetryInterval after it ended, on c.clock, and a wake during that wait reads at once.
-// After each reload, Pass runs c.waiting when set, told whether a retry is armed.
+// After each reload, Pass runs c.waiting when set, told whether the read requested a retry.
 func (c *SettingsCache) loop() duty.WokenLoop {
 	return duty.WokenLoop{Wake: c.wake, Clock: c.clock, Pass: func(ctx context.Context) time.Time {
 		var retryAt time.Time

@@ -87,9 +87,9 @@ func countedDeliveryPool(t *testing.T, pool *store.Pool) (*store.Pool, *settings
 	return storetest.Traced(t, pool, counter, nil), counter
 }
 
-// settingsWait is one block of a settings cache in its wait (SettingsCache.Run, the
-// settingsWaiting hook), read as it blocked: whether a retry was armed there, how many of the
-// wake's signals were already pending, and what the row reads beside them (seen).
+// settingsWait is one settingsWaiting report after a settings-cache read: whether it requested a
+// retry, how many wake signals were pending, and what the row reads beside them (seen). The report
+// does not establish whether the retry timer is armed.
 type settingsWait[S any] struct {
 	retrying bool
 	pending  int
@@ -193,9 +193,7 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	if read := counter.reads.Load(); idle.seen != 2 || read != 2 {
 		t.Fatalf("delivery_settings read %d times as the cache went idle and %d times by now; want 2 and 2", idle.seen, read)
 	}
-	// A timer armed on intakesClock by now -- in the cache's wait before its hook ran, or anywhere
-	// of the intakes' -- is still pending, since nothing moves the clock: any timer that would end
-	// and could read delivery_settings again is among these.
+	// Nothing moves intakesClock, so any timer already armed there remains pending.
 	if armed := intakesClock.Armed(); len(armed) != 0 {
 		t.Fatalf("the intakes' clock holds %d armed timers while the settings cache is idle, want none: a timer of the intakes' would end and could read delivery_settings again; armed for %v, the clock at %v",
 			len(armed), armed, intakesClock.Now())
