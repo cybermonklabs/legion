@@ -50,6 +50,7 @@ func podTokenOfIssuer(t *testing.T, issuer *oidctest.Issuer, signer *oidctest.Ke
 // issuer whose key set cannot be read, are answered 503 temporarily_unavailable ISSUER_UNAVAILABLE
 // with no access token.
 func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
+	t.Parallel()
 	away, down, keyless, stranger := oidctest.New(t), oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	// One key id across away and stranger, so the forged token below names a key away publishes
 	// and only the key itself is wrong.
@@ -131,6 +132,7 @@ func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 // temporarily_unavailable with code ISSUER_UNAVAILABLE and Retry-After 5, the key set's default
 // FailureSpacing, and carries no access token, and a token of A is taken all the while.
 func TestATwoIssuerExchangeAnswersAnUnreadableKeySetTemporarilyUnavailable(t *testing.T) {
+	t.Parallel()
 	b := oidctest.New(t)
 	bKey := b.PublishKey(t, "b-key")
 	b.FailKeys(http.StatusServiceUnavailable)
