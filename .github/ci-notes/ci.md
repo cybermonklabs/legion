@@ -2263,7 +2263,8 @@ temporary directory (mktemp); the pool gives it none. The lint and envoy-go-buil
 independent checks this way, and each job's note says which and why:
 .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
 .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group. text-checks queues
-none: its checks are targets of its one Bazel unit, which Bazel runs beside each other
+none: its checks are targets of its two Bazel units.
+Bazel runs targets beside each other within each unit
 (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool), as it
 runs the shell harnesses of the test, envoy-go-checks and envoy-session-stall jobs, each a Bazel
 target (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
@@ -3088,11 +3089,17 @@ whose skips its unit legs count, and the test NATS servers: its native package l
 every other package of the race lane, and `envoy-go-race-impossible` / `envoy-go-alone` run the
 handful of `//go:build !race` and `raceEnabled` targets that the race detector makes impossible or
 shrinks, held complete by `.github/scripts/go_name_lists.py` (rule 3).
-The lane is three jobs: envoy-go-race (delivery, the Dispatch store, the bus, the listener,
+The Postgres-backed race job family is three jobs: envoy-go-race (delivery, the Dispatch store, the bus, the listener,
 the registry store, the session cache, kvwatch, natscred, the NATS auth service, the sign-in
 code flow and the test NATS servers), envoy-go-race-api and envoy-go-race-docs, whose notes,
 .github/ci-notes/ci.md#why-the-document-service-runs-alone-under-the-race-detector,
 say why the document service runs alone.
+
+That family is not the complete list of race-instrumented test invocations.
+The database-free `text-checks/repository-walks` unit also runs with `--config=race`, while `text-checks/text-checks` stays plain.
+An executed test's instrumentation comes from its own unit and target's canonical BEP configuration with its test log, not the outer job's name.
+The separate repository-walk unit keeps whole-repository data out of the Postgres-backed API unit
+([why](ci-job-text-checks.md#why-the-repository-walks-use-a-separate-race-unit)).
 
 api sits apart, on a runner of its own, because isolation is what made it fast: sharing a
 runner, the race binaries contended for the four vCPUs, and alone api fell from 1099.487 s to

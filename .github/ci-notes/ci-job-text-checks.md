@@ -6,12 +6,24 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## Why no step of the job runs in the harness pool
 
-The job's checks are the Go tests of its one Bazel unit, `text-checks/text-checks`, and `.github/actions/bazel-test` runs the reached ones in one `bazel test`.
+The job has two Bazel units: the plain checks in `text-checks/text-checks` and the race-instrumented walks in `text-checks/repository-walks`.
+Each `.github/actions/bazel-test` invocation runs only its unit's reached targets.
 Bazel runs those targets beside each other, no more at once than the runner has cores, as the harness pool runs the independent checks of lint and envoy-go-build.
-So the job's six groups of checks run at the same time with no step that queues a command through the pool.
+The two invocations run in separate steps, with no step queued through the harness pool.
 Each target compiles its own test binary and reads its own files, and none writes what another reads.
 The step that points origin/main at the commit this run's tree lands onto stays a plain step before the Bazel run: TestRegistryMoves reads that ref, and the step's fetch is the job's one fetch with a depth.
 The jj install and Bun's setup stay plain steps before the Bazel run too: legion-carry's tests run jj checkouts, and its specifier pass runs TypeScript's parser in Bun (tools/moves/internal/tsbridge), so on GitHub Actions those tests fail rather than skip without either, and a test finds both on the runner's PATH, which `.bazelrc` passes to every test (`test --test_env=PATH`).
 So does the step that downloads the Go workspace's modules: legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls builds the command with the host go and GOPROXY=off, from the module cache that step fills, which `.bazelrc` passes to the tests (`test:ci --test_env=GOMODCACHE`).
 `//.github/ci/jobs:text-checks_steps` holds the setup-bun action in its data, and the bridge's script, its manifest and its lockfile are embedded sources of `//tools/moves/internal/tsbridge`, which each test that starts a bridge depends on, so a change to either reaches the job.
-Bazel keeps each target's log, with its own start and end, in the unit's `bazel-bep-text-checks-text-checks-<leg>` artifact, so the job needs no record of the pool's.
+Bazel keeps each target's log, with its own start and end, in its unit's `bazel-bep-text-checks-<unit>-<leg>` artifact, so the job needs no record of the pool's.
+
+## Why the repository walks use a separate race unit
+
+`api_repository_walk_test` reads the whole repository through `//:tree`.
+Its projection guard parses sources concurrently, so the target runs once under `--config=race` in `text-checks/repository-walks`.
+Keeping it out of the Postgres-backed `envoy-go-race-api/legs` unit prevents unrelated repository changes from selecting that product suite.
+The existing database-free `text-checks` runner executes both units with separate target lists and flags.
+The job admits either selected unit, and each Bazel step tests its own unit's selection.
+When `changes` fails, both steps run their units whole through the Bazel action's existing fallback.
+Separate target lists and flags keep non-Go and plain targets out of the race-configured invocation.
+The job and test timeouts remain unchanged.

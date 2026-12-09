@@ -27,12 +27,13 @@ name: CI job text-checks
 # repository-wide checks (`//:tree` in their data): the daemon's credential check
 # (`textcheck_repository_walk_test`), Envoy's test-support and program check (envoy's
 # `textcheck_go_list_test`), Envoy's census of the key-set routes' callers
-# (`textcheck_packages_walk_test`), the daemon plan-route code census (`api_census_test`) and
-# the models runner's nested command (`runner_nested_command_test`).
+# (`textcheck_packages_walk_test`), the daemon plan-route code census (`api_census_test`),
+# the Dispatch API's repository walks (`api_repository_walk_test`) and the models runner's
+# nested command (`runner_nested_command_test`).
 # Bazel reaches those on every change, so they start this one cheap runner with no database.
-# The Dispatch API's repository walks run in race-api instead: the projection guard parses
-# sources concurrently, so those checks retain race detector coverage.
-# why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
+# The Dispatch API's walks use a separate unit under --config=race: the projection guard parses
+# sources concurrently, so those checks retain race detector coverage without a Postgres runner.
+# why: .github/ci-notes/ci-job-text-checks.md#why-the-repository-walks-use-a-separate-race-unit
 #
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
@@ -43,9 +44,9 @@ name: CI job text-checks
 # configuration also sets --nocache_test_results (.bazelrc), so a reached test is run, never read
 # from a cache.
 #
-# The job's checks run at the same time: each is a target of the one unit, and bazel test runs the
-# reached targets beside each other, so no step here queues through .github/scripts/harness-pool.sh
-# (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool).
+# Each unit's reached targets run beside each other in one bazel test invocation. The plain
+# checks and race-instrumented repository walks use separate invocations, with no harness pool.
+# why: .github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool
 #
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
 # cache its bazel job fills for this job's units (bazel/cache-fill.sh), and setup-go caches nothing
@@ -85,10 +86,10 @@ env:
 jobs:
   text-checks:
     name: text-checks-share
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['repository-walks'] != null
     runs-on: ubuntu-24.04-arm
-    # The job took 377 s and the repository walks, run apart under --config=race (which this job
-    # does not use), 264 s; one runner of both stays well inside 15 minutes.
+    # The plain checks took 377 s; the repository walks, measured separately under --config=race,
+    # took 264 s. The units run one after the other within this job's single 15-minute bound.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -106,6 +107,8 @@ jobs:
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
         //.github/ci/jobs:text-checks_steps
+      BAZEL_UNIT_2: text-checks/repository-walks
+      BAZEL_TARGETS_2: //packages/envoy/internal/dispatch/api:api_repository_walk_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,14 +167,24 @@ jobs:
           git update-ref refs/remotes/origin/main "$base"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
       # the Dispatch API's static source guards, the supervise table's two pure pins, and the
-      # whole-tree tests the header names.
+      # whole-tree tests the header names, except the Dispatch API's repository walks, which
+      # the next step runs under --config=race.
       - name: Run the reached text checks with Bazel
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
         uses: ./.github/actions/bazel-test
         with:
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
           flags: --test_timeout=900
+      - name: Race-test the Dispatch API's repository walks
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['repository-walks'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: repository-walks
+          flags: --config=race --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

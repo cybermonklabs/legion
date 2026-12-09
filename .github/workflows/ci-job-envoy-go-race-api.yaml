@@ -41,8 +41,6 @@ jobs:
   # group, the package's own api_test the rest), so a test added later lands in api_test with no
   # edit (.github/ci-notes/ci-job-envoy-go-race-api.md says how the groups were cut, and
   # .github/ci-notes/ci-job-daemon-go.md gives the rules they keep).
-  # Repository walks use the same race configuration: the projection guard parses sources
-  # concurrently, so they retain race detector coverage in their separate target.
   # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-legs:
@@ -90,7 +88,6 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/api:api_group1_test
         //packages/envoy/internal/dispatch/api:api_group2_test
-        //packages/envoy/internal/dispatch/api:api_repository_walk_test
         //packages/envoy/internal/dispatch/api:api_test
         //.github/ci/jobs:envoy-go-race-api_steps
     steps:

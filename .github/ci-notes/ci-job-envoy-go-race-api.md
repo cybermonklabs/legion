@@ -46,17 +46,11 @@ on each part; `bazel/bazel-select.sh` spreading the reached targets across the u
 and ci-ok reads the legs through ci.yaml's caller
 ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
 
-The unit also holds `api_repository_walk_test` under the same race configuration.
-The projection guard parses sources concurrently, so these walks retain race detector coverage
-instead of running without it in `text-checks`.
-They keep a separate target with `//:tree` in its data, so repository-data changes need not reach
-the other API test targets.
-
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
 each api target's `test.log` from the legs to `packages/envoy/scripts/database-skips.sh --report`
 with that target's own `-test.run` or `-test.skip`, which it reads with `bazel query`. The
-package's `EXPECTED_SKIPS` lines name tests in these targets, and `--report` holds each line
+package's `EXPECTED_SKIPS` lines name tests of all three targets, and `--report` holds each line
 whose test the target's pattern takes to a test the report holds, so the job holds the lines of
 every target that ran and none of a target the change did not reach, and a deleted or renamed
 test's line still reads `UNKNOWN` in the report of the target that would take it.
