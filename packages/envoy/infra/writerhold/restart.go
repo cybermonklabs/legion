@@ -8,13 +8,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	corev1 "k8s.io/api/core/v1"
-	policyv1 "k8s.io/api/policy/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/streamset"
@@ -25,9 +18,6 @@ import (
 // copy current. A pod that has not stops the hold as UNKNOWN, with the row still held: the hold is
 // never released early, and the operator decides.
 const PodRestartLimit = 10 * time.Minute
-
-// evictRetry is the pause between two evictions the disruption budget refused.
-const evictRetry = 5 * time.Second
 
 // restartPoll is the pause between two readings of a condition the restart waits for: the new
 // pod Ready, the proof passed, $JS.API.INFO answered, a stream's group led.
@@ -44,9 +34,10 @@ const streamRead = 2 * time.Second
 // Restart is step 3, the restart of every declared server, one at a time, each proved by step 4
 // before the next is stopped.
 type Restart struct {
-	Hub      KubeHub
+	// Hub restarts each server through its Host (Host.Restart) and reads it through its ports.
+	Hub      Hub
 	Declared Declared
-	// probe dials url, one server's own client address (KubeHub.ClientURL), with the probe's
+	// probe dials url, one server's own client address (Hub.ClientURL), with the probe's
 	// credential (natsgrant.HoldProbe's BROKER_NATS_SERVICES entry), closes what it opened, and
 	// returns the dial's error: nil when the server admitted the probe, an error wrapping
 	// nats.ErrAuthorization when it refused it and that refusal is the hold's, and any other error
@@ -61,8 +52,6 @@ type Restart struct {
 	Bind func(ctx context.Context, pod string, step1, now Varz) error
 	// Limit is each pod's limit, PodRestartLimit when zero.
 	Limit time.Duration
-	// Retry is the pause between two evictions the disruption budget refused, 5 s when zero.
-	Retry time.Duration
 }
 
 // Restarted is one declared server step 3 restarted and step 4 proved: its pod, how its old
@@ -105,20 +94,21 @@ func (e Exit) String() string {
 
 // Run restarts every declared server in turn, as Restart says, on nc, the operator's connection,
 // which asks $JS.API.INFO after each and reads each protected stream's info. Before the first
-// eviction it reads which protected streams are present, each once led with every copy current.
-// Each pod is evicted through the Eviction API (policy/v1, never a delete, which ignores the
-// disruption budget), with its UID as the precondition; an eviction the budget refuses (429) is
-// sent again every Retry until the pod's limit. Then the old pod's exit is recorded as it goes,
-// the new pod is awaited Ready, step 4 proves the server, $JS.API.INFO must answer, and each
-// present protected stream's group must name a leader with every copy current
-// (awaitStreamLed), all within the pod's limit, before the next pod is evicted: so no eviction
-// takes a group's quorum, and the held command's first read after the last restart is answered. A
-// pod past its limit is UNKNOWN, with the row still held. It returns the servers restarted so far,
-// with the error that stopped it.
+// restart it reads which protected streams are present, each once led with every copy current.
+// Each server is restarted by the Hub's Host, which returns once a new process of it is up
+// (KubeHub: the pod evicted through the Eviction API under the disruption budget, its old
+// container's exit recorded as it goes, the new pod awaited Ready); then step 4 proves the server,
+// $JS.API.INFO must answer, and each present protected stream's group must name a leader with every
+// copy current (awaitStreamLed), all within the pod's limit, before the next server is restarted:
+// so no restart takes a group's quorum, and the held command's first read after the last restart
+// is answered. A pod past its limit is UNKNOWN, with the row still held. It returns the servers
+// restarted so far, with the error that stopped it.
 func (r Restart) Run(ctx context.Context, nc *nats.Conn) ([]Restarted, error) {
 	switch {
 	case len(r.Declared) == 0:
 		return nil, unknownf(StepRestart, nil, "the restart names no declared server")
+	case r.Hub.Host == nil:
+		return nil, noHost(StepRestart)
 	case r.probe == nil:
 		return nil, unknownf(StepRestart, nil, "the restart has no probe, so step 4 cannot show a server refuses it: a Restart is run through RestartProveAndBarrier, which sets it")
 	case r.Bind == nil:
@@ -223,37 +213,17 @@ func unled(info streamset.Info) string {
 	return ""
 }
 
-// restart is one pod's eviction, exit, return, proof, $JS.API.INFO and present streams' groups,
-// within its limit. before maps the step-1 id of every server restarted so far, this one's
-// included, to its pod.
+// restart is one server's restart through the Hub's Host, then its proof, $JS.API.INFO and the
+// present streams' groups, within its limit. before maps the step-1 id of every server restarted so
+// far, this one's included, to its pod.
 func (r Restart) restart(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, server DeclaredServer, before map[string]string, present []string) (Restarted, error) {
 	limit := r.limit()
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	pod := server.Pod
-	pods := r.Hub.Client.CoreV1().Pods(r.Hub.Namespace)
-	old, err := pods.Get(ctx, pod, metav1.GetOptions{})
+	exit, err := r.Hub.Host.Restart(ctx, pod, limit)
 	if err != nil {
-		return Restarted{}, unknownf(StepRestart, err, "read pod %s before its eviction", pod)
-	}
-	// The watch starts before the eviction, so the old pod's last status is seen as it goes.
-	watcher, err := pods.Watch(ctx, metav1.ListOptions{
-		FieldSelector:   fields.OneTermEqualSelector("metadata.name", pod).String(),
-		ResourceVersion: old.ResourceVersion,
-	})
-	if err != nil {
-		return Restarted{}, unknownf(StepRestart, err, "watch pod %s", pod)
-	}
-	defer watcher.Stop()
-	if err := r.evict(ctx, pod, old.UID, limit); err != nil {
-		return Restarted{}, err
-	}
-	exit, err := awaitGone(ctx, watcher, pods, old, limit)
-	if err != nil {
-		return Restarted{}, err
-	}
-	if err := awaitReady(ctx, pods, pod, old.UID, limit); err != nil {
-		return Restarted{}, err
+		return Restarted{}, hostUnknown(StepRestart, err, "restart %s within its limit, %s; the row stays held", pod, limit)
 	}
 	varz, err := r.prove(ctx, server, before, limit)
 	if err != nil {
@@ -268,151 +238,6 @@ func (r Restart) restart(ctx context.Context, nc *nats.Conn, js jetstream.JetStr
 		}
 	}
 	return Restarted{Pod: pod, Exit: exit, Varz: varz}, nil
-}
-
-// evict sends pod's eviction until it is accepted, again every Retry while the disruption budget
-// refuses it, and UNKNOWN once ctx, the pod's limit, ends.
-func (r Restart) evict(ctx context.Context, pod string, uid types.UID, limit time.Duration) error {
-	retry := r.Retry
-	if retry == 0 {
-		retry = evictRetry
-	}
-	evictions := r.Hub.Client.PolicyV1().Evictions(r.Hub.Namespace)
-	for {
-		err := evictions.Evict(ctx, &policyv1.Eviction{
-			ObjectMeta:    metav1.ObjectMeta{Name: pod, Namespace: r.Hub.Namespace},
-			DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}},
-		})
-		switch {
-		case err == nil:
-			return nil
-		case apierrors.IsTooManyRequests(err):
-			select {
-			case <-ctx.Done():
-				return unknownf(StepRestart, err, "the disruption budget refused pod %s's eviction until its limit, %s; the row stays held", pod, limit)
-			case <-time.After(retry):
-			}
-		case ctx.Err() != nil:
-			return unknownf(StepRestart, err, "pod %s was not evicted within its limit, %s; the row stays held", pod, limit)
-		default:
-			return unknownf(StepRestart, err, "evict pod %s", pod)
-		}
-	}
-}
-
-// awaitGone waits for the old pod to be gone, from the watch, or from a read of the pod when the
-// watch misses it, and returns its exit from the last status seen.
-func awaitGone(ctx context.Context, watcher watch.Interface, pods podReader, old *corev1.Pod, limit time.Duration) (Exit, error) {
-	last := old
-	events := watcher.ResultChan()
-	tick := time.NewTicker(4 * restartPoll)
-	defer tick.Stop()
-	take := func(event watch.Event) bool {
-		seen, ok := event.Object.(*corev1.Pod)
-		if !ok || seen.UID != old.UID {
-			return false
-		}
-		last = seen
-		return event.Type == watch.Deleted
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return Exit{}, unknownf(StepRestart, ctx.Err(), "pod %s (UID %s) was not gone within its limit, %s; the row stays held", old.Name, old.UID, limit)
-		case event, open := <-events:
-			if !open {
-				events = nil
-				continue
-			}
-			if take(event) {
-				return exitOf(old, last), nil
-			}
-		case <-tick.C:
-			current, err := pods.Get(ctx, old.Name, metav1.GetOptions{})
-			if err == nil && current.UID == old.UID {
-				continue
-			}
-			if err != nil && !apierrors.IsNotFound(err) {
-				continue
-			}
-			// Gone: the events the watch already holds may carry the old pod's last status.
-			for drained := false; !drained && events != nil; {
-				select {
-				case event, open := <-events:
-					if !open {
-						drained = true
-					} else if take(event) {
-						drained = true
-					}
-				default:
-					drained = true
-				}
-			}
-			return exitOf(old, last), nil
-		}
-	}
-}
-
-// podReader is the pod read the restart needs, of one namespace.
-type podReader interface {
-	Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.Pod, error)
-}
-
-// exitOf is the nats container's exit as last shows it: its terminated state, or a
-// lastState.terminated other than the one old showed before the eviction.
-func exitOf(old, last *corev1.Pod) Exit {
-	var before *corev1.ContainerStateTerminated
-	for _, status := range old.Status.ContainerStatuses {
-		if status.Name == natsContainer {
-			before = status.LastTerminationState.Terminated
-		}
-	}
-	for _, status := range last.Status.ContainerStatuses {
-		if status.Name != natsContainer {
-			continue
-		}
-		terminated := status.State.Terminated
-		if terminated == nil && status.LastTerminationState.Terminated != nil &&
-			(before == nil || !status.LastTerminationState.Terminated.FinishedAt.Equal(&before.FinishedAt)) {
-			terminated = status.LastTerminationState.Terminated
-		}
-		if terminated != nil {
-			return Exit{Seen: true, Code: terminated.ExitCode, Signal: terminated.Signal, Reason: terminated.Reason}
-		}
-	}
-	return Exit{}
-}
-
-// awaitReady waits for pod to be back as a new pod, another UID than old, Ready.
-func awaitReady(ctx context.Context, pods podReader, pod string, old types.UID, limit time.Duration) error {
-	var last error
-	for {
-		current, err := pods.Get(ctx, pod, metav1.GetOptions{})
-		switch {
-		case err != nil:
-			last = err
-		case current.UID == old:
-			last = fmt.Errorf("pod %s is still its old UID %s", pod, old)
-		case !podReady(current):
-			last = fmt.Errorf("pod %s (UID %s) is not Ready", pod, current.UID)
-		default:
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return unknownf(StepRestart, last, "pod %s did not come back Ready within its limit, %s; the row stays held", pod, limit)
-		case <-time.After(restartPoll):
-		}
-	}
-}
-
-func podReady(pod *corev1.Pod) bool {
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodReady {
-			return condition.Status == corev1.ConditionTrue
-		}
-	}
-	return false
 }
 
 // prove runs step 4 on the restarted server until it passes, a check refuses, or the pod's limit

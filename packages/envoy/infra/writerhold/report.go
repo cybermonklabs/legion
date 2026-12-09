@@ -49,7 +49,7 @@ const holdAware = " hold-aware"
 // another round, and after reportRounds rounds the step is UNKNOWN. The report only reads, so
 // nothing mutates while a connection is unresolved.
 type Report struct {
-	// Hub opens each declared server's monitoring port: the hold's KubeHub.
+	// Hub opens each declared server's monitoring port: the hold's Hub.
 	Hub      MonitorOpener
 	Declared Declared
 	// AuthUser is the auth service's static user, as /connz?auth=1 shows its authorized_user.
@@ -58,8 +58,8 @@ type Report struct {
 	Wait func(ctx context.Context, d time.Duration) error
 }
 
-// MonitorOpener opens a pod's monitoring port, which stop closes. KubeHub is the hold's; a row
-// gives one whose port answers as another server, or as a server whose connections keep opening.
+// MonitorOpener opens a pod's monitoring port, which stop closes. Hub is the hold's; a row gives
+// one whose port answers as another server, or as a server whose connections keep opening.
 type MonitorOpener interface {
 	Monitor(ctx context.Context, pod string) (m Monitor, stop func(), err error)
 }

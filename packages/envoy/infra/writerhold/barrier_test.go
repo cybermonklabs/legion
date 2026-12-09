@@ -23,7 +23,7 @@ import (
 // heldGrantCluster is a three-member hub whose user operator holds exactly
 // natsgrant.Operator(OperatorPhaseHeld), and whose admin, with no grant, is the no_auth_user every
 // other client is: the hold's steps run as the held operator, and the test's own setup as admin.
-func heldGrantCluster(t *testing.T) (*testnats.Cluster, KubeHub) {
+func heldGrantCluster(t *testing.T) (*testnats.Cluster, Hub) {
 	t.Helper()
 	grant := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
 	quote := func(subjects []string) string {
@@ -153,7 +153,7 @@ func TestTheMetaBarrierListsAgainAfterTheMetaLeaderChanges(t *testing.T) {
 }
 
 // metaLeaderMember is the index of the declared server that leads the meta group now.
-func metaLeaderMember(t *testing.T, hub KubeHub, declared Declared) int {
+func metaLeaderMember(t *testing.T, hub Hub, declared Declared) int {
 	t.Helper()
 	ctx := rowContext(t)
 	for i, server := range declared {

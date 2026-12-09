@@ -74,6 +74,19 @@ also need:
 - the hub's Kubernetes objects, through `--kube-namespace` (`envoy`), `--statefulset` (`envoy-nats`)
   and `--configmap` (`envoy-nats-config`), read with the in-cluster or KUBECONFIG configuration.
 
+### How the hold reaches the hub
+
+The hold reaches the hub's servers through a `Host` (`hub.go`). `KubeHub`, the one `envoy-infra`
+takes, reads the objects above, reaches each pod's monitoring and client ports through the API
+server's port-forward, restarts each pod by eviction under the disruption budget, and reads each
+claim's disk through the Compute API. A `Host` reads and acts and decides nothing: every check this
+document names is the hold's own, and a fact a `Host` cannot read is UNKNOWN. hub-restore records
+and compares each claim's disk id, so on a `Host` with no persistent disks (no `DiskHost`) a
+hub-restore `hold prepare` or `hold set --workflow`, `hold prove`, and hub-restore's `hold release`
+and `hold abort` are UNKNOWN before the row moves. `cmd/envoy-infra` routes `hold`, `streams` and
+`buckets` through `writerhold/heldcmd`, and `NewDeps` and `NewOperator` compose the same commands
+over another `Host`; `envoy-infra` has no flag that selects one.
+
 ### The serving broker's read
 
 `hold set` and `hold broker-check` take the serving broker as the window's selection names it:

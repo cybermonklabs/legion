@@ -118,7 +118,7 @@ func proveServers(ctx context.Context, op *Operator, holdID string, bindings map
 		return nil, unknownf(StepRestart, err, "connect to the hub as the operator")
 	}
 	defer func() { nc.Close() }()
-	render, err := Precondition(ctx, op.Hub)
+	render, err := Precondition(ctx, op.Hub.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,7 @@ func RestartProveAndBarrier(ctx context.Context, records *holdrecord.Client, op 
 		return nil, unknownf(StepRestart, err, "connect to the hub as the operator")
 	}
 	defer func() { nc.Close() }()
-	render, err := Precondition(ctx, op.Hub)
+	render, err := Precondition(ctx, op.Hub.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +187,7 @@ func RestartProveAndBarrier(ctx context.Context, records *holdrecord.Client, op 
 	if err != nil {
 		return nil, err
 	}
-	claims, err := ReadClaims(ctx, op.Hub, render, op.Disks)
+	claims, err := ReadClaims(ctx, op.Hub.Host, render)
 	if err != nil {
 		return nil, err
 	}
@@ -200,14 +200,21 @@ func RestartProveAndBarrier(ctx context.Context, records *holdrecord.Client, op 
 
 // restartProveAndBarrier is steps 3 to 5 on nc, each claim held to bindings: the restart of every
 // declared server with its proof, then the meta barrier, which runs listing inside it (`hold set`'s
-// writer census; nil for none). It returns the restarted servers.
+// writer census; nil for none). It returns the restarted servers. A declared server whose claim
+// bindings does not hold is UNKNOWN before any server is restarted, since its proof would have no
+// binding to hold its store to.
 func restartProveAndBarrier(ctx context.Context, op *Operator, nc *nats.Conn, render *Render, declared Declared, holdID string, bindings map[string]ClaimBinding, listing func(context.Context) error) ([]Restarted, error) {
+	for _, server := range declared {
+		if _, ok := bindings[render.Claim(server.Pod)]; !ok {
+			return nil, unknownf(StepRestart, nil, "declared server %s's claim %s has no binding its proof can hold its store to, so no server is restarted", server.Pod, render.Claim(server.Pod))
+		}
+	}
 	restart := Restart{Hub: op.Hub, Declared: declared, Limit: op.RestartLimit, probe: op.Probe,
 		Bind: func(ctx context.Context, pod string, step1, now Varz) error {
 			if err := CheckReload(StepProof, pod, step1, now); err != nil {
 				return err
 			}
-			return render.ProveBinding(ctx, op.Hub, op.Disks, pod, now, bindings[render.Claim(pod)])
+			return render.ProveBinding(ctx, op.Hub.Host, pod, now, bindings[render.Claim(pod)])
 		}}
 	restarted, err := restart.Run(ctx, nc)
 	if err != nil {

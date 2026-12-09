@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -17,11 +18,18 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Operator is a hold command's reach of the clustered hub: its Kubernetes objects, the disks its
-// claims are bound to, the operator's NATS connection and the probe's.
+// Operator is a hold command's reach of the hub: its declared servers through the Hub's Host, the
+// operator's NATS connection and the probe's, and the Kubernetes client its reads of the daemon
+// stores' addresses take.
 type Operator struct {
-	Hub   KubeHub
-	Disks Disks
+	// Hub reaches the declared servers through its Host: KubeHub in a real run. hub-restore's disk
+	// reads also need that Host to be a DiskHost with disks (Operator.disks).
+	Hub Hub
+	// Kube is the operator's Kubernetes client, which reads the daemon Deployments and ConfigMap
+	// RetiredStoresConfigMap (daemonDeployments) for the census and hub-restore's abort: a real
+	// run's is the client its KubeHub reads the hub with. With none, those reads fail, and a census
+	// or an abort that needs them is UNKNOWN.
+	Kube kubernetes.Interface
 	// Connect dials the hub as the operator, on a connection made with
 	// nats.CustomInboxPrefix(natsgrant.OperatorInbox). The auth service decides it under the hold
 	// row's phase at that moment, so a command that moves the row connects again.
@@ -195,11 +203,15 @@ func hasJournal(ctx context.Context, records *holdrecord.Client, holdID string) 
 	return len(found) > 0, nil
 }
 
-// readDisks is every claim's disk id now, by target (claim name), with the claims' bindings. It
-// reads the claims through the render's precondition, whose refusal it answers as a renderFinding:
-// a finding in the render, never a disk's change.
+// readDisks is every claim's disk id now, by target (claim name), with the claims' bindings, on a
+// hub whose Host has persistent disks (Operator.disks), UNKNOWN on any other. It reads the claims
+// through the render's precondition, whose refusal it answers as a renderFinding: a finding in the
+// render, never a disk's change.
 func readDisks(ctx context.Context, op *Operator) (map[string]string, map[string]ClaimBinding, error) {
-	r, err := Precondition(ctx, op.Hub)
+	if _, err := op.disks(); err != nil {
+		return nil, nil, err
+	}
+	r, err := Precondition(ctx, op.Hub.Host)
 	var refused *Refusal
 	if errors.As(err, &refused) {
 		return nil, nil, &renderFinding{refusal: refused}
@@ -207,7 +219,7 @@ func readDisks(ctx context.Context, op *Operator) (map[string]string, map[string
 	if err != nil {
 		return nil, nil, err
 	}
-	claims, err := ReadClaims(ctx, op.Hub, r, op.Disks)
+	claims, err := ReadClaims(ctx, op.Hub.Host, r)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -218,6 +230,18 @@ func readDisks(ctx context.Context, op *Operator) (map[string]string, map[string
 		byClaim[b.Claim] = b
 	}
 	return read, byClaim, nil
+}
+
+// disks is the persistent disks behind the hub's claims: its Host's, when that Host is a DiskHost
+// with disks (KubeHub, with ComputeDisks in a real run). hub-restore records, compares and looks up
+// each claim's disk by its id, so on a Host with none every such reading is UNKNOWN, before the
+// command that needs it writes an entry or moves the row: no empty reading of the disks compares
+// equal to another.
+func (op *Operator) disks() (Disks, error) {
+	if disks, ok := persistentDisks(op.Hub.Host); ok {
+		return disks, nil
+	}
+	return nil, unknownf(StepPreflight, nil, "the hub's host has no persistent disks: hub-restore records and compares each claim's disk id, which this host cannot read")
 }
 
 // renderFinding is the render precondition's refusal met while reading the disks (readDisks): it
@@ -520,7 +544,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 			return nil, stop(err)
 		}
 	}
-	render, err := Precondition(ctx, op.Hub)
+	render, err := Precondition(ctx, op.Hub.Host)
 	if err != nil {
 		return nil, stop(err)
 	}
@@ -528,7 +552,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err != nil {
 		return nil, stop(err)
 	}
-	claims, err := ReadClaims(ctx, op.Hub, render, op.Disks)
+	claims, err := ReadClaims(ctx, op.Hub.Host, render)
 	if err != nil {
 		return nil, stop(err)
 	}

@@ -14,7 +14,7 @@ import (
 // The declared servers are the StatefulSet's pods by the ordinals its controller gives them: from
 // spec.ordinals.start, replicas of them. A StatefulSet whose ordinals start at 3 runs envoy-nats-3
 // to envoy-nats-5, and a reader that counted from 0 would read pods that do not exist and miss
-// every one that does. The render reader and KubeHub.Pods each read exactly the row's names. It
+// every one that does. The render reader and KubeHub.Servers each read exactly the row's names. It
 // fails when either counts from 0 whatever the StatefulSet says.
 func TestTheDeclaredPodsFollowTheOrdinalsStart(t *testing.T) {
 	replicas := int32(3)
@@ -32,9 +32,9 @@ func TestTheDeclaredPodsFollowTheOrdinalsStart(t *testing.T) {
 				Spec:       appsv1.StatefulSetSpec{Replicas: &replicas, Ordinals: row.ordinals},
 			}
 			hub := KubeHub{Client: fake.NewClientset(set), Namespace: DefaultNamespace, StatefulSet: DefaultStatefulSet}
-			pods, err := hub.Pods(t.Context())
+			pods, err := hub.Servers(t.Context())
 			require.NoError(t, err)
-			require.Equal(t, row.want, pods, "KubeHub.Pods")
+			require.Equal(t, row.want, pods, "KubeHub.Servers")
 			named, err := statefulSetPods(set)
 			require.NoError(t, err)
 			require.Equal(t, row.want, named, "the render reader's pods")

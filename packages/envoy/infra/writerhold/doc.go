@@ -27,6 +27,11 @@
 //  5. the meta barrier, a stream created and listed through the meta leader;
 //  6. the report: every connection of every server is the caller's own or the auth service's.
 //
-// The hold reaches each server's monitoring port and client port through the Kubernetes API
-// server's port-forward (Forwarder), since the hub's NetworkPolicy admits no pod to them.
+// The hold reaches the hub's servers through a Host (Hub.Host), which reads and acts and decides
+// nothing: every decision above is this package's own. A real run's Host is KubeHub (RealDeps),
+// which reaches each server's monitoring port and client port through the Kubernetes API server's
+// port-forward (Forwarder), since the hub's NetworkPolicy admits no pod to them, restarts each by
+// eviction, and reads each claim's disk through ComputeDisks. NewDeps and NewOperator compose the
+// same commands over another Host, and writerhold/heldcmd routes the command words to them, for
+// cmd/envoy-infra and any program that composes its own Deps.
 package writerhold

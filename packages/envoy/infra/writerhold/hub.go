@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -25,6 +26,84 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 )
+
+// Host is the physical reach of the hub's declared servers: the one part of the hold that depends
+// on where and how the servers run. KubeHub, the clustered hub through the Kubernetes API, is the
+// one a real run takes (openOperator). A Host reads and acts, and decides nothing: each method
+// returns what it read, or what it found against the facts it was handed, and the hold's own steps
+// make every decision on those (Precondition's render check, the new server id, the routes, the
+// probe, the /varz version and config_digest, the store binding, the barriers, the writer census,
+// the report, the row and the journal). A fact a Host cannot read is its error, which the hold
+// reads as UNKNOWN (hostUnknown), never as a pass.
+type Host interface {
+	// Servers are the declared servers' names, in their order.
+	Servers(ctx context.Context) ([]string, error)
+	// Reach opens address, host:port, which reaches port of server alone until stop is called:
+	// MonitorPort, its HTTP monitoring port, or ClientPort, its own client port. A Host whose
+	// servers listen on other ports maps each of the two to that server's own.
+	Reach(ctx context.Context, server string, port int) (address string, stop func(), err error)
+	// Source reads how the declared servers start, raw, for Precondition to parse and check.
+	Source(ctx context.Context) (*Source, error)
+	// Store reads server's store binding now: its claim (r.Claim), the store the claim is bound to
+	// (Volume) and, on a DiskHost, that store's disk with its id. unbound names why the claim is
+	// bound to no store of its own, a finding the hold names (UNKNOWN at step 1, a refusal at the
+	// proof); a read that fails is its error, an UNKNOWN of step.
+	Store(ctx context.Context, r *Render, server, step string) (b ClaimBinding, unbound string, err error)
+	// Verify reads server's running process and returns each finding where it does not run r's
+	// checked configuration and binary: the configuration's record changed since step 1, a launch
+	// record other than step 1's, a binary other than r.Image. The hold adds its own findings on
+	// the server's /varz and its store binding.
+	Verify(ctx context.Context, r *Render, server string) (findings []string, err error)
+	// Restart stops server's process and returns once a new process of it is up, within limit
+	// (ctx's deadline), with how the old one exited. It stops no server's process while another
+	// declared server is down (KubeHub's eviction, under the hub's disruption budget); the hold
+	// proves the new process afterwards.
+	Restart(ctx context.Context, server string, limit time.Duration) (Exit, error)
+}
+
+// hostUnknown is err, a Host's failure to read or to act, as UNKNOWN of step naming what: an
+// *Unknown the Host made stays as it is, and any other error becomes one, so a fact the hold could
+// not read never reads as a refusal or a pass.
+func hostUnknown(step string, err error, format string, args ...any) error {
+	var unknown *Unknown
+	if errors.As(err, &unknown) {
+		return err
+	}
+	return unknownf(step, err, format, args...)
+}
+
+// noHost is the UNKNOWN, in step, of a hold handed no Host to reach the hub's servers through.
+func noHost(step string) error {
+	return unknownf(step, nil, "the hold has no host to reach the hub's servers through")
+}
+
+// Hub is the hold's reach of the hub: its Host, and each server's monitoring port (Monitor) and
+// own client address (ClientURL), each over the address the Host's Reach opens, the monitoring
+// port read with HTTP.
+type Hub struct {
+	Host Host
+	// HTTP reads each monitoring port; http.DefaultClient when nil.
+	HTTP *http.Client
+}
+
+// Monitor opens server's monitoring port, which stop closes.
+func (h Hub) Monitor(ctx context.Context, server string) (Monitor, func(), error) {
+	address, stop, err := h.Host.Reach(ctx, server, MonitorPort)
+	if err != nil {
+		return nil, nil, err
+	}
+	return NewHTTPMonitor("http://"+address, h.HTTP), stop, nil
+}
+
+// ClientURL opens server's own client port alone, the address the probe dials to show that this
+// one server refuses it, which stop closes.
+func (h Hub) ClientURL(ctx context.Context, server string) (string, func(), error) {
+	address, stop, err := h.Host.Reach(ctx, server, ClientPort)
+	if err != nil {
+		return "", nil, err
+	}
+	return "nats://" + address, stop, nil
+}
 
 // HubFlags are the flags by which a command of the hold reaches the secrets broker's hold routes
 // and the clustered hub: `envoy-infra hold`, `envoy-infra streams` and `envoy-infra buckets` take
@@ -176,9 +255,25 @@ func ConnectOperator(urls []string, tokenFile, name string) (*nats.Conn, error) 
 		nats.Name(name), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))
 }
 
-// openOperator opens the operator's reach of the hub h names: its Kubernetes objects through the
-// in-cluster configuration (the operator's Job) or KUBECONFIG's, the Compute API for its disks, and
-// its NATS client URLs, with the operator's and the probe's credentials.
+// NewOperator is the operator's reach of the hub h names through host: the hub's client URLs
+// (--nats), the operator's connection to them (ConnectOperator, with --token-file) and the probe's
+// credential (--probe-token-file), as every run of the hold's commands reads them. It sets no
+// Kubernetes client (Operator.Kube).
+func NewOperator(h HubFlags, host Host) *Operator {
+	return &Operator{
+		Hub:  Hub{Host: host},
+		URLs: h.NATS,
+		Connect: func(context.Context) (*nats.Conn, error) {
+			return ConnectOperator(h.NATS, h.TokenFile, "envoy-infra hold")
+		},
+		ProbeToken: natscred.ServiceFile(h.ProbeTokenFile, "--probe-token-file").Read,
+	}
+}
+
+// openOperator opens a real run's reach of the hub h names (NewOperator): its Kubernetes objects
+// through KubeHub, with the in-cluster configuration (the operator's Job) or KUBECONFIG's, the
+// Compute API for its disks (ComputeDisks), and the same Kubernetes client as the Operator's own
+// (Operator.Kube).
 func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
 	config, err := rest.InClusterConfig()
 	if err != nil {
@@ -195,14 +290,8 @@ func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the Compute API: %w", err)
 	}
-	return &Operator{
-		Hub: KubeHub{Client: client, Namespace: h.Namespace, StatefulSet: h.StatefulSet, ConfigMap: h.ConfigMap,
-			Forward: APIForwarder{Config: config}},
-		Disks: ComputeDisks{Service: computeService},
-		URLs:  h.NATS,
-		Connect: func(context.Context) (*nats.Conn, error) {
-			return ConnectOperator(h.NATS, h.TokenFile, "envoy-infra hold")
-		},
-		ProbeToken: natscred.ServiceFile(h.ProbeTokenFile, "--probe-token-file").Read,
-	}, nil
+	op := NewOperator(h, KubeHub{Client: client, Namespace: h.Namespace, StatefulSet: h.StatefulSet, ConfigMap: h.ConfigMap,
+		Forward: APIForwarder{Config: config}, Disks: ComputeDisks{Service: computeService}})
+	op.Kube = client
+	return op, nil
 }

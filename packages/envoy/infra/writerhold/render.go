@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"iter"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,9 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nats-io/nats-server/v2/conf"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // natsContainer is the nats chart's name for the container that runs nats-server
@@ -75,8 +70,9 @@ func parseImageRef(reference string) (ImageRef, error) {
 func isSpaceOrControl(r rune) bool { return r <= ' ' || r == 0x7f }
 
 // Render is the configuration the clustered hub's servers run, as the hold read it at step 1 from
-// the hub's own records: the ConfigMap the nats container mounts, and the StatefulSet that says how
-// each pod starts. The proof (ProveBinding) compares each restarted pod against it.
+// the hub's own records (its Host's Source): for KubeHub, the ConfigMap the nats container mounts,
+// and the StatefulSet that says how each pod starts. The proof (ProveBinding) compares each
+// restarted server against it.
 type Render struct {
 	// Namespace, ConfigMapName and StatefulSetName name the two objects read.
 	Namespace, ConfigMapName, StatefulSetName string
@@ -119,24 +115,66 @@ type Render struct {
 // Claim is the name of pod's JetStream claim, the StatefulSet's claim template for that pod.
 func (r *Render) Claim(pod string) string { return r.ClaimTemplate + "-" + pod }
 
-// natsSpec is what the reader takes from the StatefulSet: how its nats container starts.
-type natsSpec struct {
-	servers        []string
-	image          ImageRef
-	configFile     string
-	env            []corev1.EnvVar
-	envFrom        bool
-	claimTemplate  string
-	updateRevision string
+// Source is how a Host's declared servers start, read raw, for Precondition to parse and check in
+// the hold itself: the configuration files every server reads, the file each starts with, the
+// pinned nats-server, each server's own environment, and the records Host.Verify later holds the
+// running servers to. Every server reads the same files, as the chart's pods do, and differs from
+// the others by its environment (its name, its ports, its store). KubeHub's is the ConfigMap the
+// nats container mounts and the StatefulSet that says how each pod starts.
+type Source struct {
+	// Namespace and ConfigMapName name the configuration's record, and StatefulSetName the
+	// servers' launch record, as findings name them.
+	Namespace, ConfigMapName, StatefulSetName string
+	// ResourceVersion is the configuration record's version at the read.
+	ResourceVersion string
+	// Files are the configuration files every server reads, by file name.
+	Files map[string]string
+	// ConfigFile is the file of Files each server starts with.
+	ConfigFile string
+	// Image is the pinned nats-server.
+	Image ImageRef
+	// UpdateRevision is the launch record's revision at the read.
+	UpdateRevision string
+	// ClaimTemplate names the servers' stores: server s's claim is <ClaimTemplate>-<s>.
+	ClaimTemplate string
+	// Servers are the declared servers, in their order, each with the environment it starts with.
+	Servers []ServerSource
 }
 
-// Precondition is step 1's reading of the render, the hold's precondition: it reads the clustered
-// hub's ConfigMap and StatefulSet through hub.Client, the two gets by name the deployment grants
-// the operator, and returns the render the hub's pods run once check finds nothing in it that
-// admits a writer past the hold. A read that fails or a render that does not parse is UNKNOWN; a
-// finding is a Refusal naming each finding.
-func Precondition(ctx context.Context, hub KubeHub) (*Render, error) {
-	r, err := readRender(ctx, hub)
+// ServerSource is one declared server as its Host's Source reads it: its name, and the environment
+// its nats-server starts with.
+type ServerSource struct {
+	Name string
+	// Env is each variable the server's environment declares, by name.
+	Env map[string]EnvValue
+	// EnvFrom says the environment also takes variables from sources whose names the Host does not
+	// list.
+	EnvFrom bool
+}
+
+// EnvValue is one variable of a server's environment: its value when the Host can know it
+// (Known), else where it comes from (Source), such as a Secret the operator cannot read.
+type EnvValue struct {
+	Value  string
+	Known  bool
+	Source string
+}
+
+// Precondition is step 1's reading of the render, the hold's precondition: it reads how the
+// declared servers start through host (Host.Source; KubeHub reads the clustered hub's ConfigMap and
+// StatefulSet, the two gets by name the deployment grants the operator), and returns the render the
+// servers run once check finds nothing in it that admits a writer past the hold. A read that fails,
+// a source that is not whole or a render that does not parse is UNKNOWN; a finding is a Refusal
+// naming each finding.
+func Precondition(ctx context.Context, host Host) (*Render, error) {
+	if host == nil {
+		return nil, noHost(StepPreflight)
+	}
+	src, err := host.Source(ctx)
+	if err != nil {
+		return nil, hostUnknown(StepPreflight, err, "read how the declared servers start")
+	}
+	r, err := newRender(src)
 	if err != nil {
 		return nil, err
 	}
@@ -146,33 +184,40 @@ func Precondition(ctx context.Context, hub KubeHub) (*Render, error) {
 	return r, nil
 }
 
-// readRender reads the ConfigMap and the StatefulSet, and parses the render once for each declared
-// server with the environment that pod's nats container declares (parsePod).
-func readRender(ctx context.Context, hub KubeHub) (*Render, error) {
-	cm, err := hub.Client.CoreV1().ConfigMaps(hub.Namespace).Get(ctx, hub.ConfigMap, metav1.GetOptions{})
-	if err != nil {
-		return nil, unknownf(StepPreflight, err, "read ConfigMap %s/%s", hub.Namespace, hub.ConfigMap)
+// newRender is the render src describes, parsed once for each declared server with the
+// environment that server starts with (parsePod). A source that names no declared server, a server
+// with no name or a name twice, no store, no pinned version and sha256 digest, or a start file its
+// files do not hold, is UNKNOWN: the parse would check less than the servers run.
+func newRender(src *Source) (*Render, error) {
+	if src == nil {
+		return nil, unknownf(StepPreflight, nil, "the hub's host read nothing of how its servers start")
 	}
-	set, err := hub.Client.AppsV1().StatefulSets(hub.Namespace).Get(ctx, hub.StatefulSet, metav1.GetOptions{})
-	if err != nil {
-		return nil, unknownf(StepPreflight, err, "read StatefulSet %s/%s", hub.Namespace, hub.StatefulSet)
+	where := src.Namespace + "/" + src.ConfigMapName
+	switch {
+	case len(src.Servers) == 0:
+		return nil, unknownf(StepPreflight, nil, "the render %s names no declared server", where)
+	case src.ClaimTemplate == "":
+		return nil, unknownf(StepPreflight, nil, "the render %s names no claim template for its servers' stores", where)
+	case src.Image.Version == "" || !imageDigest.MatchString(src.Image.Digest):
+		return nil, unknownf(StepPreflight, nil, "the render %s pins no nats-server version and sha256 digest (image %q)", where, src.Image.Reference)
 	}
-	spec, err := readNatsSpec(set, hub.ConfigMap)
-	if err != nil {
-		return nil, err
-	}
-	if len(cm.BinaryData) > 0 {
-		return nil, unknownf(StepPreflight, nil, "ConfigMap %s/%s holds binaryData %v, which the reader does not read", hub.Namespace, hub.ConfigMap, sortedKeys(cm.BinaryData))
-	}
-	if _, ok := cm.Data[spec.configFile]; !ok {
-		return nil, unknownf(StepPreflight, nil, "ConfigMap %s/%s holds no %s, the file the nats container starts with", hub.Namespace, hub.ConfigMap, spec.configFile)
+	if _, ok := src.Files[src.ConfigFile]; !ok {
+		return nil, unknownf(StepPreflight, nil, "ConfigMap %s/%s holds no %s, the file the nats container starts with", src.Namespace, src.ConfigMapName, src.ConfigFile)
 	}
 	r := &Render{
-		Namespace: hub.Namespace, ConfigMapName: hub.ConfigMap, StatefulSetName: hub.StatefulSet,
-		ResourceVersion: cm.ResourceVersion, Files: cm.Data, ConfigFile: spec.configFile,
-		Servers: spec.servers, Image: spec.image, UpdateRevision: spec.updateRevision,
-		ClaimTemplate: spec.claimTemplate,
+		Namespace: src.Namespace, ConfigMapName: src.ConfigMapName, StatefulSetName: src.StatefulSetName,
+		ResourceVersion: src.ResourceVersion, Files: src.Files, ConfigFile: src.ConfigFile,
+		Servers: make([]string, len(src.Servers)), Image: src.Image, UpdateRevision: src.UpdateRevision,
+		ClaimTemplate: src.ClaimTemplate,
 		Digests:       map[string]string{}, Unresolved: map[string][]string{}, parsed: map[string]map[string]any{},
+	}
+	named := map[string]bool{}
+	for i, server := range src.Servers {
+		if server.Name == "" || named[server.Name] {
+			return nil, unknownf(StepPreflight, nil, "the render %s names a declared server %q with no name or twice", where, server.Name)
+		}
+		named[server.Name] = true
+		r.Servers[i] = server.Name
 	}
 	if err := checkIncludes(r); err != nil {
 		return nil, err
@@ -182,120 +227,29 @@ func readRender(ctx context.Context, hub KubeHub) (*Render, error) {
 		return nil, unknownf(StepPreflight, err, "make a directory for the render's files")
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	for name, text := range cm.Data {
+	for name, text := range src.Files {
 		// A ConfigMap key is [-._a-zA-Z0-9]+ (Kubernetes validation), so it is one file name; the
 		// check stands in case an API server let another through.
 		if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-			return nil, unknownf(StepPreflight, nil, "ConfigMap %s/%s holds the key %q, which is no file name", hub.Namespace, hub.ConfigMap, name)
+			return nil, unknownf(StepPreflight, nil, "ConfigMap %s/%s holds the key %q, which is no file name", src.Namespace, src.ConfigMapName, name)
 		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			return nil, unknownf(StepPreflight, err, "write the render's %s", name)
 		}
 	}
-	for _, pod := range spec.servers {
-		parsed, digest, unresolved, err := parsePod(dir, r, spec, pod)
+	for _, server := range src.Servers {
+		parsed, digest, unresolved, err := parsePod(dir, r, server)
 		if err != nil {
 			return nil, err
 		}
-		r.parsed[pod] = parsed
+		r.parsed[server.Name] = parsed
 		if len(unresolved) > 0 {
-			r.Unresolved[pod] = unresolved
+			r.Unresolved[server.Name] = unresolved
 		} else {
-			r.Digests[pod] = digest
+			r.Digests[server.Name] = digest
 		}
 	}
 	return r, nil
-}
-
-// readNatsSpec reads how the StatefulSet starts nats-server: its pods, the pinned image, the one
-// configuration file it starts with and the ConfigMap that file comes from, the container's
-// environment, the one claim template and the update revision. Anything but the chart's shape is
-// UNKNOWN, naming it: a command, another argument or a second configuration source would make the
-// render read here something other than what the pods run.
-func readNatsSpec(set *appsv1.StatefulSet, configMap string) (natsSpec, error) {
-	where := set.Namespace + "/" + set.Name
-	servers, err := statefulSetPods(set)
-	if err != nil {
-		return natsSpec{}, err
-	}
-	spec := natsSpec{updateRevision: set.Status.UpdateRevision, servers: servers}
-	if spec.updateRevision == "" {
-		return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s reports no status.updateRevision", where)
-	}
-	var c *corev1.Container
-	for i := range set.Spec.Template.Spec.Containers {
-		if set.Spec.Template.Spec.Containers[i].Name == natsContainer {
-			c = &set.Spec.Template.Spec.Containers[i]
-		}
-	}
-	if c == nil {
-		return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s has no container %q", where, natsContainer)
-	}
-	image, err := parseImageRef(c.Image)
-	if err != nil {
-		return natsSpec{}, err
-	}
-	spec.image = image
-	if len(c.Command) > 0 {
-		return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s's nats container sets a command %q; the reader reads only the image's own entrypoint with --config", where, c.Command)
-	}
-	configPath, ok := configFlag(c.Args)
-	if !ok || !path.IsAbs(configPath) || path.Clean(configPath) != configPath {
-		return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s's nats container starts with arguments %q, not --config <absolute file> alone", where, c.Args)
-	}
-	dir, file := path.Split(configPath)
-	dir = path.Clean(dir)
-	var volume string
-	for _, m := range c.VolumeMounts {
-		if path.Clean(m.MountPath) == dir {
-			if m.SubPath != "" || m.SubPathExpr != "" {
-				return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s mounts %s from a subPath", where, dir)
-			}
-			volume = m.Name
-		}
-	}
-	var source *corev1.ConfigMapVolumeSource
-	for _, v := range set.Spec.Template.Spec.Volumes {
-		if v.Name == volume {
-			source = v.ConfigMap
-		}
-	}
-	switch {
-	case volume == "" || source == nil:
-		return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s's nats container reads %s from no ConfigMap volume", where, configPath)
-	case source.Name != configMap:
-		return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s's nats container reads %s from ConfigMap %s, not %s", where, configPath, source.Name, configMap)
-	case len(source.Items) > 0:
-		return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s maps ConfigMap %s's keys to other paths (items)", where, configMap)
-	}
-	spec.configFile = file
-	spec.env = c.Env
-	spec.envFrom = len(c.EnvFrom) > 0
-	if n := len(set.Spec.VolumeClaimTemplates); n != 1 {
-		return natsSpec{}, unknownf(StepPreflight, nil, "StatefulSet %s has %d volume claim templates, not the one JetStream claim", where, n)
-	}
-	spec.claimTemplate = set.Spec.VolumeClaimTemplates[0].Name
-	return spec, nil
-}
-
-// configFlag is the configuration file args name, when args are one configuration flag and its
-// value alone, in a spelling nats-server's flag set takes (-c, -config, --config; server/opts.go
-// ConfigureOptions).
-func configFlag(args []string) (string, bool) {
-	flags := []string{"-c", "-config", "--config"}
-	switch len(args) {
-	case 1:
-		for _, f := range flags {
-			if value, ok := strings.CutPrefix(args[0], f+"="); ok {
-				return value, value != ""
-			}
-		}
-	case 2:
-		if slices.Contains(flags, args[0]) {
-			return args[1], args[1] != ""
-		}
-	}
-	return "", false
 }
 
 // envMu serialises parsePod: nats-server's conf package reads a configuration's variables from
@@ -307,21 +261,14 @@ var envMu sync.Mutex
 // (v2.15.1 conf/parse.go:389-391); an included file's error wraps the same text.
 var missingVariable = regexp.MustCompile(`variable reference for '([^']*)' on line [0-9]+ can not be found`)
 
-// podEnv is one environment variable of the nats container as a pod sees it: its value when the
-// reader can know it from the pod spec, else where it comes from.
-type podEnv struct {
-	value  string
-	known  bool
-	source string
-}
-
-// parsePod parses the render as pod's nats-server parses it: with conf.ParseFileWithChecks, the
+// parsePod parses the render as server's nats-server parses it: with conf.ParseFileWithChecks, the
 // parse under nats-server's conf.ParseFileWithChecksDigest (server/opts.go:1077), over the files in
-// dir, with each variable the render references set to the value pod's nats container gives it.
-// It sets only the variables the parse asks for, each found from the parser's own "can not be
-// found" error, and unsets every name the container declares for the parse's length, so no value of
-// the operator's own process stands in for the pod's. A name the container does not declare is
-// left as the process holds it, since other goroutines read the environment too; so before the
+// dir, with each variable the render references set to the value server's environment gives it
+// (ServerSource.Env, the pod's nats container's for KubeHub). It sets only the variables the parse
+// asks for, each found from the parser's own "can not be found" error, and unsets every name the
+// container declares for the parse's length, so no value of the operator's own process stands in
+// for the pod's. A name the container does not declare is left as the process holds it, since
+// other goroutines read the environment too; so before the
 // parse it reads every name the render references (variableReferences), and one the container does
 // not declare that this process's environment holds is UNKNOWN, since the conf parser would read the
 // operator's value for it (a name the render defines itself and the environment also holds is
@@ -335,20 +282,17 @@ type podEnv struct {
 // its source: the parse still checks the render around it, and its digest is then not the pod's. A
 // variable the container does not declare, a parse that fails, or a value read from a file the
 // ConfigMap does not hold is UNKNOWN.
-func parsePod(dir string, r *Render, spec natsSpec, pod string) (map[string]any, string, []string, error) {
-	env := resolvePodEnv(spec.env, pod, r.Namespace)
+func parsePod(dir string, r *Render, server ServerSource) (map[string]any, string, []string, error) {
+	pod, env := server.Name, server.Env
 	envMu.Lock()
 	defer envMu.Unlock()
 	saved := map[string]*string{}
-	for _, e := range spec.env {
-		if _, done := saved[e.Name]; done {
-			continue
+	for name := range env {
+		saved[name] = nil
+		if value, ok := os.LookupEnv(name); ok {
+			saved[name] = &value
 		}
-		saved[e.Name] = nil
-		if value, ok := os.LookupEnv(e.Name); ok {
-			saved[e.Name] = &value
-		}
-		_ = os.Unsetenv(e.Name)
+		_ = os.Unsetenv(name)
 	}
 	defer func() {
 		for name, value := range saved {
@@ -366,7 +310,7 @@ func parsePod(dir string, r *Render, spec natsSpec, pod string) (map[string]any,
 			}
 			if _, held := os.LookupEnv(ref); held {
 				what := "which the nats container's env does not declare, and this process's environment holds, so the parse would read the operator's value for the pod's"
-				if spec.envFrom {
+				if server.EnvFrom {
 					what += " (the container also takes envFrom, whose names the reader does not list)"
 				}
 				return nil, "", nil, unknownf(StepPreflight, nil, "the render %s/%s references $%s in %s, %s", r.Namespace, r.ConfigMapName, ref, name, what)
@@ -398,28 +342,28 @@ func parsePod(dir string, r *Render, spec natsSpec, pod string) (map[string]any,
 		value, declared := env[name]
 		if !declared || set[name] {
 			what := "which the nats container's env does not declare"
-			if spec.envFrom {
+			if server.EnvFrom {
 				what += " (it also takes envFrom, whose names the reader does not list)"
 			}
 			return nil, "", nil, unknownf(StepPreflight, err, "the render %s/%s references $%s, %s", r.Namespace, r.ConfigMapName, name, what)
 		}
 		set[name] = true
-		if value.known {
-			if inc, found := firstInclude(value.value); found {
+		if value.Known {
+			if inc, found := firstInclude(value.Value); found {
 				what := "an include of " + quotedPath(inc.path)
 				if !inc.read {
 					what = "an include whose quoted path does not close"
 				}
 				return nil, "", nil, unknownf(StepPreflight, nil, "the nats container's env gives $%s, which the render %s/%s references, a value for %s that holds %s: nats-server's parser reads a variable's value as configuration, so the parse would open an include in it relative to this process's working directory, outside the ConfigMap", name, r.Namespace, r.ConfigMapName, pod, what)
 			}
-			if refs := variableReferences(value.value); len(refs) > 0 {
+			if refs := variableReferences(value.Value); len(refs) > 0 {
 				return nil, "", nil, unknownf(StepPreflight, nil, "the nats container's env gives $%s, which the render %s/%s references, a value for %s that references the variable %q: nats-server's parser reads a variable's value as configuration, so the parse would read that variable from this process's environment", name, r.Namespace, r.ConfigMapName, pod, refs[0])
 			}
-			_ = os.Setenv(name, value.value)
+			_ = os.Setenv(name, value.Value)
 			continue
 		}
 		_ = os.Setenv(name, `"writerhold-unresolved-`+name+`"`)
-		unresolved = append(unresolved, "$"+name+" ("+value.source+")")
+		unresolved = append(unresolved, "$"+name+" ("+value.Source+")")
 	}
 }
 
@@ -475,7 +419,7 @@ func variableReferences(text string) []string {
 
 // checkIncludes refuses, before any file is written or parsed, a render whose files hold an
 // include whose path is not exactly a key of r.Files: a ConfigMap key holds no `/` (Kubernetes
-// validates it, and readRender refuses one that does), so conf.ParseFileWithChecks, which joins
+// validates it, and newRender refuses one that does), so conf.ParseFileWithChecks, which joins
 // an include's path to the directory of the file that holds it, opens from a file of the
 // ConfigMap no file but the ConfigMap's own. The parse also reads as configuration the value of
 // each variable it sets from the nats container's env, with no file around it, and parsePod
@@ -650,75 +594,6 @@ func configDigest(parsed map[string]any) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("sha256:%x", digest.Sum(nil)), nil
-}
-
-// resolvePodEnv is the nats container's environment as pod sees it, in the container's order:
-// a literal value with Kubernetes' $(NAME) references to earlier entries expanded, and the
-// fieldRefs metadata.name and metadata.namespace, are known; every other source is named, and so
-// is a value that expands an entry of such a source. A later entry of a name replaces an earlier,
-// as the kubelet does.
-func resolvePodEnv(env []corev1.EnvVar, pod, namespace string) map[string]podEnv {
-	out := map[string]podEnv{}
-	for _, e := range env {
-		switch from := e.ValueFrom; {
-		case from == nil:
-			out[e.Name] = expandEnv(e.Value, out)
-		case from.FieldRef != nil && from.FieldRef.FieldPath == "metadata.name":
-			out[e.Name] = podEnv{value: pod, known: true}
-		case from.FieldRef != nil && from.FieldRef.FieldPath == "metadata.namespace":
-			out[e.Name] = podEnv{value: namespace, known: true}
-		case from.FieldRef != nil:
-			out[e.Name] = podEnv{source: "fieldRef " + from.FieldRef.FieldPath}
-		case from.SecretKeyRef != nil:
-			out[e.Name] = podEnv{source: "secretKeyRef " + from.SecretKeyRef.Name + "/" + from.SecretKeyRef.Key}
-		case from.ConfigMapKeyRef != nil:
-			out[e.Name] = podEnv{source: "configMapKeyRef " + from.ConfigMapKeyRef.Name + "/" + from.ConfigMapKeyRef.Key}
-		case from.ResourceFieldRef != nil:
-			out[e.Name] = podEnv{source: "resourceFieldRef " + from.ResourceFieldRef.Resource}
-		default:
-			out[e.Name] = podEnv{source: "a valueFrom the reader does not read"}
-		}
-	}
-	return out
-}
-
-// expandEnv expands value as the kubelet expands an env value (Kubernetes'
-// third_party/forked/golang/expansion): $$ is a literal $, $(NAME) is NAME's value when an earlier
-// entry declares it and stays as written otherwise, and any other $ is literal. A reference to an
-// entry whose value the reader cannot know makes this one unknown too, naming it.
-func expandEnv(value string, earlier map[string]podEnv) podEnv {
-	var b strings.Builder
-	for i := 0; i < len(value); i++ {
-		if value[i] != '$' || i+1 == len(value) {
-			b.WriteByte(value[i])
-			continue
-		}
-		switch next := value[i+1]; {
-		case next == '$':
-			b.WriteByte('$')
-			i++
-		case next == '(':
-			end := strings.IndexByte(value[i+2:], ')')
-			if end < 0 {
-				b.WriteString(value[i:])
-				return podEnv{value: b.String(), known: true}
-			}
-			name := value[i+2 : i+2+end]
-			ref, ok := earlier[name]
-			switch {
-			case !ok:
-				b.WriteString("$(" + name + ")")
-			case !ref.known:
-				return podEnv{source: "$(" + name + ") of " + ref.source}
-			default:
-				b.WriteString(ref.value)
-			}
-			i += 2 + end
-		default:
-			b.WriteByte('$')
-		}
-	}
-	return podEnv{value: b.String(), known: true}
 }
 
 // confToken is a value of nats-server's pedantic parse (conf.token, unexported), which carries the

@@ -44,7 +44,7 @@ const metaGroupName = "_meta_"
 // term, no leader or a server that does not answer, discards the listing, and the barrier and the
 // listing are made again.
 type MetaBarrier struct {
-	Hub      KubeHub
+	Hub      Hub
 	Declared Declared
 	HoldID   string
 }

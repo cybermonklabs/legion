@@ -263,6 +263,18 @@ func KubeDaemonDeployments(client kubernetes.Interface) DaemonDeployments {
 	}
 }
 
+// daemonDeployments is KubeDaemonDeployments on the operator's Kubernetes client (Operator.Kube),
+// or, with none, a reader whose every read fails naming what it lacks, so the readers of the
+// daemon stores fail and the census, or hub-restore's abort, is UNKNOWN.
+func (op *Operator) daemonDeployments() DaemonDeployments {
+	if op.Kube == nil {
+		return func(context.Context) ([]DaemonDeployment, error) {
+			return nil, fmt.Errorf("the hold has no Kubernetes client to list the Deployments of namespace %s and read ConfigMap %s/%s with", DaemonNamespace, RetiredStoresNamespace, RetiredStoresConfigMap)
+		}
+	}
+	return KubeDaemonDeployments(op.Kube)
+}
+
 // ErrNoStoreWriter is a census run with no writer of the daemon stores' StreamIDs: a store left
 // with a recreated stream's old identity would resume against sequences of a stream that is gone,
 // so the census is UNKNOWN rather than done.
@@ -502,14 +514,17 @@ func (w *heldWord) census() HeldCommand {
 		// read: with a reader that cannot read a store, the census is UNKNOWN and removes
 		// nothing. The daemons' Deployments and the retired projects' entries, which both
 		// readers of the daemon stores check each store's address against, are read with the
-		// hold's own Kubernetes client.
-		deployments := KubeDaemonDeployments(w.op.Hub.Client)
+		// hold's own Kubernetes client (Operator.Kube).
+		deployments := w.op.daemonDeployments()
 		// The census's listings run inside the hold's meta barrier on the declared servers, the
-		// StatefulSet's pods as they stand now, on the census's own connection: it decides
-		// nothing on a listing that no one meta leader answered with its barrier.
-		pods, err := w.op.Hub.Pods(ctx)
+		// Host's as they stand now (the StatefulSet's pods), on the census's own connection: it
+		// decides nothing on a listing that no one meta leader answered with its barrier.
+		if w.op.Hub.Host == nil {
+			return nil, nil, noHost(StepCensus)
+		}
+		pods, err := w.op.Hub.Host.Servers(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, hostUnknown(StepCensus, err, "read the declared servers")
 		}
 		declared := make(Declared, len(pods))
 		for index, pod := range pods {

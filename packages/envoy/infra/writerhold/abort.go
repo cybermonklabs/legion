@@ -197,8 +197,8 @@ func abortPrepared(ctx context.Context, records *holdrecord.Client, row holdreco
 // abortReconcile is hub-restore's abort's reconcile of the daemon stores after a done prove: the
 // restore put ENVOY_NOTIFICATIONS back, so each daemon store's recorded stream identity is checked
 // before the release admits the daemons. Its families are the cutover rows' daemon/<P> families;
-// each store is read at the address its one source names (KubeDaemonDeployments, the hold's own
-// Kubernetes client: its daemon's Deployment, or a retired project's entry of
+// each store is read at the address its one source names (KubeDaemonDeployments, on the hold's own
+// Kubernetes client, Operator.Kube: its daemon's Deployment, or a retired project's entry of
 // RetiredStoresConfigMap), with the operator's own --daemon-database entries, by stores, the
 // writer Deps.Readers.Stores names (none in this build: CensusReaders). The abort goes on only when
 // the writer's result places every daemon family in exactly one list (StreamIDResult.Covers), each
@@ -223,7 +223,7 @@ func abortReconcile(ctx context.Context, records *holdrecord.Client, op *Operato
 		return nil, unknownf(StepPreflight, err, "connect to reconcile the daemon stores")
 	}
 	defer nc.Close()
-	return reconcileStreamIDs(ctx, nc, stores, KubeDaemonDeployments(op.Hub.Client), families, o.daemonDatabases, stdout)
+	return reconcileStreamIDs(ctx, nc, stores, op.daemonDeployments(), families, o.daemonDatabases, stdout)
 }
 
 // printStopRecords prints what each stopped command left, as abort's latest intent carries it, in
@@ -249,11 +249,16 @@ func printStopRecords(stdout io.Writer, d holdrecord.Done) {
 // a restore puts it): when that name answers 404, or another numeric id than the prove recorded, the
 // proven disk is gone, and the refusal names it, so the stop it writes records the gone disk and the
 // operator restores the target onto another disk and proves it again; when the proven disk is still
-// there, the refusal says to restore the target back onto it. Any other answer is UNKNOWN.
+// there, the refusal says to restore the target back onto it. Any other answer, and a hub whose
+// Host has no persistent disks (Operator.disks), is UNKNOWN.
 func abortDisks(ctx context.Context, op *Operator, d holdrecord.Done) error {
 	want, ok := holdrecord.Expected(d)
 	if !ok {
 		return unknownf(StepPreflight, nil, "the hold's journal holds no step-1 map")
+	}
+	disks, err := op.disks()
+	if err != nil {
+		return err
 	}
 	read, bindings, err := readDisks(ctx, op)
 	if err != nil {
@@ -268,7 +273,7 @@ func abortDisks(ctx context.Context, op *Operator, d holdrecord.Done) error {
 		}
 		ref := bindings[t].Disk
 		ref.Name = name
-		id, err := op.Disks.DiskID(ctx, ref)
+		id, err := disks.DiskID(ctx, ref)
 		switch {
 		case errors.Is(err, ErrDiskNotFound):
 			gone = append(gone, fmt.Sprintf("the done prove's disk of %s is gone: %s answers 404", t, ref))

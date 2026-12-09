@@ -51,8 +51,8 @@ func (c *countedDisks) arm(n int, hook func()) {
 func TestHoldReleaseReadsTheDisksAgainAfterItsMove(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
-	counted := &countedDisks{Disks: h.op.Disks}
-	h.op.Disks = counted
+	counted := &countedDisks{Disks: h.hubDisks()}
+	h.setHubDisks(counted)
 	ctx := context.Background()
 	id := h.hubRestoreHold()
 	h.disks.Remake(0)

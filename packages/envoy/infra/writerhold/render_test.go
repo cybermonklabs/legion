@@ -108,10 +108,11 @@ func claimObjects() []runtime.Object {
 // (stackDisks).
 func renderDisks() stackDisks { return stackDisks{holdtest.NewDisks(3)} }
 
-// renderHub is the clustered hub on a fake API server holding objects.
+// renderHub is the clustered hub on a fake API server holding objects, its claims' disks
+// renderDisks.
 func renderHub(objects ...runtime.Object) (KubeHub, *fake.Clientset) {
 	client := fake.NewClientset(objects...)
-	return KubeHub{Client: client, Namespace: DefaultNamespace, StatefulSet: DefaultStatefulSet, ConfigMap: DefaultConfigMap}, client
+	return KubeHub{Client: client, Namespace: DefaultNamespace, StatefulSet: DefaultStatefulSet, ConfigMap: DefaultConfigMap, Disks: renderDisks()}, client
 }
 
 // precondition runs Precondition on a fake hub holding natsConf, authConf and the chart's
@@ -440,7 +441,6 @@ func TestHoldThePreconditionReads(t *testing.T) {
 		holdtest.RenderConfigMap(holdtest.ChartNatsConf, holdtest.AuthConf(t, keys)),
 		chartStatefulSet(renderImage, holdtest.ChartEnv(3)),
 	}, claimObjects()...)
-	disks := renderDisks()
 	run := func(rights []operatorRight) (*[]string, error) {
 		hub, client := renderHub(objects...)
 		asked := grantOnly(client, rights)
@@ -448,7 +448,7 @@ func TestHoldThePreconditionReads(t *testing.T) {
 		if err != nil {
 			return asked, err
 		}
-		_, err = ReadClaims(t.Context(), hub, r, disks)
+		_, err = ReadClaims(t.Context(), hub, r)
 		return asked, err
 	}
 

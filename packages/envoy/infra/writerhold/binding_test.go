@@ -178,12 +178,11 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 
 	t.Run(half.name, func(t *testing.T) {
 		hub, _ := renderHub(objects(measured, half.image, half.imageID, nil)...)
-		disks := renderDisks()
 		r, err := Precondition(ctx, hub)
 		require.NoError(t, err)
 		require.Equal(t, half.version, r.Image.Version)
 		require.Equal(t, half.tag, r.Image.Tag)
-		claims, err := ReadClaims(ctx, hub, r, disks)
+		claims, err := ReadClaims(ctx, hub, r)
 		require.NoError(t, err)
 		want := claims[r.Claim("envoy-nats-0")]
 		require.Equal(t, ClaimBinding{Claim: "envoy-nats-js-envoy-nats-0", Volume: "pv-envoy-nats-0", Disk: renderDisk(0), DiskID: "7000000000000000000"}, want)
@@ -204,7 +203,7 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 			require.NotEqual(t, r.Digests["envoy-nats-0"], r.Digests["envoy-nats-1"], "each pod's digest holds its own server_name")
 			t.Logf("measured (%s): /varz version %s, config_digest %s, reader's digest for envoy-nats-0 %s, for envoy-nats-1 %s",
 				half.name, varz.Version, varz.ConfigDigest, r.Digests["envoy-nats-0"], r.Digests["envoy-nats-1"])
-			require.NoError(t, r.ProveBinding(ctx, hub, disks, "envoy-nats-0", varz, want), "the pod that runs the checked binary and configuration")
+			require.NoError(t, r.ProveBinding(ctx, hub, "envoy-nats-0", varz, want), "the pod that runs the checked binary and configuration")
 		})
 
 		t.Run("control: the other half's tuple with the linked server is refused, naming both versions", func(t *testing.T) {
@@ -212,7 +211,7 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 			ro, err := Precondition(ctx, other)
 			require.NoError(t, err)
 			require.Equal(t, otherHalf.version, ro.Image.Version)
-			requireRefusal(t, ro.ProveBinding(ctx, other, disks, "envoy-nats-0", varz, want), StepProof,
+			requireRefusal(t, ro.ProveBinding(ctx, other, "envoy-nats-0", varz, want), StepProof,
 				fmt.Sprintf(`pod envoy-nats-0's server reports version %q, not %s of the pinned tag %s`, half.version, otherHalf.version, otherHalf.tag))
 		})
 
@@ -220,7 +219,7 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 			other, _ := renderHub(objects(measured, half.image, half.imageID, func(o []runtime.Object) {
 				o[2].(*corev1.Pod).Status.ContainerStatuses[1].ImageID = half.repository + "@sha256:" + strings.Repeat("f", 64)
 			})...)
-			requireRefusal(t, r.ProveBinding(ctx, other, disks, "envoy-nats-0", varz, want), StepProof,
+			requireRefusal(t, r.ProveBinding(ctx, other, "envoy-nats-0", varz, want), StepProof,
 				"pod envoy-nats-0 runs image sha256:"+strings.Repeat("f", 64)+", not the pinned "+half.image)
 		})
 
@@ -240,7 +239,7 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 			rc, err := Precondition(ctx, other)
 			require.NoError(t, err)
 			require.NotEqual(t, varz.ConfigDigest, rc.Digests["envoy-nats-0"])
-			requireRefusal(t, rc.ProveBinding(ctx, other, disks, "envoy-nats-0", varz, want), StepProof,
+			requireRefusal(t, rc.ProveBinding(ctx, other, "envoy-nats-0", varz, want), StepProof,
 				"pod envoy-nats-0's server reports config_digest \""+varz.ConfigDigest+"\", not "+rc.Digests["envoy-nats-0"])
 			server.Restart(t, changed)
 			restarted := readVarz(t, server)
@@ -269,10 +268,10 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, rp.Digests)
 			require.Contains(t, rp.Unresolved["envoy-nats-0"], "$NATS_ROUTE_PASSWORD (secretKeyRef envoy-nats-route/route-1)")
-			require.NoError(t, rp.ProveBinding(ctx, production, disks, "envoy-nats-0", varz, want))
+			require.NoError(t, rp.ProveBinding(ctx, production, "envoy-nats-0", varz, want))
 			other := varz
 			other.Version = "2.15.0"
-			requireRefusal(t, rp.ProveBinding(ctx, production, disks, "envoy-nats-0", other, want), StepProof, `reports version "2.15.0"`)
+			requireRefusal(t, rp.ProveBinding(ctx, production, "envoy-nats-0", other, want), StepProof, `reports version "2.15.0"`)
 		})
 		t.Run("the production Disks reads compute.disks.get's id", func(t *testing.T) {
 			var mu sync.Mutex
@@ -348,14 +347,16 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				other, _ := renderHub(objects(measured, half.image, half.imageID, c.change)...)
-				requireRefusal(t, r.ProveBinding(ctx, other, disks, "envoy-nats-0", varz, want), StepProof, c.names...)
+				requireRefusal(t, r.ProveBinding(ctx, other, "envoy-nats-0", varz, want), StepProof, c.names...)
 			})
 		}
 
 		t.Run("a disk made again under its old name", func(t *testing.T) {
 			recreated := holdtest.NewDisks(3)
 			recreated.Set(holdtest.Name(0), 7100000000000000000)
-			requireRefusal(t, r.ProveBinding(ctx, hub, stackDisks{recreated}, "envoy-nats-0", varz, want), StepProof,
+			remade := hub
+			remade.Disks = stackDisks{recreated}
+			requireRefusal(t, r.ProveBinding(ctx, remade, "envoy-nats-0", varz, want), StepProof,
 				"claim envoy-nats-js-envoy-nats-0's disk "+renderDisk(0).String()+" has id 7100000000000000000, not 7000000000000000000")
 		})
 
@@ -363,7 +364,7 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 			other, _ := renderHub(objects(measured, half.image, half.imageID, func(o []runtime.Object) {
 				o[2].(*corev1.Pod).Status.ContainerStatuses = o[2].(*corev1.Pod).Status.ContainerStatuses[:1]
 			})...)
-			requireUnknown(t, r.ProveBinding(ctx, other, disks, "envoy-nats-0", varz, want), StepProof, "pod envoy-nats-0 reports no status of its nats container")
+			requireUnknown(t, r.ProveBinding(ctx, other, "envoy-nats-0", varz, want), StepProof, "pod envoy-nats-0 reports no status of its nats container")
 		})
 
 		for _, reference := range []string{

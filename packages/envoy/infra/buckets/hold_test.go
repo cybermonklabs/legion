@@ -55,9 +55,9 @@ func newHeldBuckets(t *testing.T) *heldBuckets {
 	t.Setenv(bus.ReplicasEnvVar, "3")
 	s := holdtest.Start(t)
 	op := &writerhold.Operator{
-		Hub: writerhold.KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
-			ConfigMap: holdtest.ConfigMap, Forward: s.Kube},
-		Disks:        stackDisks{holdtest.NewDisks(len(s.Cluster.Servers))},
+		Hub: writerhold.Hub{Host: writerhold.KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
+			ConfigMap: holdtest.ConfigMap, Forward: s.Kube, Disks: stackDisks{holdtest.NewDisks(len(s.Cluster.Servers))}}},
+		Kube:         s.Kube.Client,
 		URLs:         s.Cluster.URLs(),
 		Connect:      s.ConnectOperator,
 		ProbeToken:   func() (string, error) { return s.ProbeToken(), nil },

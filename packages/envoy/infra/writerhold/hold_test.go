@@ -89,9 +89,9 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 	s := holdtest.StartWith(t, opts)
 	disks := holdtest.NewDisks(len(s.Cluster.Servers))
 	op := &Operator{
-		Hub: KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
-			ConfigMap: holdtest.ConfigMap, Forward: s.Kube},
-		Disks:        stackDisks{disks},
+		Hub: Hub{Host: KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
+			ConfigMap: holdtest.ConfigMap, Forward: s.Kube, Disks: stackDisks{disks}}},
+		Kube:         s.Kube.Client,
 		URLs:         s.Cluster.URLs(),
 		Connect:      s.ConnectOperator,
 		ProbeToken:   func() (string, error) { return s.ProbeToken(), nil },
@@ -107,6 +107,16 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 		ServingBroker: h.brokers.route(brokerClusterA).Read,
 	}
 	return h
+}
+
+// hubDisks are the disks behind the claims of h's hub (its KubeHub's Disks).
+func (h *heldStack) hubDisks() Disks { return h.op.Hub.Host.(KubeHub).Disks }
+
+// setHubDisks puts disks behind the claims of h's hub, in its KubeHub.
+func (h *heldStack) setHubDisks(disks Disks) {
+	host := h.op.Hub.Host.(KubeHub)
+	host.Disks = disks
+	h.op.Hub.Host = host
 }
 
 // commonArgs are the flags every writing command takes, which the row's Deps stand in for.

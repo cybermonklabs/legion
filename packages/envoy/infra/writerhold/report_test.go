@@ -33,7 +33,7 @@ const holdAwareName = "envoy-auth test hold-aware"
 type calloutRig struct {
 	cluster  *testnats.Cluster
 	kube     *holdtest.Kube
-	hub      KubeHub
+	hub      Hub
 	keys     testnats.CalloutKeys
 	callout  *callout
 	service  *natsgo.Conn
@@ -833,7 +833,7 @@ func TestHoldReportTheCallerAfterItsReconnect(t *testing.T) {
 func TestHoldReportStopsOnANoHoldReadReplica(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := rowContext(t)
-	render, err := Precondition(ctx, h.op.Hub)
+	render, err := Precondition(ctx, h.op.Hub.Host)
 	require.NoError(t, err)
 	declared, err := Discover(ctx, h.op.Hub)
 	require.NoError(t, err)

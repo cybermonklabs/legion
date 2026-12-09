@@ -12,14 +12,15 @@ var ErrNoKeyStore = errors.New("no key store: Deps.Keys is nil")
 
 // Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|census` and
 // `envoy-infra buckets`, reach outside the process. RealDeps gives a real run's: the broker's
-// routes and the hub that HubFlags names. A test, of this package or of infra/buckets, gives its
-// own to Command, StreamsCommand or buckets.Command. The hold's flags are required and checked
-// whatever Deps a run takes; a test's functions need not read them.
+// routes and the hub that HubFlags names. NewDeps composes the same from another key store, hub
+// reach and serving broker's read. A test, of this package or of infra/buckets, gives its own to
+// Command, StreamsCommand or buckets.Command. The hold's flags are required and checked whatever
+// Deps a run takes; a test's functions need not read them.
 type Deps struct {
 	// Records opens the operator's client of the broker's hold routes h names, with the signing key
 	// when signing.
 	Records func(ctx context.Context, h HubFlags, signing bool) (*holdrecord.Client, error)
-	// Operator is the operator's reach of the hub h names: its Kubernetes objects, its NATS
+	// Operator is the operator's reach of the hub h names: its servers through a Host, its NATS
 	// connections and the probe.
 	Operator func(ctx context.Context, h HubFlags) (*Operator, error)
 	// Keys opens the signing key's store, which `hold keygen` writes; with none, keygen fails with
@@ -36,18 +37,25 @@ type Deps struct {
 	ServingBroker func(ctx context.Context, sel BrokerSelection) (BrokerReading, error)
 }
 
-// RealDeps are a real run's Deps: the broker's routes with the operator's token and the hold key
-// from Secret Manager (openRecords), the hub (openOperator), and the serving broker's read through
+// RealDeps are a real run's Deps (NewDeps): the hold key from Secret Manager (openKeys), the hub
+// through KubeHub with ComputeDisks (openOperator), and the serving broker's read through
 // InClusterRoute. They hold no census readers: Readers is for cmd/envoy-infra to set.
 func RealDeps() Deps {
-	return Deps{
-		Records: func(ctx context.Context, h HubFlags, signing bool) (*holdrecord.Client, error) {
-			return openRecords(ctx, h, signing, openKeys)
-		},
-		Operator:      openOperator,
-		Keys:          openKeys,
-		ServingBroker: InClusterRoute().Read,
+	return NewDeps(openKeys, openOperator, InClusterRoute().Read)
+}
+
+// NewDeps are the Deps of keys, the signing key's store, operator, the hub's reach, and
+// servingBroker, the serving broker's read: the broker's routes with the operator's token and the
+// hold key read from the store keys opens (openRecords), the one `hold keygen` writes too, so every
+// command signs with the key keygen made. With keys nil, keygen and every signing client fail with
+// ErrNoKeyStore. They hold no census readers.
+func NewDeps(keys func(ctx context.Context) (KeyStore, error), operator func(ctx context.Context, h HubFlags) (*Operator, error),
+	servingBroker func(ctx context.Context, sel BrokerSelection) (BrokerReading, error)) Deps {
+	d := Deps{Operator: operator, Keys: keys, ServingBroker: servingBroker}
+	d.Records = func(ctx context.Context, h HubFlags, signing bool) (*holdrecord.Client, error) {
+		return openRecords(ctx, h, signing, d.keyStore)
 	}
+	return d
 }
 
 // keyStore opens d's key store, or answers ErrNoKeyStore when it names none.

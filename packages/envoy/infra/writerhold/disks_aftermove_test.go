@@ -49,8 +49,8 @@ func (f *failingDisks) failAfter(n int) {
 func TestHoldADiskReadThatFailsAfterTheMoveClaimsNoChange(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
-	failing := &failingDisks{Disks: h.op.Disks}
-	h.op.Disks = failing
+	failing := &failingDisks{Disks: h.hubDisks()}
+	h.setHubDisks(failing)
 	ctx := context.Background()
 	id := h.hubRestoreHold()
 	h.disks.Remake(0)
@@ -111,8 +111,8 @@ func TestHoldARenderFindingAfterTheMoveIsNoDiskChange(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
 	id := h.hubRestoreHold()
-	planting := &plantingDisks{Disks: h.op.Disks}
-	h.op.Disks = planting
+	planting := &plantingDisks{Disks: h.hubDisks()}
+	h.setHubDisks(planting)
 	ctx := context.Background()
 	// The check before the move reads the claims' disks; the finding lands after the last of them.
 	planting.plantAfter(len(h.s.Cluster.Servers), func() {

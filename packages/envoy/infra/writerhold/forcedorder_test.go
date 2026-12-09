@@ -40,7 +40,7 @@ const (
 type forcedHub struct {
 	cluster  *testnats.Cluster
 	kube     *holdtest.Kube
-	hub      KubeHub
+	hub      Hub
 	hooks    *testnats.Hooks
 	operator *natsgo.Conn
 	js       jetstream.JetStream

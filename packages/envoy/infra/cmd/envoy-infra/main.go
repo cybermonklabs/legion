@@ -7,7 +7,8 @@
 // routes once authorization is on (package routes); streams (writerhold.StreamsCommand) checks the
 // JetStream streams Envoy declares beside the NATS auth service with streams check (package
 // streams), and makes and censuses them with streams update and streams census, the writer hold's
-// held commands; and `envoy-infra --version` prints the release it was built as.
+// held commands; and `envoy-infra --version` prints the release it was built as. The words of the
+// writer hold's commands, hold, streams and buckets, are routed through writerhold/heldcmd.
 package main
 
 import (
@@ -18,11 +19,11 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/infra/writerhold/heldcmd"
 )
 
 var version = "0.0.0-dev" // -ldflags "-X main.version=<X.Y.Z>" in the release job
@@ -56,17 +57,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "render" {
 		return render.Command(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "buckets" {
-		return buckets.Command(ctx, args[1:], stdout, stderr, deps)
-	}
-	if len(args) > 0 && args[0] == "hold" {
-		return writerhold.Command(ctx, args[1:], stdout, stderr, deps)
+	if len(args) > 0 {
+		if code, held := heldcmd.Run(ctx, args[0], args[1:], stdout, stderr, deps); held {
+			return code
+		}
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
-	}
-	if len(args) > 0 && args[0] == "streams" {
-		return writerhold.StreamsCommand(ctx, args[1:], stdout, stderr, deps)
 	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
@@ -83,10 +80,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	fmt.Fprintln(stderr, "usage: envoy-infra --version")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
-	buckets.Command(ctx, []string{"--help"}, stdout, stderr, deps)
-	writerhold.Command(ctx, []string{"--help"}, stdout, stderr, deps)
+	heldcmd.Run(ctx, "buckets", []string{"--help"}, stdout, stderr, deps)
+	heldcmd.Run(ctx, "hold", []string{"--help"}, stdout, stderr, deps)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
-	writerhold.StreamsCommand(ctx, []string{"--help"}, stdout, stderr, deps)
+	heldcmd.Run(ctx, "streams", []string{"--help"}, stdout, stderr, deps)
 	if help {
 		return 0
 	}

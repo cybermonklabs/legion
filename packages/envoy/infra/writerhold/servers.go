@@ -55,8 +55,9 @@ func (d Declared) names() map[string]string {
 }
 
 // Discover is step 1's reading of every declared server, under the prepare grant, mutating
-// nothing. The declared servers are the StatefulSet's pods (KubeHub.Pods), each read through its
-// own monitoring port:
+// nothing. The declared servers are the Host's (Host.Servers; KubeHub's are the StatefulSet's
+// pods), each read through its own monitoring port (Hub.Monitor); a Host that declares none is
+// UNKNOWN:
 //
 //   - /varz: server_id, server_name and auth_timeout, recorded. A declared server that does not
 //     answer is UNKNOWN, and so is one that answers no id or no name, or the id or the name of
@@ -65,10 +66,16 @@ func (d Declared) names() map[string]string {
 //     that server's declared name. A route to any other server stops the hold, naming it.
 //   - /leafz shows no leafnode, and /gatewayz no name and no outbound or inbound gateway: a client
 //     behind either does not show in a server's /connz, so either stops the hold.
-func Discover(ctx context.Context, hub KubeHub) (Declared, error) {
-	pods, err := hub.Pods(ctx)
+func Discover(ctx context.Context, hub Hub) (Declared, error) {
+	if hub.Host == nil {
+		return nil, noHost(StepPreflight)
+	}
+	pods, err := hub.Host.Servers(ctx)
 	if err != nil {
-		return nil, err
+		return nil, hostUnknown(StepPreflight, err, "read the declared servers")
+	}
+	if len(pods) == 0 {
+		return nil, unknownf(StepPreflight, nil, "the hub's host declares no server")
 	}
 	reading, err := readServers(ctx, StepPreflight, hub.Monitor, pods)
 	if err != nil {
@@ -96,7 +103,7 @@ func Discover(ctx context.Context, hub KubeHub) (Declared, error) {
 	return declared, nil
 }
 
-// opener opens one pod's monitoring port, which stop closes: KubeHub.Monitor, or a row's own.
+// opener opens one pod's monitoring port, which stop closes: Hub.Monitor, or a row's own.
 type opener func(ctx context.Context, pod string) (m Monitor, stop func(), err error)
 
 // serverReading is one reading of every declared server: each pod's monitoring port, open for the

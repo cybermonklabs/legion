@@ -28,13 +28,16 @@ func rowContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// hubOf is the KubeHub of kube's fake API, as the hold reads the clustered hub.
-func hubOf(kube *holdtest.Kube) KubeHub {
+// kubeHubOf is the KubeHub of kube's fake API, as the hold reads the clustered hub.
+func kubeHubOf(kube *holdtest.Kube) KubeHub {
 	return KubeHub{
 		Client: kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
 		ConfigMap: holdtest.ConfigMap, Forward: kube,
 	}
 }
+
+// hubOf is the Hub over kube's KubeHub (kubeHubOf).
+func hubOf(kube *holdtest.Kube) Hub { return Hub{Host: kubeHubOf(kube)} }
 
 // varzPorts is the part of a server's /varz that gives its route and leafnode listeners.
 type varzPorts struct {
@@ -54,7 +57,7 @@ func (p varzPorts) route() string {
 }
 
 // portsOf reads pod's route and leafnode listeners from its /varz.
-func portsOf(t *testing.T, hub KubeHub, pod string) varzPorts {
+func portsOf(t *testing.T, hub Hub, pod string) varzPorts {
 	t.Helper()
 	var ports varzPorts
 	monitor, stop, err := hub.Monitor(rowContext(t), pod)
@@ -92,7 +95,7 @@ func routeTo(t *testing.T, route string) func(*natsserver.Options) {
 }
 
 // lists reports whether pod's server lists a route to the server named name.
-func lists(t *testing.T, hub KubeHub, pod, name string) bool {
+func lists(t *testing.T, hub Hub, pod, name string) bool {
 	t.Helper()
 	monitor, stop, err := hub.Monitor(rowContext(t), pod)
 	if err != nil {
