@@ -5894,8 +5894,8 @@ calls too), and its grant adds none of those calls, so the server refuses it the
 ## Changing the module
 
 `AGENTS.md` in this directory gives the rules every change and every component follows. Run each
-go command from `packages/envoy/infra`, whose own `go.work` binds this module and `packages/envoy`;
-`./...` from `packages/envoy` does not reach this module.
+go command from `packages/envoy/infra`, which the root `go.work` binds with the repository's other
+Go modules; `./...` from `packages/envoy` does not reach this module.
 
 ```bash
 gofmt -l .
