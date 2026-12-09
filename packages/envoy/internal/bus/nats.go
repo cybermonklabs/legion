@@ -3704,12 +3704,8 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 // (undeployedOnFreshRead), and publishJetStream through its caller, publishAckOn (PublishAckOn and
 // PublishAckWithinKeptFor).
 //
-// header holds the caller's keep headers (Keep.header), or nothing. The check weighs the message
-// the send writes: the data with every header it carries, header's and the Nats-Msg-Id alike,
-// since NATS counts each encoded header against the max payload. So an envelope that fits with
-// its Nats-Msg-Id alone and not with the keep headers beside it is refused ErrTooLarge before
-// anything is sent, under an ended ctx too. header itself is not changed: the Nats-Msg-Id goes
-// into a copy.
+// header holds the caller's keep headers (Keep.header), or nothing. header itself is not changed:
+// the Nats-Msg-Id goes into a copy.
 func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
@@ -3730,8 +3726,8 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	}
 	// The check reads the connection the connect found connected (Connection), not the flag its
 	// events keep (ConnectedConn): that flag still reads down for a connection nats.go has
-	// reconnected while the reconnect's event waits behind an earlier callback. It is handed the
-	// message the send is handed, and the send's options add no header to it.
+	// reconnected while the reconnect's event waits behind an earlier callback. The send's options
+	// add no header, so the check weighs every header the send writes.
 	if err := checkEnvelopePayload(ctx, c.Connection(), msg); err != nil {
 		return StoredAck{}, err
 	}
