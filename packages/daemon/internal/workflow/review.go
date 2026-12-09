@@ -1976,11 +1976,12 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 
 // recordPass counts s's task one more pass through its steps from the one a move back goes to, which
 // every move back to an earlier step of the task opens (Walk.MovesBack), counts the move itself
-// under its own pair,
-// and fires the deployment's hooks that stand on the move (fireWorkBackHooks), each prompting the
-// worker of its roles at place, the place the move back puts the task (the row's ToPlace). The
-// counts are the task's (record.Store.ReturnCounts): on its plan_tasks row for an issue with plan
-// rows, and on the implementer's phases row for an issue with none, where they lived before plans.
+// under its own pair, and fires the deployment's hooks that stand on the move (fireWorkBackHooks).
+// row is the move, the table's row of it: its two phases are the pair, and each hook that fires
+// prompts each role it names at that role's next run after the return, its first step at or after
+// the row's ToPlace, else its latest step before it (fireHook, Walk.nextRunPlace). The counts are
+// the task's (record.Store.ReturnCounts): on its plan_tasks row for an issue with plan rows, and
+// on the implementer's phases row for an issue with none, where they lived before plans.
 //
 // The pass bounds nothing: it is the counter the handoff completion key carries
 // (api/handoff.go), and its whole job is to make a completion at a commit an earlier pass
@@ -1999,7 +2000,7 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 // the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10): the pass and the pair
 // are counted as for any move back, and no hook fires, since no role of the issue has a phase to
 // put its prompt in front of. The count stands, and the next count a hook reaches fires it.
-func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, place record.TaskPlace, pr *record.PullRequest,
+func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, row Row, pr *record.PullRequest,
 	waiting bool,
 ) error {
 	issue, task := s.issue, s.walk.Task
@@ -2014,14 +2015,14 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 	if counts.BackwardMoves == nil {
 		counts.BackwardMoves = make(map[string]int, 1)
 	}
-	counts.BackwardMoves[phase.Pair(from, to)]++
+	counts.BackwardMoves[phase.Pair(row.From, row.To)]++
 	if err := e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts); err != nil {
 		return err
 	}
 	if waiting {
 		return nil
 	}
-	return e.fireWorkBackHooks(ctx, tx, s, from, to, place, counts.BackwardMoves, pr)
+	return e.fireWorkBackHooks(ctx, tx, s, row, counts.BackwardMoves, pr)
 }
 
 // An open, unwithdrawn request at the current head excuses the move from both counters.

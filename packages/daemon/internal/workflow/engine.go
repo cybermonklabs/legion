@@ -4040,7 +4040,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// it reaches names: the returned work takes them, and this generation's merge ends them (D7).
 	var carried []record.Defect
 	if movedBack {
-		if err := e.recordPass(ctx, tx, s, at, row.To, row.ToPlace, pr, len(open) > 0); err != nil {
+		if err := e.recordPass(ctx, tx, s, row, pr, len(open) > 0); err != nil {
 			return err
 		}
 		if record.AcceptedPhase(s.standsAt()) {

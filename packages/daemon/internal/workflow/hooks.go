@@ -14,12 +14,12 @@ import (
 )
 
 // fireWorkBackHooks fires each hook of the deployment that stands on the work-back event and
-// counts this move, now that recordPass has counted it. counts is the task's whole backward-move
-// map after the move (record.ReturnCounts.BackwardMoves), which is what each hook reads its own
-// number from, and s is the scope of that task, whose roles each firing prompts and which each
-// prompt and the firing's message name (fireHook). place is where the move puts s's task (the
-// row's ToPlace), which the move has not written yet, and where each firing finds the worker of
-// each role it prompts.
+// counts this move, now that recordPass has counted it. row is the move, the table's row of it
+// (Walk.row): its two phases name the pair each hook selects by, and its ToPlace is where the move
+// puts s's task, which the move has not written yet. counts is the task's whole backward-move map
+// after the move (record.ReturnCounts.BackwardMoves), which is what each hook reads its own number
+// from, and s is the scope of that task, whose roles each firing prompts and which each prompt and
+// the firing's message name (fireHook).
 //
 // A hook fires when the move is one its Moves selects and the counts of the moves it selects,
 // added up after this move, are a positive whole multiple of its Every. Two hooks on one event
@@ -30,8 +30,8 @@ import (
 // A hook whose Every is not positive fires never. The loader refuses such a hook
 // (config's readHookEvery), so this is the guard that keeps a hook written by any other route
 // from dividing by nothing rather than a rule of its own.
-func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, place record.TaskPlace, counts map[string]int, pr *record.PullRequest) error {
-	pair := phase.Pair(from, to)
+func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, s TaskScope, row Row, counts map[string]int, pr *record.PullRequest) error {
+	pair := phase.Pair(row.From, row.To)
 	for _, hook := range e.cfg.Hooks {
 		if hook.On != HookEventWorkBack || hook.Every <= 0 || !hookSelects(hook, pair) {
 			continue
@@ -40,7 +40,7 @@ func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		if count <= 0 || count%hook.Every != 0 {
 			continue
 		}
-		if err := e.fireHook(ctx, tx, s, hook, from, to, place, count, counts, pr); err != nil {
+		if err := e.fireHook(ctx, tx, s, hook, row, count, counts, pr); err != nil {
 			return err
 		}
 	}
@@ -81,13 +81,14 @@ func hookCount(hook Hook, counts map[string]int) int {
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. Each prompt names the claim of the worker on its role's step of s's task where the move
-// puts the task (place): the role's place there, by the rule every role-row and entry lookup uses
-// (Walk.runPlace), and the latest run of that place at the task's generation, even after it ended,
-// or the claim that step will start under (entryWorker). So a role that works two steps of the
-// task is told at the place the work goes back to, whose next run it works, and not at the step
-// the move leaves, and a numbered agent hears the words for its round before the return starts
-// its next run. A row naming no claim goes to the role's own token (the daemon's hookPrompt,
+// issue. Each prompt names the claim of the worker of its role's next run after the return: the
+// place the role next runs at once the move puts the task at row's ToPlace (Walk.nextRunPlace:
+// its first step at or after that place, else its latest step before it), and the latest run of
+// that place at the task's generation, even after it ended, or the claim that step will start
+// under (entryWorker). So a role whose two steps stand on both sides of the place the work goes
+// back to is told at the later one, which works the task next, and not at the one before the
+// place, and a numbered agent hears the words for its round before the return starts its next
+// run. A row naming no claim goes to the role's own token (the daemon's hookPrompt,
 // record.ClaimOrOwn). A firing that reaches none of its named roles writes nothing.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
@@ -100,17 +101,13 @@ func hookCount(hook Hook, counts map[string]int) int {
 // The counts map is the task's own (recordPass) and is handed to each row as it stands: the outbox
 // row encodes it at once (record.NewOutboxRow), and nothing writes to it after the move that
 // raised it, so the firing copies nothing.
-func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook, from, to phase.Phase, place record.TaskPlace, count int, counts map[string]int, pr *record.PullRequest) error {
+func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook, row Row, count int, counts map[string]int, pr *record.PullRequest) error {
 	// The pull request is named as GitHub names it, owner/name#n, and is left out for an issue
 	// whose record holds none: a hook can fire on a move made before the pull request exists.
 	pull := ""
 	if pr != nil {
 		pull = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
 	}
-	// The firing comes before the move writes the task at place, so the workers are read on s with
-	// its task standing there, as the move will leave it.
-	arrived := s
-	arrived.walk.Place = place
 	prompted := make([]string, 0, len(hook.Roles))
 	var runs []record.Run
 	runsRead := false
@@ -131,12 +128,17 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		}
 		var worker claim.Token
 		if recordsSteps(s.issue) {
+			// The firing comes before the move writes the task at its place, so each role's worker
+			// is read on s with its task standing at that role's next run, where both the run's
+			// lookup and the claim of a step not yet started find that step (Walk.runPlace).
+			next := s
+			next.walk.Place = s.walk.nextRunPlace(role, row.ToPlace)
 			var run record.Run
-			if step, placed := arrived.walk.runPlace(role); placed {
+			if step, placed := next.walk.runPlace(role); placed {
 				run, _ = record.RunOfStep(runs, s.issue.Key, record.RunningStep{Task: step.Task, Place: step.TaskPlace()})
 			}
 			var err error
-			worker, err = entryWorker(arrived, role, run)
+			worker, err = entryWorker(next, role, run)
 			if err != nil {
 				return err
 			}
@@ -149,7 +151,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 				return err
 			}
 		}
-		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: from, To: to,
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: row.From, To: row.To,
 			Count: count, Counts: counts, PullRequest: pull, Prompt: taskLabel(s.walk) + hook.Prompt}); err != nil {
 			return err
 		}
@@ -163,7 +165,31 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 	// is a whole multiple of that hook's `every`.
 	return e.enqueue(ctx, tx, s.issue.Key, record.MessagePost{Body: fmt.Sprintf(
 		"Legion hook %s fired at %d moves back: %s to %s. Prompted: %s.",
-		hook.Name, count, from, to, strings.Join(prompted, ", ")) + taskSentence(s.walk)})
+		hook.Name, count, row.From, row.To, strings.Join(prompted, ", ")) + taskSentence(s.walk)})
+}
+
+// nextRunPlace is the place role next runs at on w's task once a move back puts the task at place:
+// from there the task runs each of its steps again in order, so the role's first step at or after
+// place, else its latest step before it, the step whose agent still works the task after the
+// return. A place that is no step, and a role with no step of the task, answer place itself, where
+// the role's row rule finds the role's place (Walk.runPlace): the implementer's retro and the
+// merger's merge. A step is the role's as that rule reads it (record.RunPlaceAt), by the role it
+// names, so the rule then finds the step this answers.
+func (w Walk) nextRunPlace(role claim.Role, place record.TaskPlace) record.TaskPlace {
+	if place.Kind != record.PlaceStep {
+		return place
+	}
+	next := place
+	for _, step := range w.Steps {
+		if claim.Role(step.Role) != role {
+			continue
+		}
+		next = record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
+		if step.Position >= place.Position {
+			break
+		}
+	}
+	return next
 }
 
 // taskWorks says whether role works a place of w's line: a step of w's task, its retro and its
