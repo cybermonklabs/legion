@@ -15,7 +15,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell each reader you dispatch to do the same.
 
-- Before you end a turn that waits on a person, make sure their question is open: a decision block, a `dispatch ask` or `dispatch request-approval`.
+- Before you end a turn that waits on a person, make sure their question is open: an ask block, a `dispatch ask` or `dispatch request-approval`.
   A root's questions go on the root: one on a child starts no wait, and the tree stands still.
   A child's own architect opens none; it sends each question to the architect above it with `envoy_publish`.
 
@@ -35,7 +35,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing that gives the person what they asked for is, and what to delete.
 
-3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says, since a new version closes the gate, except two kinds it names.
+3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says: a new version closes the gate, except as its "After approval" says.
    A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
 
 4. Decompose, adopt, split across repositories or record a wait on other work as `skill://legion-architect/references/decomposition.md` says.
@@ -85,9 +85,10 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
 
 ## 5. Retro
 
-Where your acceptance is the task's last step, your `sign_off` starts retro; otherwise the pass of the task's last step starts it, or holds a parent before it.
+Your `sign_off`, where your acceptance is the last step, else that step's pass, starts the merger and the retro together, or holds a parent before both.
 Never message the implementer to start retro.
-A retro that reports a defect holds its completion until you say whether it moves the issue back, which only retro can do while it holds the phase.
+The retro moves no work back, holds neither merge nor close, and waits for no answer.
+A run started before this release keeps its retro before the merge.
 A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
 
 ## 6. Acceptance and the merge

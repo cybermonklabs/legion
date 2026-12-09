@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"time"
 )
 
 // ErrIssueResolvedProgressGone is the progress row 20261205103102 creates for the issue_resolved
@@ -19,13 +18,6 @@ var ErrIssueResolvedProgressGone = errors.New("the issue_resolved fill has no pr
 // fewer transactions and longer waits, a smaller one the reverse.
 const IssueResolvedBatch = 500
 
-// issueResolvedBatchSize and issueResolvedProgressEvery are FillIssueResolved's batch size and
-// progress period, variables for the reason priorityMembersBatchSize is one.
-var (
-	issueResolvedBatchSize     = IssueResolvedBatch
-	issueResolvedProgressEvery = 30 * time.Second
-)
-
 const (
 	issueResolvedFillBeganLine    = "dispatch: the issue_resolved fill began"
 	issueResolvedFillWaitingLine  = "dispatch: the issue_resolved fill is waiting for transactions older than the migration"
@@ -34,10 +26,10 @@ const (
 	issueResolvedFillNothingLine  = "dispatch: the issue_resolved fill has nothing to do: every issue stored before this release has its row"
 )
 
-// issueResolvedFill writes issue_resolved's row of every issue stored before migrations
+// IssueResolvedFill writes issue_resolved's row of every issue stored before migrations
 // 20261205103100 and 20261205103101 installed their triggers, recording its progress in the row
 // 20261205103102 creates, strictly after both trigger migrations committed.
-var issueResolvedFill = cursorFill{
+var IssueResolvedFill = CursorFill{
 	name: "issue_resolved", table: "issue_resolved_fill", article: "an",
 	gone:          ErrIssueResolvedProgressGone,
 	recompute:     `select public.issue_resolved_recompute($1::text[], false)`,
@@ -46,19 +38,19 @@ var issueResolvedFill = cursorFill{
 	fillingLine:   issueResolvedFillFillingLine,
 	finishedLine:  issueResolvedFillFinishedLine,
 	nothingLine:   issueResolvedFillNothingLine,
-	batchSize:     &issueResolvedBatchSize,
-	progressEvery: &issueResolvedProgressEvery,
+	batchSize:     IssueResolvedBatch,
+	progressEvery: cursorFillProgressEvery,
 }
 
 // IssueResolvedFillDone answers whether the issue_resolved boot fill has recorded itself
 // finished. It reads the table's one row and takes no lock.
 func (s *Store) IssueResolvedFillDone(ctx context.Context) (bool, error) {
-	return issueResolvedFill.done(ctx, s)
+	return IssueResolvedFill.Done(ctx, s)
 }
 
 // FillIssueResolved writes issue_resolved's row of every issue stored before its triggers, and
-// answers how many issues its own batches processed (cursorFill.run says how it waits and
+// answers how many issues its own batches processed (CursorFill.Run says how it waits and
 // batches).
 func (s *Store) FillIssueResolved(ctx context.Context) (int64, error) {
-	return issueResolvedFill.run(ctx, s)
+	return IssueResolvedFill.Run(ctx, s)
 }

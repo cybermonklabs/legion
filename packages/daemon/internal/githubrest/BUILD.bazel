@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubrest",
+    srcs = [
+        "activity.go",
+        "etags.go",
+        "githubrest.go",
+        "graphql.go",
+        "pullrequest.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/githubrest",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/ghrepo"],
+)
+
+go_test(
+    name = "githubrest_test",
+    srcs = [
+        "activity_test.go",
+        "conditional_test.go",
+        "githubrest_test.go",
+        "page_test.go",
+        "poststatus_test.go",
+        "pullrequest_test.go",
+        "transport_test.go",
+    ],
+    embed = [":githubrest"],
+    deps = ["//packages/daemon/internal/ghrepo"],
+)
