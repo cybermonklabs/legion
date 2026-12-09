@@ -64,9 +64,9 @@
 # and trixie's python3 with PyYAML (python3-yaml), curl, wget, jq, openssh-client (ssh-keygen),
 # util-linux (flock), postgresql-client-18 (psql), redis-tools (redis-cli), sqlite3,
 # netcat-openbsd (nc), bind9-dnsutils (dig) and chromium (the browser Oh My Pi finds on PATH);
-# the PostgreSQL 18 server with pgvector and /usr/local/bin/legion-testpg, the pod's own test
-# database on a pod-lifetime emptyDir, or on a pod-lifetime disk of its own where
-# runtime.kubernetes.test_postgres_disk sizes one (the runtime-base stage says why);
+# the PostgreSQL 18 server with pgvector and pg_textsearch 1.5.1, and /usr/local/bin/legion-testpg
+# for the pod's own test database on a pod-lifetime emptyDir, or on a pod-lifetime disk of its own
+# where runtime.kubernetes.test_postgres_disk sizes one (the runtime-base stage says why);
 # and a generic toolchain for the
 # repositories the workers work, specific to none of them: uv and uvx, Node LTS with npm and
 # corepack's pnpm and yarn, the AWS CLI v2, the Google Cloud SDK at /opt/google-cloud-sdk with its
@@ -188,6 +188,16 @@ ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # against github/gh-stack's release.yml workflow at refs/tags/v0.3.0. A bump repeats those reads
 # and moves this digest in the same commit, or the tools stage's check fails the build.
 ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b
+# bazelisk, on PATH as `bazel` and `bazelisk`, and the Bazel it runs for the version .bazelversion
+# pins, from /opt/bazelisk with no download (the bazel stage). They are the `bazelisk` and `bazel`
+# rows of .github/ci-tools.yaml, which .github/actions/setup-bazel installs on a runner:
+# .github/scripts/check-ci-tools.sh holds each row's version and digest equal to the ARG of the
+# same tool here, and the bazel row's version to .bazelversion, so a bump moves the four together.
+# Each digest is the SHA-256 of the release binary whole, as the rows' are.
+ARG BAZELISK_VERSION=1.31.0
+ARG BAZELISK_SHA256=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
+ARG BAZEL_VERSION=8.9.0
+ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
 # The pin of the shared public leak check: the tag of the repository a deployment names in its
 # leak check setting (legion.yaml's leak_check, or LEGION_LEAK_CHECK_REPOSITORY), whose leak-check
 # directory holds it. The image carries the pin alone. The pod's launcher names this tag to the
@@ -292,9 +302,10 @@ ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 # is no answer there: read on 2026-10-30, the trixie-pgdg index carries the last three point releases
 # of a major and no more (postgresql-18 at 18.6, 18.4 and 18.3; postgresql-17 at 17.11, 17.10 and
 # 17.9, with 17.0 through 17.8 gone), so `postgresql-18=18.6-1.pgdg13+2` would stop resolving at the
-# next point release. What is pinned is the repository's signing key: the runtime-base RUN fetches its
-# armored export from https://www.postgresql.org/media/keys/ACCC4CF8.asc — RSA-4096 key
-# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository" — and checks
+# next point release. What is pinned is the repository's signing key: the runtime-base and
+# textsearch-build stages fetch its armored export from
+# https://www.postgresql.org/media/keys/ACCC4CF8.asc — RSA-4096 key
+# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository" — and check
 # it against this SHA-256 before apt reads one index signed by it, so a rotated or re-exported key
 # fails the build and gets read by a person instead of being trusted.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
@@ -619,6 +630,39 @@ RUN set -eu; \
     [ "$stack" = "gh stack version ${stack_version}" ] || { echo "tools: gh-stack: the binary says '$stack', and ARG GH_STACK_TOOL pins ${stack_version}" >&2; exit 1; }
 
 # ------------------------------------------------------------------------------------------------
+# bazel: bazelisk and the Bazel .bazelversion pins, each fetched from the release asset its
+# .github/ci-tools.yaml row names as its primary and checked against its ARG *_SHA256 before it is
+# installed. /out/bazelisk is bazelisk's home laid out as bazelisk v1.31.0 reads it (core/core.go,
+# downloadBazelIfNecessary), as .github/actions/setup-bazel lays out a runner's:
+# downloads/metadata/bazelbuild/bazel-<version>-linux-x86_64 holds the release's sha256, and
+# downloads/sha256/<sha256>/bin/bazel is the binary, so bazelisk runs it and downloads nothing.
+# /out/bazeliskrc names that home to bazelisk (BAZELISK_HOME): the runtime stage puts it at the
+# runtime user's ~/.bazeliskrc, which bazelisk reads after its environment and a workspace's
+# .bazeliskrc. bazelisk's default home is under XDG_CACHE_HOME, which in a pod is on the issue
+# volume, where no image layer reaches. A stage of its own, on the tools stage's curl, so a Bazel
+# bump rebuilds no layer of the tools stage.
+FROM tools AS bazel
+ARG BAZELISK_VERSION
+ARG BAZELISK_SHA256
+ARG BAZEL_VERSION
+ARG BAZEL_SHA256
+RUN set -eu; \
+    t=/tmp/bazel; mkdir -p "$t"; \
+    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazelisk" \
+      "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
+    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazel" \
+      "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
+    printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
+    sha256sum --check --strict "$t/SHA256SUMS"; \
+    home=/out/bazelisk; \
+    install -D -m 0755 "$t/bazelisk" /out/bin/bazelisk; \
+    install -D -m 0755 "$t/bazel" "$home/downloads/sha256/${BAZEL_SHA256}/bin/bazel"; \
+    install -d -m 0755 "$home/downloads/metadata/bazelbuild"; \
+    printf '%s' "$BAZEL_SHA256" > "$home/downloads/metadata/bazelbuild/bazel-${BAZEL_VERSION}-linux-x86_64"; \
+    printf 'BAZELISK_HOME=/opt/bazelisk\n' > /out/bazeliskrc; \
+    rm -rf "$t"
+
+# ------------------------------------------------------------------------------------------------
 # go-base: what the Go stages below share, the golang image, its GOPROXY and git.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
@@ -678,6 +722,12 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+# go.work also uses packages/envoy/infra and tools, which no stage of this image copies or
+# compiles (.dockerignore leaves infra out of the context): the stage drops them from its go.work,
+# since a go command refuses a work file whose module it cannot read. The two still build with the
+# versions the four-module workspace resolves: the test job's .github/scripts/check-go-work-sum.sh
+# fails when go work sync would change any module's go.mod, so each go.mod holds that resolution.
+RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
 # GOPROXY falls through to the next source on an error alone, so proxy.golang.org would never be
@@ -716,11 +766,10 @@ WORKDIR /src/packages/daemon
 # go-notices: the licenses of the Go modules `legion` and `agent-secrets` compile in, with the
 # build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for); fails the
 # build when one's license cannot be determined. Each binary's notices are read in the directory
-# the go stage builds it in, because that directory's workspace selects the module versions the
-# binary links: `legion` in packages/daemon, under the root go.work, and `agent-secrets` in
-# packages/envoy, under that module's own go.work, where packages/envoy/go.mod alone decides the
-# versions. Read from packages/daemon, agent-secrets' notices would name the root workspace's
-# versions, which the daemon's requirements can raise past the ones agent-secrets links.
+# the go stage builds it in, `legion` in packages/daemon and `agent-secrets` in packages/envoy,
+# both under the root go.work this image copies, so each list names the module versions its binary
+# links (github.com/gorilla/websocket among them at the version that go.work's replace holds:
+# .github/ci-notes/ci.md, "The gorilla/websocket hold").
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.
@@ -970,6 +1019,43 @@ RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,t
     cp /opt/azure-cli/env/lib/"$py"/site-packages/azure_cli-*.dist-info/licenses/LICENSE.txt /out/licenses/azure-cli-LICENSE.txt; \
     cp /opt/azure-cli/python/cpython-"${AZURE_CLI_PYTHON_VERSION}"-linux-x86_64-gnu/lib/"$py"/LICENSE.txt /out/licenses/azure-cli-python-LICENSE.txt
 COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
+
+# ------------------------------------------------------------------------------------------------
+# textsearch-build: build against trixie-pgdg like the runtime server. A separate stage keeps
+# the headers, build tools and source out of runtime-base and its Debian package notices.
+# ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
+ARG PGDG_KEY_SHA256
+# timescale/pg_textsearch v1.5.1: the commit its annotated tag points to, and the default_version
+# production's Cloud SQL offers.
+# .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+# hold this commit as a literal. Update all three together when the version changes.
+ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
+# Check the key and keep non-PostgreSQL packages on Debian, as in runtime-base below.
+# postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage.
+# hadolint ignore=DL3008
+RUN install -d -m 0755 /etc/apt/keyrings \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
+    && sha256sum --check --strict /tmp/pgdg-key.sha256 \
+    && rm -f /tmp/pgdg-key.sha256 \
+    && echo 'deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main' \
+      > /etc/apt/sources.list.d/pgdg.list \
+    && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
+      'Package: postgresql* libpq5 libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
+      > /etc/apt/preferences.d/pgdg \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src/pg_textsearch
+# v1.5.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode.
+RUN git init \
+    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
+    && git checkout --detach FETCH_HEAD \
+    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
 
 # ------------------------------------------------------------------------------------------------
 # tar: GNU tar for the runtime stage's /usr/bin/tar, built statically on musl from Ubuntu's tar
@@ -1263,8 +1349,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # the list, updates again and then installs the whole set. The client is postgresql-client-18, named
 # by its major: the unversioned postgresql-client follows apt.postgresql.org's newest major, which
 # became 19 on 2026-11-19, and pulled postgresql-client-19 beside the server's 18.
-# The extension goes into template1 at start, so every database a test makes from it carries pgvector
-# and the Dispatch suite needs no step of its own. The RUN below deletes the cluster
+# legion-testpg puts vector and pg_textsearch in template1, so every database a test makes
+# from it already has both extensions. The RUN below deletes the cluster
 # `pg_createcluster` makes from the package's postinst (/var/lib/postgresql, /etc/postgresql): no pod
 # runs it, since a pod's cluster is initdb's under LEGION_TESTPG_DIR, under the runtime user. The
 # server programs stay off PATH — postgresql-common wraps the client programs alone — so
@@ -1335,8 +1421,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # python3-yaml: Debian's PyYAML for the image's python3, so `python3 -c "import yaml"` answers in a
 # pod. Six of this repository's own gates run python3 with `import yaml`:
 # .github/scripts/check-action-pins.sh, check-bun-version.sh, check-ci-images.sh,
-# check-image-trigger-paths.sh, check-release-credentials.sh, and check-ci-filters.sh through
-# ci_filter_coverage.py. A Legion role runs those gates on its own change before it returns the
+# check-image-trigger-paths.sh, check-release-credentials.sh, and check-workflow-files.sh through
+# ci_workflow_rules.py. A Legion role runs those gates on its own change before it returns the
 # work. apt is the one install route here. This stage's apt RUN is the only one the image allows
 # (the paragraph at the top of the stage says why), and trixie marks its python3 externally
 # managed (PEP 668), which refuses a pip install into it.
@@ -1432,7 +1518,9 @@ RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
 # the same way. The k8s.io modules that go.mod replaces with ./staging/src, kubectl itself among them,
 # are that release's own source, each with its license file under staging/src/k8s.io at the release's
 # tag; the repository keeps the license text of every other module it links under LICENSES/vendor
-# there. yq's and gh-stack's sections name their own go.mod the same way. The language servers' own LICENSE files come
+# there. yq's, gh-stack's and bazelisk's sections name their own go.mod the same way. Bazel's names
+# the lockfile of the Java libraries its release links (maven_install.json at its tag), its
+# third_party tree, and the JDK license texts its binary carries. The language servers' own LICENSE files come
 # from their installed trees in the toolchain stage; TypeScript's ThirdPartyNoticeText.txt and the
 # typeshed LICENSE pyright bundles come with them. azure-cli's Python distributions carry their own
 # license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one,
@@ -1463,10 +1551,12 @@ ARG KUBECTL_VERSION
 ARG YQ_VERSION
 ARG GO_VERSION
 ARG GOPLS_VERSION
+ARG BAZELISK_VERSION
+ARG BAZEL_VERSION
 COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
-# The twenty-four reads below (seventeen LICENSE/NOTICE fetches, seven HEAD checks) are independent
+# The twenty-nine reads below (nineteen LICENSE/NOTICE fetches, ten HEAD checks) are independent
 # of each other and left sequential rather than backgrounded: this whole RUN is the cached layer
 # the stage comment above describes (a source change, not a pin bump, reuses it, so it rebuilds
 # rarely), and running unauthenticated GitHub raw-content requests in parallel risks tripping its
@@ -1504,6 +1594,8 @@ RUN set -eu; \
     fetch nodejs/node "$codegraph_node_tag" LICENSE codegraph-node-LICENSE; \
     fetch golang/go "go${GO_VERSION}" LICENSE go-LICENSE; \
     fetch golang/tools "gopls/v${GOPLS_VERSION}" LICENSE gopls-LICENSE; \
+    fetch bazelbuild/bazelisk "v${BAZELISK_VERSION}" LICENSE bazelisk-LICENSE; \
+    fetch bazelbuild/bazel "${BAZEL_VERSION}" LICENSE bazel-LICENSE; \
     crates() { \
       curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$1" "$2" Cargo.lock)"; \
       printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/Cargo.lock, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$3" "$1" "$2" > "/in/$4"; \
@@ -1518,12 +1610,17 @@ RUN set -eu; \
     curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url mikefarah/yq "v${YQ_VERSION}" go.mod)"; \
     printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
     curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$stack_repo" "$stack_tag" go.mod)"; \
-    printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules
+    printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules; \
+    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazelisk "v${BAZELISK_VERSION}" go.mod)"; \
+    printf 'bazelisk links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/bazelbuild/bazelisk/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$BAZELISK_VERSION" > /in/bazelisk-modules; \
+    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" maven_install.json)"; \
+    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" third_party/BUILD)"; \
+    printf 'Bazel bundles a JDK and libraries whose license texts its binary does not all carry. Those of the JDK are in the\nbinary, under embedded_tools/jdk/legal of the zip archive appended to it. The Java libraries its server links are\nthe artifacts listed in https://github.com/bazelbuild/bazel/blob/%s/maven_install.json, the lockfile of the\nrelease this image installs, each with its license published beside it in its Maven repository; the sources it\nvendors are under https://github.com/bazelbuild/bazel/tree/%s/third_party, with the license files kept there.\n' "$BAZEL_VERSION" "$BAZEL_VERSION" > /in/bazel-libraries
 # GCLOUD_VERSION, AZURE_CLI_PYTHON_VERSION, the three tar pins, azure-cli's lock and the tar
 # stage's licences come in after the fetches, which read none of them; the assembly RUN below is
 # what reads them. BuildKit puts every ARG declared before a RUN into that RUN's environment, and
 # so into its cache key, and a COPY before a RUN changes the layer it runs on, so above the
-# fetches a gcloud, CPython or tar bump or a new lock would rerun the twenty-four reads.
+# fetches a gcloud, CPython or tar bump or a new lock would rerun the twenty-nine reads.
 ARG GCLOUD_VERSION
 ARG AZURE_CLI_PYTHON_VERSION
 ARG TAR_VERSION
@@ -1532,6 +1629,7 @@ ARG TAR_DEBIAN_SHA256
 COPY packages/daemon/docker/azure-cli/requirements.in packages/daemon/docker/azure-cli/requirements.txt /in/azure-cli/
 COPY scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY --from=debian-packages /debian-packages /in/debian-packages
+COPY --from=textsearch-build /src/pg_textsearch/LICENSE /in/pg_textsearch-LICENSE
 COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
@@ -1570,6 +1668,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
       "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
+      "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
@@ -1606,6 +1705,10 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go ${GO_VERSION}, /opt/go (go and gofmt at /usr/local/bin): LICENSE of github.com/golang/go at go${GO_VERSION}" /in/go-LICENSE \
       "gopls v${GOPLS_VERSION}, /usr/local/bin/gopls: LICENSE of github.com/golang/tools at gopls/v${GOPLS_VERSION}" /in/gopls-LICENSE \
       "gopls: the Go modules it links" /in/gopls-modules \
+      "bazelisk v${BAZELISK_VERSION}, /usr/local/bin/bazelisk (and /usr/local/bin/bazel, a link to it): LICENSE of github.com/bazelbuild/bazelisk at v${BAZELISK_VERSION}" /in/bazelisk-LICENSE \
+      "bazelisk: the Go modules it links" /in/bazelisk-modules \
+      "Bazel ${BAZEL_VERSION}, /opt/bazelisk (the binary bazelisk runs as bazel): LICENSE of github.com/bazelbuild/bazel at ${BAZEL_VERSION}" /in/bazel-LICENSE \
+      "Bazel: the JDK and the libraries it bundles" /in/bazel-libraries \
       "TypeScript ${typescript_version}, /opt/language-servers/node_modules/typescript (tsc and tsserver at /usr/local/bin): the LICENSE.txt its npm package ships" /in/typescript-LICENSE.txt \
       "TypeScript: the ThirdPartyNoticeText.txt its npm package ships" /in/typescript-ThirdPartyNoticeText.txt \
       "typescript-language-server ${tsls_version}, /opt/language-servers/node_modules/typescript-language-server (/usr/local/bin/typescript-language-server): the LICENSE its npm package ships" /in/typescript-language-server-LICENSE \
@@ -1734,7 +1837,15 @@ RUN --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat
 # runtime: the final stage, the image itself, on runtime-base.
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
-# The toolchain goes in first, on runtime-base. A layer is reused only while every layer before it is,
+# initdb copies this sample into each cluster, including the browser harness's own cluster
+# (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage.
+COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
+COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
+RUN set -eu; \
+    sharedir=$(/usr/lib/postgresql/18/bin/pg_config --sharedir); \
+    printf "\nshared_preload_libraries = 'pg_textsearch'\n" >> "$sharedir/postgresql.conf.sample"
+
+# The rest of this stage copies the toolchain first. A layer is reused only while every layer before it is,
 # so this stage copies in the order its inputs change, least often first (main commits in the 30
 # days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar and the tar gate
 # (tar's pins and patches move only with an Ubuntu fix, the gate's checks with the tar options this
@@ -1819,6 +1930,15 @@ COPY --from=tools /opt/tools/gh-extensions /opt/legion/gh-extensions
 # installs the pin into the role's own MISE_DATA_DIR at its first run, which downloads it from
 # GitHub (mise reads MISE_GITHUB_TOKEN when it is set).
 COPY --from=tools /usr/local/bin/mise /usr/local/bin/mise
+# bazelisk as `bazel` and `bazelisk`, and the bazelisk home that holds the Bazel .bazelversion pins
+# (the bazel stage), root's like every other program here, so no role changes the Bazel its siblings
+# run. ~/.bazeliskrc names that home to bazelisk; a Bazel at another version is not in it, and
+# bazelisk cannot download one there, so a role that needs one sets BAZELISK_HOME to a directory
+# of its own under $TMPDIR.
+COPY --from=bazel /out/bin/bazelisk /usr/local/bin/bazelisk
+RUN ln -s bazelisk /usr/local/bin/bazel
+COPY --from=bazel /out/bazelisk /opt/bazelisk
+COPY --from=bazel /out/bazeliskrc /home/legion/.bazeliskrc
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
 # The Oh My Pi plugins' frozen install (the plugin-deps stage's), root's like the plugins below, so no
 # role can change the CodeGraph plugin code the profile's link (step 3 below) resolves to.
@@ -2036,10 +2156,15 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # text `config set` was given and `config get-value` prints that text back, so the step compares
 # the `true` the toolchain stage set (measured with SDK 594.0.0: `true` prints `true`, `True`
 # prints `True`).
+# The PostgreSQL sample config must preload pg_textsearch: initdb copies it into every cluster that
+# names no preload of its own, the browser harness's own included (DISPATCH_E2E_PG_BIN in an issue
+# pod), and legion-testpg below passes the preload on its command line, so its run would pass
+# without the sample's line.
 # legion-testpg runs here for real, not as a version print: it initdbs a cluster in the scratch
-# directory as the runtime user, starts it, makes a database from template1 and reads pgvector back
-# out of it, then stops it with `legion-testpg stop`, a fast shutdown it waits for — a postmaster
-# killed instead would leave its shutdown checkpoint running and the `rm -rf` below would race it.
+# directory as the runtime user and starts it. As the DSN's non-superuser, it makes a database
+# from template1, checks both extensions and the preload setting, and repeats pg_textsearch's
+# CREATE EXTENSION IF NOT EXISTS as a migration would. It stops the server with `legion-testpg
+# stop`, a fast shutdown it waits for before later steps use or remove the data directory.
 # It then makes the server's log mode 000, as a role that remounts its view of the bound log
 # read-write can, and runs `ensure` again over the stopped cluster: the restart must put the log
 # back to mode 600 and serve the DSN, where a start that wrote the log as it found it would fail at
@@ -2081,12 +2206,17 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     flock --version; \
     psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
     xz --version; pigz --version; zstd --version; bzip2 --version 2> "$scratch/bzip2-version" || { cat "$scratch/bzip2-version" >&2; exit 1; }; sed -n 1p "$scratch/bzip2-version"; \
+    grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$(/usr/lib/postgresql/18/bin/pg_config --sharedir)/postgresql.conf.sample"; \
     legion-testpg check; \
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
     psql -X -q "$probe_dsn" -c 'set session_replication_role = replica'; \
     psql -X -q "$probe_dsn" -c 'create database probe'; \
-    psql -X -tAq 'postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable' -c "select extname from pg_extension where extname = 'vector'" | grep -qx vector; \
+    probe_db_dsn='postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable'; \
+    psql -X -tAq "$probe_db_dsn" -c "select extname from pg_extension where extname = 'vector'" | grep -qx vector; \
+    test "$(psql -X -tAq "$probe_db_dsn" -c 'show shared_preload_libraries')" = pg_textsearch; \
+    test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'pg_textsearch'")" = 1.5.1; \
+    psql -X -q -v ON_ERROR_STOP=1 "$probe_db_dsn" -c 'create extension if not exists pg_textsearch'; \
     psql -X -q "$probe_dsn" -c 'drop database probe with (force)'; \
     LEGION_TESTPG_DIR="$scratch/testpg" legion-testpg stop; \
     chmod 000 "$scratch/testpg/server.log"; \
@@ -2208,6 +2338,10 @@ COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
 ARG GH_STACK_TOOL
+# The final step runs `bazel --version` as a role would, from no workspace, with USE_BAZEL_VERSION
+# at ARG BAZEL_VERSION and every proxy at a closed port, so it passes only when bazelisk finds that
+# Bazel in its home through ~/.bazeliskrc and downloads nothing.
+ARG BAZEL_VERSION
 # The final step: /opt/legion, /opt/legion/bin and /opt/legion/githooks are root's with mode 0755,
 # so the runtime user can neither rename nor replace what they hold; everything under
 # /opt/legion/pi-envoy,
@@ -2361,6 +2495,10 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     done; \
     testpg_log="$(stat -c '%u:%g %a %s' /var/run/legion/testpg.log)"; echo "/var/run/legion/testpg.log: $testpg_log"; \
     test "$testpg_log" = "0:0 444 0"; \
+    for file in /usr/lib/postgresql/18/lib/pg_textsearch.so \
+      /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
+      owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
+    done; \
     plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     echo "plugin and gh extension files not root's alone: ${plugins:-none}"; test -z "$plugins"; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
@@ -2394,6 +2532,12 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       GH_CONFIG_DIR="$ghdata/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_STACK_NO_UPDATE_NOTIFIER=1 GH_TELEMETRY=0 /usr/local/bin/gh stack --version)"; \
     rm -rf "$ghdata"; echo "gh stack: $stack"; test "$stack" = "gh stack version ${GH_STACK_TOOL##*@}"; \
     npm="$(command -v npm)"; echo "npm: $npm"; test "$npm" = /usr/local/bin/npm; \
+    bazel="$(command -v bazel)"; echo "bazel: $bazel"; test "$bazel" = /usr/local/bin/bazel; \
+    test "$(readlink /usr/local/bin/bazel)" = bazelisk; \
+    bazel_files="$(find /usr/local/bin/bazelisk /opt/bazelisk /home/legion/.bazeliskrc \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    echo "bazelisk and Bazel files not root's alone: ${bazel_files:-none}"; test -z "$bazel_files"; \
+    bazel_version="$(cd /tmp && USE_BAZEL_VERSION="$BAZEL_VERSION" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 bazel --version)"; \
+    echo "bazel --version: $bazel_version"; test "$bazel_version" = "bazel ${BAZEL_VERSION}"; \
     DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
