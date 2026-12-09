@@ -44,7 +44,7 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 
 // Reconnecting names err as the ErrReconnecting it is when it is nats.go's refusal of a send while
 // it connects or reconnects the connection (reconnectingSend), and returns any other err as it is.
-// This package calls it once for each kind of send it makes, at the one place that kind is sent:
+// These paths use it to name a send's error:
 //   - a JetStream request through a legacy JetStream context (namedRequests), which also names
 //     any error a request returns while the connection reconnects, and which wraps every such
 //     context the package builds and every one a caller builds through it (JetStreamOn), and
@@ -68,6 +68,8 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 //
 // A caller that sends through a nats.go handle none of these cover names its error with it too,
 // such as kvwatch's delete of a watcher's consumer and cmd/listener's relay socket's publishes.
+// A caller that discards a late request answer through Bounded names the unanswered outer result
+// with NameRequestError (OpenKeyValue, internal/session openKnownBucket).
 func Reconnecting(err error) error {
 	if err == nil {
 		return nil
@@ -85,9 +87,10 @@ func Reconnecting(err error) error {
 // namedRequests is a legacy JetStream context whose requests name their error (namedWith): each
 // method below sends one or more JetStream API requests on the context's connection, and answers an
 // error it returns while nats.go connects or reconnects that connection as the ErrReconnecting it
-// is. It is the one place this package names the error of such a request, so no call through the
-// context names it again. Every other method is the context's own: a publish names its own error
-// (Client.refused, window.unsent), and ConsumerNames answers no error.
+// is. It names errors returned by the inner request. A caller that discards that answer through
+// Bounded names the unanswered outer result separately (NameRequestError). Every other method is
+// the context's own: a publish names its own error (Client.refused, window.unsent), and
+// ConsumerNames answers no error.
 //
 // conn is the connection the context sends on, whose state namedWith reads.
 type namedRequests struct {

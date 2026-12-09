@@ -239,6 +239,8 @@ type KnownSessions struct {
 	// watchOptions what a test adds to the watcher's options. chunkBarrierWait bounds how long
 	// collectChunks waits for the copy to catch up with the bucket's stream; zero uses
 	// kvchunk.WriteBound, and only tests set it.
+	// openWait bounds each attempt's first bucket lookup and its native creation requests.
+	// openClock arms that lookup's deadline; nil uses the wall clock (openKnownBucket).
 	replicas         int
 	openWait         time.Duration
 	openClock        envoyclock.Clock
