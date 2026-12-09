@@ -488,11 +488,11 @@ type recordedStatement struct {
 	args []any
 }
 
-// recordedQueryer is the Queryer a read is given so the plan can be explained from the statement
+// recordedQueryer records a read's statement so the plan can be explained from the statement
 // the package itself sent. A test that kept its own copy of each statement would explain a copy,
 // and an edit to a read would be explained as the copy rather than refused.
 type recordedQueryer struct {
-	Queryer
+	store.Queryer
 	sent []recordedStatement
 }
 
@@ -955,7 +955,7 @@ func probeNode(value string, at time.Time, who model.Actor, event int64) Node {
 	return Node{
 		Kind: probeKind, ID: probeID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{probeAttribute: value},
+		Attributes: testBlockAttributes{Text: value},
 		MadeAt:     at, MadeBy: who, SourceEvent: event,
 	}
 }
@@ -983,7 +983,7 @@ func writeOneLongValue(t *testing.T, ctx context.Context, pool *store.Pool) stri
 	node := Node{
 		Kind: longValueKind, ID: longValueID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{longValueAttribute: value},
+		Attributes: testBlockAttributes{Text: value},
 		MadeAt:     at, MadeBy: who, SourceEvent: 9100001,
 	}
 	tuple := Tuple{
