@@ -8223,7 +8223,16 @@ A search at a cut still stores its record (Search, above), on the server's conte
 On the request pool each read-only transaction of a read at a cut begins with the viewer's settings (Database migrations, above), so a read at a cut sees only what the viewer sees now.
 Each shadow reads its table's present rows under row security, and finds each row's events at the cut through a function that runs as its owner, given that row's key alone (migrations `20261129182417_owner_lookups` and `20261203222830_owner_lookups_item_index`): the events of a row the viewer reads are that row's own, and a read of `events` by an id in its payload keeps its index only as the owner.
 `TestEveryShadowKeepsTheViewer` fails on a shadow that reads rows of another scope with no key the viewer read.
-A meaning search at a cut reads an item that did not change after the cut from its present row, and an item that did from its shadow, each under the viewer's row security on the request pool, and tests the change through an owner lookup given the present row's id (`asof.AskUnchangedAfter`, `asof.CommentUnchangedAfter`, `asof.MessageUnchangedAfter`); its walk reads the windows under row security too, so a search at a cut naming a private project the viewer does not see walks none of its windows, and answers as a search naming a project nobody holds.
+A meaning search at a cut shares each ask's or message's test across its windows (`searchAsOfPostWindows`).
+The materialized map tests each item's present row and version at the cut.
+The windows reuse each item's result.
+
+For comments, `asof.CommentCreatedAndUnchanged` reads events through owner lookups keyed by the visible present row's id.
+It tests whether a creating event exists at the cut and whether any state event is later.
+
+Present-row reads and the window walk take the viewer's row security on the request pool.
+A search at a cut naming a private project the viewer does not see walks none of its windows.
+It answers as a search naming a project nobody holds.
 
 **The headers of an answer at a cut.**
 Each answer (a `2xx` or a `304`) of a route of kind answers to a request at a cut carries `Dispatch-As-Of: <cut>` (`contracts.DispatchAsOfHeader`), the cut in UTC with six fractional digits.
