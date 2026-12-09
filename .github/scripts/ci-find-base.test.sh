@@ -93,6 +93,11 @@ dir=$(checkout queue)
 pick "$dir" merge_group refs/heads/queue ''
 successful "$tip" merged-range
 
+echo 'case: a two-level staging push measures every member with merged-range'
+dir=$(checkout queue)
+pick "$dir" push refs/heads/automation/merge-bot/019b0610-c000-7000-8000-000000000001/1 ''
+successful "$tip" merged-range
+
 echo 'case: a main dispatch peels a pinned annotated tag to its commit'
 dir=$(checkout main)
 pick "$dir" workflow_dispatch refs/heads/main "$tag"

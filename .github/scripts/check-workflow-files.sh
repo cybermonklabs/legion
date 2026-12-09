@@ -131,10 +131,9 @@
 # touched. Rules 12, 13, 14 and 16 hold the router: ci.yaml where it holds its `changes` job,
 # and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
 # to none of them. Rule 17, the browser binaries fill's texts, left with the job it held.
-#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
-#      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
-#      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
-#      changes job's ref step says whether the run is of main;
+#  12. ci.yaml's push trigger other than the recursive automation/merge-bot/** branch filter, or
+#      a job or step of ci.yaml or a workflow it alone calls comparing github.ref with a fixed
+#      branch: staging refs vary, and the changes job's ref step tests main case-sensitively;
 #  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
 #      merge-group run, and a job named for a required check that carries one;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
@@ -497,7 +496,10 @@ def check_one_condition(path: Path, jobs: dict) -> None:
             continue
         arms = name_arms(name)
         required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
-        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3):
+        # A staging push carries the same required name as the merge group's first attempt.
+        repeated_check = bool(arms and len(arms) == 4 and 0 in required and arms[1][1] == arms[0][1])
+        allowed = {0, 1, len(arms) - 1} if repeated_check else {0, len(arms or []) - 1}
+        if arms is None or required - allowed or (0 in required and len(arms) > 3 and not repeated_check):
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
                           f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
@@ -508,12 +510,15 @@ def check_one_condition(path: Path, jobs: dict) -> None:
             continue
         if 0 not in required:
             continue  # it yields the check only where its conditions fail (the header's rule 9)
-        (wanted, check), second = arms[0], (arms[1] if len(arms) == 3 else None)
+        (wanted, check), second = arms[0], (arms[-2] if len(arms) == 3 or repeated_check else None)
         if check == CI_VERDICT:
             verdict_named = True
-        runs = wanted if second is None else f"({wanted}) || {second[0]}"
+        runs = (f"({wanted}) || {arms[1][0]} || {second[0]}" if repeated_check else
+                wanted if second is None else f"({wanted}) || {second[0]}")
         if runs != own:
             named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
+            if repeated_check:
+                named_else = f", and {check} where `{arms[1][0]}` holds" + named_else
             problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
                           f"requires, where `{wanted}` holds{named_else}, and runs where "
                           f"{f'`{own}` holds' if own else 'nothing skips it (it has no `if:`)'}. "
@@ -945,7 +950,7 @@ print(
 )
 router = os.path.join(WORKFLOWS, "ci.yaml")
 print(
-    f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
+    f"{router} admits only staging pushes and the workflows it calls gate no job or step on a fixed branch ref, skip every job on a "
     f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
     f"paths and keep the job shapes ci-ok's accounting reads; no other workflow runs on a merge "
     f"group; " + "; ".join(router_report)

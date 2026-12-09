@@ -11,9 +11,9 @@
 # priority-conflicts.sh and find-pr-payload.sh, through which pr-title checks each one's text.
 #
 # The base is the commit the run's tree lands onto:
-#   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
-#     checked out. That is the base of a pull request's merge commit, and of main's tip on a
-#     scheduled run, which checks the tip's own change.
+#   * any event but workflow_dispatch, merge_group and a staging push: the first parent of the
+#     commit the run checked out. That is the base of a pull request's merge commit, and of
+#     main's tip on a scheduled run, which checks the tip's own change.
 #   * a merge group: the merge base of HEAD with main, the commit of main's first-parent line
 #     under the group. The queue builds each group on the head of the group ahead of it, so the
 #     first parent would check the group's own entry alone; from main a group checks every entry
@@ -22,6 +22,8 @@
 #     failed, and this is what makes that safe
 #     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
+#   * a push of automation/merge-bot/<staging>/<n>: the merge base of HEAD with main, below
+#     every member's squash commit, even when main has advanced since the chain was built.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
@@ -44,7 +46,7 @@
 #                      base with main it reads. A checkout's HEAD is; priority-conflicts.sh points
 #                      the HEAD of the repository it fetched at the group's head before
 #                      merge-group-entries.sh runs this script there.
-#   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
+#   GITHUB_REF         workflow_dispatch or push: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
 # Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
@@ -236,7 +238,11 @@ fi
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
-if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
+staging_push=false
+if [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then
+  staging_push=true
+fi
+if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ] && [ "$staging_push" = false ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
   base=$(git rev-parse HEAD^1)
   echo "edited-migrations base: $base, the first parent of $sha, the commit this $event run checked out" >&2
@@ -244,11 +250,15 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   exit 0
 fi
 
-# A merge group, and a dispatch of a branch that names no migration-base, take the merge base of
-# HEAD with main, at the end; run, why and remedy name the run in what the script prints there.
+# A merge group, a staging push and a dispatch of a branch that names no migration-base take the
+# merge base of HEAD with main; run, why and remedy name the run in what the script prints.
 if [ "$event" = merge_group ]; then
   run="this merge_group run"
   why="a merge group lands onto main, and from there it checks every entry ahead of it in the queue too"
+  remedy=
+elif [ "$staging_push" = true ]; then
+  run="this push of $GITHUB_REF"
+  why="a staging commit lands onto main, and from there it checks every member"
   remedy=
 else
   ref=${GITHUB_REF:?GITHUB_REF must name the ref the run was started on}

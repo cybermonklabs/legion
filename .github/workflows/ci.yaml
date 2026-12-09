@@ -1,9 +1,14 @@
 name: CI
+# why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || '' }}"
 
 # why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
 
 # why: .github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
 on:
+  # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+  push:
+    branches: ['automation/merge-bot/**']
   pull_request:
     types: [opened, reopened, synchronize]
   merge_group:
@@ -51,6 +56,11 @@ on:
         description: Space-separated model IDs for the deep run. Leave empty for every model.
         type: string
         required: false
+      # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+      merge-bot-intent:
+        description: The merge bot's tree-check intent, used to find this run after a restart.
+        type: string
+        required: false
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"
@@ -58,7 +68,8 @@ on:
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+  group: ci-${{ github.event_name == 'push' && github.ref || github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent && format('merge-bot-check-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty
@@ -877,7 +888,8 @@ jobs:
   pr-title:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
+    # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+    name: ${{ github.event_name == 'push' && 'pr-title (staging)' || github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -900,7 +912,8 @@ jobs:
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+      # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+      - if: github.event_name != 'push' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -911,7 +924,8 @@ jobs:
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
-        if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+        # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+        if: github.event_name != 'push' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
@@ -920,8 +934,9 @@ jobs:
   # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
   private-names:
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'push' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:

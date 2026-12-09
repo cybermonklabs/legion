@@ -1279,3 +1279,10 @@ exports_files(
         "//tools/bazelci/pins:__pkg__",
     ],
 )
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["deploy/aws/ci-cache/Pulumi.yaml"],
+    visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
+)

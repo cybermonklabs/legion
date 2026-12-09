@@ -247,6 +247,7 @@ func TestDecideReadsOnlyARunTheTrustAdmits(t *testing.T) {
 		{"workflow_dispatch", "refs/heads/main", true},
 		{"workflow_dispatch", "refs/heads/scratch/probe", true},
 		{"workflow_dispatch", "refs/heads/automation/merge-bot/x", true},
+		{"push", "refs/heads/automation/merge-bot/019b0610-c000-7000-8000-000000000001/2", true},
 		{"workflow_dispatch", "refs/heads/automation/other/x", false},
 		{"workflow_dispatch", "refs/heads/legion/INFRA-0000", false},
 		{"workflow_dispatch", "refs/tags/scratch/probe", false},

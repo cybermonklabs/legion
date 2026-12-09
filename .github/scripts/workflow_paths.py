@@ -33,22 +33,20 @@ REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
 # check's own id posts it on a pull request's head
 # (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
-# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
-# scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
-# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
-# evaluates no name for a job it skips, so every other run posts the expression's text and never
-# the check's name, a skip hands no event a passing required check, and a run no merge group
-# started carries no check of the required name. Those two jobs are the only ones that may carry
-# the check's name (check-workflow-files.sh, rule 9).
+# MERGE_GROUP_CHECK_JOB_IF holds: a group's first attempt (MERGE_GROUP_CHECK_IF), a staging push
+# or a scheduled run (SCHEDULE_IF). merge_group_check_name names the check on the first two and
+# `<check> (schedule)` on the daily run. GitHub evaluates no name for a skipped job, so every
+# other run posts the expression's text and no passing required check. Only the two workflows
+# named here may carry the check's name (check-workflow-files.sh, rule 9).
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
-MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
+MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || github.event_name == 'push' || {SCHEDULE_IF}"
 
 
 def merge_group_check_name(check: str) -> str:
-    return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
-            f"'{check} (not run)' }}}}")
+    return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || github.event_name == 'push' && '{check}' || "
+            f"{SCHEDULE_IF} && '{check} (schedule)' || '{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:

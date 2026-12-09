@@ -447,7 +447,7 @@ The router starts these jobs subject to the plan's membership policy, and no tar
 | `priority-conflicts` | 1 | arm64 | #why-a-change-that-conflicts-with-a-priority-pull-request-fails |
 | `pr-title` | 1 | arm64 | #the-pr-title-job-what-it-checks-and-why-it-posts-nothing |
 | `changelog-fragments` | 1, on a pull request | arm64 | #the-jobs-outside-ci-oks-accounting |
-| `private-names` | 1, on a merge group | arm64 | #the-private-names-job-on-a-merge-group |
+| `private-names` | 1, on a merge group or staging push | arm64 | #the-private-names-job-on-a-merge-group |
 | `cancel-started` | 1, on a merge group | arm64 | #the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top |
 | `formal-models-deep` | on a `formal-models-deep` dispatch alone: `formal-models`, then one `formal-models-legs` job for each model | arm64 | the formal models at deep depth (#a-dispatch-can-run-the-formal-models-at-deep-depth) |
 | `ci-ok` | 1 | arm64 | the verdict (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router) |
@@ -457,7 +457,7 @@ Run 47789266992, a pull request's run with one browser entry, gave a runner to 1
 `ci-ok` fails when a job it holds to success did not succeed: `changes` and every job of the table but the ones outside its accounting (#the-jobs-that-run-on-every-change).
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
-alone, and runs that job on the daily run under the name `private-names (schedule)`
+and staging push, and runs that job on the daily run under the name `private-names (schedule)`
 (#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
 at the end of this file, which needs every job of it but itself and those CI_OK_EXEMPT names,
 and fails when .github/scripts/ci-ok.sh's verdict over their results is failure, so the
@@ -523,9 +523,9 @@ at its head, and marking the draft ready changes no input of that run. No
 merge_group runs the router on the merge queue's commit of each queued group, the entries ahead
 of it included, and ci-ok reports there, so the required checks pass on the merged tree before
 anything lands; a target whose inputs a pull request's run already passed is served from the
-remote cache there. No `push`: the queue tests every change on the tree it lands as, so a run on
-a push to main would only test that tree again, and .github/workflows/ci-caches.yaml fills the
-caches on that push instead.
+remote cache there. `push` admits only `automation/merge-bot/**`, for the merge bot's staging
+run (#the-merge-bots-staging-run). No push to main runs CI: the queue tested that tree already,
+and .github/workflows/ci-caches.yaml fills the caches on that push instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, naming in
 `migration-base` the commit main pointed at before the push.
@@ -538,7 +538,35 @@ naming the release before that one as the two-build tests' previous build
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and a
 dispatch whose `audit` input is true runs in that mode too.
 `large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting every configured target but the worker image's (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
-Its three inputs, `migration-base`, `two-builds-previous` and `audit`, remain dispatch inputs.
+These inputs remain dispatch-only; the reusable workflow accepts none.
+
+## The merge bot's staging run
+
+A push of `automation/merge-bot/<staging>/<n>` starts the pushed commit's own `ci.yaml`.
+The recursive `automation/merge-bot/**` branch filter reaches both components; a single `*`
+does not cross `/`. `check-workflow-files.sh` holds `on.push` to that filter, with no path filter
+or other branch. The bot makes each restart's ref with the next number at the same commit.
+
+`bazel-shards` admits a push payload whose ref starts with `refs/heads/automation/merge-bot/`
+and requests every configured target, as a merge group does: neither the held-back suites nor
+`full_runs_only` sets are removed. This includes `//packages/daemon:worker_image`, built by a
+shard with no image output or publication. Only the release and end-to-end workflows call the
+image publisher. The existing remote-cache reader and IAM `StringLike` trust patterns admit
+the two-level ref because their `*` crosses `/`; the cache upload remains in the branch scope.
+
+The base is the merge base of HEAD with main, below every member's squash, not the last
+member's first parent. The registry uses `merged-range`. The workflow's concurrency group
+keys a push on its ref rather than its SHA, so a restart does not wait behind the prior ref's
+run. Push runs do not cancel running work.
+
+`ci-ok` keeps its plain name. `pr-title (staging)` checks no pull-request payload: each
+member's head already passed that check. `private-names` checks the staging tree with the
+public rules, as on a merge group. The merge-queue-only cancel and hold steps remain queue-only.
+
+A tree-check dispatch names its `merge-bot-intent` input. Its run name is
+`merge-bot check <intent>`, so the bot can find a dispatch that GitHub accepted before the
+process stopped. Its concurrency group is `ci-merge-bot-check-<run id>`, distinct from other
+dispatches of that ref. Dispatches with no intent keep their existing names and groups.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -667,6 +695,7 @@ The job gives that commit to `bazel-shards plan --base`; each job exports it fro
 edited-migrations-base.sh is the only base policy:
 - on a pull request and on a schedule, the checked-out commit's first parent;
 - on a merge group, the merge base of HEAD with main, under every queued entry ahead of it;
+- on a staging push, the merge base of HEAD with main, under every member's squash;
 - on a dispatch with a migration-base input, that commit;
 - on a dispatch off main without the input, the merge base with main;
 - on a dispatch of main without the input, no base: the script keeps its existing exit 2.
@@ -678,7 +707,7 @@ history decide (#what-the-changes-job-copies-and-why-the-order-is-the-point).
 The same flag makes the entry's job fetch the base, one commit deep and with no blob, before
 Bazel runs (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 The registry check alone also receives REGISTRY_MODE, computed before Bazel: `merged-range` for a
-merge group and for a dispatch of main, `head` for every other run. Its Head and MergedRange operations stay unchanged.
+merge group, a staging push and a dispatch of main, `head` for every other run. Its Head and MergedRange operations stay unchanged.
 Only that configuration also declares REGISTRY_HEAD_SHA, the plan's immutable Head. MergedRange
 reads that commit, and Head mode must report that same head: two histories with the same final
 tree can have different committed-move results, so the tree and base alone cannot key the check.
@@ -720,6 +749,10 @@ Without the input, a dispatch off main takes its merge base with main; a dispatc
 no base and the script exits 2, as before.
 
 ## What a newer push cancels, and what is never cancelled
+
+A staging push keys on its ref rather than the commit shared by its restarts. A tree-check
+dispatch keys on its run id, so another dispatch of that ref cannot cancel it
+(#the-merge-bots-staging-run).
 
 A newer push to a pull request cancels its older run, waiting or running. On pull_request the key
 is the pull request's number: tests-closed.yaml joins this same group when the pull request
@@ -837,10 +870,9 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
-`private-names` runs on a merge group's first attempt, for the check of that name: its result is
-the group's `private-names` check run, so it carries no report step, and the verdict waits for
-nothing of it (the next section says why the job exists). On the daily run it runs as
-`private-names (schedule)`, and a failure of it shows in the run's conclusion.
+`private-names` runs on a merge group's first attempt and on a staging push, for the check of
+that name, so it carries no report step and the verdict waits for nothing of it. On the daily
+run it runs as `private-names (schedule)`, and a failure shows in the run's conclusion.
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job in none of its
 classes. The list is a JSON array written over lines rather than one long one, and it is the one
@@ -854,10 +886,10 @@ deployment's own list (.github/ci-notes/private-names.md). No `pull_request_targ
 a merge group, so once main's ruleset requires `private-names`, the queue needs that check from
 this job: it runs on the group's first attempt, holds no secret, since a pull request's own
 workflow files run it, and runs the rules check-private-names.sh spells over the group's tree
-(PRIVATE_NAME_PUBLIC_ONLY=yes). Its name is an expression that is `private-names` only where a
-group's first attempt runs it. On the daily run the job runs as `private-names (schedule)`
-(#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on every other run GitHub
-skips it and its check run carries the expression's text, never `private-names`: a skipped job's
+(PRIVATE_NAME_PUBLIC_ONLY=yes). Its name is `private-names` on a group's first attempt and on
+a staging push (#the-merge-bots-staging-run). On the daily run the job runs as
+`private-names (schedule)` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip); otherwise
+GitHub skips it and its check run carries the expression's text, never `private-names`: a skipped job's
 check run is a pass, and a pull request's head must get `private-names` from the list's run and
 nothing else.
 
@@ -2259,8 +2291,8 @@ away, while what that attempt must get is a verdict, so the job runs on it and a
 concludes the failure: the refusal step "Refuse a re-run attempt of a merge-group run", for an
 attempt above the first. `pr-title`, another job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too;
-`private-names` runs on a merge group's first attempt and on the daily run alone, under a name
-that is `private-names` on that attempt alone, so a skipped run of it posts no check of that name
+`private-names` runs on a merge group's first attempt, a staging push and the daily run, under
+its plain name on the first two, so a skipped run posts no check of that name
 (#the-private-names-job-on-a-merge-group).
 
 `checks: write` and `actions: read`: the verdict step reads this run's check runs and their

@@ -209,13 +209,12 @@ def if_spelt(step: dict) -> str:
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
-# ci.yaml runs on no push, so an if: testing for a push event decides nothing (`== 'push'` never
-# holds and `!= 'push'` always does). One comparing github.ref with a branch ref decides nothing on
-# a pull request or in a merge group, whose github.ref is a merge ref or the queue's branch and
-# never the ref the comparison names; on a dispatch, of a branch or a tag, and on a scheduled run,
-# the changes job's ref step, whose shell test does not ignore case as `==` does, is what an if:
-# reads to tell whether the run is of main
-# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
+# ci.yaml admits staging pushes only. A comparison of github.ref with a fixed branch ref still
+# decides nothing on a pull request or a merge group: their refs are a merge ref or the queue's
+# branch, and no staging ref is a fixed branch. On a dispatch, of a branch or tag, and on a
+# scheduled run, the changes job's ref step reads case where the expression's `==` does not.
+# Its shell test is what an if: reads to tell whether the run is of main
+# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). The
 # comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
@@ -224,8 +223,7 @@ def comparison(left: str, right: str) -> str:
     return rf"{left}\s*[=!]=\s*{right}|{right}\s*[=!]=\s*{left}"
 
 
-PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
-PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
+PUSH_CONDITION = re.compile(comparison(r"github\.ref", r"'refs/heads/[^']*'"))
 # Where the work such a condition would gate belongs.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}; a job that must "
                 f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
@@ -267,14 +265,10 @@ def ci_only_documents(documents: dict) -> dict:
     each workflow it calls that no other workflow of this repository calls and whose `on:`
     declares workflow_call and nothing else.
 
-    The rule below is about conditions that decide nothing because the workflow they are in has no
-    push trigger, and that reason carries to a called file only when ci.yaml is the only way
-    into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
-    file two workflows call is live under each caller's events, and a file with a trigger of its
-    own has runs no caller starts at all. .github/workflows/docs-site.yaml, which docs-pages.yaml
-    calls on a push to main, and .github/workflows/worker-image.yaml, which release.yaml calls
-    twice, are such files. A file that ci.yaml alone calls, and that runs on workflow_call alone,
-    is the other case: a push condition in it decides nothing, as in ci.yaml."""
+    The fixed-branch comparison rule carries to a called file only when ci.yaml is the only
+    way into it. A reusable workflow runs inside its caller's run and under its caller's event;
+    a file with a trigger of its own has runs no caller starts. docs-site.yaml and worker-image.yaml
+    have other callers, so their branch conditions are not held to ci.yaml's rule."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:
@@ -285,19 +279,12 @@ def ci_only_documents(documents: dict) -> dict:
 
 
 def check_push_conditions(documents: dict, problems: list) -> None:
-    """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event,
-    or on github.ref being a branch ref, is refused. A push condition decides nothing: the
-    workflow has no push trigger. A github.ref one decides nothing on a pull request or
-    in the queue, where github.ref is the pull request's merge ref or the queue's own branch and
-    never the ref the comparison names; on a dispatch, of a branch or a tag, and on the daily
-    scheduled run, the changes job's ref step, whose shell test reads case, is what an if: reads
-    to tell whether the run is of main (the comment above). Dead code
-    that reads as live is worse than none - a step held back by `if: github.event_name ==
-    'push'` runs in no run of this workflow while its text says it runs on main - so a later pull
-    request may not bring one back. Read off the if: text, one comparison at a time: a committer
-    who writes the same test as a function call is the review's to catch. Which files it reads,
-    and why it is not every file ci.yaml calls, is ci_only_documents above; each refusal names
-    the file the condition is in."""
+    """Admit only the recursive staging push filter, and refuse fixed-branch comparisons in
+    ci.yaml and workflows it alone calls. Staging refs vary by staging and push number; a
+    dispatch's main test reads the changes job's case-sensitive ref output instead."""
+    if events(documents[WORKFLOW]).get("push") != {"branches": ["automation/merge-bot/**"]}:
+        problems.append(error(WORKFLOW, "on.push must be exactly {branches: ['automation/merge-bot/**']}: "
+                                       "only a staging push starts CI, and '*' alone misses its two-level ref"))
     for path, document in ci_only_documents(documents).items():
         for job_id, job in (document.get("jobs") or {}).items():
             job = job or {}
@@ -307,14 +294,10 @@ def check_push_conditions(documents: dict, problems: list) -> None:
                     where = where_if(job_id, step)
                     runs = (f"{WORKFLOW} runs" if path == WORKFLOW
                             else f"{path} runs only as part of {WORKFLOW}, which runs")
-                    if PUSH_EVENT.fullmatch(found):
-                        why = f"{runs} on no push"
-                    else:
-                        why = (f"{runs} on a pull request and in the merge queue, where github.ref is a "
-                               f"merge ref or the queue's branch and never the ref the comparison names, and "
-                               f"on a dispatch and the daily scheduled run, where whether the run is of main "
-                               f"is read by the changes job's ref step, whose shell test reads case where "
-                               f"`==` does not")
+                    why = (f"{runs} on a pull request and in the merge queue, where github.ref is a "
+                           f"merge ref or the queue's branch and never the ref the comparison names; "
+                           f"staging pushes carry no fixed branch ref; on a dispatch and the daily run, "
+                           f"the changes job's ref step reads case where `==` does not")
                     problems.append(error(path, f"{where} has `if: {squash(condition)}`, which tests "
                                                 f"`{found}`: {why}; {PUSH_INSTEAD}"))
 
@@ -1500,9 +1483,8 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # pr-title needs no job, so it cannot read that output, and its name carries the event alone.
 #
 # A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
-# workflow, so its ci.yaml job runs on a merge group's first attempt and on a scheduled run
-# (MERGE_GROUP_CHECK_JOB_IF) and carries merge_group_check_name's expression, which is the check on
-# that attempt alone.
+# workflow, so its ci.yaml job runs on a merge group's first attempt, a staging push and a
+# scheduled run (MERGE_GROUP_CHECK_JOB_IF), and carries merge_group_check_name's expression.
 VERDICT_JOB = "ci-ok"
 REF_OUTPUT = "ref_is_main"
 REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
@@ -1525,7 +1507,8 @@ def dispatch_name(job_id: str, limited: str) -> str:
     """The required check's name expression; a limited dispatch names its verdict separately."""
     if job_id == VERDICT_JOB:
         return f"${{{{ {limited} && 'ci-ok (dispatch)' || 'ci-ok' }}}}"
-    return ("${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
+    return ("${{ github.event_name == 'push' && 'pr-title (staging)' || "
+            "github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
             "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}")
 
 
@@ -1696,8 +1679,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
                                             f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
-                                            f"holds, so it runs on a merge group's first attempt and on a scheduled "
-                                            f"run, and nowhere else"))
+                                            f"holds, so it runs on a merge group's first attempt, a staging push "
+                                            f"and a scheduled run, and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "

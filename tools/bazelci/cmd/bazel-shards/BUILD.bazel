@@ -47,8 +47,10 @@ go_test(
         "report_test.go",
         "run_test.go",
         "tagged_test.go",
+        "trust_pattern_test.go",
     ],
     data = [
+        "//:deploy/aws/ci-cache/Pulumi.yaml",
         "//packages/envoy/scripts:database-skips.sh",
         "//tools/bazelci:shard_run_fixtures",
     ],
@@ -58,5 +60,6 @@ go_test(
         "//tools/bazelci/bep",
         "//tools/bazelci/configurations",
         "//tools/bazelci/execlog",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

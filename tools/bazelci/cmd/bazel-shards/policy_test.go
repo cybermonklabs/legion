@@ -159,6 +159,7 @@ func TestPlanRunPolicy(t *testing.T) {
 		inputs                                    map[string]any
 		full, approval, none                      bool
 		lane                                      string
+		ref                                       string
 	}{
 		{name: "plain PR", event: "pull_request"},
 		{name: "one lane", event: "pull_request", labels: []string{"lane:envoy_go"}, lane: "envoy_go"},
@@ -176,6 +177,7 @@ func TestPlanRunPolicy(t *testing.T) {
 		{name: "formal-models-deep dispatch as a string", event: "workflow_dispatch", inputs: map[string]any{"formal-models-deep": "true", "formal-models-models": ""}, none: true},
 		{name: "main schedule", event: "schedule", full: true},
 		{name: "merge group", event: "merge_group", full: true},
+		{name: "staging push", event: "push", ref: "refs/heads/automation/merge-bot/019b0610-c000-7000-8000-000000000001/1", full: true},
 		// A local plan names no event and no payload.
 		{name: "local plan with no event", full: true},
 	} {
@@ -191,6 +193,9 @@ func TestPlanRunPolicy(t *testing.T) {
 			}
 			if tc.inputs != nil {
 				payload["inputs"] = tc.inputs
+			}
+			if tc.ref != "" {
+				payload["ref"] = tc.ref
 			}
 			writeJSON(t, event, payload)
 			out := filepath.Join(t.TempDir(), "plan.json")
@@ -302,8 +307,33 @@ func TestPlanRefusesUntrustedApproval(t *testing.T) {
 	if _, err := readRunPolicy("pull_request", filepath.Join(t.TempDir(), "missing.json")); err == nil {
 		t.Error("accepted unreadable PR event")
 	}
-	if _, err := readRunPolicy("push", ""); err == nil {
+	if _, err := readRunPolicy("other", ""); err == nil {
 		t.Error("accepted unsupported event")
+	}
+}
+
+func TestReadRunPolicyPlansEveryTargetForAStagingPush(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.json")
+	writeJSON(t, path, map[string]any{"ref": "refs/heads/automation/merge-bot/019b0610-c000-7000-8000-000000000001/1"})
+	got, err := readRunPolicy("push", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := readRunPolicy("merge_group", "")
+	if err != nil || !reflect.DeepEqual(got, runPolicy{}) || !reflect.DeepEqual(got, want) {
+		t.Fatalf("staging push policy %+v, merge group %+v (%v); want every target", got, want, err)
+	}
+}
+
+func TestReadRunPolicyRefusesAPushOfAnyOtherBranch(t *testing.T) {
+	for _, ref := range []string{"refs/heads/main", "refs/heads/scratch/x", "refs/heads/automation/merge-bot-other/x/1"} {
+		t.Run(ref, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "push.json")
+			writeJSON(t, path, map[string]any{"ref": ref})
+			if _, err := readRunPolicy("push", path); err == nil || !strings.Contains(err.Error(), ref) {
+				t.Fatalf("push of %s: %v; want a refusal naming the ref", ref, err)
+			}
+		})
 	}
 }
 

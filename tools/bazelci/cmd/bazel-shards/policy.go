@@ -31,11 +31,12 @@ func readRunPolicy(name, path string) (runPolicy, error) {
 		return runPolicy{}, nil
 	case "workflow_dispatch":
 		return readDispatchPolicy(path)
-	case "pull_request", "pull_request_review":
+	case "push", "pull_request", "pull_request_review":
 	default:
 		return runPolicy{}, fmt.Errorf("unsupported run policy event %q", name)
 	}
 	var event struct {
+		Ref         string `json:"ref"`
 		PullRequest *struct {
 			Draft  bool `json:"draft"`
 			Labels []struct {
@@ -56,6 +57,12 @@ func readRunPolicy(name, path string) (runPolicy, error) {
 	}
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return runPolicy{}, fmt.Errorf("%s event: %w", name, err)
+	}
+	if name == "push" {
+		if strings.HasPrefix(event.Ref, "refs/heads/automation/merge-bot/") {
+			return runPolicy{}, nil
+		}
+		return runPolicy{}, fmt.Errorf("push event ref %q is not a staging branch", event.Ref)
 	}
 	if event.PullRequest == nil {
 		return runPolicy{}, fmt.Errorf("%s event has no pull_request", name)

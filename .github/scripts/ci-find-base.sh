@@ -8,5 +8,5 @@ base=$(.github/scripts/edited-migrations-base.sh)
 base=$(git rev-parse --verify "$base^{commit}")
 echo "sha=$base" >> "$GITHUB_OUTPUT"
 mode='head'
-if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then mode=merged-range; fi
+if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = push ] && [[ $GITHUB_REF == refs/heads/automation/merge-bot/* ]]; } || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then mode=merged-range; fi
 echo "registry_mode=$mode" >> "$GITHUB_OUTPUT"

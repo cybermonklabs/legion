@@ -240,6 +240,19 @@ check "50 commits of main are above the older commit, so main's first fetch hold
 check "the merge base of the whole histories is the newer commit" \
   "$(is "$(git_fixture -C "$origin" merge-base "$two_paths" "$main_tip")" "$newer")"
 
+echo "case: a staging push takes the merge base with main below all three members"
+dir=$(checkout "$queue3_ref")
+staging_ref=refs/heads/automation/merge-bot/019b0610-c000-7000-8000-000000000001/1
+# Main has advanced independently of the staging's base.
+git_fixture -C "$origin" update-ref refs/heads/main "$no_ff" "$main_tip"
+pick "$dir" push "$staging_ref" "$entry3" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is main below the chain, not the second member" "$(is "$out" "$main_tip")"
+check "it names the staging reason" \
+  "$(contains "$err" 'a staging commit lands onto main, and from there it checks every member')"
+check "the base is fetched" "$(holds "$dir" "$main_tip")"
+git_fixture -C "$origin" update-ref refs/heads/main "$main_tip" "$no_ff"
+
 echo "case: a workflow_dispatch from a branch that names no migration-base compares with the branch's merge base with main"
 dir=$(checkout feature)
 pick "$dir" workflow_dispatch refs/heads/feature "$feature" ''
