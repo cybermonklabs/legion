@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A results read (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) whose
+  discovery of the pull requests heading a result's commit fails no longer reads that result
+  `other_commit`. A GitHub error after its retries, a rate limit or a refused read, a failed read
+  of the heads Dispatch stores at the commit, and a pull request stored without every source of its
+  attribution now leave each result at a commit no basis names `unknown` for `read_failed`, and
+  each `before_merge` check whose heads that discovery could add to answers `pass_stands`
+  `unknown` for `read_failed`, a yes and a no alike, while each open head keeps its own answer.
+  Before, such a failure could drop an open head from the comparison in silence and turn the
+  check's `no` into `yes`. A commit's claim now tells a read in flight from a finished and a failed
+  one: a read refused by one in flight answers that commit from its own read, a failed ask holds
+  later reads for its span and answers them `read_failed`, and a failed store or a cancelled read
+  releases the claim. One read pages a pull request's commit messages once however many of its
+  commits name that pull request. `pull_request_heads.attribution_complete` (migration
+  `20261209140658`) records whether a row's issue came from every source; rows stored before it
+  read complete until their next write.
+time: 2026-12-09T15:10:21Z
+custom:
+    Issue: results-failed-discovery-not-known
