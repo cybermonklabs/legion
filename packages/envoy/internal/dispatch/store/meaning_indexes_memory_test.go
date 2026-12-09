@@ -13,7 +13,7 @@ import (
 // setting a build ran under: it records the runner's 1GB.
 func TestTheBinaryGraphsBuildUnderTheirOwnMaintenanceMemory(t *testing.T) {
 	t.Parallel()
-	store := dropMeaningIndexes(t, openTestStore(t))
+	store := dropIndexes(t, openTestStore(t), meaningIndexGroup)
 	ctx := context.Background()
 	if _, err := store.Pool.Exec(ctx, `
 		create table build_memory (index_name text, memory text);

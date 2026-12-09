@@ -13,70 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// meaningIndexNames is the name of each of meaningIndexes, in their order.
-func meaningIndexNames() []string {
-	names := make([]string, len(meaningIndexes))
-	for i, index := range meaningIndexes {
-		names[i] = index.Name
-	}
-	return names
-}
-
-// dropMeaningIndexes drops both binary graphs of store's database and returns store.
-func dropMeaningIndexes(t *testing.T, store *Store) *Store {
-	t.Helper()
-	for _, index := range meaningIndexes {
-		if _, err := store.Pool.Exec(context.Background(), "drop index if exists "+index.Name); err != nil {
-			t.Fatalf("drop %s: %v", index.Name, err)
-		}
-	}
-	requireMeaningIndexesReady(t, store, false, "with both binary graphs dropped")
-	return store
-}
-
-// requireMeaningIndexesReady holds MeaningIndexesReady to want.
-func requireMeaningIndexesReady(t *testing.T, store *Store, want bool, when string) {
-	t.Helper()
-	ready, err := store.MeaningIndexesReady(context.Background())
-	if err != nil {
-		t.Fatalf("%s: read whether the binary graphs are built: %v", when, err)
-	}
-	if ready != want {
-		t.Fatalf("%s: MeaningIndexesReady answered %t, want %t", when, ready, want)
-	}
-}
-
-// meaningIndexOnTable is what the catalog holds of one binary graph on embeddings.
-type meaningIndexOnTable struct {
-	oid        uint32
-	definition string
-}
-
-// meaningIndexesOnTable is each of meaningIndexes that the catalog holds on embeddings, valid or
-// not, by its name.
-func meaningIndexesOnTable(t *testing.T, store *Store) map[string]meaningIndexOnTable {
-	t.Helper()
-	rows, err := store.Pool.Query(context.Background(), `select c.relname, c.oid, pg_get_indexdef(c.oid)
-		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = 'embeddings'::regclass and c.relname = any($1::text[])`, meaningIndexNames())
-	if err != nil {
-		t.Fatalf("read the binary graphs on embeddings: %v", err)
-	}
-	found := map[string]meaningIndexOnTable{}
-	for rows.Next() {
-		var name string
-		var index meaningIndexOnTable
-		if err := rows.Scan(&name, &index.oid, &index.definition); err != nil {
-			t.Fatal(err)
-		}
-		found[name] = index
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return found
-}
-
 // No migration builds a binary graph: BuildSearchIndexes does, after the boot's migrations, so a
 // boot never waits on one. The test reads every migration this package ships and fails on one
 // whose SQL names a graph of meaningIndexes or the graphs' key or operator class.
@@ -86,7 +22,7 @@ func TestNoMigrationBuildsABinaryMeaningGraph(t *testing.T) {
 	if len(migrations) == 0 {
 		t.Fatal("the migration set holds no migration, so the test would read nothing")
 	}
-	needles := append(meaningIndexNames(), "binary_quantize", meaningGraphOps)
+	needles := append(indexNames(meaningIndexGroup), "binary_quantize", meaningGraphOps)
 	for _, migration := range migrations {
 		for _, needle := range needles {
 			if strings.Contains(migration.SQL, needle) {
@@ -102,17 +38,17 @@ func TestNoMigrationBuildsABinaryMeaningGraph(t *testing.T) {
 // the build both reads answer false, a control that each can say no; after it both answer true.
 func TestBuildSearchIndexesBuildsTheBinaryGraphsAfterTheSearchIndexes(t *testing.T) {
 	t.Parallel()
-	store := dropMeaningIndexes(t, withoutSearchIndexes(t))
+	store := dropIndexes(t, withoutSearchIndexes(t), meaningIndexGroup)
 	built, err := store.BuildSearchIndexes(context.Background())
 	if err != nil {
 		t.Fatalf("the build: %v", err)
 	}
-	if want := append(searchIndexNames(), meaningIndexNames()...); !slices.Equal(built, want) {
+	if want := append(indexNames(keywordIndexGroup), indexNames(meaningIndexGroup)...); !slices.Equal(built, want) {
 		t.Fatalf("the build built %q; want every search index and then both binary graphs, in order: %q", built, want)
 	}
-	requireSearchIndexesReady(t, store, true, "after the build")
-	requireMeaningIndexesReady(t, store, true, "after the build")
-	on := meaningIndexesOnTable(t, store)
+	requireIndexesReady(t, store, keywordIndexGroup, true, "after the build")
+	requireIndexesReady(t, store, meaningIndexGroup, true, "after the build")
+	on := indexesOnTable(t, store, meaningIndexGroup)
 	for _, kind := range []string{"comment_block", "document_block"} {
 		index, found := on["embeddings_hamming_"+kind]
 		if !found {
@@ -135,7 +71,7 @@ func TestBuildSearchIndexesBuildsTheBinaryGraphsAfterTheSearchIndexes(t *testing
 // drops that leftover and builds both graphs, and builds no search index, since each is valid.
 func TestAFailedBinaryGraphBuildLeavesTheSearchIndexesReadyAndBuildsAgain(t *testing.T) {
 	t.Parallel()
-	store := dropMeaningIndexes(t, withoutSearchIndexes(t))
+	store := dropIndexes(t, withoutSearchIndexes(t), meaningIndexGroup)
 	ctx := context.Background()
 	writer, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
@@ -152,13 +88,13 @@ func TestAFailedBinaryGraphBuildLeavesTheSearchIndexesReadyAndBuildsAgain(t *tes
 	store.locking.IndexBuildTimeout = 200 * time.Millisecond
 	built, err := store.BuildSearchIndexes(ctx)
 	var timedOut *pgmigrate.LockTimeoutError
-	if !errors.As(err, &timedOut) || !slices.Equal(built, searchIndexNames()) {
+	if !errors.As(err, &timedOut) || !slices.Equal(built, indexNames(keywordIndexGroup)) {
 		t.Fatalf("the build while a writer holds embeddings answered %q, %v; want every search index built and then a lock timeout", built, err)
 	}
-	requireSearchIndexesReady(t, store, true, "while the first binary graph's build is cut short")
-	requireMeaningIndexesReady(t, store, false, "while the first binary graph's build is cut short")
+	requireIndexesReady(t, store, keywordIndexGroup, true, "while the first binary graph's build is cut short")
+	requireIndexesReady(t, store, meaningIndexGroup, false, "while the first binary graph's build is cut short")
 	first := meaningIndexes[0].Name
-	leftover := meaningIndexesOnTable(t, store)
+	leftover := indexesOnTable(t, store, meaningIndexGroup)
 	if index, found := leftover[first]; len(leftover) != 1 || !found || index.oid == 0 {
 		t.Fatalf("the build cut short left %v on embeddings; want %s alone", leftover, first)
 	}
@@ -176,13 +112,13 @@ func TestAFailedBinaryGraphBuildLeavesTheSearchIndexesReadyAndBuildsAgain(t *tes
 	if err != nil {
 		t.Fatalf("the build once the writer is gone: %v", err)
 	}
-	if want := meaningIndexNames(); !slices.Equal(built, want) {
+	if want := indexNames(meaningIndexGroup); !slices.Equal(built, want) {
 		t.Fatalf("the build once the writer is gone built %q; want both binary graphs alone, the leftover among them: %q", built, want)
 	}
-	if rebuilt := meaningIndexesOnTable(t, store)[first]; rebuilt.oid == leftover[first].oid {
+	if rebuilt := indexesOnTable(t, store, meaningIndexGroup)[first]; rebuilt.oid == leftover[first].oid {
 		t.Fatalf("%s kept the leftover's oid %d; want it dropped and built again", first, rebuilt.oid)
 	}
-	requireMeaningIndexesReady(t, store, true, "after the leftover was dropped and built again")
+	requireIndexesReady(t, store, meaningIndexGroup, true, "after the leftover was dropped and built again")
 }
 
 // InTransaction is each binary graph's statement with neither CONCURRENTLY nor IF NOT EXISTS, the
@@ -192,7 +128,7 @@ func TestABinaryGraphBuiltInATransactionIsTheOneTheBuildBuilds(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-	built := meaningIndexesOnTable(t, store)
+	built := indexesOnTable(t, store, meaningIndexGroup)
 	if len(built) != len(meaningIndexes) {
 		t.Fatalf("the head template holds %v; want both binary graphs", built)
 	}
