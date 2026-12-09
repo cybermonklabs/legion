@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -51,7 +52,7 @@ const baseIssuesPlansStatement = `
 // at its moment, the issue's count is the one its rows carry, and each issue's versions are sorted
 // oldest first in MadePlan.compare's order, which leaves two versions of one node at one moment in
 // either order.
-func baseIssuesPlans(ctx context.Context, q Queryer, keys []string) (map[string]IssuePlans, error) {
+func baseIssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, baseIssuesPlansStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)

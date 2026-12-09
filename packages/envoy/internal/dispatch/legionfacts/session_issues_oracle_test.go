@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // baseCommit is the commit of cybermonklabs/legion whose statements this package's oracle tests
@@ -54,7 +55,7 @@ const baseSessionIssuesStatement = `
 // that reads nothing where no session and no named issue stands, and the loop that splits the
 // statement's rows into the worked issues and the filings, in the order the statement answers
 // them.
-func baseSessionIssues(ctx context.Context, q Querier, sessions, retitled, titles []string) ([]touch, []sessionFiling, error) {
+func baseSessionIssues(ctx context.Context, q store.Queryer, sessions, retitled, titles []string) ([]touch, []sessionFiling, error) {
 	named := make([]string, 0, len(titles))
 	for _, title := range titles {
 		if worked, worker := legion.WorkerTitle(title); worker {

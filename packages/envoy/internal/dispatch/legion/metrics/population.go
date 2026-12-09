@@ -44,8 +44,8 @@ var askTurnEventTypes = []string{"ask.opened", "ask.handed_back", "ask.answered"
 
 // askTurnsStatement is readAskTurns' statement, with askTurnEventTypes written as SQL literals
 // once: a partial index's predicate cannot be proven from `type = any($2)` under a generic plan,
-// so the statement writes the literal `in (...)` list that matches events_issue_ask_turns
-// (dispatch://INFRA-7766) and takes one argument.
+// so the statement writes the literal `in (...)` list that matches events_issue_ask_turns and
+// takes one argument.
 var askTurnsStatement = `
 	select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''),
 		coalesce(actor->>'kind', '')
@@ -392,7 +392,7 @@ func (p *Population) readFiled(ctx context.Context, pool *store.Pool, project st
 // is the issues' own and never the whole log's.
 //
 // Its bound: it reads one events row per filed issue it answers, that issue's `issue.created` by
-// a session, through the partial index events_issue_created_by_session (20261208052422), and no
+// a session, through the partial index events_issue_created_by_session (20261209155729), and no
 // other event of the issue. The statement's `type = 'issue.created'` and
 // `actor->>'kind' = 'session'` are literals, which is what lets the planner prove the index's
 // predicate under the generic plan as under the plan for its values. A change to either condition
@@ -651,9 +651,7 @@ func (p *Population) readRoleEvents(ctx context.Context, pool *store.Pool, keys 
 // subtraction and the pre-observation review rounds read. It reads events through the partial
 // index events_issue_status_marks (20261204124954), whose predicate matches its own `type like
 // 'issue.%' and payload->>'status' is not null`, so its bound in rows read is the sum over keys of
-// their status-bearing `issue.%` events — the answer's rows alone. On production (2026-12-04,
-// INFRA-1557's tree of 526 issues, dispatch://INFRA-7766), the statement before INFRA-7766 read
-// 10,265 buffers of events for an answer of 3,319 rows.
+// their status-bearing `issue.%` events — the answer's rows alone.
 func (p *Population) readStatusMarks(ctx context.Context, pool *store.Pool, keys []string) error {
 	rows, err := pool.Query(ctx, `
 		select issue_key, created_at, payload->>'status'
@@ -699,9 +697,7 @@ type askTurn struct {
 // It reads events through the partial index events_issue_ask_turns (20261204124953) using
 // askTurnsStatement, whose literal `type in (...)` matches the index's predicate under both custom
 // and generic plans, so its bound in rows read is the sum over keys of their ask-turn events — the
-// answer's rows alone. On production (2026-12-04, INFRA-1557's tree of 526 issues,
-// dispatch://INFRA-7766), the statement before INFRA-7766 read 9,813 buffers (custom; 10,215
-// generic) of events for an answer of 8 rows.
+// answer's rows alone.
 func (p *Population) readAskTurns(ctx context.Context, pool *store.Pool, keys []string) error {
 	rows, err := pool.Query(ctx, askTurnsStatement, keys)
 	if err != nil {
