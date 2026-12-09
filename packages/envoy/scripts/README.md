@@ -19,7 +19,10 @@ Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL`
 `DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
 All path arguments are absolute.
 The full build, cross-release rows, two-command proof, long build and control runs belong in
-`broker-multiprocess` CI, not an issue pod.
+the one `broker-multiprocess` CI job, not an issue pod.
+The job runs `maintenance`, `locks` and `schema` under its 60-minute job and 45-minute tagged-test guards.
+A pull request that needs this proof adds `lane:broker_multiprocess`; Bazel must still reach the job.
+The merge queue, approval and every-job runs retain their existing selection.
 `build --broker-only` builds the broker and agent-secrets without a driver or controls.
 
 `maintenance` proves preserved migration history and bigint/timestamp order, a serving boot
@@ -80,6 +83,18 @@ A control runs the same driver for its literal `must_fail` and `must_pass` prope
 unrelated control does not repeat the 305-second observation.
 Each required named test must emit its own terminal event and every required property must
 have evidence; missing input, a skip or a package-only pass is unjudged.
+The CI parent check reads `cipherd_test`'s result and cache provenance from
+`bazel-test/broker-multiprocess-broker-multiprocess-1/test-results.jsonl`.
+It joins each row marked `executed` to
+`go-test-events/bazel/broker-multiprocess-broker-multiprocess-1/executed.jsonl` by the complete BEP id.
+Each executed result must map to exactly one existing, nonempty event file.
+The join keeps configuration, run, shard and attempt distinct, so another result's passing events or top-level log cannot replace missing evidence.
+A cache-only result supplies no execution events for the parent check.
+It requires `TestAuditRuntimeMaintenancePrerequisite`,
+`TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass` and
+`TestTheMergeBaseBrokerServesOnTheHeadSchema` each to pass in
+`github.com/sjawhar/envoy/cmd/cipherd`.
+The target inherits the existing `external` tag through `test_tags`, so a cached pass cannot replace those execution events.
 An unrelated failure or an unfinished scenario cannot count as a caught control.
 The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
 not raw process logs, requests or credentials.
@@ -771,7 +786,8 @@ for a new test's.
 runs as "Count test for backend-count.sh": a named test with no memory pass fails naming memory,
 and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
-In `ci.yaml`, `envoy-go-skips` runs the reached store-form test targets (`cipher_backend_count_test` and `api_backend_count_test`) through `.github/actions/bazel-test`, converts their `test.log` files with `go tool test2json`, and passes the stream to `backend-count.sh --report` in "Count the store-form rows on each backend", while `envoy-go`'s unit targets skip those five tests by name (`-test.skip`).
+In `ci.yaml`, `envoy-go-skips` runs the reached store-form test targets (`cipher_backend_count_test` and `api_backend_count_test`) through `.github/actions/bazel-test`, converts their `test.log` files with `go tool test2json`, and passes the stream to `backend-count.sh --report` in "Count the store-form rows on each backend".
+For unit-test execution and skip accounting, see [What the unit step counts and skips](../../../.github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips).
 On CI a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run for the job's artifact.
 Locally it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -838,13 +854,8 @@ under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary'
 dump and a data race report among them), the build output and, for a run of its own, go test's
 stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>s` on stderr.
 
-`ci.yaml`'s `envoy-go` job runs its unit legs through `.github/actions/bazel-test` (each over its
-share of the unit's reached targets, with the web display fixture's two tests in `envoy-go-build`,
-the five store-form rows in `envoy-go-skips`, and the time-bound rows (each package's `ALONE`
-list) in `envoy-go-alone`), and
-then its downstream `envoy-go-database-skips` job downloads the legs' `bazel-bep-envoy-go-legs-*`
-artifacts, converts each reached table package's `test.log` with `go tool test2json`, and runs
-`database-skips.sh --report` over the reached table packages.
+For unit-test execution and skip accounting, see [What the unit step counts and skips](../../../.github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips).
+The other units keep their Bazel execution.
 `database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
 `//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
@@ -2000,6 +2011,14 @@ p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSU
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
   go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
 ```
+
+Both exports, this one and `near-copy-replay.sh`, read each spec version through
+`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
+attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
+stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
+version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
+fake Dispatch, with the real curl, in about a second, and `envoy-go-checks` runs it in the merge
+queue: `cd packages/envoy && bash scripts/dispatch-export.test.sh`.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 
