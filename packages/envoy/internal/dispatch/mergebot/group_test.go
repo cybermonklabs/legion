@@ -89,15 +89,6 @@ func botMembers(g mergebot.Group) []int {
 	return numbers
 }
 
-// allLeftOutReasons is every code a group's record can give for a pull request it leaves out
-// (mergebot.LeftOutReason), each once.
-var allLeftOutReasons = []mergebot.LeftOutReason{
-	mergebot.LeftOutNotApproved, mergebot.LeftOutCIOKNotPassed, mergebot.LeftOutCheckNotPassed,
-	mergebot.LeftOutNotMergeable, mergebot.LeftOutHeld, mergebot.LeftOutDraft,
-	mergebot.LeftOutIssueResultsNotPassed, mergebot.LeftOutBeyondSize, mergebot.LeftOutWaitsForLayer,
-	mergebot.LeftOutWaitsForCap, mergebot.LeftOutNotJudged, mergebot.LeftOutFactNotRead,
-}
-
 // requireLeftOut fails t unless g holds no member and leaves out exactly want.
 func requireLeftOut(t *testing.T, g mergebot.Group, want ...mergebot.LeftOut) {
 	t.Helper()

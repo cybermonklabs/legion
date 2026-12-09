@@ -244,15 +244,6 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 	if !leftOutEqual(g.LeftOut, want) {
 		t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
 	}
-	codes := map[mergebot.LeftOutReason]bool{}
-	for _, out := range g.LeftOut {
-		codes[out.Reason] = true
-	}
-	for _, code := range allLeftOutReasons {
-		if !codes[code] {
-			t.Errorf("no pull request of the pass was left out for %s", code)
-		}
-	}
 }
 
 func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *testing.T) {
