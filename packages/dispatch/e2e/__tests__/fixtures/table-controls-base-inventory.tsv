@@ -16,7 +16,7 @@
 # table's start with their label, and the header-line steps' with "header line".
 # A fork is a read whose result decides the checks after it: the bar's layout, narrow under
 # 640 px, and whether the chips line draws a +N more. A check after one names it in its last two
-# fields. e2e/__tests__/table-controls-coverage.test.ts pins this file's digest.
+# fields.
 row	k-one-row	stub	k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr
 row	k-bar	stub	k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone @pr
 row	k-no-growth	stub	k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone @pr

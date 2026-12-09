@@ -19,9 +19,8 @@
  * that follows one of them with the observation it follows. A record holds exactly one observation
  * of each fork it reaches and every check of the way it recorded.
  *
- * The specs take this module's types alone, so a run loads it nowhere but in the Bun test that
- * holds the comparison to its rules (`__tests__/table-controls-coverage.test.ts`) and in the tool
- * that compares the records of a run's Playwright JSON report
+ * The specs take this module's types alone, so a run loads it nowhere but in the tool that
+ * compares the records of a run's Playwright JSON report
  * (`bun e2e/tools/check-table-controls-coverage.ts <report.json>`).
  */
 import { readFileSync } from "node:fs";
@@ -43,7 +42,7 @@ const OBSERVATIONS = [
 ] as const;
 
 /** Every check a row records, and the observations. */
-export const CHECKS = [
+const CHECKS = [
   ...OBSERVATIONS,
   // The control row, read on each page as it opens.
   "one control row",
@@ -137,7 +136,7 @@ export const CHECKS = [
   "no item stands outside the bar or over another",
   "the Filter panel lists the agent narrowing",
 ] as const;
-export type Check = (typeof CHECKS)[number];
+type Check = (typeof CHECKS)[number];
 
 /** One check a row ran: on which surface, at which size (`<width>x<height>`), in which state or
  *  after which act. */
@@ -193,7 +192,7 @@ interface InventoryFork extends Place {
 
 /** The base inventory: each row's title by row and project, its checks and its forks.
  *  The parser skips `#` lines as comments. */
-export interface BaseInventory {
+interface BaseInventory {
   readonly titles: ReadonlyMap<string, string>;
   readonly checks: readonly InventoryCheck[];
   readonly forks: readonly InventoryFork[];
@@ -204,7 +203,7 @@ const KNOWN_OBSERVATIONS: ReadonlySet<string> = new Set(OBSERVATIONS);
 const KNOWN_ROWS: ReadonlySet<string> = new Set(COVERAGE_ROWS);
 
 /** A row in a project, as a problem names it. */
-export function rowOf(row: string, project: string): string {
+function rowOf(row: string, project: string): string {
   return `${row} in ${project}`;
 }
 
@@ -241,7 +240,7 @@ function aRow(value: string, line: number): CoverageRow {
  * are not observations, an entry twice, a check that names an observation, an observation no fork
  * declares, and a row or project with no title.
  */
-export function parseInventory(text: string): BaseInventory {
+function parseInventory(text: string): BaseInventory {
   const titles = new Map<string, string>();
   const checks: InventoryCheck[] = [];
   const forks: InventoryFork[] = [];
@@ -308,7 +307,7 @@ export function parseInventory(text: string): BaseInventory {
 }
 
 /** The committed base inventory's file. */
-export const BASE_INVENTORY_FILE = new URL(
+const BASE_INVENTORY_FILE = new URL(
   "./__tests__/fixtures/table-controls-base-inventory.tsv",
   import.meta.url
 );
