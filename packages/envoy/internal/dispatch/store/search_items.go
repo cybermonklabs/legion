@@ -15,11 +15,14 @@ import (
 
 // search_items (migration 20261201082431) holds one row for every item the five keyword arms
 // search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
-// bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
-// only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
-// person's write (DrainSearchItemsQueue), and the fill, which walks every item once
-// (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
-// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
+// bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it: the
+// worker, which takes the queue 20261201082432's triggers fill inside each person's write
+// (DrainSearchItemsQueue), and the fill, which walks every item once (FillSearchItems). Both
+// write from the same per-kind read (searchItemSources), compute the name in Go
+// (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert. One person's
+// write writes a row besides: a post's delete writes the post's row in its own transaction, from
+// the same read and through the same conflict rule (QueueSearchItemWrite), so the deleted post
+// leaves the keyword search as the delete commits rather than a tick later.
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
 // with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
@@ -126,6 +129,10 @@ type searchItemSource struct {
 	// plan of that statement would read the kind from its first key in every batch. All three are
 	// built once, from the parts above, as searchItemSources is (withSearchItemStatements).
 	byIDsQuery, firstQuery, afterQuery string
+	// writeByIDsQuery writes the rows of the items byIDsQuery reads, in one statement that reads
+	// and writes them (QueueSearchItemWrite), with the values the worker writes from that read;
+	// empty for an issue and a document, whose name is made in Go (nameParts).
+	writeByIDsQuery string
 }
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
@@ -222,6 +229,14 @@ func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 		source := &sources[at]
 		source.byIDsQuery = source.selected + `
 		 where ` + source.where(source.key+` = any($1::`+source.keyType+`[])`)
+		if source.nameParts == nil {
+			source.writeByIDsQuery = `
+	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
+	select ` + QuoteLiteral(source.kind) + `, r.id, r.project_key, r.issue_key, r.author::jsonb, r.written_at, r.node_kind,
+	       r.node_id, '', r.text, r.search::tsvector
+	  from (` + source.byIDsQuery + `) as r (id, project_key, issue_key, author, written_at, node_kind, node_id, first, second,
+	                                          text, search)` + upsertSearchItemsOnConflict
+		}
 		first := source.selected
 		if source.filter != "" {
 			first += `
@@ -299,7 +314,13 @@ const upsertSearchItemsQuery = `
 	       u.search::tsvector
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
 	              $9::text[], $10::text[], $11::text[])
-	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
+	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)` +
+	upsertSearchItemsOnConflict
+
+// upsertSearchItemsOnConflict is how every write of search_items meets a row it already holds
+// (upsertSearchItemsQuery, a source's writeByIDsQuery): it replaces the row's values with the ones
+// read, and leaves a row that holds every one of them already as it stands.
+const upsertSearchItemsOnConflict = `
 	on conflict (kind, id) do update
 	   set project_key = excluded.project_key, issue_key = excluded.issue_key, author = excluded.author,
 	       written_at = excluded.written_at, node_kind = excluded.node_kind, node_id = excluded.node_id,
@@ -340,8 +361,33 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	return tag.RowsAffected(), nil
 }
 
-// lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
-// transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
+// QueueSearchItemWrite queues on b, a person's write phase, the write of the search_items row of
+// the item of kind with id: its kind's source read (searchItemSources) as b's transaction sees the
+// item at that statement, written in the same statement with the values the worker writes from
+// that read (writeByIDsQuery, upsertSearchItemsOnConflict), so the worker's later batch over the
+// item's queue row finds every value already there and writes nothing. A post's delete queues it
+// after the update that clears the post's body (api's clearDeletedPostBody): the row then holds
+// the cleared text and vector when the delete commits, so no keyword search of the present
+// finds the post from that commit on, where the worker would have written that row a tick
+// later. A source that reads no row for the item writes none, and leaves the row the worker
+// deletes as it stands. Only a kind whose name is empty has the statement - a comment, an ask, a
+// message - since an issue's and a document's name is made in Go.
+//
+// It takes no lock (lockSearchItemsQuery says why a person's write takes none): a worker batch
+// that read the item before this transaction committed and writes it after writes its older read
+// over this row, and the queue row this transaction's own write of the item made has the next
+// batch write the row from a read after the commit, a tick later, as for any write of the item.
+func QueueSearchItemWrite(b *WriteBatch, kind, id string) error {
+	at := slices.IndexFunc(searchItemSources, func(source searchItemSource) bool { return source.kind == kind })
+	if at < 0 || searchItemSources[at].writeByIDsQuery == "" {
+		return fmt.Errorf("no person's write writes the search item of kind %q, which only the search items worker writes", kind)
+	}
+	b.Queue("write the "+kind+"'s search item", searchItemSources[at].writeByIDsQuery, []string{id})
+	return nil
+}
+
+// lockSearchItemsQuery is the one lock every batch that writes search_items takes first, held to
+// its transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
 // (fillSearchItemsBatch) alike, blocking, as a two-int key the way api/issue_parent.go and
 // access/store.go key theirs.
 //
@@ -358,7 +404,10 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // again, so the newest state of every item is the last one written.
 //
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
-// row and waits on nothing of the table's.
+// row and waits on nothing of the table's. The one person's write that writes a row itself, a
+// post's delete (QueueSearchItemWrite), takes it neither, so a delete never waits on a batch: a
+// batch whose read came before the delete's commit may write its older read over the delete's
+// row, and the delete's own queue row has the batch after it write the newer state again.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.

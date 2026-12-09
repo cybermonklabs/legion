@@ -130,29 +130,36 @@ var errDeleteContended error = &apiError{
 // reference changes the delete's event carries. The step writes, in order: the history row
 // keeping the body about to go (postBodyHistoryStep); the one update that empties the body and
 // stamps the delete on the row at deletedAt, the transaction's now() the caller read in its read
-// phase; the index of the empty body that update leaves, planned here (planEditedItem), which
-// takes every block out of the post's current revision and every reference out of its edges; and
-// the copies of the body that do not follow the cleared column - each block's stored excerpt,
-// the text each revision recorded of a block and the post's embedding windows - taken out of
-// them (refs.TombstoneItem).
+// phase; the post's search_items row, read from the post as that update leaves it
+// (store.QueueSearchItemWrite); the index of the empty body that update leaves, planned here
+// (planEditedItem), which takes every block out of the post's current revision and every
+// reference out of its edges; and the copies of the body that do not follow the cleared column -
+// each block's stored excerpt, the text each revision recorded of a block and the post's
+// embedding windows - taken out of them (refs.TombstoneItem).
 //
 // A comment clears its suggestion with its body, since the suggestion's replacement text is the
 // comment's text too, and a message carries no suggestion: the kind decides which. quoteIsBody
 // says that a comment's anchor quote is its own text as well, the text an insert suggestion put
 // in the document, and the update then empties that quote too, leaving every other key of the
 // anchor as it is; a message carries no anchor. The clear rides the one update, so the kind's
-// search trigger rewrites the row's vector once from the cleared body and the deleted post stops
-// matching a keyword search. Each form of that update is one literal statement, so every column
-// it sets is read where it is written (api's TestNoProjectionRowIsWrittenWithoutTheStore): none
-// is a column a tuple of the store projects, since the anchor's quote key keeps the artifact its
-// anchored_to tuple names, so the clear writes no node and no tuple. (A delete that rejects a
-// pending insert suggestion also settles the document's version in its transaction, which writes
-// the document's block nodes and tuples: comment_delete.go.) The post's embedding
-// windows go in this transaction too (refs.TombstoneItem): the cleared body splits into no block,
-// so the write enqueues no window and deletes each window the post held, and no meaning search
-// finds the post once the delete commits. No path of this build leaves a window of a deleted post
-// behind; the mark is the backstop for a hit that reaches one all the same, which search stamps
-// with the post's delete mark (stampSearchPostMarks, search.go).
+// search trigger rewrites the row's vector once from the cleared body. The keyword half of a
+// search of the present reads the post's search_items row, a copy of that vector, and the search
+// items worker rewrites that row only a tick after the delete commits, so the step writes the
+// row itself, from the cleared post and with the values the worker writes, and the deleted post
+// stops matching a keyword search as the delete commits. Each form of that update is one literal
+// statement, so every column it sets is read where it is written (api's
+// TestNoProjectionRowIsWrittenWithoutTheStore): none is a column a tuple of the store projects,
+// since the anchor's quote key keeps the artifact its anchored_to tuple names, so the clear writes
+// no node and no tuple. (A delete that rejects a pending insert suggestion also settles the
+// document's version in its transaction, which writes the document's block nodes and tuples:
+// comment_delete.go.) The post's embedding windows go in this transaction too
+// (refs.TombstoneItem): the cleared body splits into no block, so the write enqueues no window
+// and deletes each window the post held, and no meaning search finds the post once the delete
+// commits. No path of this build leaves a window of a deleted post behind. A worker batch that
+// read the post just before the delete committed can write the post's old search_items row back
+// after it, until the batch that takes the delete's own queue row a tick later
+// (store.QueueSearchItemWrite); the mark is the backstop for such a hit, which search stamps with
+// the post's delete mark (stampSearchPostMarks, search.go).
 //
 // ctx is what the plan's reads run under: the context a comment's route derives from the ledger
 // it queues on (docs.Ledger.ReadContext), as queueEditedItemReferences derives it, and the
@@ -198,6 +205,9 @@ func (s *server) clearDeletedPostBody(
 			return err
 		}
 		b.Queue("", statement, itemID, deletedBy, deletedAt)
+		if err := store.QueueSearchItemWrite(b, string(kind), itemID); err != nil {
+			return err
+		}
 		if err := index(b); err != nil {
 			return err
 		}

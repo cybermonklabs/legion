@@ -2475,10 +2475,14 @@ type hedgedKeywordRead struct {
 // page is at most searchMaxLimit rows. A page with no comment or message reads nothing.
 //
 // A delete clears the post's body, so the keyword arm drops the post with it: its search vector
-// follows the body. The meaning arm drops it too, since the delete drops the post's windows in
-// its own transaction (clearDeletedPostBody, refs.TombstoneItem). This stamp is the backstop
-// for a hit of a deleted post all the same, which no path of this build produces: it carries the
-// empty snippet the cleared body gives, and the mark is what tells its reader the post is deleted.
+// follows the body, and the delete writes the post's search_items row, which a search of the
+// present reads, from the cleared body in its own transaction (clearDeletedPostBody,
+// store.QueueSearchItemWrite). The meaning arm drops it too, since the delete drops the post's
+// windows in its own transaction (refs.TombstoneItem). This stamp is the backstop for a hit of a
+// deleted post all the same, which comes only from a search items worker batch that read the
+// post just before the delete committed and wrote its old row back after it, until the batch
+// after it: the hit carries the empty snippet the cleared body gives, and the mark is what tells
+// its reader the post is deleted.
 func (s *server) stampSearchPostMarks(ctx context.Context, results []model.SearchResult) error {
 	var comments, messages []string
 	for _, result := range results {
