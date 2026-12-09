@@ -414,7 +414,9 @@ func (l *ownerStepsClientLive) check(name string, body func()) {
 }
 
 // client runs owner-steps-client.ts once: call with args as c's session, the client imported from
-// tree, report as the pane's handoff record answers it. It answers what the script printed.
+// tree, report as the pane's handoff record answers it. It answers what the script printed. The
+// run, and with it the client's requests to the daemon, ends at replyContext's moment, so a daemon
+// that never answers fails the test by name before Go's alarm.
 func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string, args, report map[string]any) clientOutcome {
 	t := l.t
 	t.Helper()
@@ -432,7 +434,9 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	replies, cancel := replyContext(t)
+	defer cancel()
+	cmd := exec.CommandContext(replies, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
 	cmd.Dir = l.root
 	cmd.Env = append(os.Environ(), "OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
 	var stderr bytes.Buffer
