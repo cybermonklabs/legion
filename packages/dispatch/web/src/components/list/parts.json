@@ -138,12 +138,13 @@
       "names": [
         "ClaimChip",
         "HolderLine",
+        "HolderName",
         "claimHolding",
         "claimHoldingFromRead",
         "claimIsTakeable"
       ],
       "retiredNames": [],
-      "forms": ["chip", "line"],
+      "forms": ["chip", "line", "name"],
       "signals": [],
       "drawing": ["claim-actor"]
     },

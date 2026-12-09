@@ -372,3 +372,19 @@ export function HolderLine({
     </span>
   );
 }
+
+/** The holder's name alone, one fact among others in a row of facts (the issue map's card):
+ *  `className` sizes it inside that row. */
+export function HolderName({
+  claim,
+  className,
+}: {
+  claim: Pick<IssueClaim, "actor">;
+  className?: string;
+}): ReactNode {
+  return (
+    <span className={className} data-list-part="holder" data-list-form="name">
+      <AgentName actor={claim.actor} kind="static" />
+    </span>
+  );
+}

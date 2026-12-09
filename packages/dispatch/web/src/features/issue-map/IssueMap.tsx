@@ -17,6 +17,7 @@ import { Link } from "react-router-dom";
 import { isMapTooLarge } from "../../api/client";
 import { issueMapQuery } from "../../api/issue-map";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
+import { HolderName } from "../../components/list/holder";
 import { MOVING_STATUSES } from "../../components/list/status-glyph";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -34,7 +35,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
-import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { type Box, type MapArrow, routeArrows } from "./issue-map-arrows";
@@ -377,11 +377,7 @@ function MapCard({
           {card.subtree_done} of {card.subtree_total} done
         </span>
         {card.claim == null ? null : (
-          <AgentName
-            actor={card.claim.actor}
-            className="min-w-0 [overflow-wrap:anywhere]"
-            kind="static"
-          />
+          <HolderName claim={card.claim} className="min-w-0 [overflow-wrap:anywhere]" />
         )}
         <Timestamp at={card.active_at} />
         {today ? <span className="font-medium">Today</span> : null}
