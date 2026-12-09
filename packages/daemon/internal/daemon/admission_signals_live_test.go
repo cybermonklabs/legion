@@ -84,9 +84,10 @@ type admissionSignalsLive struct {
 	returning, holder, forced  scratchIssue
 	ordinary, urgent, reopened scratchIssue
 	unfinishedDependency       scratchIssue
+	prerequisite               scratchIssue
 	architectClaim, planner    *stepClaimant
+	implementer                *stepClaimant
 	returnPermit               record.RunPermit
-	ask                        string
 }
 
 // The shared release runtime models clean issue pods. Assign each simulated launch its own
@@ -664,8 +665,9 @@ func (r *admissionSignalsLive) newRank() {
 	r.returning = urgent
 	r.architectClaim = r.worker(claim.RoleArchitect)
 	r.gate(urgent, r.architectClaim, false)
+	// The planner's turn stays open, as a real agent's does, while its run waits on the
+	// prerequisite limitBreach gives it; it completes inside this turn in returnAfterRestart.
 	r.planner = r.takeTask(claim.RolePlanner)
-	r.planner.endTurn()
 	r.returnPermit = r.permit(urgent.Key)
 }
 
@@ -680,9 +682,11 @@ func (r *admissionSignalsLive) limitBreach() {
 	r.patch(r.urgent.Key, map[string]any{"priority": 0})
 	r.todo(r.ordinary)
 	r.todo(r.urgent)
-	// A real person wait removes the only active row, so capacity cannot mask a P0 bypass.
-	r.ask = r.question(r.architectClaim, r.returning.Key)
-	r.waitingForPerson(r.returning.Key)
+	// A real unfinished Dispatch prerequisite of the started run gives back the only active row
+	// (blockers.waitsOf), so capacity cannot mask a P0 bypass.
+	r.prerequisite = r.board.create(asPerson, "Hazel external obligation", map[string]any{"force": true})
+	r.patch(r.prerequisite.Key, map[string]any{"status": "in_progress"})
+	r.patch(r.returning.Key, map[string]any{"blocked_by": []string{r.prerequisite.Key}})
 	r.snapshot("signal holds with genuinely free capacity")
 	for _, limit := range []float64{queueLimitLow, queueLimitLower, admissionSignalsQueueWait.Hours()} {
 		r.limit(limit, "binding queue boundary "+strconv.FormatFloat(limit, 'g', -1, 64))
@@ -717,17 +721,16 @@ func (r *admissionSignalsLive) awaitHeldLog(issue string, limit float64) {
 }
 
 func (r *admissionSignalsLive) returnAfterRestart() {
-	prerequisite := r.board.create(asPerson, "Hazel external obligation", map[string]any{"force": true})
-	r.patch(prerequisite.Key, map[string]any{"status": "in_progress"})
-	r.patch(r.returning.Key, map[string]any{"blocked_by": []string{prerequisite.Key}})
-	dispatchCall(r.t, r.broker.dispatch.base, http.MethodPost, "/api/v1/asks/"+r.ask+"/answer", map[string]any{"text": "Proceed after the prerequisite.", "expected_edited_at": nil}, nil)
-	r.board.quiet(r.returning.Key)
+	// The planner completes while its run waits. The implementer start that completion owes
+	// waits for the run's slot and holds no pod (store's slotWaitingStart).
+	r.on(r.returning.Key)
+	r.finish(r.planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	r.snapshot("unfinished prerequisite still reserves no capacity")
 	r.keepsPermit(r.returning.Key, r.returnPermit)
 	r.idleRelease(r.planner)
 	r.restartReal()
 	r.state("restarted while prerequisite remains unresolved", func(s api.State) bool {
-		return s.Issues[r.returning.Key].Slot == nil && slices.Equal(blockedBy(s, r.returning.Key), []string{prerequisite.Key}) && seriesOf(r.t, s, signals.Queue, "").Holds
+		return s.Issues[r.returning.Key].Slot == nil && slices.Equal(blockedBy(s, r.returning.Key), []string{r.prerequisite.Key}) && seriesOf(r.t, s, signals.Queue, "").Holds
 	})
 	r.keepsPermit(r.returning.Key, r.returnPermit)
 	r.holder = r.file("Ivy full ceiling", "")
@@ -736,21 +739,27 @@ func (r *admissionSignalsLive) returnAfterRestart() {
 	r.architect(r.holder)
 	r.delivered(r.worker(claim.RoleArchitect))
 	r.snapshot("ceiling full before prerequisite resolution", r.holder.Key)
-	done := r.patch(prerequisite.Key, map[string]any{"status": "done"})
+	mark := len(r.rt.Calls())
+	done := r.patch(r.prerequisite.Key, map[string]any{"status": "done"})
 	r.snapshot("prerequisite resolution returns above ceiling", r.returning.Key, r.holder.Key)
-	r.samePass(r.returning.Key, r.applied(prerequisite.Key, done.LastSeq))
-	admissionWait(r.t, "released planner is relaunched by its returning task", func() bool { return r.launchChanged(r.planner) })
+	r.samePass(r.returning.Key, r.applied(r.prerequisite.Key, done.LastSeq))
+	// The return delivers the implementer task the completion owed, so that claim's launch must
+	// follow the resolution; the shared launch wait (awaitLaunch) accepts a launch of any time.
+	token := r.tokenOf(r.returning.Key, claim.RoleImplementer)
+	admissionWait(r.t, "the returning task launches "+string(token), func() bool {
+		return slices.ContainsFunc(r.rt.Calls()[mark:], func(call fake.Call) bool {
+			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
+		})
+	})
 	r.on(r.returning.Key)
-	r.planner.attach(lastLaunch(r.t, r.rt, r.planner.token))
-	r.planner = r.takeTask(claim.RolePlanner)
+	r.implementer = r.takeTask(claim.RoleImplementer)
 	r.keepsPermit(r.returning.Key, r.returnPermit)
 	r.assertHeld(r.ordinary.Key, r.urgent.Key)
 }
 
 func (r *admissionSignalsLive) continuedTransition() {
 	r.on(r.returning.Key)
-	r.finish(r.planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	imp := r.takeTask(claim.RoleImplementer)
+	imp := r.implementer
 	r.keepsPermit(r.returning.Key, r.returnPermit)
 	r.github.open(claim.IssueBranch(r.returning.Key), r.number)
 	r.finish(imp, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
@@ -1075,9 +1084,18 @@ func (r *admissionSignalsLive) settings() {
 	r.state("signals off still waits for current rank", func(s api.State) bool {
 		return len(s.Admission.Active) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
 	})
+	mark := len(r.rt.Calls())
 	held.open()
 	started := r.state("ranked ordinary start with only signals disabled", func(s api.State) bool { return len(s.Admission.Active) == 1 && !s.Admission.Signals.On })
 	actual := r.created[started.Admission.Active[0]]
+	// r.rt outlives restarts, and the shared launch wait (awaitLaunch) takes any launch of the
+	// token: a reopened issue's launch of its earlier generation would pass it before this one.
+	token := r.tokenOf(actual.Key, claim.RoleArchitect)
+	admissionWait(r.t, "the admitted start launches "+string(token), func() bool {
+		return slices.ContainsFunc(r.rt.Calls()[mark:], func(call fake.Call) bool {
+			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
+		})
+	})
 	r.architect(actual)
 	r.delivered(r.worker(claim.RoleArchitect))
 	for i := 1; i < len(started.Admission.SignalChanges); i++ {
