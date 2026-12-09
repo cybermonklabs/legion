@@ -286,6 +286,20 @@ func migrateInOrderOverSeededRows(t *testing.T, url, earlier, later string) {
 	seedThroughTheEarlierBuild(t, process, url)
 	stop(t, process)
 	stop(t, boot(later))
+	ctx := context.Background()
+	config, err := store.ConnConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, "update schema_migrations set name = $1, checksum = $2 where version = 1",
+		"negative_control_impossible.up.sql", strings.Repeat("0", 64)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // laneBoots answers a start of one binary alone on the database url names, which returns once the
