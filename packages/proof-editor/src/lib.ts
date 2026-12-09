@@ -107,6 +107,7 @@ import {
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
@@ -894,6 +895,8 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     // Enter acts at the caret the browser shows, also where it is handled before the keydown read
     .use(caretBeforeEnterPlugin)
+    // A click that focuses the editor keeps its caret through ProseMirror's focus timer
+    .use(caretOnFocusPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     // A mark's input rule closes its mark for the text typed next, which a doc-changing transaction
