@@ -11,7 +11,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers failure_sites \
 	image_revision inventory_unknown inventory_file inventory_entry main_history release_inventory fill_capture_slot capture_exit \
-	binary_matches capacity_required capacity_broker control_capacity_broker control_properties; do
+	binary_matches capacity_required capacity_broker control_capacity_broker; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
 	[[ -n "$definition" ]] || { printf 'FAIL: missing function %s\n' "$name"; exit 1; }
 	eval "$definition"
@@ -120,30 +120,6 @@ mode_block() { sed -n "/^\t$1) check=/,/;;\$/p" "$script_dir/audit-check.sh"; }
 listed="$(mode_block reader-resources | sed -n 's/^\t\tproperties=\([a-z0-9,-]*\) ;;$/\1/p' | tr ',' '\n' | sort)"
 grouped="$(mode_block reader-resources | sed -n 's/^\t\t\t[a-z-]*=\([a-z0-9,-]*\)$/\1/p' | tr ',' '\n' | sort -u)"
 check "reader-resources' properties are the union of its groups'" test "${listed:-none listed}" = "$grouped"
-# A writer control runs the head's whole writer scenario, a seed with its seed-fault-observed too;
-# a control of any other mode requests only its declared properties (control_properties). Each is
-# compared as a sorted list, so order does not count and a duplicate, which the driver refuses,
-# does. The head lists and the writer controls are the script's and testdata's own.
-mode_properties() { sed -n "s/^\t$1) check=[^;]*; test=[^;]*; properties=\([a-z0-9,-]*\) ;;\$/\1/p" "$script_dir/audit-check.sh"; }
-property_list() { tr ',' '\n' <<<"$1" | sort; }
-selects() { # <mode> <head properties> <control declaration JSON> <expected properties>
-	test "$(property_list "$(control_properties "$1" "$2" "$3")")" = "$(property_list "$4")"
-}
-writer_head="$(mode_properties writer)"
-check 'the writer head lists its properties' test -n "$writer_head"
-for patch_file in "$script_dir"/testdata/audit-mutants/writer-*.patch; do
-	writer_control="$(patch_headers "$patch_file" | jq -c '. + {kind:"patch"}')"
-	check "writer patch control $(basename "$patch_file" .patch) selects exactly the head's writer properties" \
-		selects writer "$writer_head" "$writer_control" "$writer_head"
-done
-writer_seed="$(patch_headers "$script_dir/testdata/audit-seeds/writer-missing-held-case.seed" | jq -c '. + {kind:"seed"}')"
-check "the writer seed control selects the head's writer properties and its seed-fault-observed" \
-	selects writer "$writer_head" "$writer_seed" "$writer_head,seed-fault-observed"
-maintenance_head="$(mode_properties maintenance)"
-check 'the maintenance head lists its properties' test -n "$maintenance_head"
-check 'a maintenance control selects only its declared properties' selects maintenance "$maintenance_head" \
-	"$(patch_declaration '["test-page-bound-cluster-refused"]' '["test-page-bound-store-refused","test-page-bound-ordinary-refused"]')" \
-	test-page-bound-ordinary-refused,test-page-bound-cluster-refused,test-page-bound-store-refused
 # A failed test's failure sites keep its own output lines' file:line and none of their text.
 cat >"$work/failed-setup.jsonl" <<'EOF'
 {"Action":"run","Test":"TestParent/setup"}

@@ -1,4 +1,5 @@
 # check: c-caller-text
+# scenario: head
 # must fail: redaction-request-reason
 # must pass: redaction-release-values
 --- a/packages/envoy/internal/cipher/store/grantlog.go

@@ -1,4 +1,5 @@
 # check: c-one-writer
+# scenario: head
 # must fail: writer-compatibility
 # must pass: seed-fault-observed
 # seed: writer-missing-held-case

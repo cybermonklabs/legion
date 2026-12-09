@@ -101,12 +101,14 @@ aggregate_status() { # <status>...
 # one must-fail property. A seed names seed-fault-observed, the run's own observation that
 # its fault was injected and reached the code under test, as must-pass, and at least one
 # other property: with must-fail properties it is an assertion-fail seed, with none a
-# handled fault whose other must-pass properties are the head's declared handling.
+# handled fault whose other must-pass properties are the head's declared handling. A
+# declaration's scenario, where it has one, is "" or head (control_properties).
 declaration_valid() { # <declaration JSON>
 	jq -e '(.check | type == "string" and length > 0) and
 		(.must_fail | type == "array") and (.must_pass | type == "array") and
 		all(.must_fail[], .must_pass[]; type == "string" and length > 0) and
 		(any(.must_fail[]; . == "seed-fault-observed") | not) and
+		((has("scenario") | not) or .scenario == "" or .scenario == "head") and
 		if .kind == "patch" then .seed == "" and (.must_fail | length > 0) and (any(.must_pass[]; . == "seed-fault-observed") | not)
 		elif .kind == "seed" then (.seed | type == "string" and test("^[a-z0-9][a-z0-9._-]*$")) and
 			any(.must_pass[]; . == "seed-fault-observed") and any(.must_fail[], .must_pass[]; . != "seed-fault-observed")
@@ -142,16 +144,13 @@ control_verdict() { # <evidence> <label> <test verdict> <declaration JSON>
 		then "PASS" else "FAIL" end' "$1"
 }
 
-# The properties a control's child requests. c-one-writer runs the same writer scenario for each
-# build it judges, so a writer control runs the head's whole writer scenario, a seed with its
-# seed-fault-observed too: its declaration judges the outcome through control_verdict and never
-# narrows the flows. A control of any other mode requests only its declared properties.
-control_properties() { # <mode> <head properties> <control declaration JSON>
-	if [[ "$1" == writer ]]; then
-		jq -r --arg head "$2" '(($head | split(",")) + .must_fail + .must_pass | unique) | join(",")' <<<"$3"
-	else
-		jq -r '(.must_fail + .must_pass | unique) | join(",")' <<<"$3"
-	fi
+# The properties a control's child requests: its declared ones, and every property the head runs
+# too when its header says `# scenario: head`. Such a control runs the head's whole scenario,
+# because its check runs the same scenario for each build it judges; its declared properties
+# judge the outcome through control_verdict.
+control_properties() { # <head properties> <control declaration JSON>
+	jq -r --arg head "$1" 'if .scenario == "head" then (($head | split(",")) + .must_fail + .must_pass | unique) | join(",")
+		else (.must_fail + .must_pass | unique) | join(",") end' <<<"$2"
 }
 
 absolute() { [[ "$2" == /* ]] || { printf 'audit-check: %s must be absolute\n' "$1" >&2; return 2; }; }
@@ -210,12 +209,16 @@ control_capacity_broker() { # <control JSON> <head manifest JSON>
 	capacity_broker "$ordinary" "$tagged"
 }
 
+# The declaration a control file's header lines make. A file with no `# scenario:` line reads as
+# scenario "", and one with exactly one such line of a non-empty value as that value. An empty
+# value or more than one such line reads as null, a value declaration_valid refuses.
 patch_headers() {
-	jq -Rn '[inputs | select(startswith("# check: ") or startswith("# must fail: ") or startswith("# must pass: ") or startswith("# seed: "))] |
+	jq -Rn '[inputs | select(startswith("# check: ") or startswith("# must fail: ") or startswith("# must pass: ") or startswith("# seed: ") or startswith("# scenario: "))] |
 		{check: ([.[] | select(startswith("# check: ")) | ltrimstr("# check: ")] | if length == 1 then .[0] else "" end),
 		 must_fail: [.[] | select(startswith("# must fail: ")) | ltrimstr("# must fail: ")],
 		 must_pass: [.[] | select(startswith("# must pass: ")) | ltrimstr("# must pass: ")],
-		 seed: ([.[] | select(startswith("# seed: ")) | ltrimstr("# seed: ")] | if length == 1 then .[0] else "" end)}' <"$1"
+		 seed: ([.[] | select(startswith("# seed: ")) | ltrimstr("# seed: ")] | if length == 1 then .[0] else "" end),
+		 scenario: ([.[] | select(startswith("# scenario: ")) | ltrimstr("# scenario: ")] | if length == 0 then "" elif length == 1 and .[0] != "" then .[0] else null end)}' <"$1"
 }
 
 # image_revision prints the commit the pulled image's org.opencontainers.image.revision label
@@ -539,9 +542,12 @@ failure_sites() { # <test2json events>
 }
 
 # All scenario and control runs use this same event/property runner. Head must judge every
-# property of its mode. Outside writer, a control requests only its declared causal/must-pass
-# properties, avoiding repeated 305s old-boot runs for unrelated mutants; a writer control runs
-# the head's whole writer scenario (control_properties).
+# property of its mode. A control requests its declared must-fail and must-pass properties, and
+# one whose header says `# scenario: head` every property the head runs too (control_properties).
+# What a requested property runs is the mode driver's own: the maintenance driver runs its
+# old-boot flow, the writer driver its source-invariant and producer flows and the redaction
+# driver its export phase only when a requested property needs them, while the judged driver
+# runs all of its cases whatever is requested.
 # Each child's hang guard is its mode's child_timeout (scenario_mode), 15 minutes unless
 # the mode's own work needs longer.
 run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous> <source identity> [seed] [capacity broker]
@@ -841,7 +847,7 @@ scenario_mode() {
 			label="$(jq -r .label <<<"$control")"
 			control_broker="$(jq -r .binary.path <<<"$control")"
 			source="$(jq -r .binary.source_root <<<"$control")"
-			selected="$(control_properties "$mode" "$properties" "$control")"
+			selected="$(control_properties "$properties" "$control")"
 			if [[ ! "$label" =~ ^[a-zA-Z0-9._-]+$ || ! -d "$source/packages/envoy" || "$head_ok" != true ]] || ! binary_matches "$(jq -c .binary <<<"$control")"; then printf 'UNKNOWN: control %s (head unjudged or target missing)\n' "$label"; unknown=1; continue; fi
 			control_capacity="$(control_capacity_broker "$control" "$head_manifest")" ||
 				{ printf 'UNKNOWN: control %s capacity variant missing, inapplicable or mismatched\n' "$label"; unknown=1; continue; }
