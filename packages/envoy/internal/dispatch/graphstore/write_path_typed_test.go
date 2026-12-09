@@ -23,17 +23,18 @@ import (
 // program. Passing VTA no initial graph makes it build that CHA graph itself, on
 // demand.
 //
-// Dependency bodies preserve callback invocation evidence. Calls into shared
-// dependency code are resolved with the particular call's parameters and
-// closure captures; merely passing or returning a function adds no call edge.
-// write_path_invocations_test.go also records the runtime's AfterFunc and
-// AddCleanup invocation contracts, whose handoffs have no Go call edge.
+// Dependency bodies preserve callback invocation evidence. Each function is
+// summarised once, over facts that name no caller (write_path_invocations_test.go),
+// and a summary is applied at each call with that call's own facts; merely
+// passing or returning a function adds no call edge. The resolver also records
+// the runtime's AfterFunc and AddCleanup invocation contracts, whose handoffs
+// have no Go call edge, and treats a body Go cannot read that takes a function
+// or an unsafe pointer as one that may invoke it.
 //
-// The graph assumes no reflection, unsafe pointer conversion or go:linkname
-// bypass into a writer. Go's internal rule is an import-path boundary, not a
-// module boundary: child modules under github.com/sjawhar/envoy may import it.
-// All repository modules remain in the source scan; files the typed load does
-// not compile use source declarations for call targets and SQL values.
+// Go's internal rule is an import-path boundary, not a module boundary: child
+// modules under github.com/sjawhar/envoy may import it. All repository modules
+// remain in the source scan; files the typed load does not compile use source
+// declarations for call targets and SQL values.
 
 // mapTypedCalls holds what the call graph says about repository call sites. It
 // names source functions by their syntax, because the scan's own functions are
@@ -52,8 +53,8 @@ type mapTypedCalls struct {
 	// The source layer evaluates the original call, not a callback value with
 	// its arguments discarded.
 	dispatch map[*ast.CallExpr]bool
-	// roots and their child invocations contain AST-only, binding-specific
-	// proofs. A source environment never retains an SSA frame or program.
+	// roots and their child invocations contain AST-only proofs of one
+	// application each. A source environment never retains an SSA value.
 	roots map[*ast.CallExpr][]*mapTypedCall
 	// graph holds each source function that may reach a graph writer.
 	graph map[ast.Node]bool
@@ -61,8 +62,23 @@ type mapTypedCalls struct {
 	// dependency invocation; writerAt each call that may call one itself.
 	graphAt, writerAt map[*ast.CallExpr]bool
 	// failures name each writer the graph shows called where no repository
-	// call site holds the call.
+	// call site holds the call, and each unknown fact the resolver met.
 	failures []error
+	// counts are the resolver's measurements, which the diagnostic reports.
+	counts mapResolverCounts
+	// initializations hold, by package path, what each package initializer
+	// does when it runs: no repository call site holds its call.
+	initializations map[string]*mapTypedInitialization
+}
+
+// mapTypedInitialization is a package initializer's settled execution: the
+// repository functions it invokes, by syntax, and whether it writes. No
+// source context holds an initializer's application, so one that writes or
+// is open fails instead where any repository function it can reach selects
+// work (mapInitializerReach, mapSelectsWork).
+type mapTypedInitialization struct {
+	writes, closed bool
+	invoked        []ast.Node
 }
 
 type mapTypedFile struct {
@@ -111,13 +127,16 @@ func mapLoadPackages(root string, positions *token.FileSet, dependencyBodies boo
 
 // newMapTypedCalls builds the call graph of pkgs and their dependencies. A file
 // whose name is relative is a repository file, as mapLoadPackages names it.
-func newMapTypedCalls(pkgs []*packages.Package, writers map[string]bool) (*mapTypedCalls, error) {
+// phase, when set, is called at the end of the program and summary phases with
+// what each built, while it is still reachable.
+func newMapTypedCalls(pkgs []*packages.Package, writers map[string]bool, phase func(string, ...any)) (*mapTypedCalls, error) {
 	typed := &mapTypedCalls{
 		files: map[string]*mapTypedFile{}, callees: map[*ast.CallExpr][]ast.Node{},
 		invoked: map[*ast.CallExpr][]ast.Node{}, graph: map[ast.Node]bool{},
 		graphAt: map[*ast.CallExpr]bool{}, writerAt: map[*ast.CallExpr]bool{},
 		effects: map[*ast.CallExpr][]mapTypedEffect{}, known: map[*ast.CallExpr]bool{},
 		dispatch: map[*ast.CallExpr]bool{}, roots: map[*ast.CallExpr][]*mapTypedCall{},
+		initializations: map[string]*mapTypedInitialization{},
 	}
 	lparens := map[token.Pos]*ast.CallExpr{}
 	parameterNames := map[token.Pos]*ast.Ident{}
@@ -205,6 +224,9 @@ func newMapTypedCalls(pkgs []*packages.Package, writers map[string]bool) (*mapTy
 	program.Build()
 	functions := ssautil.AllFunctions(program)
 	graph := vta.CallGraph(functions, nil)
+	if phase != nil {
+		phase("program", program, graph)
+	}
 
 	writer := func(fn *ssa.Function) bool {
 		if origin := fn.Origin(); origin != nil {
@@ -269,97 +291,143 @@ func newMapTypedCalls(pkgs []*packages.Package, writers map[string]bool) (*mapTy
 		}
 	}
 
-	// Include promoted methods and instantiated runtime types in the receiver
-	// proof. A declaring receiver alone does not describe its embedding types.
-	var receivers []types.Type
-	type receiverKey struct {
-		base    types.Type
-		pointer bool
-	}
-	seenReceivers := map[receiverKey]bool{}
-	addReceiver := func(typ types.Type) {
-		typ = types.Unalias(typ)
-		if types.IsInterface(typ) {
-			return
-		}
-		key := receiverKey{base: typ}
-		if pointer, ok := typ.(*types.Pointer); ok {
-			key = receiverKey{base: types.Unalias(pointer.Elem()), pointer: true}
-		}
-		if !seenReceivers[key] {
-			seenReceivers[key] = true
-			receivers = append(receivers, typ)
+	invocations := newMapDependencyInvocations(program, graph, dependency, writer)
+	// Each package initializer is summarised once, in a heap of its own: no
+	// importing initializer applies another. Their order here only makes the
+	// sweep repeatable; it models no order of initialization, since what a
+	// global holds is the union of every store into it.
+	var initializers []*ssa.Function
+	for _, pkg := range program.AllPackages() {
+		if fn := pkg.Func("init"); fn != nil && fn.Synthetic == mapPackageInitializer && len(fn.Blocks) > 0 {
+			initializers = append(initializers, fn)
 		}
 	}
-	for _, typ := range program.RuntimeTypes() {
-		addReceiver(typ)
-	}
-	for _, pkg := range built {
-		for _, name := range pkg.Types.Scope().Names() {
-			if object, ok := pkg.Types.Scope().Lookup(name).(*types.TypeName); ok {
-				typ := types.Unalias(object.Type())
-				switch typ.(type) {
-				case *types.Named, *types.Struct:
-					addReceiver(typ)
-					if !types.IsInterface(typ) && !seenReceivers[receiverKey{base: typ, pointer: true}] {
-						addReceiver(types.NewPointer(typ))
-					}
-				case *types.Pointer:
-					addReceiver(typ)
-				}
+	slices.SortFunc(initializers, func(a, b *ssa.Function) int { return strings.Compare(a.Pkg.Pkg.Path(), b.Pkg.Pkg.Path()) })
+	// A sweep summarises every repository function before it resolves any
+	// root, so the taints of the unsafe conversions they reach are recorded
+	// before a root reads the memory they name. A sweep that records a taint
+	// after a finished summary read its location runs again, from fresh
+	// summaries; taints only grow, so the sweeps end. So does one that finds
+	// a store through a global too late for the global fixed point.
+	failed := len(typed.failures)
+	for swept := false; !swept; swept = !invocations.restart() {
+		invocations.trace.phase("sweep.summaries")
+		clear(typed.invoked)
+		clear(typed.known)
+		clear(typed.roots)
+		clear(typed.graphAt)
+		clear(typed.graph)
+		clear(typed.dispatch)
+		clear(typed.effects)
+		clear(typed.initializations)
+		typed.failures = typed.failures[:failed]
+		for _, fn := range initializers {
+			invocations.summary(fn)
+		}
+		for fn := range graph.Nodes {
+			if fn != nil && !dependency(fn) && len(fn.Blocks) > 0 {
+				invocations.summary(fn)
 			}
 		}
-	}
-	invocations := newMapDependencyInvocations(graph, dependency, writer, receivers, repositoryPackages)
-	for fn := range graph.Nodes {
-		if fn == nil || dependency(fn) {
-			continue
-		}
-		for _, block := range fn.Blocks {
-			for _, instruction := range block.Instrs {
-				site, ok := instruction.(ssa.CallInstruction)
-				if !ok {
-					continue
-				}
-				call := lparens[site.Common().Pos()]
-				if call == nil {
-					continue // Synthetic calls have no repository source invocation.
-				}
-				typed.known[call] = true
-				if invocations.closedNonwriter(site) {
-					typed.roots[call] = append(typed.roots[call], &mapTypedCall{closed: true})
-					continue
-				}
-				for _, target := range invocations.invoked(site) {
-					add(typed.invoked, call, source(target, map[*ssa.Function]bool{}))
-				}
-				typed.roots[call] = append(typed.roots[call], invocations.projectCall(site, lparens, typed))
-				if invocations.writes[site] {
-					typed.graphAt[call] = true
-					if syntax := mapFunctionSyntax(fn); syntax != nil {
-						typed.graph[syntax] = true
+		invocations.trace.phase("sweep.globals")
+		invocations.publishGlobals()
+		invocations.trace.phase("sweep.initializations")
+		for _, fn := range initializers {
+			result := invocations.initialization(fn)
+			record := &mapTypedInitialization{writes: result.writes, closed: result.closed}
+			// The proofs of what the initializer applies mark the syntax of
+			// what writes (typed.graph), as a root's do.
+			for _, target := range result.targets {
+				invocations.initializationProof(fn, target, lparens, typed)
+			}
+			// No repository call site holds an initializer's application, so
+			// no source context binds it. One that writes or is open fails at
+			// each repository function it can reach, on the whole-program
+			// call graph, that holds a loop the source layer may read as a
+			// queue selection or runs SQL, rather than lose or widen that
+			// queue. Reach over-approximates; nothing passes unread.
+			if result.writes || !result.closed {
+				var selecting []*ssa.Function
+				for reached := range mapInitializerReach(graph, fn) {
+					if syntax := mapFunctionSyntax(reached); syntax != nil && !dependency(reached) && mapSelectsWork(syntax) {
+						selecting = append(selecting, reached)
 					}
 				}
-				for _, effect := range invocations.effects[site] {
-					if effect.bindArguments {
+				slices.SortFunc(selecting, func(a, b *ssa.Function) int { return strings.Compare(a.String(), b.String()) })
+				for _, reached := range selecting {
+					typed.failures = append(typed.failures, fmt.Errorf("initialization of %s: %s selects work that only a source context can bind; no source context holds this initializer's application",
+						fn, reached))
+				}
+			}
+			for _, invoked := range result.invoked {
+				for _, node := range source(invoked, map[*ssa.Function]bool{}) {
+					if !slices.Contains(record.invoked, node) {
+						record.invoked = append(record.invoked, node)
+					}
+				}
+			}
+			typed.initializations[fn.Pkg.Pkg.Path()] = record
+		}
+		invocations.trace.phase("sweep.roots")
+		for fn := range graph.Nodes {
+			if fn == nil || dependency(fn) {
+				continue
+			}
+			for _, block := range fn.Blocks {
+				for _, instruction := range block.Instrs {
+					site, ok := instruction.(ssa.CallInstruction)
+					if !ok {
+						continue
+					}
+					call := lparens[site.Common().Pos()]
+					if call == nil {
+						continue // Synthetic calls have no repository source invocation.
+					}
+					typed.known[call] = true
+					root := invocations.root(site)
+					for _, target := range root.invoked {
+						add(typed.invoked, call, source(target, map[*ssa.Function]bool{}))
+					}
+					typed.roots[call] = append(typed.roots[call], invocations.projectCall(site, lparens, typed))
+					if root.writes {
+						typed.graphAt[call] = true
+						if syntax := mapFunctionSyntax(fn); syntax != nil {
+							typed.graph[syntax] = true
+						}
+					}
+					if root.bind {
 						typed.dispatch[call] = true
-						continue
 					}
-					parameter := parameterNames[effect.position]
-					if parameter == nil {
-						typed.failures = append(typed.failures, fmt.Errorf("%s: cannot name called input parameter in repository source", positions.Position(call.Pos())))
-						continue
+					for _, effect := range root.projections {
+						if effect.bindArguments {
+							typed.dispatch[call] = true
+							continue
+						}
+						parameter := parameterNames[effect.position]
+						if parameter == nil {
+							typed.failures = append(typed.failures, fmt.Errorf("%s: cannot name called input parameter in repository source", positions.Position(call.Pos())))
+							continue
+						}
+						var value ast.Expr = parameter
+						for _, field := range effect.fields {
+							value = &ast.SelectorExpr{X: value, Sel: ast.NewIdent(field)}
+						}
+						typed.effects[call] = append(typed.effects[call], mapTypedEffect{value: value, elements: effect.elements})
 					}
-					var value ast.Expr = parameter
-					for _, field := range effect.fields {
-						value = &ast.SelectorExpr{X: value, Sel: ast.NewIdent(field)}
-					}
-					typed.effects[call] = append(typed.effects[call], mapTypedEffect{value: value, elements: effect.elements})
 				}
 			}
+			if len(fn.Blocks) > 0 {
+				invocations.reportStores(fn)
+			}
 		}
+		typed.useClosedRecursiveApplications(invocations, lparens)
 	}
+	invocations.trace.phase("analysis.done")
 	typed.failures = append(typed.failures, invocations.failures...)
+	if phase != nil {
+		phase("summaries", invocations)
+	}
+	typed.counts = invocations.counts
 	for fn, node := range graph.Nodes {
 		if fn == nil {
 			continue
@@ -387,72 +455,7 @@ func newMapTypedCalls(pkgs []*packages.Package, writers map[string]bool) (*mapTy
 	return typed, nil
 }
 
-// Project one completed query before its frames are cleared. Frame identity
-// remains local to this projection, including receiver and closure bindings.
-func (resolver *mapDependencyInvocations) projectCall(root ssa.CallInstruction, lparens map[token.Pos]*ast.CallExpr, typed *mapTypedCalls) *mapTypedCall {
-	frames := map[mapInvocationTarget]*mapTypedInvocation{}
-	var project func(ssa.CallInstruction, *mapInvocationFrame) *mapTypedCall
-	var invocation func(mapInvocationTarget) *mapTypedInvocation
-	invocation = func(target mapInvocationTarget) *mapTypedInvocation {
-		node := mapFunctionSyntax(target.function)
-		body := resolver.bodies[target]
-		if node == nil || resolver.dependency(target.function) || body == nil {
-			return nil
-		}
-		if prior := frames[target]; prior != nil {
-			return prior
-		}
-		proof := &mapTypedInvocation{function: node, closed: body.complete && body.done && !body.residual, writes: body.writes}
-		frames[target] = proof
-		if body.writes {
-			typed.graph[node] = true
-		}
-		reachable := resolver.blocks[target.frame]
-		for _, block := range target.function.Blocks {
-			for _, instruction := range block.Instrs {
-				site, ok := instruction.(ssa.CallInstruction)
-				if !ok {
-					continue
-				}
-				call := lparens[site.Common().Pos()]
-				if call == nil {
-					continue
-				}
-				var child *mapTypedCall
-				if reachable != nil && !reachable[block] {
-					child = &mapTypedCall{closed: true, skipped: true}
-				} else {
-					child = project(site, target.frame)
-					if child == nil && resolver.closedNonwriter(site) {
-						child = &mapTypedCall{closed: true}
-					}
-				}
-				if child != nil {
-					if proof.calls == nil {
-						proof.calls = map[*ast.CallExpr]*mapTypedCall{}
-					}
-					proof.calls[call] = child
-				}
-			}
-		}
-		return proof
-	}
-	project = func(site ssa.CallInstruction, caller *mapInvocationFrame) *mapTypedCall {
-		result := resolver.calls[mapInvocationCall{site, caller}]
-		if result == nil {
-			return nil
-		}
-		proof := &mapTypedCall{closed: result.complete && result.done && !result.residual, writes: result.writes}
-		for _, target := range result.invoked {
-			if child := invocation(target); child != nil && !slices.Contains(proof.invocations, child) {
-				proof.invocations = append(proof.invocations, child)
-			}
-		}
-		return proof
-	}
-	return project(root, nil)
-}
-
+// mapCallAt is the repository call an edge's site holds.
 func mapCallAt(lparens map[token.Pos]*ast.CallExpr, edge *callgraph.Edge) *ast.CallExpr {
 	if edge.Site == nil {
 		return nil
@@ -605,4 +608,247 @@ func mapTypeName(typ types.Type) string {
 	}
 	object := named.Origin().Obj()
 	return object.Pkg().Path() + "." + object.Name()
+}
+
+// useClosedRecursiveApplications drops the parameter projections and the
+// call bindings inside a recursive component whose every entry from outside
+// it is a repository call with a closed proof: each call-graph edge into a
+// member, and each root that invokes or targets one, as a handoff or a
+// callback does with no edge. Each of those proofs settled every call the
+// component makes, recursive or not, in its caller's terms, so no source
+// binding of the component's own parameters adds to them, and the source
+// layer's refusal of a recursive binding is not reached. A component that may
+// run SQL keeps them: the source layer reads its SQL values in each binding.
+// So does one that reaches a repository loop, which the source layer may read
+// as a queue selection over rows a caller outside the component produced and
+// passed in through those bindings. Any other component keeps them too, and
+// meets that refusal. The proofs, their targets and each call's own result
+// stay.
+func (typed *mapTypedCalls) useClosedRecursiveApplications(resolver *mapDependencyInvocations, lparens map[token.Pos]*ast.CallExpr) {
+	type coverage struct {
+		entries int
+		open    bool
+	}
+	components := map[*mapSummary]*coverage{}
+	for fn, summary := range resolver.summaries {
+		if summary.recursive && summary.component != nil && !resolver.dependency(fn) {
+			components[summary.component] = &coverage{}
+		}
+	}
+	if len(components) == 0 {
+		return
+	}
+	// The functions that may run SQL or hold a repository loop, and every
+	// caller of one.
+	keep := map[*ssa.Function]bool{}
+	var pending []*ssa.Function
+	for fn := range resolver.graph.Nodes {
+		if fn != nil && (mapRunsSQL(fn) || !resolver.dependency(fn) && mapSourceLoop(fn)) {
+			keep[fn] = true
+			pending = append(pending, fn)
+		}
+	}
+	for len(pending) > 0 {
+		fn := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for _, edge := range resolver.graph.Nodes[fn].In {
+			if caller := edge.Caller.Func; caller != nil && !keep[caller] {
+				keep[caller] = true
+				pending = append(pending, caller)
+			}
+		}
+	}
+	for fn, summary := range resolver.summaries {
+		component := components[summary.component]
+		if component == nil {
+			continue
+		}
+		component.open = component.open || keep[fn] || resolver.dependency(fn)
+		node := resolver.graph.Nodes[fn]
+		if node == nil {
+			component.open = true
+			continue
+		}
+		for _, edge := range node.In {
+			if caller := resolver.summaries[edge.Caller.Func]; caller != nil && caller.component == summary.component {
+				continue
+			}
+			component.entries++
+			root := resolver.roots[edge.Site]
+			component.open = component.open || root == nil || !root.closed
+		}
+	}
+	// A root outside a component that invokes or targets a member is an entry
+	// too, whether or not the call graph shows an edge for it.
+	enters := func(site ssa.CallInstruction, root *mapRootResult, fn *ssa.Function) {
+		member := resolver.summaries[fn]
+		if member == nil {
+			return
+		}
+		component := components[member.component]
+		if component == nil {
+			return
+		}
+		if caller := resolver.summaries[site.Parent()]; caller != nil && caller.component == member.component {
+			return
+		}
+		component.entries++
+		component.open = component.open || !root.closed
+	}
+	for site, root := range resolver.roots {
+		for _, fn := range root.invoked {
+			enters(site, root, fn)
+		}
+		for _, target := range root.targets {
+			enters(site, root, target.fn)
+		}
+	}
+	for _, summary := range resolver.summaries {
+		if component := components[summary.component]; component != nil && !component.open && component.entries > 0 {
+			for site := range summary.calls {
+				call := lparens[site.Common().Pos()]
+				delete(typed.effects, call)
+				delete(typed.dispatch, call)
+			}
+		}
+	}
+}
+
+// mapRunsSQL reports whether fn makes a call by a name the source layer reads
+// SQL from.
+func mapRunsSQL(fn *ssa.Function) bool {
+	for _, block := range fn.Blocks {
+		for _, instruction := range block.Instrs {
+			if site, ok := instruction.(ssa.CallInstruction); ok && mapSQLCall(site) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mapSourceLoop reports whether fn's syntax holds a range or for loop, which
+// the source layer's queue visit may read as a queue selection.
+func mapSourceLoop(fn *ssa.Function) bool {
+	node := mapFunctionSyntax(fn)
+	if node == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(node, func(node ast.Node) bool {
+		switch node.(type) {
+		case *ast.RangeStmt, *ast.ForStmt:
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// mapSQLCall reports whether site calls a method by a name the source layer
+// reads SQL from.
+func mapSQLCall(site ssa.CallInstruction) bool {
+	common := site.Common()
+	name := common.Value.Name()
+	if common.IsInvoke() {
+		name = common.Method.Name()
+	} else if callee := common.StaticCallee(); callee != nil {
+		name = callee.Name()
+	}
+	switch name {
+	case "Query", "QueryRow", "Exec", "CopyFrom", "Begin", "BeginTx", "Queue":
+		return true
+	}
+	return false
+}
+
+// mapInitializerReach is every function the initializer fn can run, on the
+// whole-program call graph: each callee, synthetic wrappers, closures and
+// dependency code alike, and each callback a runtime handoff it reaches
+// takes (mapHandedFunctions), whose call the graph may not show.
+func mapInitializerReach(graph *callgraph.Graph, fn *ssa.Function) map[*ssa.Function]bool {
+	reached := map[*ssa.Function]bool{fn: true}
+	pending := []*ssa.Function{fn}
+	add := func(fn *ssa.Function) {
+		if fn != nil && !reached[fn] {
+			reached[fn] = true
+			pending = append(pending, fn)
+		}
+	}
+	for len(pending) > 0 {
+		fn := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		node := graph.Nodes[fn]
+		if node == nil {
+			continue
+		}
+		for _, edge := range node.Out {
+			callee := edge.Callee.Func
+			add(callee)
+			if callee == nil || edge.Site == nil {
+				continue
+			}
+			if at := mapRuntimeCallback(callee); at >= 0 && at < len(edge.Site.Common().Args) {
+				for _, handed := range mapHandedFunctions(graph, edge.Site.Common().Args[at]) {
+					add(handed)
+				}
+			}
+		}
+	}
+	return reached
+}
+
+// mapHandedFunctions are the functions value, a callback handed to a runtime
+// handoff, may be: the function or closure it names, or else every function
+// whose signature, without its receiver, is value's own, or every function
+// where value's type is no signature.
+func mapHandedFunctions(graph *callgraph.Graph, value ssa.Value) []*ssa.Function {
+	switch value := value.(type) {
+	case *ssa.Function:
+		return []*ssa.Function{value}
+	case *ssa.MakeClosure:
+		if fn, ok := value.Fn.(*ssa.Function); ok {
+			return []*ssa.Function{fn}
+		}
+	case *ssa.MakeInterface:
+		return mapHandedFunctions(graph, value.X)
+	case *ssa.ChangeType:
+		return mapHandedFunctions(graph, value.X)
+	case *ssa.Const:
+		return nil
+	}
+	signature, _ := value.Type().Underlying().(*types.Signature)
+	var found []*ssa.Function
+	for fn := range graph.Nodes {
+		if fn == nil {
+			continue
+		}
+		plain := types.NewSignatureType(nil, nil, nil, fn.Signature.Params(), fn.Signature.Results(), fn.Signature.Variadic())
+		if signature == nil || types.Identical(plain, signature) {
+			found = append(found, fn)
+		}
+	}
+	return found
+}
+
+// mapSelectsWork reports whether syntax holds a loop the source layer may
+// read as a queue selection, or a call it reads SQL from. A function's syntax
+// holds its closures, so a loop a closure holds counts too.
+func mapSelectsWork(syntax ast.Node) bool {
+	found := false
+	ast.Inspect(syntax, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.RangeStmt, *ast.ForStmt:
+			found = true
+		case *ast.CallExpr:
+			if selector, ok := node.Fun.(*ast.SelectorExpr); ok {
+				switch selector.Sel.Name {
+				case "Query", "QueryRow", "Exec", "CopyFrom", "Begin", "BeginTx", "Queue":
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }

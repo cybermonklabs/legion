@@ -2794,8 +2794,8 @@ if command -v changie >/dev/null; then
   echo "Case: fold-notes renders a package with the shipped packages/pi-legion/.changie.yaml"
   # The configurations above are this file's own, minimal ones; this one is the shipped file
   # itself, copied in beside fragments carrying the custom Issue field it requires, so a bad edit
-  # to a real .changie.yaml fails here rather than in a release's build job. ci.yaml's test filter
-  # and .github/scripts/ci_job_reads.py name that file for this copy.
+  # to a real .changie.yaml fails here rather than in a release's build job; the harness's target
+  # names that file in its data for this copy.
   sc="$work/fold-shipped-config"
   mkdir -p "$sc/packages/shipped/$u"
   git init -q -b main "$sc"

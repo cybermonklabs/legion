@@ -43,7 +43,12 @@ A run that started before this release keeps the retro before the merge: its `St
    - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): go on with the merge.
      A `mergeStateStatus` of `DIRTY` is a head that conflicts with its base: merge the base forward first (*A head that conflicts with its base*, below).
    - A `failure` whose title starts `Held by `, `Not judged: `, `Waiting for the queue cap: ` or `Waiting for #` is a wait.
-     `Waiting for the queue cap: ` is the repository's merge queue cap: the title names your pull request and the cap, and the run's summary names the queue's length and how many pull requests wait above yours, numbers the window updates in place as the queue moves.
+     `Waiting for the queue cap: ` is the repository's merge queue cap.
+     The title names your pull request and the cap.
+     The summary names the queue's length, the places taken first and each pull request that holds one.
+     It names the places given to heads above yours in the pass, and the places your head needs.
+     It also names how many pull requests wait above yours.
+     While the title stays the same, the window updates these figures in place as the queue moves.
      A place frees as an entry lands or leaves, the highest-ranked waiting pull request first.
      `Waiting for #` is a layer below yours in its stack that must enter the merge queue first, since GitHub's queue takes a stack bottom layer first: the title names that layer, and your pull request waits for it, not for the cap.
      Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.

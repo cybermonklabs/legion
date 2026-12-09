@@ -1,0 +1,77 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "legion-carry_lib",
+    srcs = [
+        "apply.go",
+        "main.go",
+        "specifiers.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/cmd/legion-carry",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/moves/internal/carry",
+        "//tools/moves/internal/check",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/transform",
+        "//tools/moves/internal/tsbridge",
+        "//tools/moves/internal/vcs",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_binary(
+    name = "legion-carry",
+    embed = [":legion-carry_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "legion-carry_test",
+    srcs = [
+        "jj_immutable_test.go",
+        "main_test.go",
+        "specifiers_test.go",
+    ],
+    # TestASignalEndsTheCommandThroughItsDeferredCalls builds this command with the host go in the
+    # test's directory (its sources, and the workspace and module files that go reads), with
+    # GOPROXY=off, so from the module cache (GOMODCACHE) that text-checks' download step fills, and
+    # TestSpecifiersPrintsTheFixturesResolutions copies the specifier pass's fixture from
+    # ../../internal/transform/testdata/specifiers.
+    data = [
+        ":legion-carry_go_srcs",  # keep
+        "//:go_work",  # keep
+        "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
+    ],
+    embed = [":legion-carry_lib"],
+    # why: legion-carry_test's TestASignalEndsTheCommandThroughItsDeferredCalls runs that go build
+    # in its runfiles directory, whose files are links, and cmd/go embeds a linked file (tsbridge's
+    # //go:embed bridge.ts package.json bun.lock) only under this setting; the build passes the
+    # test's environment on.
+    env = {"GODEBUG": "embedfollowsymlinks=1"},  # keep
+    # The host go build writes the build cache that GOCACHE names: outside the sandbox, which
+    # mounts the runner's HOME read-only (.bazelrc). Its TypeScript tests start a bridge in Bun,
+    # which installs the bridge's TypeScript with `bun install --frozen-lockfile` from npm's
+    # registry.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//tools/moves/internal/check",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/testrepo",
+    ],
+)
+
+# The command TestASignalEndsTheCommandThroughItsDeferredCalls builds with the host go, as its
+# sources (bazel/go:srcs.bzl): the test runs no binary Bazel built, so its run compiles none of it.
+# keep
+go_srcs(
+    name = "legion-carry_go_srcs",
+    deps = [":legion-carry_lib"],
+)

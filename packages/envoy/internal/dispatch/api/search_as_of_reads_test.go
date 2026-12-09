@@ -17,6 +17,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -180,7 +181,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Logf("the project searched, %s, holds these windows: %s", project, cutReadsWindowCounts(t, database, project))
 
 	statements := &statementCounter{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound})
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
 	atCut := cutReadsMeaningStatement(t, statements, handler, target, cut)
 	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
@@ -330,7 +331,7 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	statements := &statementCounter{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound})
 	posts, others := cutReadsProjectPosts(t, database, project)
 	for kind, count := range others {
 		if count == 0 {
@@ -702,8 +703,8 @@ type cutReadsCorpus struct {
 // take one vector, nearer the query's than any other, before the vector indexes are built, and the
 // creating event of the comment of that project's first comment window becomes an edit's before
 // the keyword table's fill. It then fills the keyword table past the cut (fillTextVersionsPast),
-// builds the vector indexes again (asOfSyntheticFinish), vacuums and analyzes events and
-// search_text_versions, and records the embeddings project_key fill done.
+// builds the vector indexes again (asOfSyntheticFinish), records the embeddings project_key fill
+// done, then vacuums and analyzes every table so later vacuums cannot change index-only scans' reads.
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
 	ctx := t.Context()
@@ -746,12 +747,13 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 	}
 	fillTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
-	for _, table := range []string{"events", "search_text_versions"} {
-		if _, err := database.Pool.Exec(ctx, "vacuum analyze public."+table); err != nil {
-			t.Fatalf("vacuum public.%s: %v", table, err)
-		}
-	}
 	recordEmbeddingProjectKeyFill(t, database, true)
+	// The meaning statements also read tables inherited from the template or written while
+	// deriving the corpus. Settle their visibility maps after the last write, before counting
+	// blocks: a later vacuum can otherwise remove an index-only scan's heap fetches.
+	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+		t.Fatalf("vacuum the corpus database: %v", err)
+	}
 	return cutReadsCorpus{database: database, cut: cut, project: project, issues: issues}
 }
 
@@ -867,28 +869,26 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 	t.Helper()
 	return searchStatementSent(t, statements, handler, withAsOf(t, target, cut), cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
-		func(answer model.SearchResponse) string {
-			if answer.Degraded != "" || len(answer.Results) == 0 {
-				return fmt.Sprintf("answered degraded %q with %d results: its meaning arms found nothing to read", answer.Degraded, len(answer.Results))
-			}
-			return ""
-		})
+		cutRoutedPageCheck(0))
 }
 
 // cutReadsArm is what one meaning arm's subtree read: the shared buffers it hit and read, the
 // rows its root answered, the buffers of its walk (the scan of embeddings and the nodes under it),
 // the windows its test checked at a cut (the rows the walk handed up to it, searchAsOfWindows'
-// level e), how many times it read an issue as it stood at the cut (cutReadsArmBlocks), for the
-// ask and message arms the rows their item map read from their posts' table (cutReadsPostTables),
-// which are the posts the map tests (searchAsOfPostWindows), and the reads of a row as it stood at
-// the cut in that map's plan: an issue's (mapIssueReads), counted as issueReads counts them, and
-// the reads of events (mapEventReads), which in the map only a shadow makes, an issue's or a
-// post's. For the test's log it holds the buffers each kind of node of the arm read itself (its
-// own less its children's) with how often it ran, the most first.
+// level e), how many times it read an issue as it stood at the cut (issueReads), the issue,
+// document and comment arms' own version reads (versionReads, physical scans of
+// cutReadsVersionTables' relation for the kind, a bitmap heap scan and its index children counted
+// once; cutReadsArmBlocks), for the ask and message arms the rows their item map read from their
+// posts' table (cutReadsPostTables), which are the posts the map tests (searchAsOfPostWindows),
+// and the reads of a row as it stood at the cut in that map's plan:
+// an issue's (mapIssueReads), counted as issueReads counts them, and the reads of events
+// (mapEventReads), which in the map only a shadow makes, an issue's or a post's. For the test's log
+// it holds the buffers each kind of node of the arm read itself (its own less its children's)
+// with how often it ran, the most first.
 type cutReadsArm struct {
 	blocks, rows                 float64
 	walk, checked                float64
-	issueReads                   float64
+	issueReads, versionReads     float64
 	postRows                     float64
 	mapIssueReads, mapEventReads float64
 	reads                        string
@@ -903,6 +903,17 @@ type cutReadsArm struct {
 // of an ask of no issue, and a read outside the map, such as the ask arm's read of a window's ask
 // whose issue does not exist at the cut (searchAsOfAskWindowProject).
 var cutReadsPostTables = map[string]string{"ask_part": "asks", "message_block": "messages"}
+
+// cutReadsVersionTables is the version relation counted for the issue, document and comment
+// meaning arms, by window kind. The issue arm counts its search_text_versions probe alone, not
+// the primary document's artifacts and artifact_versions probes: those depend on the same
+// filtered issue, but are separate reads, not additional reads of the issue's version. The
+// document arm reads its newest artifact_versions row; the comment arm reads its version at the
+// cut in search_text_versions. The ask and message arms' version reads are not counted.
+var cutReadsVersionTables = map[string]string{
+	"issue": "search_text_versions", "document_block": "artifact_versions",
+	"comment_block": "search_text_versions",
+}
 
 // cutReadsItemMap is the name a plan gives the plan of the item map of the ask and the message
 // arms, the MATERIALIZED member item_tests of each arm's walk (searchAsOfPostWindows).
@@ -945,6 +956,17 @@ var cutReadsWalkLevel = regexp.MustCompile(`^e(_[0-9]+)?$`)
 // buffers runs it twice: the first run warms the buffers and the second counts them.
 func explainSearch(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, runs int) json.RawMessage {
 	t.Helper()
+	return explainSearchSamples(t, database, statement, scan, options, what, runs-1, 1)
+}
+
+// explainSearchSamples runs statement under explainSearch's settings in one transaction: warmups
+// runs, whose plans it does not decode, then countedRuns counted runs. It answers the whole plan
+// of the counted run whose root hit and read the fewest shared buffers, first on a tie. Multiple
+// counted runs must agree on their ordered nodes' plan and row work (countSpeedStatement), apart
+// from buffer counts and HeapFetches, which depends on the visibility map. A sole counted run
+// needs no node walk.
+func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) json.RawMessage {
+	t.Helper()
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -956,18 +978,49 @@ func explainSearch(t *testing.T, database *store.Store, statement explaintest.St
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
+	var chosen json.RawMessage
+	var work []explaintest.Node
+	fewest := math.Inf(1)
 	var raw []byte
-	for range runs {
+	for run := range warmups + countedRuns {
 		if err := tx.QueryRow(ctx, "explain ("+options+", format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
 			t.Fatalf("explain the %s: %v", what, err)
 		}
+		if run < warmups {
+			continue
+		}
+		plan := explaintest.OnePlan(t, raw)
+		if countedRuns == 1 {
+			return plan
+		}
+		nodes := explaintest.Nodes(t, plan)
+		blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
+		for at := range nodes {
+			nodes[at].SharedHitBlocks = 0
+			nodes[at].SharedReadBlocks = 0
+			nodes[at].HeapFetches = 0
+		}
+		if work == nil {
+			work = nodes
+		} else if !reflect.DeepEqual(work, nodes) {
+			t.Fatalf("two counts of the %s answer different plan or row work:\nfirst: %+v\nthen: %+v", what, work, nodes)
+		}
+		if blocks < fewest {
+			chosen, fewest = plan, blocks
+		}
 	}
-	return explaintest.OnePlan(t, raw)
+	return chosen
 }
 
 // cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) under the meaning
-// scan's settings, twice (explainSearch), and answers each meaning arm of the second run's plan by
-// its window kind (meaningArms).
+// scan's settings in one transaction: one warm-up run and two counted runs (explainSearchSamples).
+// It answers each meaning arm by its window kind (meaningArms), with every field and the reads
+// by scan taken from the one counted run whose root read the fewest shared buffers, first on a
+// tie.
+//
+// Boundary controls show that catalog-cache loss before a counted run can add
+// shared buffers to that run. Taking the fewest of two counted runs can absorb one such transient
+// inflation at a boundary; the samples must still agree on their plan and row work.
 //
 // An arm's issue reads are the loops of its scans of the issues table whose alias is not
 // present_issue's: the issues shadow's, which every arm but the issue arm reads after its walk for
@@ -976,11 +1029,18 @@ func explainSearch(t *testing.T, database *store.Store, statement explaintest.St
 // read of an issue is aliased present_issue: the issue arm's test, each project filter
 // (searchAsOfIssueProject, searchAsOfProjectIssues), the read of the kept windows' issues and the
 // ask and message arms' test that a window's issue exists at the cut (asof.IssueAtCut). A node
-// that never ran has no loops, and so counts none. The reads of the ask and message arms' item
-// maps are those of the nodes under the plan named cutReadsItemMap in the arm (cutReadsArm).
+// that never ran has no loops, and so counts none. The issue, document and comment arms' version
+// reads are the loops of physical scans of cutReadsVersionTables' relation for that kind
+// (tree.physicalScanOf): a bitmap heap scan and its index children count once. The issue and
+// comment arms count their version lateral's search_text_versions scans, the document arm its
+// newest-version lateral's artifact_versions scans. The issue's primary-document probes are not
+// reads of its own version and do not count. Arms absent from cutReadsVersionTables count no
+// version reads. The reads of the ask and message arms' item maps are those of the nodes under
+// the plan named cutReadsItemMap in the arm (cutReadsArm).
 func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
-	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", 2)
+	const warmups, countedRuns = 1, 2
+	plan := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)
@@ -997,6 +1057,7 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 		arm := cutReadsArm{blocks: root.SharedHitBlocks + root.SharedReadBlocks, rows: root.Rows * root.Loops,
 			reads: cutReadsByScan(tree, nodes)}
 		posts, mapped := cutReadsPostTables[kind]
+		versions, counted := cutReadsVersionTables[kind]
 		// Sum scan subtrees once: a correlated second read is already in its parent scan's
 		// buffers, and a bitmap heap scan includes its index children.
 		for _, at := range nodes {
@@ -1009,8 +1070,12 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 			if walkLevel(at) && !tree.above(at, walkLevel) {
 				arm.checked += node.Rows * node.Loops
 			}
-			if tree.relationOf(t, at, catalog) == "issues" && !strings.HasPrefix(node.Alias, "present_issue") {
+			relation := tree.relationOf(t, at, catalog)
+			if relation == "issues" && !strings.HasPrefix(node.Alias, "present_issue") {
 				arm.issueReads += node.Loops
+			}
+			if counted && relation == versions && tree.physicalScanOf(t, at, relation, catalog) {
+				arm.versionReads += node.Loops
 			}
 			if !mapped || node.SubplanName != cutReadsItemMap {
 				continue

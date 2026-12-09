@@ -4,8 +4,12 @@ name: CI job claude-envoy
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -22,11 +26,20 @@ on:
 
 jobs:
   claude-envoy:
+    name: claude-envoy-share
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget
-    timeout-minutes: 12 # 445 s + 60 s for Zsh + 2 × (90 s + 5 s) for Bun = 695 s < 720 s.
+    # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
+    timeout-minutes: 12 # 373 s, the slower of two runs that restored no Bazel cache, < 720 s
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: claude-envoy/claude-envoy
+      BAZEL_TARGETS: >-
+        //packages/claude-envoy:lint
+        //packages/claude-envoy:typecheck
+        //packages/claude-envoy:verify_build
+        //packages/claude-envoy:bun_test
+        //packages/claude-envoy:pack
+        //.github/ci/jobs:claude-envoy_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,24 +49,6 @@ jobs:
       # endpoint and Dispatch, and refuses on GitHub Actions without one. The pin is read from
       # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
       - uses: ./.github/actions/install-claude-code
-      - name: Run bun install --frozen-lockfile
-        run: .github/scripts/install-frozen-bun.sh 90
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
-      - name: Lint Claude Envoy plugin
-        run: bun run lint --diagnostic-level=warn --max-diagnostics=none
-        working-directory: packages/claude-envoy
-      - name: Typecheck Claude Envoy plugin
-        run: bun run typecheck
-        working-directory: packages/claude-envoy
-      # Nothing commits dist/ or legion/: release.yaml's claude_envoy_build builds them and packs
-      # them into the tarball it publishes to npm. So this builds and checks them from the head's
-      # source as that job does: packages/claude-envoy/scripts/verify-build.sh.
-      - name: Build, check and pack the plugin as the release does
-        run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
-        working-directory: packages/claude-envoy
-      # The pack step packs the package's own dist/ and legion/ (release-push.sh extract-built).
-      - name: Put the checked build into CI's checkout for the pack
-        run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
       - name: Pre-pull the NATS image the reply-grant row runs
         uses: ./.github/actions/pull-test-images
         with:
@@ -64,60 +59,57 @@ jobs:
       - name: Install zsh
         timeout-minutes: 1
         uses: ./.github/actions/install-zsh
-      - name: Test Claude Envoy plugin
-        run: ../../.github/scripts/bun_test_run.py test bun run test
-        working-directory: packages/claude-envoy
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: claude-envoy
+      # The lint, the typecheck, the release's build and check (scripts/verify-build.sh: nothing
+      # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), and the tests
+      # (LEGION_E2E, the target's own env) and the release's two packs (tests/pack-check.sh: the
+      # Claude Code plugin with this tree's legion.daemonApiVersion, and the Codex plugin), each
+      # over the build it makes and checks in its own copy first; all on Bazel's own Bun and
+      # install.
+      - name: Run the reached Claude Envoy plugin targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: claude-envoy
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: claude-envoy
+      - id: packed
+        name: Find the pack target's tarballs
         env:
-          LEGION_E2E: "1"
-      # The manifest declares this tree's daemon API contract as `legion.daemonApiVersion`
-      # (scripts/daemon-contract.sh), as every pack writes it and release.yaml's
-      # claude_envoy_build does (.github/scripts/release-claude-envoy-version.sh): the committed
-      # manifest names none, and the daemon built from this tree requires it.
-      - name: Pack Claude Envoy plugin
+          OUTPUTS: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1/testlogs/packages/claude-envoy/pack/test.outputs
         run: |
-          contract=$(bash ../../scripts/daemon-contract.sh)
-          jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract' package.json > "$RUNNER_TEMP/package.json"
-          mv "$RUNNER_TEMP/package.json" package.json
-          bun pm pack --destination ../../out/pr-artifacts
-          tar -xzOf ../../out/pr-artifacts/sjawhar-claude-envoy-*.tgz package/package.json \
-            | jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null \
-            || { echo "::error::the Claude Envoy tarball's package.json does not declare legion.daemonApiVersion $contract"; exit 1; }
-        working-directory: packages/claude-envoy
+          if compgen -G "$OUTPUTS/sjawhar-claude-envoy-*.tgz" > /dev/null; then
+            echo "packed=true" >> "$GITHUB_OUTPUT"
+            echo "directory=$OUTPUTS" >> "$GITHUB_OUTPUT"
+          else
+            echo "the pack target did not run in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
+            echo "packed=false" >> "$GITHUB_OUTPUT"
+          fi
       # The packed plugin's dist/ and legion/ name nothing private: the private-name check that
       # packages/claude-envoy/scripts/verify-build.sh leaves out, over the very bytes it tarred,
-      # which an earlier step put into the package (release-push.sh extract-built) and the step
-      # above packed. .github/actions/private-names-packed-plugin lays the tarball out in a
-      # directory of its own and runs the check there, so it reads the tarball, not this
-      # checkout's build tree. This file is a pull request's own, so the check holds no secret
-      # and runs public-only; release.yaml's claude_envoy_names runs the same action, with the
-      # deployment's term list from the release Environment, over the tarball the release
-      # publishes.
+      # which the pack target put into its copy of the package and packed, where that target ran:
+      # a run that did not reach it changed none of the bytes the check reads.
+      # .github/actions/private-names-packed-plugin lays the tarball out in a directory of its own
+      # and runs the check there, so it reads the tarball, not this checkout's build tree. This
+      # file is a pull request's own, so the check holds no secret and runs public-only;
+      # release.yaml's claude_envoy_names runs the same action, with the deployment's term list
+      # from the release Environment, over the tarball the release publishes.
       - name: Check the packed plugin's dist/ and legion/ name nothing private
+        if: steps.packed.outputs.packed == 'true'
         uses: ./.github/actions/private-names-packed-plugin
         with:
-          directory: ${{ github.workspace }}/out/pr-artifacts
+          directory: ${{ steps.packed.outputs.directory }}
           public-only: 'yes'
-      # The Codex plugin's package, built from the checked dist/ and packed and checked as
-      # release.yaml's claude_envoy_build does, into the same artifact.
-      - name: Build, pack and check the Codex plugin as the release does
-        run: |
-          bun scripts/build.ts --codex-out "$RUNNER_TEMP/codex-envoy" --dist dist
-          (cd "$RUNNER_TEMP/codex-envoy" && bun pm pack --destination "$GITHUB_WORKSPACE/out/pr-artifacts")
-          scripts/check-packed-skills.sh "$GITHUB_WORKSPACE"/out/pr-artifacts/sjawhar-codex-envoy-*.tgz
-        working-directory: packages/claude-envoy
       # Both plugins' tarballs, for a person to download; nothing in CI reads them. `overwrite`
       # lets a re-run of this job replace its first attempt's copy.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - if: steps.packed.outputs.packed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: claude-envoy-pr
-          path: out/pr-artifacts/*.tgz
+          path: ${{ steps.packed.outputs.directory }}/*.tgz
           overwrite: true
-
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

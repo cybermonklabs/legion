@@ -1,0 +1,93 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "graphstore",
+    srcs = [
+        "append.go",
+        "arms.go",
+        "ask.go",
+        "attribute_values.go",
+        "author.go",
+        "changed_by_run.go",
+        "comment.go",
+        "graphstore.go",
+        "interaction.go",
+        "lens_catalogue.go",
+        "lens_row.go",
+        "moved.go",
+        "objects.go",
+        "people.go",
+        "pointer_check.go",
+        "read.go",
+        "reasoning.go",
+        "scope.go",
+        "supertag_check.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/going",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "graphstore_test",
+    srcs = [
+        "append_only_test.go",
+        "append_segments_test.go",
+        "attribute_values_test.go",
+        "author_only_test.go",
+        "author_rule_test.go",
+        "base_attribute_log_test.go",
+        "caused_base_attributes_test.go",
+        "changed_by_run_test.go",
+        "graphstoretest_copies_test.go",
+        "history_test.go",
+        "index_plan_test.go",
+        "lock_order_test.go",
+        "node_write_plan_test.go",
+        "parties_test.go",
+        "people_aliases_test.go",
+        "people_lock_steps_test.go",
+        "pointer_rules_test.go",
+        "project_check_plan_test.go",
+        "project_test.go",
+        "restating_write_test.go",
+        "store_writers_test.go",
+        "supertag_check_test.go",
+        "wider_than_parent_test.go",
+        "writer_encoder_test.go",
+    ],
+    data = [
+        "//:go_work",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/envoy:tree",  # keep
+        "//packages/envoy/internal/dispatch/api:all_files",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/pi-legion:scripts/skill-scenarios/daemon-pane.go",  # keep
+    ],
+    embed = [":graphstore"],
+    deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

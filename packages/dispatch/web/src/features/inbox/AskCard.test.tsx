@@ -12,7 +12,7 @@ import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { listOf, textBoxes } from "../../__tests__/list-picks";
+import { textBoxes } from "../../__tests__/list-picks";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -666,7 +666,8 @@ test("a first approval request shows no earlier approval and no diff control", a
   const card = within(view.container);
   try {
     await card.findByRole("radio", { name: "Approve" });
-    expect(card.getByText("Approval requested")).toBeTruthy();
+    // The question begins "Approve" and names its document, so no label says it is a request.
+    expect(card.queryByText("Approval requested")).not.toBeInTheDocument();
     expect(card.queryByText(/Approved at version/)).not.toBeInTheDocument();
     expect(card.queryByRole("button", { name: "Show diff" })).not.toBeInTheDocument();
   } finally {
@@ -1176,17 +1177,23 @@ test("a reply typed in the approval pane's box is no unsent reply in the card wh
 });
 
 // Handing a question to somebody else is a move on a question still waiting for an answer, so
-// the control is part of an open card and of no record: an answered, a resolved or a withdrawn
-// question waits on nobody.
-test("the hand-on control is on an open question and on no closed one", async () => {
+// the action is part of an open card's menu and of no record: an answered, a resolved or a
+// withdrawn question waits on nobody.
+test("the hand-on action is on an open question and on no closed one", async () => {
+  const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
   const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   try {
-    expect(
-      await within(view.container).findByLabelText("Hand this question to")
-    ).toBeInTheDocument();
+    const card = within(view.container);
+    await user.click(await card.findByRole("button", { name: "More actions" }));
+    const page = within(document.body);
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    expect(await page.findByRole("textbox", { name: "Hand this question to" })).toBeTruthy();
+    expect(await page.findByRole("button", { name: /^alice/ })).toBeInTheDocument();
   } finally {
     view.unmount();
+    listUsers.mockRestore();
   }
 
   const closedBy = (kind: "resolved" | "withdrawn"): Ask =>
@@ -1208,7 +1215,7 @@ test("the hand-on control is on an open question and on no closed one", async ()
       await waitFor(() => expect(card.view.getByTestId(`ask-${closed.id}`)).toBeInTheDocument());
       expect(card.view.container.querySelector("[data-ask-card]")).toBeNull();
       expect(
-        within(card.view.container).queryByLabelText("Hand this question to")
+        within(card.view.container).queryByRole("button", { name: "More actions" })
       ).not.toBeInTheDocument();
     } finally {
       card.view.unmount();
@@ -1258,22 +1265,17 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
   const { view } = renderCard(<ThreadBody thread={replyRow(open.id, { kind: "ask" })} />);
   const card = within(view.container);
   try {
-    const control = await card.findByLabelText("Hand this question to");
-    expect(control).toHaveAccessibleName("Hand this question to Asked of nobody");
-    // The people are read only once the reader reaches for the control (`AskHandOn`).
-    await user.click(control);
-    // The list is portalled to the body, outside the card's own container.
-    const bob = await within(document.body).findByRole("option", { name: "bob" });
+    // The menu's Hand this question to… opens the picker, which reads the people as it opens.
+    await user.click(await card.findByRole("button", { name: "More actions" }));
+    const page = within(document.body);
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    const bob = await page.findByRole("button", { name: "bob" });
     const before = threadReads;
     await user.click(bob);
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     await waitFor(() => expect(threadReads).toBeGreaterThan(before));
     // What that read is for: the person the write moved the ask to is on the screen.
-    await waitFor(() =>
-      expect(card.getByLabelText("Hand this question to")).toHaveAccessibleName(
-        "Hand this question to Asked of bob"
-      )
-    );
+    await waitFor(() => expect(card.getByText(/Waiting on bob/)).toBeTruthy());
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -1284,10 +1286,11 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
 });
 
 // INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The card's "Hand this question to" is such a list: its options are the people who
-// have signed in, which grow with the team. Opened, it holds a text box of its own, a word typed
-// into it leaves only the people who match, and a pick hands the question on and puts the focus
-// back on the control.
+// options." The card's "Hand this question to…" opens such a list (`PeoplePicker`, from the card's
+// menu): its options are the people who have signed in, which grow with the team. Opened, it
+// holds a text box of its own, a word typed into it leaves only the people who match, and a pick
+// hands the question on and puts the focus back on the control that opened it, the card's More
+// actions.
 test("the hand-on list holds a text box that narrows its people, and a pick hands the question on", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({
@@ -1308,37 +1311,38 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
   });
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
   const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
-  // The list is portalled to the body, outside the card's own container.
+  // The picker is portalled to the body, outside the card's own container.
   const page = within(document.body);
   try {
+    const more = await within(view.container).findByRole("button", { name: "More actions" });
     const before = new Set(textBoxes());
-    await user.click(await within(view.container).findByLabelText("Hand this question to"));
+    await user.click(more);
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
     // The people are read once the reader reaches for the control.
-    await waitFor(() =>
-      expect(page.queryAllByRole("option", { name: /^bob\b/ }).length).toBeGreaterThan(0)
-    );
+    await within(picker).findByRole("button", { name: /^bob/ });
     const own = textBoxes().filter((box) => !before.has(box));
     expect(own, "the hand-on list holds no text box of its own").toHaveLength(1);
-    const list = listOf(own[0] as HTMLElement);
-    expect(within(list).getByRole("option", { name: /^alice\b/ })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    expect(
+      within(within(picker).getByRole("button", { name: /^alice/ })).getByRole("img", {
+        name: "Asked of now",
+      })
+    ).toBeTruthy();
     await user.type(own[0] as HTMLElement, "car");
     await waitFor(() =>
       expect(
-        within(list).queryAllByRole("option", { name: /^bob\b/ }),
+        within(picker).queryAllByRole("button", { name: /^bob/ }),
         `"car" leaves bob in the hand-on list`
       ).toHaveLength(0)
     );
     expect(
-      within(list).queryAllByRole("option", { name: /^alice\b/ }),
+      within(picker).queryAllByRole("button", { name: /^alice/ }),
       `"car" leaves alice in the hand-on list`
     ).toHaveLength(0);
-    await user.click(within(list).getByRole("option", { name: /^carol\b/ }));
+    await user.click(within(picker).getByRole("button", { name: /^carol/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalledWith("ask-1", "carol", keyedAttempt));
-    expect(page.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(within(view.container).getByLabelText("Hand this question to")).toHaveFocus();
+    expect(page.queryByRole("dialog", { name: "Hand this question to" })).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -1348,8 +1352,8 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
 });
 
 // INFRA-3135, round 12: the hand-on list passed no failure, so after a failed read of the people
-// it offered the person the question waits on as if that were everyone, with nothing to say the
-// people never came. It says so, as the Inbox's own people list does.
+// it offered what it held as if that were everyone, with nothing to say the people never came. It
+// says so, as the Inbox's own people list does.
 test("the hand-on list says the people could not be loaded when their read fails", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({
@@ -1361,17 +1365,14 @@ test("the hand-on list says the people could not be loaded when their read fails
   const listUsers = spyOn(api, "listUsers").mockRejectedValue(new Error("users unreachable"));
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
   const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
-  // The list is portalled to the body, outside the card's own container.
+  // The picker is portalled to the body, outside the card's own container.
   const page = within(document.body);
   try {
-    await user.click(await within(view.container).findByLabelText("Hand this question to"));
-    const list = await page.findByRole("listbox", { name: "Hand this question to options" });
-    const panel = list.parentElement as HTMLElement;
-    expect(await within(panel).findByText("Could not load the people list.")).toBeTruthy();
-    expect(within(list).getByRole("option", { name: /^alice\b/ })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    await user.click(await within(view.container).findByRole("button", { name: "More actions" }));
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+    expect(await within(picker).findByText("Could not load the people list.")).toBeTruthy();
+    expect(within(picker).queryAllByRole("button")).toHaveLength(0);
   } finally {
     view.unmount();
     getAsk.mockRestore();

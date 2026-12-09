@@ -18,6 +18,7 @@ import { type BoundName, rowLimit, runBounded } from "./bounded-subprocess";
 import {
   copyLeg,
   type LegRun,
+  legDirectories,
   publicLeg,
   rowsOf,
   script,
@@ -26,25 +27,23 @@ import {
 } from "./outside-agent-fixture";
 import { closedPort } from "./outside-path-reach-fixtures";
 
-// On tmpfs: the afterEach that removes a row's directories has Bun's 5 s for a hook, and on the
-// shared disk one removal of a row's ~30 entries was measured at up to 17.5 s (median 2 ms, 30
-// trials, load ~1500), against at most 16 ms on /dev/shm. A row here holds at most 5 runs of about
-// 40 entries each, so 8 MiB leaves room for 8 runs sharing the host.
+// Prefer tmpfs where it has room. Then this file's directories and its legs' own work do not wait
+// on a shared disk. The sampled peak of a whole-file run is 1,150,976 allocated bytes. Up to eight
+// concurrent runs may share the host. Each run holds this scratch once. The need is eight times
+// that peak, rounded up to a power-of-two number of MiB: 16 MiB.
 const scratch = temporaryDirectories("outside-agent-public", {
-  root: memoryRoot({ need: 8 * 2 ** 20 }),
+  root: memoryRoot({ need: 16 * 2 ** 20 }),
 });
 
 interface PublicScenario {
   /** The answers of the trades the T5 window makes, in turn, the last one repeating: true for an
    *  answered trade, false for a refusal, null for an answer the leg cannot read. */
   readonly trades: readonly (boolean | null)[];
-  /** The code the relay socket the T5 window holds closes with; it stays open for the whole hold
-   *  the leg asks for where none is given, or where no trade is refused. It closes once the leg
-   *  has made its first trade after the first refused one (the first false of `trades`), which the
-   *  leg makes only after it has read the socket open at that refusal. No time stands for that
-   *  read: a close a fixed 15 s after the socket opened came before a loaded leg's refusal, which
-   *  follows its 10 s between trades and the start of its probe, and the leg then read no socket
-   *  open at the refusal (dispatch://INFRA-3904). */
+  /** The code the relay socket the T5 window holds closes with. Without `holdCode`, or with no
+   *  refused trade, the socket stays open for the whole hold the leg asks for. Otherwise it closes
+   *  only after the leg's first trade after the first refused one (the first false of `trades`).
+   *  The leg makes that trade only after it has read the socket open at that refusal. So the close
+   *  follows the order of the trades, not a time. */
   readonly holdCode?: number;
   /** The relay socket closes the moment it opens, with `holdCode`, so it is closed well before
    *  the leg's first refused trade: the leg reads no socket open at the refusal, and a close it
@@ -231,8 +230,7 @@ exit 0
     cwd: scratch("cwd"),
     env: {
       PATH: path,
-      HOME: scratch("home"),
-      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+      ...legDirectories(scratch),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_DISPATCH_URL: origin,
       OUTSIDE_BROKER_URL: origin,

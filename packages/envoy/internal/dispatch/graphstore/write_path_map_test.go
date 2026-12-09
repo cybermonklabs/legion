@@ -2,16 +2,20 @@ package graphstore
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -33,7 +37,7 @@ func (w mappedGraphWrite) String() string {
 // set of files, writers, tables or queues that discovery visits.
 func TestEveryGraphWriteHasAWritePathMapRow(t *testing.T) {
 	t.Parallel()
-	root := repositoryRoot(t)
+	root := goWorkRoot(t)
 	graph, err := readMapSources(root, true)
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +64,87 @@ func TestEveryGraphWriteHasAWritePathMapRow(t *testing.T) {
 	t.Logf("discovered writes=%d; index lines=%d; map SHA256=%x", len(writes), lines, sha256.Sum256(text))
 	for _, failure := range failures {
 		t.Error(failure)
+	}
+}
+
+// TestWritePathMapDiagnostic measures the analysis of the repository without
+// comparing its inventory with the map: it runs only when
+// WRITE_PATH_MAP_DIAGNOSTIC names the JSON report to write, and it ends once
+// the source layer has found the writes and queues. At the end of each phase it
+// collects garbage and reads the heap while the phase's structures are still
+// reachable, so a heap profile the run takes sees them too.
+func TestWritePathMapDiagnostic(t *testing.T) {
+	// Not parallel: it reads the process's heap after each phase, which other tests would add to.
+	report := os.Getenv("WRITE_PATH_MAP_DIAGNOSTIC")
+	if report == "" {
+		t.Skip("WRITE_PATH_MAP_DIAGNOSTIC names no report file")
+	}
+	type phaseRecord struct {
+		Name      string  `json:"name"`
+		Seconds   float64 `json:"seconds"`
+		HeapAlloc uint64  `json:"heap_alloc_bytes"`
+		HeapInuse uint64  `json:"heap_inuse_bytes"`
+		Sys       uint64  `json:"sys_bytes"`
+	}
+	var phases []phaseRecord
+	last := time.Now()
+	measure := func(name string, keep ...any) {
+		elapsed := time.Since(last)
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		phases = append(phases, phaseRecord{name, elapsed.Seconds(), stats.HeapAlloc, stats.HeapInuse, stats.Sys})
+		t.Logf("phase %s: %.1fs, heap in use %d bytes", name, elapsed.Seconds(), stats.HeapInuse)
+		runtime.KeepAlive(keep)
+		last = time.Now()
+	}
+	root := goWorkRoot(t)
+	graph, err := readMapSourcesInPhases(root, true, measure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes, queues, failures := discoverMapWrites(root, graph)
+	measure("discovery", graph, writes, queues)
+	environments := graph.environments
+	largest, largestRoot := 0, ""
+	for name, count := range environments.perRoot {
+		if count > largest || count == largest && name < largestRoot {
+			largest, largestRoot = count, name
+		}
+	}
+	gcPercent := debug.SetGCPercent(100)
+	debug.SetGCPercent(gcPercent)
+	counts := graph.typed.counts
+	var shown []string
+	for _, failure := range failures {
+		if len(shown) == 200 {
+			break
+		}
+		shown = append(shown, failure.Error())
+	}
+	body, err := json.MarshalIndent(map[string]any{
+		"gogc_env": os.Getenv("GOGC"), "gc_percent": gcPercent, "memory_limit_bytes": debug.SetMemoryLimit(-1),
+		"gomaxprocs": runtime.GOMAXPROCS(0), "phases": phases,
+		"summaries": map[string]int{
+			"functions": counts.summaries, "instructions": counts.instructions, "program_points": counts.programPoints,
+			"facts": counts.facts, "fact_sets": counts.sets, "populated": counts.populated, "updates": counts.updates,
+			"passes": counts.passes, "stores": counts.storesHeld, "call_records": counts.callsHeld,
+			"residual_effects": counts.residuals, "unknown_failures": counts.unknowns, "roots": counts.roots,
+			"projected_invocations": counts.invocations,
+			"prune_dropped":         counts.pruneDropped, "prune_kept": counts.pruneKept, "taint_sweeps": counts.sweeps,
+		},
+		"source_environments": map[string]any{
+			"bind_target": environments.bindTarget, "callback_graph": environments.callbackGraph,
+			"source_contexts": environments.sourceContexts, "queue_visits": environments.queueVisits,
+			"largest_root": largestRoot, "largest_root_count": largest,
+		},
+		"discovered_writes": len(writes), "queues": len(queues), "failures": len(failures), "failures_shown": shown,
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(report, append(body, '\n'), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

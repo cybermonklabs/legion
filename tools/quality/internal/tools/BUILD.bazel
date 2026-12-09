@@ -1,0 +1,88 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tools",
+    srcs = [
+        "all.go",
+        "depcruise.go",
+        "exec.go",
+        "golangci.go",
+        "jsenv.go",
+        "knip.go",
+        "markdownlint.go",
+        "ryl.go",
+        "shellcheck.go",
+        "sqruff.go",
+        "tsc.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/tools",
+    visibility = ["//tools/quality:__subpackages__"],
+    deps = [
+        "//tools/quality/internal/census",
+        "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
+        "//tools/quality/internal/run",
+    ],
+)
+
+go_test(
+    name = "tools_test",
+    srcs = [
+        "all_test.go",
+        "depcruise_test.go",
+        "env_test.go",
+        "exec_test.go",
+        "golangci_test.go",
+        "jsenv_test.go",
+        "knip_test.go",
+        "markdownlint_test.go",
+        "ryl_test.go",
+        "shellcheck_test.go",
+        "sqruff_test.go",
+        "tsc_composite_test.go",
+        "tsc_test.go",
+        "unread_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//:.dependency-cruiser.json",  # keep
+        "//:.golangci.yml",  # keep
+        "//:.markdownlint.jsonc",  # keep
+        "//:.ryl.toml",  # keep
+        "//:.sqruff",  # keep
+        "//:bun.lock",  # keep
+        "//tools:quality/npm/bun.lock",  # keep
+        "//tools:quality/npm/package.json",  # keep
+    ],
+    embed = [":tools"],
+    deps = [
+        "//tools/quality/internal/census",
+        "//tools/quality/internal/diag",
+        "//tools/quality/internal/run",
+        "//tools/quality/internal/testgit",
+    ],
+)
+
+# Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of
+# //.github/ci/jobs.
+# keep
+exports_files(
+    [
+        "shellcheck.go",
+        "sqruff.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
+
+# The pin lint's boundary step reads golangci-lint's version from (GolangciVersion), for its step
+# target (//.github/ci/jobs:lint_boundary_steps).
+# keep
+exports_files(
+    [
+        "golangci.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)

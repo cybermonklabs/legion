@@ -1,0 +1,62 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "decision_block_checks": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionBlockCheck"
+      },
+      "type": "array"
+    },
+    "decision_blocks": {
+      "type": "integer"
+    },
+    "decision_blocks_added": {
+      "type": "integer"
+    },
+    "declined_asks": {
+      "items": {
+        "$ref": "#/components/schemas/AdviceDeclinedAsk"
+      },
+      "type": "array"
+    },
+    "issue_status": {
+      "type": "string"
+    },
+    "legion_managed_status": {
+      "type": "boolean"
+    },
+    "moved_approval_request": {
+      "$ref": "#/components/schemas/MovedApprovalRequest"
+    },
+    "session_writes_since_human": {
+      "type": "integer"
+    },
+    "standing_review": {
+      "$ref": "#/components/schemas/StandingReview"
+    },
+    "suggestions": {
+      "$ref": "#/components/schemas/Suggestions"
+    },
+    "superseded_approval": {
+      "$ref": "#/components/schemas/SupersededApproval"
+    },
+    "unparsed_openers": {
+      "$ref": "#/components/schemas/UnparsedOpeners"
+    },
+    "your_open_asks": {
+      "items": {
+        "$ref": "#/components/schemas/AdviceAsk"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issue_status",
+    "session_writes_since_human",
+    "your_open_asks"
+  ],
+  "type": "object"
+}

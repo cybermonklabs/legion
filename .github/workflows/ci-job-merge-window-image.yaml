@@ -4,8 +4,12 @@ name: CI job merge-window-image
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -27,22 +31,29 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       MERGE_WINDOW_IMAGE: legion-merge-window:${{ github.sha }}
+      BAZEL_UNIT: merge-window-image/merge-window-image
+      BAZEL_TARGETS: >-
+        //packages/envoy:merge_window_image
+        //.github/ci/jobs:merge-window-image_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
-      - name: Build the merge window worker's image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          context: .
-          file: packages/envoy/docker/merge-window.Dockerfile
-          load: true
-          provenance: false
-          tags: ${{ env.MERGE_WINDOW_IMAGE }}
+          job: merge-window-image
+      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
+      # The image target is the build of packages/envoy/docker/merge-window.Dockerfile from the
+      # checkout (its command is `docker buildx build --load --provenance=false`, tagged
+      # MERGE_WINDOW_IMAGE), with every file it copies in its data; the job publishes nothing.
+      - name: Build the merge window worker's image
+        uses: ./.github/actions/bazel-test
+        with:
+          job: merge-window-image
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: merge-window-image
+          flags: --test_env=MERGE_WINDOW_IMAGE
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

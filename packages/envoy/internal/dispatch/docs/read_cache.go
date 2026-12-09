@@ -79,21 +79,15 @@ func readBudgetFor(memoryLimit int64) int64 {
 // on the service's clock (Deps.Clock), so a test drives it with a fake.
 var coldReadTimeout = 60 * time.Second
 
-// documentRead is everything the four reads of a document no room holds answer (Text,
-// TextWithToken, TextWithBlocks and BlockPath), rendered from one tree of one stored state, the
-// state stamp names. Nothing writes it once it is built: a read hands out its strings, a copy of
-// its blocks (a caller writes References into its slice) and a copy of a path's entries. A table
-// block's DescendantIDs and Table, and a path's table position (its Row, Column, Header and Cells),
-// are handed out as they are, shared with every later read of the same stored head, so no caller
-// may write through them; none does, and copying them would cost every hit an allocation for a
-// table's size.
+// documentRead is the rendering, tokens, blocks and paths of one document tree. A cold entry
+// belongs to the stored state its stamp names; a resident entry belongs to a room's fragment
+// generation. Nothing writes the entry once built. Reads hand out its strings, a copy of its
+// blocks (a caller writes References into its slice) and a copy of a path's entries. Table
+// metadata is shared with later reads of the same entry and must not be written through.
 //
-// tree is the tree it was rendered from, kept only for a document holding an ask block: the text
-// an agent reads takes the server-owned attributes off each ask block of it and reads each ask
-// block's answer from the store (TextWithAsks), which a read taking the cached rendering would
-// otherwise have to decode the stored history again for. It is shared with every read of the
-// stored head as the rest is, so no reader writes into it; the attributes are taken off a copy of
-// the path to each block that holds one (withoutAskServerAttributes).
+// tree is the tree the entry was rendered from, kept only for a document holding an ask block
+// (TextWithAsks). It is shared too: the attributes are taken off a copy of the path to each
+// block that holds one (withoutAskServerAttributes).
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -296,31 +290,37 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 	return weight
 }
 
-// buildDocumentRead renders tree, the document as of stamp, into everything the four reads answer,
-// with one render, one placement walk, which lays each table out once for its paths and its rows,
-// and one token encoding for the document and its blocks, none of which validates the tree again:
-// its caller validated it once (pmdoc.ValidDocument). Its error is the one any of them gives when
-// it refuses the tree, a document outside the schema, as the read computing it from the tree
-// would: the placement walk's as it is, the descendants', a block token's or the rendering's
-// through documentSchemaError (renderedBlocks), and the document token's as nodeToken returns it,
-// after the rendering's.
+// buildDocumentRead makes the cold cache's entry, named by artifactID and the stored stamp,
+// and measures its weight. A refusal leaves the caller to answer from the tree.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
+	read, err := assembleDocumentRead(tree, nil)
+	if err != nil {
+		return nil, err
+	}
+	read.artifactID, read.stamp = artifactID, stamp
+	read.weight = read.measure()
+	return read, nil
+}
+
+// assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
+// the blocks and their tokens. rendered may supply the markdown and offsets of that exact
+// tree; otherwise this renders it. A refusal preserves each read's own error from the tree.
+func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *replicaRendering) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := renderedBlocks(tree, rows)
+	content, err := assembleRenderedBlocks(tree, rows, rendered)
 	if err != nil {
 		return nil, err
 	}
-	if rendered.tokenErr != nil {
-		return nil, rendered.tokenErr
+	if content.tokenErr != nil {
+		return nil, content.tokenErr
 	}
-	read := &documentRead{artifactID: artifactID, stamp: stamp, markdown: rendered.markdown, token: rendered.token, blocks: rendered.blocks, paths: paths}
+	read := &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths}
 	if pmdoc.HoldsAskBlock(tree.Node()) {
 		read.tree = tree.Node()
 	}
-	read.weight = read.measure()
 	return read, nil
 }
 

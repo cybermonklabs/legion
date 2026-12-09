@@ -2,6 +2,8 @@ package graphstore
 
 import (
 	"go/ast"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -498,17 +500,503 @@ func nonwriting(q DB) {
 	requireUnmappedWrite(t, writes, "example/stored_timer.go", "write", "graphstore.Write#1")
 }
 
+// Two calls of one factory with the same argument make two cells. A store into
+// the first cell must not reach a callback read from the second: a resolver
+// that names a factory's cell by its argument alone, not by its call site,
+// merges the cells and makes nonwriting a graph-writing queue.
+func TestWritePathMapFactoryCallsWithOneArgumentKeepTwoCells(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/two_timers.go"
+	graph := plantedWritePathGraphWithBodies(t, map[string]string{
+		path: `package example
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+type timer struct{ cb func() }
+
+func newTimer(cb func()) *timer { return &timer{cb: cb} }
+func (t *timer) arm()            { time.AfterFunc(time.Hour, t.cb) }
+func write()                     { graphstore.Write(ctx, tx, nil, nil) }
+func quiet()                     {}
+
+func writing(q DB) {
+	cb := quiet
+	a := newTimer(cb)
+	b := newTimer(cb)
+	a.cb = write
+	b.arm()
+	for range q.Query(ctx, "select id from factory_writer_work where owed_at is not null") { a.arm() }
+}
+
+func nonwriting(q DB) {
+	cb := quiet
+	a := newTimer(cb)
+	b := newTimer(cb)
+	a.cb = write
+	for range q.Query(ctx, "select id from factory_quiet_work where owed_at is not null") { b.arm() }
+}
+`,
+		"packages/envoy/internal/dispatch/example/database.go": plantedDatabase("example"),
+	}, true)
+	writes, queues, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	if len(failures) != 0 {
+		t.Fatal(failures)
+	}
+	if !plantedFunction(t, graph, path, "writing").graph || !queues["factory_writer_work"]["owed_at"] {
+		t.Errorf("the first factory cell lost the writer stored into it: %v", queues)
+	}
+	nonwriting := plantedFunction(t, graph, path, "nonwriting")
+	if nonwriting.graph || queues["factory_quiet_work"] != nil {
+		t.Errorf("the second factory cell borrowed the writer stored into the first: %v", queues)
+	}
+	ast.Inspect(nonwriting.body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "arm" && graph.typed.graphAt[call] {
+			t.Error("b.arm() reaches the writer stored into a's cell")
+		}
+		return true
+	})
+	requireUnmappedWrite(t, writes, "example/two_timers.go", "write", "graphstore.Write#1")
+}
+
+// A callback stored into memory no fact names may be read by a queue that
+// writes: set stores write through a pointer recover returns, which the
+// analysis cannot name, into the holder drain calls. The store must fail and
+// name set, not vanish and leave drain quiet.
+func TestWritePathMapStoreIntoUnknownMemoryFails(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/recovered_store.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+type holder struct{ cb func() }
+
+var shared = &holder{cb: quiet}
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+func quiet() {}
+
+func set() {
+	defer func() {
+		p := recover().(*holder)
+		p.cb = write
+	}()
+	panic(shared)
+}
+
+func drain(q DB) {
+	for range q.Query(ctx, "select id from recovered_store_work where owed_at is not null") {
+		shared.cb()
+	}
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	writes, queues, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	if !plantedFunction(t, graph, path, "drain").graph || !queues["recovered_store_work"]["owed_at"] {
+		requireRepositoryInvocationFailure(t, failures, path, "set")
+	}
+	requireUnmappedWrite(t, writes, "example/recovered_store.go", "write", "graphstore.Write#1")
+}
+
+// A cell one global holds can be written through a second global a function
+// copied its pointer into. install stores write through second, alias copies
+// first into second, and nothing calls either: drain's call through first
+// must still reach write, or fail.
+func TestWritePathMapAliasedGlobalsShareTheirCell(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/aliased_globals.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+type registry struct{ cb func() }
+
+var first = &registry{cb: quiet}
+var second *registry
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+func quiet() {}
+
+func alias()   { second = first }
+func install() { second.cb = write }
+
+func drain(q DB) {
+	for range q.Query(ctx, "select id from aliased_global_work where owed_at is not null") {
+		first.cb()
+	}
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	writes, queues, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	if !plantedFunction(t, graph, path, "drain").graph || !queues["aliased_global_work"]["owed_at"] {
+		requireRepositoryInvocationFailure(t, failures, path, "drain")
+	}
+	requireUnmappedWrite(t, writes, "example/aliased_globals.go", "write", "graphstore.Write#1")
+}
+
+// requireFailureNaming requires a failure that starts at file and holds every
+// one of words.
+func requireFailureNaming(t *testing.T, failures []error, file string, words ...string) {
+	t.Helper()
+	for _, failure := range failures {
+		shown := failure.Error()
+		named := strings.HasPrefix(shown, file+":")
+		for _, word := range words {
+			named = named && strings.Contains(shown, word)
+		}
+		if named {
+			return
+		}
+	}
+	t.Fatalf("no failure at %s naming %q: %v", file, words, failures)
+}
+
+// Prediction: reported. The interface call's only call-graph candidate
+// writes, and no static call names that candidate.
+func TestWritePathMapPruneKeepsAnInterfaceCallWhoseOnlyCandidateWrites(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/prune_kept.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+type step interface{ Do() }
+type writing struct{}
+
+func (writing) Do() { graphstore.Write(ctx, tx, nil, nil) }
+
+var registered step = writing{}
+
+func drain() { registered.Do() }
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	if !plantedFunction(t, graph, path, "drain").graph {
+		t.Errorf("the interface call lost its only, writing candidate: %v", graph.typed.failures)
+	}
+}
+
+// Prediction: dropped, with no failure. The receiver is unknown, but every
+// candidate of the call is quiet.
+func TestWritePathMapPruneDropsAnUnknownCallWhoseCandidatesNeverWrite(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/prune_dropped.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+type step interface{ Do() }
+type quietStep struct{}
+
+func (quietStep) Do() {}
+func write()          { graphstore.Write(ctx, tx, nil, nil) }
+
+func drain() {
+	defer func() { recover().(step).Do() }()
+	panic(quietStep{})
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	if len(failures) != 0 {
+		t.Errorf("a call whose candidates never write failed: %v", failures)
+	}
+	if plantedFunction(t, graph, path, "drain").graph {
+		t.Error("a call whose candidates never write became graph-writing")
+	}
+}
+
+// Prediction: fails at the reflect calls. reflect.Value.Call, also after
+// MethodByName, runs code no call graph edge shows.
+func TestWritePathMapReflectCallReachingAWriterFails(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/reflect_call.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import (
+	"reflect"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+type job struct{}
+
+func (job) Run() { graphstore.Write(ctx, tx, nil, nil) }
+func write()     { graphstore.Write(ctx, tx, nil, nil) }
+
+func drain() { reflect.ValueOf(write).Call(nil) }
+func named() { reflect.ValueOf(job{}).MethodByName("Run").Call(nil) }
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path, "drain", "call through reflect", "(inner ")
+	requireFailureNaming(t, failures, path, "named", "call through reflect", "(inner ")
+}
+
+// Prediction: fails at the conversion. A func made from an unsafe.Pointer can
+// be any code.
+func TestWritePathMapUnsafeConversionToAFuncFails(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/unsafe_call.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import (
+	"unsafe"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+
+func drain() {
+	f := write
+	g := *(*func())(unsafe.Pointer(&f))
+	g()
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path, "drain", "conversion of unsafe.Pointer", "(inner ")
+}
+
+// Prediction: fails at the call of f. atomic.Value keeps what it holds as two
+// words, through unsafe.Pointer of itself and of the value, so what Load
+// returns is read from a tainted location: called, it can be any code.
+func TestWritePathMapAtomicValueCallFailsAtTheCall(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/atomic_value.go"
+	graph := plantedWritePathGraphWithBodies(t, map[string]string{
+		path: `package example
+
+import (
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+
+func drain() {
+	var v atomic.Value
+	v.Store(write)
+	f := v.Load().(func())
+	f()
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	}, true)
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path+":15", "drain", "called value", "value read through unsafe.Pointer")
+}
+
+// Prediction: fails at s.Run(). The [2]uintptr pun takes unsafe.Pointer of
+// the interface variable, so its every read is unknown, and its method can be
+// any code.
+func TestWritePathMapInterfacePunFailsAtTheMethodCall(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/interface_pun.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import (
+	"unsafe"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+type step interface{ Run() }
+type work struct{}
+func (work) Run() { graphstore.Write(ctx, tx, nil, nil) }
+
+func drain() {
+	var s step = work{}
+	words := (*[2]uintptr)(unsafe.Pointer(&s))
+	_ = words[1]
+	s.Run()
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path+":17", "drain", "called value", "value read through unsafe.Pointer")
+}
+
+// Prediction: fails at the store h.fn = write. unsafe.Add makes a pointer
+// that can name any memory, so the closure stored through it can be read and
+// called where no fact shows.
+func TestWritePathMapStoreThroughUnsafeAddFails(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/unsafe_add.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import (
+	"unsafe"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+type holder struct{ fn func() }
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+
+func drain() {
+	var x holder
+	h := (*holder)(unsafe.Add(unsafe.Pointer(&x), 0))
+	h.fn = write
+	x.fn()
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path+":16", "drain", "store into memory no fact names", "unsafe.Add")
+}
+
+// Prediction: fails at x.fn(), and not at the store. h names only x, which
+// the conversion tainted, so the store through it needs no failure; the read
+// through x is unknown, so the call fails. The control that skips recording
+// the taint fails this case too, as it should: without the taint the read
+// through x finds only write, so no failure names line 17.
+func TestWritePathMapStoreThroughABoundedPointerFailsAtTheRead(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/bounded_store.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import (
+	"unsafe"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+type holder struct{ fn func() }
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+
+func drain() {
+	var x holder
+	h := (*holder)(unsafe.Pointer(&x))
+	h.fn = write
+	x.fn()
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path+":17", "drain", "called value", "value read through unsafe.Pointer")
+	for _, failure := range failures {
+		if strings.HasPrefix(failure.Error(), path+":16:") {
+			t.Errorf("the store through a pointer that names only x failed: %v", failure)
+		}
+	}
+}
+
+// Prediction: fails at Entry. Nothing in the repository calls Entry, so no
+// caller reads the parameter it hands to a body Go cannot read, and a value of
+// its type can be writeLess, which writes the graph.
+func TestWritePathMapUncalledRootFailsOnAParameterItHandsAway(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/handed_parameter.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import (
+	"sort"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+func writeLess(i, j int) bool { graphstore.Write(ctx, tx, nil, nil); return false }
+
+func Entry(less func(i, j int) bool) { sort.Slice(nil, less) }
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path, "Entry", "parameter less", "(inner ")
+}
+
+// Prediction: fails at ListenAndServe. A body Go cannot read takes a pointer
+// to a struct whose field holds a graph-writing handler.
+func TestWritePathMapOpaqueBodyReadsAStructParameter(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/opaque_struct.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+func serve(http.ResponseWriter, *http.Request) { graphstore.Write(ctx, tx, nil, nil) }
+
+func Entry() {
+	server := &http.Server{Handler: http.HandlerFunc(serve)}
+	server.ListenAndServe()
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path, "Entry", "graph-relevant function given to a body Go cannot read", "(inner ")
+}
+
+// Prediction: reported. Generic bodies call a type parameter's method and a
+// function parameter; the values they get write the graph.
+func TestWritePathMapGenericBodyCallsReachTheirWriter(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/generic_calls.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+type runner interface{ Run() }
+type job struct{}
+
+func (job) Run() { graphstore.Write(ctx, tx, nil, nil) }
+func write()     { graphstore.Write(ctx, tx, nil, nil) }
+
+func each[T runner](items []T) {
+	for _, item := range items {
+		item.Run()
+	}
+}
+
+func call[F ~func()](f F) { f() }
+
+func methods()   { each([]job{{}}) }
+func functions() { call(write) }
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	for _, name := range []string{"methods", "functions"} {
+		if !plantedFunction(t, graph, path, name).graph {
+			t.Errorf("%s lost the write its generic callee reaches: %v", name, graph.typed.failures)
+		}
+	}
+}
+
 func TestWritePathMapDependencyTimerHandoffsRemainVisible(t *testing.T) {
 	const path = "packages/envoy/internal/dispatch/example/dependency_timer.go"
+	// The planted module requires what packages/envoy requires, so its go.mod
+	// lists every module the planted graphstore and database import, as Go
+	// asks of a module outside any workspace, and the dependency besides.
+	goMod, err := os.ReadFile(filepath.Join(moduleRoot, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	graph := plantedWritePathGraphWithBodies(t, map[string]string{
-		"packages/envoy/go.mod": `module github.com/sjawhar/envoy
-
-go 1.27.3
-
-require (
-	example.com/callbackdep v0.0.0
-	github.com/jackc/pgx/v5 v5.13.0
-)
+		"packages/envoy/go.mod": string(goMod) + `
+require example.com/callbackdep v0.0.0
 
 replace example.com/callbackdep => ../../dependency
 `,
@@ -785,4 +1273,144 @@ func knownNil() { time.AfterFunc(time.Hour, nil) }
 		t.Error("a nil callback became graph-writing")
 	}
 	requireUnmappedWrite(t, writes, "example/callback_arguments.go", "write", "graphstore.Write#1")
+}
+
+// Prediction: finishes, and the stores through the repeated paths fail at
+// walk. Each loop re-selects one segment on each turn (x = x.([]any)[0],
+// c = c.cfg), so its path would grow on every pass; a path that repeats a
+// segment is unknown, and storing write through it is a store into memory no
+// fact names.
+func TestWritePathMapRepeatedSegmentLoopsFinishAndFailClosed(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/repeated_segments.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+type config struct {
+	cfg *config
+	cb  func()
+}
+
+var root = &config{}
+var tree any = []any{[]any{}}
+var more bool
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+
+func walk() {
+	x := tree
+	for more {
+		x = x.([]any)[0]
+	}
+	x.([]any)[0] = write
+	c := root
+	for more {
+		c = c.cfg
+	}
+	c.cfg.cb = write
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	_, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	requireFailureNaming(t, failures, path, "walk", "store into memory no fact names", "(inner ")
+}
+
+// Prediction: finishes; drain writes through run, and there is no failure.
+// visit's summary is applied at its own ten calls, each on a different field
+// of n. Before the cycle rule each pass round the recursion read one more
+// field below n, so the guards grew with every ordering of the ten fields and
+// the summary never reached its fixed point. A recursive application that
+// reads below a value deeper than its input now reads an unknown value, which
+// a nil test cannot decide, so the guards stop at one field.
+func TestWritePathMapRecursiveSummaryReachesItsFixedPoint(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/recursive_visit.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+type node struct {
+	a, b, c, d, e, f, g, h, i, j *node
+}
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+
+func visit(n *node, run func()) {
+	if n == nil {
+		return
+	}
+	run()
+	visit(n.a, run)
+	visit(n.b, run)
+	visit(n.c, run)
+	visit(n.d, run)
+	visit(n.e, run)
+	visit(n.f, run)
+	visit(n.g, run)
+	visit(n.h, run)
+	visit(n.i, run)
+	visit(n.j, run)
+}
+
+func drain() { visit(&node{}, write) }
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	writes, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	if len(failures) != 0 {
+		t.Fatal(failures)
+	}
+	if !plantedFunction(t, graph, path, "drain").graph {
+		t.Error("the recursive visit lost the callback drain passes it")
+	}
+	requireUnmappedWrite(t, writes, "example/recursive_visit.go", "write", "graphstore.Write#1")
+}
+
+// Prediction: finishes; drain writes through the callback value returns, and
+// there is no failure. The link is its own parent, so applying value's summary
+// substitutes its returned l.parent.value() and applies value again, on the
+// same link. Before the cycle rule that application entered itself without
+// end. It now returns what the outer application has found so far, which runs
+// again until that stops growing: write, or nil.
+func TestWritePathMapSelfInvokingMethodReachesItsFixedPoint(t *testing.T) {
+	const path = "packages/envoy/internal/dispatch/example/self_link.go"
+	graph := plantedWritePathGraph(t, map[string]string{
+		path: `package example
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+type step interface{ value() func() }
+
+type link struct {
+	parent step
+	fn     func()
+}
+
+func (l *link) value() func() {
+	if l.fn != nil {
+		return l.fn
+	}
+	return l.parent.value()
+}
+
+func write() { graphstore.Write(ctx, tx, nil, nil) }
+
+func drain() {
+	l := &link{fn: write}
+	l.parent = l
+	l.value()()
+}
+`,
+		"packages/envoy/internal/dispatch/example/db.go": plantedDatabase("example"),
+	})
+	writes, _, failures := discoverMapWrites(writePathFixtureRoot(t), graph)
+	if len(failures) != 0 {
+		t.Fatal(failures)
+	}
+	if !plantedFunction(t, graph, path, "drain").graph {
+		t.Error("the self-invoking method lost the callback its link holds")
+	}
+	requireUnmappedWrite(t, writes, "example/self_link.go", "write", "graphstore.Write#1")
 }

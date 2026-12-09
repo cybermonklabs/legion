@@ -37,6 +37,7 @@ import {
   codexRows,
   copyLeg,
   type LegRun,
+  legDirectories,
   publicLeg,
   publicRows,
   rowsOf,
@@ -95,13 +96,12 @@ const tailnetRows = [
 ];
 
 const withoutTools = skipWithout("bash", "curl");
-// On tmpfs: the afterEach that removes a row's directories has Bun's 5 s for a hook, and on the
-// shared disk one removal of a row's ~30 entries was measured at up to 17.5 s (median 2 ms, 30
-// trials, load ~1500), against at most 16 ms on /dev/shm. The suite holds at most 233 entries at
-// once (measured with the legs' own scratch under the same root), under 1 MiB at one 4 KiB page a
-// file, so 8 MiB leaves room for 8 runs sharing the host.
+// Prefer tmpfs where it has room. Then this file's directories and its legs' own work do not wait
+// on a shared disk. The sampled peak of a whole-file run is 3,166,208 allocated bytes. Up to eight
+// concurrent runs may share the host. Each run holds this scratch once. The need is eight times
+// that peak, rounded up to a power-of-two number of MiB: 32 MiB.
 const scratch = temporaryDirectories("outside-agent-acceptance", {
-  root: memoryRoot({ need: 8 * 2 ** 20 }),
+  root: memoryRoot({ need: 32 * 2 ** 20 }),
 });
 
 /** A copy of `leg` that defaults to PASS: every `UNKNOWN` reads `PASS` and every `exit 2` reads
@@ -159,8 +159,7 @@ function unknownProblems(run: LegRun, rows: readonly string[]): string[] {
 function noInput(): Record<string, string> {
   return {
     PATH: process.env.PATH ?? "",
-    HOME: scratch("home"),
-    ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+    ...legDirectories(scratch),
   };
 }
 
@@ -175,8 +174,7 @@ async function publicInputs(): Promise<Record<string, string>> {
   );
   return {
     PATH: textToolPath(scratch),
-    HOME: scratch("home"),
-    ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+    ...legDirectories(scratch),
     OUTSIDE_ALLOW_HTTP: "1",
     OUTSIDE_DISPATCH_URL: origin,
     OUTSIDE_BROKER_URL: origin,
@@ -208,8 +206,7 @@ async function tailnetInputs(): Promise<Record<string, string>> {
   );
   return {
     PATH: textToolPath(scratch),
-    HOME: scratch("home"),
-    ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+    ...legDirectories(scratch),
     OUTSIDE_ALLOW_HTTP: "1",
     OUTSIDE_PINS: pins,
     OUTSIDE_ENROLL_REFUSAL_COMMIT: "0123456789abcdef0123456789abcdef01234567",
@@ -1898,6 +1895,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
             runLeg(join(each.leg, "..", "outside-agent-grants.sh"), [], {
               PATH: each.env.PATH ?? "",
               HOME: each.env.HOME ?? "",
+              TMPDIR: each.env.TMPDIR ?? "",
               OUTSIDE_ALLOW_HTTP: "1",
               OUTSIDE_TAILNET_DISPATCH_URL: each.dispatch.origin,
               OUTSIDE_SWEEP_FULL_TOKEN_FILE: each.env.OUTSIDE_SWEEP_FULL_TOKEN_FILE ?? "",

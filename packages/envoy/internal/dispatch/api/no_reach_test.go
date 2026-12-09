@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts), runtime-relative to the repository root (repositoryRoot)
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json), runtime-relative to the repository root (repositoryRoot)
-
 import (
 	"bytes"
 	"cmp"
@@ -33,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -426,7 +424,7 @@ func committedDocument(t *testing.T, root string, version apiVersion) committedO
 	t.Helper()
 	documentPath := openAPIDocumentPathOf(version)
 	rendered := renderOpenAPI(t, version)
-	committed, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(documentPath)))
+	committed, err := openapifiles.Read(filepath.Join(root, filepath.FromSlash(documentPath)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
 	}
@@ -725,6 +723,10 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+
+	// Served at both versions by one row each.
+	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -771,6 +773,9 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// the relay, which this server has none of (routesNoSeedAnswers).
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+		// The reader's words, of both versions: alice reads her own.
+		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
 	}
 }
 

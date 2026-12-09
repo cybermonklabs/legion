@@ -1784,7 +1784,8 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 	if err != nil {
 		t.Fatalf("copy the room's document: %v", err)
 	}
-	if fresh, _, _, err = renderDocumentForUpdate(copied.GetXmlFragment(fragmentName)); err != nil {
+	_, rendered, err := renderDocumentForUpdate(copied.GetXmlFragment(fragmentName))
+	if err != nil {
 		t.Fatalf("render the room's document: %v", err)
 	}
 	_, listed := listedReplica(t, service, artifactID)
@@ -1800,7 +1801,7 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 	if replica.rendering == nil {
 		t.Fatal("the replica keeps no rendering")
 	}
-	return replica.rendering.markdown, fresh
+	return replica.rendering.markdown, rendered.markdown
 }
 
 // A comment's margin write changes only the marks map, and the update it publishes carries only

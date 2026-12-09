@@ -1,15 +1,13 @@
 /**
  * The draft matrix, issue page row: the docked composer and the phone thread composer as the
- * issue page draws them (INFRA-1503).
+ * issue page draws them.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): a move of the host's carries nothing: the text stays with the address it
- * was written for, and is there when the reader comes back to it, and what it holds when its
- * host takes it off the page waits the same way for the composer drawn at that address next. A
- * refused or stopped send's note stays at its own address. Each cell writes a
- * draft in one state - typed and never sent, refused by Dispatch, or stopped by the reader -
- * makes one move of the issue page's, comes back, and asserts what the composer holds.
+ * Every composer host is held to one rule (`useKeptDrafts`): a move of the host's carries nothing:
+ * the text stays with the address it was written for, and is there when the reader comes back to
+ * it, and what it holds when its host takes it off the page waits the same way for the composer
+ * drawn at that address next. A refused or stopped send's note stays at its own address. Each cell
+ * writes a draft in one state - typed and never sent, refused by Dispatch, or stopped by the
+ * reader - makes one move of the issue page's, comes back, and asserts what the composer holds.
  *
  * Hosts: the issue page (`IssuePage` in `features/issue-page/IssuePage.tsx`, the route element
  * of `/issues/:key/*`), which draws today's page (`features/issue/IssuePage.tsx`) and in it the

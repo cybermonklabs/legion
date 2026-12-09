@@ -4,8 +4,12 @@ name: CI job private-names-port
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # What runs here is one harness, .github/scripts/check-private-names-port.test.sh: the port of
 # this repository's four private-name rules, proved by comparison rather than by assertion. Every
@@ -13,15 +17,10 @@ name: CI job private-names-port
 # the rule file .github/private-names.toml as the `legion` binary of this head runs it, named to
 # it in LEGION_PRIVATE_NAME_RULES_FILE, and the two are held to one verdict and one class.
 #
-# It is a job because of what that comparison costs the filters: the harness builds ./cmd/legion
-# out of packages/daemon (`.github/scripts/check-private-names-port.test.sh#go build -o "$engine" ./cmd/legion`), so
-# the filter that selects it has to name the whole closure of that build - `go list -deps
-# ./cmd/legion`. While the step
-# was the test job's, that closure sat on the `test` filter, and a change to any package of the
-# daemon or to the envoy packages it imports ran thirty-odd shell harnesses, the Claude Code
-# plugin build and the Bun suites of scripts/ beside this one, none of which could see it
-# (dispatch://INFRA-1413). A gate on the step inside that job could not cure it: the job's own
-# filter takes every step gate's reads, so that closure would select the `test` job all the same.
+# It is a job of its own because the harness builds ./cmd/legion out of packages/daemon
+# (`.github/scripts/check-private-names-port.test.sh#go build -o "$engine" ./cmd/legion`), so its
+# Bazel target depends on that Go binary closure and runs with Go installed without starting the
+# test job's other harnesses.
 #
 # Everything the harness needs, and nothing else:
 #   * the checkout, which is the whole of its corpus: the harness, the frozen script it compares
@@ -68,6 +67,10 @@ jobs:
     timeout-minutes: 20
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: private-names-port/private-names-port
+      BAZEL_TARGETS: >-
+        //.github/scripts:check_private_names_port_test
+        //.github/ci/jobs:private-names-port_steps
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,9 +86,19 @@ jobs:
           token: ''
           cache: false
 
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: private-names-port
+          export-go-env: 'true'
+      # The harness runs in the checkout outside the sandbox: its go build of the daemon's legion
+      # embeds files, and go refuses to embed a link.
       - name: Test the private-name rules' port against the frozen script
-        run: .github/scripts/check-private-names-port.test.sh
-
+        uses: ./.github/actions/bazel-test
+        with:
+          job: private-names-port
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: private-names-port
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

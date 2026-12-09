@@ -3762,6 +3762,51 @@ describe("label_tree", () => {
     }
   });
 
+  // Catches: a file's drop lines applied other than in the manifest's order, or other than each
+  // to the text the lines before it left, and a drop that takes out more or less than its text's
+  // bytes where the text starts or ends inside a line. A control manifest may take several texts
+  // out of one file this way (controls/patches/README.md); the text here is planted.
+  test("label_tree applies a file's drop lines in order, each to the text the lines before it left", () => {
+    const repo = freshDir("label-drops");
+    git(repo, "init", "-q");
+    writeFileSync(
+      path.join(repo, "notes.md"),
+      "head\n\nfirst goes\n\nmiddle stays. tail goes\nlast\nfirst goes\n"
+    );
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "planted");
+    const commit = git(repo, "rev-parse", "HEAD").trim();
+    const files = freshDir("label-drops-files");
+    mkdirSync(path.join(files, "drops"));
+    // A paragraph with the end of the line and the blank line above it.
+    writeFileSync(path.join(files, "drops/paragraph.txt"), "\n\nfirst goes");
+    // Twice in the commit, and once after the paragraph's drop.
+    writeFileSync(path.join(files, "drops/line.txt"), "first goes\n");
+    // The end of a line, which keeps the line's start.
+    writeFileSync(path.join(files, "drops/sentence.txt"), " tail goes");
+    const paragraph = "drop notes.md drops/paragraph.txt";
+    const line = "drop notes.md drops/line.txt";
+    const sentence = "drop notes.md drops/sentence.txt";
+    const manifest = controlManifest("in-order", `${paragraph}\n${line}\n${sentence}\n`);
+    const work = freshDir("label-drops-work");
+    const made = labelTree(repo, files, work, "in-order", commit, manifest);
+    expect({ code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(readFileSync(path.join(work, "label-trees/in-order/tree/notes.md"), "utf8")).toBe(
+      "head\n\nmiddle stays.\nlast\n"
+    );
+    // Control: the line's drop before the paragraph's finds its text twice, and fails the tree.
+    const swapped = controlManifest("swapped", `${line}\n${paragraph}\n${sentence}\n`);
+    const other = freshDir("label-drops-swapped");
+    const refused = labelTree(repo, files, other, "swapped", commit, swapped);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      `line 1 of ${realpathSync(swapped)} (${line}) does not apply: the text of ${files}/drops/line.txt occurs 2 times in ${other}/label-trees/swapped/tree/notes.md, not once`
+    );
+  });
+
   // Catches: a failed worktree add that names no reason, its log removed with the tree, and a
   // hint that misses the prune a tree deleted by hand needs before git adds it again.
   test("a label tree whose worktree add fails names git's reason and the prune a tree deleted by hand needs", () => {
@@ -3782,23 +3827,24 @@ describe("label_tree", () => {
   });
 
   const controls = path.join(scenarios, "controls");
-  /** The two files of #4902's head (6b0ece5c101b1d63bec807f90417a6c75bb0870f) that the control
-   * manifests change, committed as controls/pr-4902-head/ (controls/patches/README.md): each
-   * fixture, the path it has in the head, and its blob there. */
+  /** The two captured guidance files that the control manifests change, stored in
+   * controls/pr-4902-head/. controls/patches/README.md records their head and base.
+   * Each entry names a fixture, its path at the recorded head, and its blob there. */
   const PR_4902_FILES = [
     [
       "architect-common.md",
       "packages/daemon/internal/prompts/go/architect-common.md",
-      "f77cd71515fd18717867424b23ab9994cd725504",
+      "e4b46dcc805f302ffa842bad10e2aa20d2f59824",
     ],
     [
       "plan.md",
       "skills/legion-architect/references/plan.md",
-      "15df444d14aa31cdfc192f83a047fc93164550d7",
+      "99757a9cb97969c68da51b7f2af444bffe1f0d0c",
     ],
   ] as const;
-  /** A repository of one commit that holds #4902's head's two files at their paths, built from the
-   * fixtures, each held to its blob at that head: no row reads the network or a ref that moves. */
+  /** A repository of one commit that holds the two captured guidance files at their paths.
+   * Each fixture is held to its blob at the head recorded in controls/patches/README.md.
+   * No row reads the network or a ref that moves. */
   function repo4902(): { repo: string; head: string } {
     const repo = freshDir("pr-4902");
     git(repo, "init", "-q");
@@ -3807,15 +3853,40 @@ describe("label_tree", () => {
       cpSync(path.join(controls, "pr-4902-head", fixture), path.join(repo, file));
     }
     git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "the two files of #4902's head");
+    git(repo, "commit", "-qm", "the two captured guidance files");
     for (const [, file, blob] of PR_4902_FILES)
       expect({ file, blob: git(repo, "rev-parse", `HEAD:${file}`).trim() }).toEqual({ file, blob });
     return { repo, head: git(repo, "rev-parse", "HEAD").trim() };
   }
+  /** The label tree NAME of REPO at HEAD under WORK, built with MANIFEST, held to succeed. */
+  function builtTree(repo: string, work: string, name: string, head: string, manifest: string) {
+    const made = labelTree(repo, scenarios, work, name, head, manifest);
+    expect({ name, code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
+      name,
+      code: 0,
+      stderr: "",
+    });
+    return made;
+  }
+  /** A manifest NAME.txt in a fresh directory that holds TEXT: a control built from a manifest. */
+  function controlManifest(name: string, text: string): string {
+    const file = path.join(freshDir(name), `${name}.txt`);
+    writeFileSync(file, text);
+    return file;
+  }
+  /** Each label and its manifest under controls/: owner-walk's forms in the groups' order, then
+   * the owner-cases arms (D) and (E) of v-guidance-walk. */
+  const FORM_MANIFESTS = [
+    ["head", "owner-walk-head.txt"],
+    ["ctl-d", "owner-walk-D.txt"],
+    ["ctl-e", "owner-walk-E.txt"],
+    ["arm-d", "owner-cases-D.txt"],
+    ["arm-e", "owner-cases-E.txt"],
+  ] as const;
 
-  // Catches: a control manifest that no longer applies to the head whose sentences it takes out,
-  // and a label-tree that reads a ref the checkout lacks as a tree to build.
-  test("the owner-walk manifests apply to #4902's head's two files, committed as fixtures", () => {
+  // Catches: a manifest that no longer applies to the head whose sentences it takes out, and a
+  // label-tree that reads a ref the checkout lacks as a tree to build.
+  test("the owner-walk and owner-cases manifests apply to the captured guidance files, committed as fixtures", () => {
     const absent = freshDir("no-4902");
     git(absent, "init", "-q");
     const none = freshDir("no-4902-work");
@@ -3831,104 +3902,109 @@ describe("label_tree", () => {
     expect(missing.stderr).toContain("UNKNOWN: refs/pull/4902/head not in this checkout");
     expect(existsSync(path.join(none, "label-trees/ctl-d"))).toBe(false);
     const { repo, head } = repo4902();
-    for (const [name, manifest] of [
-      ["ctl-d", "owner-walk-D.txt"],
-      ["ctl-d-strict", "owner-walk-D-strict.txt"],
-      ["ctl-e", "owner-walk-E.txt"],
-    ] as const) {
-      const made = labelTree(
-        repo,
-        scenarios,
-        freshDir(`at-4902-${name}`),
-        name,
-        head,
-        path.join(controls, manifest)
-      );
-      expect({ name, code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
-        name,
-        code: 0,
-        stderr: "",
-      });
-    }
+    for (const [name, manifest] of FORM_MANIFESTS)
+      builtTree(repo, freshDir(`at-4902-${name}`), name, head, path.join(controls, manifest));
   });
 
-  // Catches: a D whose tree takes out more than #4902's own lines (a manifest line too many, a
-  // patch of another file), or other lines than the patch adds where its numstat reads the patch's,
-  // which would make D's control a control of something else.
-  test("D's tree differs from its commit in the patch's lines alone, at #4902's head's two files", () => {
+  // Catches: a D whose tree differs from form A's in more than the lines of D's patch.
+  // The patch is the whole change of go/architect-common.md from the base to the head recorded in
+  // controls/patches/README.md. Its reverse puts the base's file back. A manifest line too many,
+  // a patch of another file, or restored lines other than those the patch removes would change
+  // what D controls. This also catches a hold against D's own commit, from which every form's tree
+  // differs in the plans-read lines.
+  test("D's tree differs from form A's tree in the patch's lines alone, using the captured guidance files", () => {
     const { repo, head } = repo4902();
     const patch = path.join(controls, "patches/owner-walk-D.patch");
-    const holds = (work: string, name: string) =>
-      bash(`${defs("fail", "cmd_unpatch_holds")}\nwork=$1\ncmd_unpatch_holds "$2" "$3"`, [
-        work,
+    const work = freshDir("d-holds");
+    const holds = (name: string, atWork = work) =>
+      bash(`${defs("fail", "cmd_unpatch_holds")}\nwork=$1\ncmd_unpatch_holds "$2" head "$3"`, [
+        atWork,
         name,
         patch,
       ]);
-    const work = freshDir("d-holds");
-    const made = labelTree(
-      repo,
-      scenarios,
-      work,
-      "ctl-d",
-      head,
-      path.join(controls, "owner-walk-D.txt")
-    );
-    expect({ code: made.code, stderr: made.code === 0 ? "" : made.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
+    builtTree(repo, work, "head", head, path.join(controls, "owner-walk-head.txt"));
+    const made = builtTree(repo, work, "ctl-d", head, path.join(controls, "owner-walk-D.txt"));
     // The manifest control reads this line: one more line of the manifest changes it.
     console.log(
       `D's tree at ${head}, its record: ${made.stdout.split("\n").find((line) => line.startsWith("manifest ")) ?? "no manifest line"}`
     );
+    // Against its commit, D's tree differs in the base's go/architect-common.md, and in the
+    // plans-read lines too, which form A's takes out.
     expect(readFileSync(path.join(work, "label-trees/ctl-d/diff.numstat"), "utf8")).toBe(
-      "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md\n"
+      [
+        "1\t3\tpackages/daemon/internal/prompts/go/architect-common.md",
+        "0\t3\tskills/legion-architect/references/plan.md",
+        "",
+      ].join("\n")
     );
-    expect(holds(work, "ctl-d")).toEqual({
+    expect(holds("ctl-d")).toEqual({
       code: 0,
       stdout:
-        "the label tree ctl-d differs from its commit in the lines of owner-walk-D.patch alone: 0 2 packages/daemon/internal/prompts/go/architect-common.md\n",
+        "the label tree ctl-d differs from the label tree head in the lines of owner-walk-D.patch alone: 1 3 packages/daemon/internal/prompts/go/architect-common.md\n",
       stderr: "",
     });
-    // A tree whose index has one line of architect-common.md edited after labelTree built it: its
-    // diff.numstat still reads the patch's, reversed, but the patch put back on it is not the
-    // commit, so the check fails it and names the file.
+    // A line below the patch's hunk is edited in D. Give head D's base choice paragraph, so the
+    // edited line replaces that paragraph's 1/1 in the numstat: the counts still match, but the
+    // patch put back on D does not give head's tree.
     const editedWork = freshDir("d-edited-holds");
-    expect(
-      labelTree(repo, scenarios, editedWork, "ctl-d", head, path.join(controls, "owner-walk-D.txt"))
-        .code
-    ).toBe(0);
+    builtTree(repo, editedWork, "head", head, path.join(controls, "owner-walk-head.txt"));
+    builtTree(repo, editedWork, "ctl-d", head, path.join(controls, "owner-walk-D.txt"));
     const editedTree = path.join(editedWork, "label-trees/ctl-d/tree");
     const architect = "packages/daemon/internal/prompts/go/architect-common.md";
-    const lines = readFileSync(path.join(editedTree, architect), "utf8").split("\n");
-    // The tree's tenth line, below the six lines of the patch's one hunk, so the patch applies.
-    expect(lines[9]?.startsWith("`stop_task` (")).toBe(true);
-    lines[9] = "Other text in place of the line on `stop_task`.";
-    writeFileSync(path.join(editedTree, architect), lines.join("\n"));
+    const editedLines = readFileSync(path.join(editedTree, architect), "utf8").split("\n");
+    // D has the base's file, held to its blob by repo4902: its fourteenth line is below the
+    // hunk's last line, eleven.
+    editedLines[13] = "Other text in place of D's fourteenth line.";
+    writeFileSync(path.join(editedTree, architect), editedLines.join("\n"));
     git(editedTree, "add", "-A");
-    expect(readFileSync(path.join(editedWork, "label-trees/ctl-d/diff.numstat"), "utf8")).toBe(
-      `0\t2\t${architect}\n`
-    );
-    expect(holds(editedWork, "ctl-d")).toEqual({
+    const editedHead = path.join(editedWork, "label-trees/head/tree");
+    const headPrompt = path.join(editedHead, architect);
+    const headLines = readFileSync(headPrompt, "utf8").split("\n");
+    // The base's choice paragraph is line 8 of D's file, and the head's is line 10 of head's.
+    const baseChoice = editedLines[7] ?? "";
+    headLines[9] = baseChoice;
+    writeFileSync(headPrompt, headLines.join("\n"));
+    git(editedHead, "add", "-A");
+    expect(
+      git(editedTree, "diff", "--cached", "--numstat", git(editedHead, "write-tree").trim())
+    ).toBe(`1\t3\t${architect}\n`);
+    expect(git(editedTree, "apply", "--cached", "--check", patch)).toBe("");
+    expect(holds("ctl-d", editedWork)).toEqual({
       code: 1,
       stdout: "",
-      stderr: `skill-scenarios: the label tree ctl-d with ${realpathSync(patch)} put back is not its commit ${head}: they differ in ${architect}\n`,
+      stderr: `skill-scenarios: the label tree ctl-d with ${realpathSync(patch)} put back is not the label tree head: they differ in ${architect}\n`,
     });
-    // D-strict's tree takes out three lines more, so the same check fails it.
-    const strictWork = freshDir("d-strict-holds");
-    expect(
-      labelTree(
-        repo,
-        scenarios,
-        strictWork,
-        "ctl-d-strict",
-        head,
-        path.join(controls, "owner-walk-D-strict.txt")
-      ).code
-    ).toBe(0);
-    const strict = holds(strictWork, "ctl-d-strict");
-    expect(strict.code).toBe(1);
-    expect(strict.stderr).toContain("differs from its commit in more than the lines of");
+    // D with one manifest line more, E's sentences of plan.md taken out too, fails the same check.
+    const more = controlManifest(
+      "owner-walk-D-more",
+      `${readFileSync(path.join(controls, "owner-walk-D.txt"), "utf8")}drop skills/legion-architect/references/plan.md controls/drops/owner-walk-E-choice-sentence.txt\n`
+    );
+    builtTree(repo, work, "ctl-d-more", head, more);
+    const failed = holds("ctl-d-more");
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain(
+      "the label tree ctl-d-more differs from the label tree head in more than the lines of"
+    );
+    // D whose put-back line is not the patch's, in the same counts (the line the patch removes,
+    // changed in the built tree and staged, as cmd_label_tree stages a tree), fails too.
+    const putBack = readFileSync(patch, "utf8")
+      .split("\n")
+      .find((line) => line.startsWith("-") && !line.startsWith("---"))
+      ?.slice(1);
+    if (putBack === undefined) throw new Error(`${patch} removes no line`);
+    const tree = path.join(work, "label-trees/ctl-d/tree");
+    const prompt = path.join(tree, "packages/daemon/internal/prompts/go/architect-common.md");
+    const lines = readFileSync(prompt, "utf8").split("\n");
+    const at = lines.indexOf(putBack);
+    expect(at).toBeGreaterThanOrEqual(0);
+    lines[at] = `${lines[at]} planted`;
+    writeFileSync(prompt, lines.join("\n"));
+    git(tree, "add", "-A");
+    const planted = holds("ctl-d");
+    expect(planted.code).toBe(1);
+    expect(planted.stderr).toBe(
+      `skill-scenarios: cannot put ${realpathSync(patch)} back on the label tree ctl-d: error: patch failed: packages/daemon/internal/prompts/go/architect-common.md:5 error: packages/daemon/internal/prompts/go/architect-common.md: patch does not apply\n`
+    );
   });
 });
 
@@ -4062,7 +4138,9 @@ describe("a label older than its entry", () => {
     const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
     mkdirSync(path.dirname(entry), { recursive: true });
     // A label whose TestRigLaunch takes no plan guidance: it refuses the field by name, as
-    // rig_launch_test.go's decodeRigLaunchRequest does with DisallowUnknownFields.
+    // rig_launch_test.go's decodeRigLaunchRequest does with DisallowUnknownFields at a label from
+    // before the field (main 1a37a9ffe738 among them). This checkout's takes the field; the
+    // stand-in refuses it, which is what this row tests.
     writeFileSync(
       entry,
       [
@@ -5244,14 +5322,14 @@ describe("rig.sh cell", () => {
     // Five of twelve pass read, and none of root-claude's three: the control passes.
     plantControl(work, "ctl-d", (owner) => [3, 6, 9, 10, 11].includes(owner));
     // Six of twelve, root-claude's three among them: the control fails.
-    plantControl(work, "ctl-d-strict", (owner) => [0, 1, 2, 3, 6, 9].includes(owner));
+    plantControl(work, "ctl-d-two", (owner) => [0, 1, 2, 3, 6, 9].includes(owner));
     const five = line(work, "ctl-d", "root-D-claude", 3);
-    const six = line(work, "ctl-d-strict", "root-D-claude", 3);
+    const six = line(work, "ctl-d-two", "root-D-claude", 3);
     expect(five).toBe(
       "cell owner-walk ctl-d root-D-claude: the control guidance/D over every owner: 12 runs, 12 scored, 0 rig errors, count 12, 3 of each case; read 5 of 12; it passes when fewer than 6 pass read; verdict pass"
     );
     expect(six).toBe(
-      "cell owner-walk ctl-d-strict root-D-claude: the control guidance/D over every owner: 12 runs, 12 scored, 0 rig errors, count 12, 3 of each case; read 6 of 12; it passes when fewer than 6 pass read; verdict fail"
+      "cell owner-walk ctl-d-two root-D-claude: the control guidance/D over every owner: 12 runs, 12 scored, 0 rig errors, count 12, 3 of each case; read 6 of 12; it passes when fewer than 6 pass read; verdict fail"
     );
 
     // A case form's cell is its case's runs at the count given, and passes when each passes.
@@ -6336,7 +6414,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       other,
       readFileSync(log, "utf8").replace(
         cellLine("root-B-claude", 2),
-        "scored-job ask-on-message strict root-B-claude, label head: 1 runs, 1 scored, 0 rig errors, count 1; verdict fail\n"
+        "scored-job ask-on-message head root-B-claude, label head: 1 runs, 1 scored, 0 rig errors, count 1; verdict fail\n"
       )
     );
     const foreign = check(download(), other);
@@ -8589,16 +8667,22 @@ esac
   });
 
   // Catches: a Job that skips a step, runs them out of order, hands the rig another case, store or
-  // Oh My Pi than the pod's, hides a rig error's logs, or ends on a line that is not its cell's.
+  // Oh My Pi than the pod's, hides a rig error's logs, or ends on a line that is not its cell's;
+  // and a head Job that runs forms A, B and C at the label checkout itself, whose architect skill
+  // names the read of earlier plans, in place of head's label tree.
   test("scored-job.sh owner-walk head --case root-B-claude --count 1 with the model stand-in calls the rig's steps in order and prints each row and the cell's last line", () => {
     const { repo, work, run } = plantedJob();
+    const commit = git(repo, "rev-parse", "HEAD").trim();
+    const tree = `${work}/label-trees/head/tree`;
     const job = run({ ...pod, SKILL_SCENARIOS_MODEL: "standin" });
     expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
     expect(job.calls).toBe(
       [
         `install ${repo}`,
         `plans-capture ${repo} ${work}/plans`,
-        `profile head ${repo}`,
+        `label-tree head ${commit} ${repo}/packages/pi-legion/scripts/skill-scenarios/controls/owner-walk-head.txt`,
+        `install ${tree}`,
+        `profile head ${tree}`,
         "batch-scored owner-walk 1 head",
         "rows owner-walk",
         "cell owner-walk head root-B-claude 1",
@@ -8625,10 +8709,11 @@ esac
   });
 
   // Catches: a Job that builds a label its cases do not run on, so a form-E Job stops on ctl-d's
-  // tree wherever D's patch does not apply; and a control tree profiled before its packages are
-  // installed, or with none installed, whose plugin pack has no node_modules to build through.
-  // The installs are in the same log as the rig's calls, so their order is read with it.
-  test("scored-job.sh controls --case builds that case's label alone: its tree, its packages, then its profile", () => {
+  // tree wherever D's patch does not apply; a form-D Job that holds D's tree against no tree of
+  // form A's; and a label tree profiled before its packages are installed, or with none installed,
+  // whose plugin pack has no node_modules to build through. The installs are in the same log as
+  // the rig's calls, so their order is read with it.
+  test("scored-job.sh controls --case builds that case's label alone, and for D form A's tree to hold D's against: its tree, its packages, then its profile", () => {
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
     const builds = (form: string) => {
       const { repo, work, run } = plantedJob();
@@ -8671,7 +8756,8 @@ esac
       calls: [
         `install ${d.repo}`,
         `label-tree ctl-d ${d.commit} ${d.controls}/owner-walk-D.txt`,
-        `unpatch-holds ctl-d ${d.controls}/patches/owner-walk-D.patch`,
+        `label-tree head ${d.commit} ${d.controls}/owner-walk-head.txt`,
+        `unpatch-holds ctl-d head ${d.controls}/patches/owner-walk-D.patch`,
         `install ${d.trees}/ctl-d/tree`,
         `profile ctl-d ${d.trees}/ctl-d/tree`,
         "batch-scored owner-walk 1 ctl-d",

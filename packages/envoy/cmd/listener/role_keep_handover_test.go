@@ -702,11 +702,8 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 
 // A role topic published straight onto the role lane as a core message is sent once: NATS
 // accepting it is a flush with no receipt behind it, and its sender reads no no_holder exception
-// and never sends it again. Dispatch's outbox sent its role-routed events that way until it
-// forwarded them to the holder itself (.dispatch/architecture/dispatch-outbox.md), and an event
-// routed to a role no session held was dropped. The role lane keeps every message it finds no live
-// holder for, so the listener keeps this one, and the role's next live holder is handed it inside
-// its hour.
+// and never sends it again. The role lane keeps every message it finds no live holder for, so the
+// listener keeps this one, and the role's next live holder is handed it inside its hour.
 func TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))

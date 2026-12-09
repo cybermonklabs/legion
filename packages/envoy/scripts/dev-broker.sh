@@ -441,16 +441,21 @@ echo "dev-broker: workdir $WORK_DIR" >&2
 
 if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   # --- Postgres: dev-postgres.sh creates, starts or reuses dispatch-pg, and refuses one on an
-  # image other than its pinned one before this run creates anything. ---
+  # image other than its pinned one before this run creates anything. On a container's first start,
+  # the image's entrypoint runs a setup server on the Unix socket alone to create the dispatch
+  # database, then stops it and starts the real server, so a probe over the socket can answer
+  # from the setup server while Postgres's TCP port, which the broker connects to, is still
+  # closed. ---
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
+  pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
   for _ in $(seq 1 30); do
-    if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+    if "${pg_ready[@]}" >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
-  if ! docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+  if ! "${pg_ready[@]}" >/dev/null 2>&1; then
     echo "dev-broker: $POSTGRES_CONTAINER never became ready" >&2
     exit 1
   fi

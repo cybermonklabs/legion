@@ -23,8 +23,9 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py postgres-packages [--root <dir>]
 
 `spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
-counter and natslive) and `envoy-go-checks / envoy-go-checks`, by the jobs API names in
-COUNTED_JOBS. A job-run counts when its conclusion is `success`; every other job-run is listed
+counter and natslive) and `envoy-go-checks / envoy-go-checks-share`, using COUNTED_JOBS' current
+names and the historical names in HISTORICAL_JOB_NAMES. A job-run counts when its conclusion is
+`success`; every other job-run is listed
 with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
 which leaves out the time it queued.
 
@@ -144,9 +145,10 @@ a log that gives no job line, or a total that does not agree; 0 otherwise. A Go 
 not hold is listed as absent.
 
 `cpu --by-invocation` matches each test and outside row to the top-level events file that names
-its package and contains its start; where two or more such files contain it, to the one whose
-events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$` list)
-and no other top-level test. Two such files are an ambiguity; where there is none, the row is
+its package and contains its start (a Bazel target's file, which holds no times, holds instead the
+rows its window was taken from, bazel_window); where two or more such files contain it, to the one
+whose events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$`
+list) and no other top-level test. Two such files are an ambiguity; where there is none, the row is
 refused, naming that cause. When no file matches, only the skip counter's control step can supply a
 match, and only if no other step shares that second. A control key adds the CPU row's class and
 rank by start; `-test.run` is shown beside it. It prints each row's CPU and wall seconds, then
@@ -240,8 +242,13 @@ arm, or a failed method check; it prints no named rows in those cases.
 `kept --base-runs ID... --head-run ID... --base-sha B --head-sha H [--root DIR]` compares
 each head run separately against each base job: Go tests (including subtests and their execution
 ranks), the skip counter's control cases, and passing proof and changed shell harness cases.
-At head, a changed harness run directly as a step must have a successful conclusion under its
-known step name and no failure in its log, even if every case from the base still passes.
+A head run is a Bazel run. There each changed harness and each proof is a Bazel target, read from
+the test.log in the bazel-bep-<job>-<unit>-<leg> artifact of each leg the job's log names
+(.github/actions/bazel-test): a changed harness's target must have passed, with no `FAIL:` line,
+and the few harnesses a Bazel run still runs as steps of their own (DIRECT_HARNESS_STEPS) must
+have a successful conclusion under their step's name and no failure in the job's log, even if
+every case from the base still passes. A base run may be from before the Bazel cutover, whose
+jobs' logs hold every verdict: kept reads those there, so a comparison across the cutover holds.
 Invocation and test names match across runs despite generated filenames, UUIDs, a test name's
 reference to its own run's commit, and a loopback port (`127.0.0.1:<port>`) in a test's name; a
 changed shell harness case's words match despite a `mktemp` path (`/tmp/tmp.<10 characters>`).
@@ -269,8 +276,9 @@ separated by tabs. Missing evidence or an item without the required exception ex
 Exit 2 is a usage error, a set of runs refused by a command other than `roundtrips`, a gh call
 for a run or its jobs that failed outright, or, for every mode that takes --root, a go.mod with
 no module (or no go.mod at all), with the reason on stderr. The script talks to GitHub only
-through the gh CLI and gh's own credentials, holds every response in memory, and writes no file
-but the artifacts gh downloads into its temporary directory, each removed once read.
+through the gh CLI and gh's own credentials, holds every response in memory but the job logs
+`kept` reads, which it reads a line at a time as gh prints them, and writes no file but the
+artifacts gh downloads into its temporary directory, each removed once read.
 
 Standard library only. Its tests are in go_cpu_record.test.sh.
 """
@@ -309,31 +317,47 @@ ROW_CLASSES, IN_TOTAL = go_cpu_runner.ROW_CLASSES, go_cpu_runner.IN_TOTAL
 
 REPO = "cybermonklabs/legion"
 # The page of a run's jobs: GitHub answers a page of 100 jobs of a large run with HTTP 502, and
-# one of 30 in time, as `.github/scripts/harness_case_times.py#JOBS_PAGE` measured.
+# one of 30 in time.
 JOBS_PAGE = 30
 # The fewest runs a spread is measured over.
 MIN_RUNS = 5
 UNKNOWN = "UNKNOWN"
 
-# The jobs counted, in the order the tables print them, by the names the jobs API gives.
+# The current job names, in the order the tables print them.
 COUNTED_JOBS = (
     "envoy-go / envoy-go (leg 1)",
     "envoy-go / envoy-go (leg 2)",
     "envoy-go / envoy-go (leg 3)",
     "envoy-go / envoy-go (leg 4)",
     "envoy-go / envoy-go (leg 5)",
-    "envoy-go / envoy-go (alone)",
-    "envoy-go / envoy-go (race-impossible)",
-    "envoy-go / envoy-go (skip counter)",
-    "envoy-go / envoy-go (natslive)",
-    "envoy-go-checks / envoy-go-checks",
+    "envoy-go / envoy-go (alone share)",
+    "envoy-go / envoy-go (race-impossible share)",
+    "envoy-go / envoy-go (skip counter share)",
+    "envoy-go / envoy-go (natslive share)",
+    "envoy-go-checks / envoy-go-checks-share",
 )
 # The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
 GO_JOBS = COUNTED_JOBS[:9]
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
+# Compare historical runs under the current role names without changing their recorded jobs.
+HISTORICAL_JOB_NAMES = {
+    "envoy-go / envoy-go (alone)": ALONE_JOB,
+    "envoy-go / envoy-go (race-impossible)": RACE_IMPOSSIBLE_JOB,
+    "envoy-go / envoy-go (skip counter)": SKIP_COUNTER_JOB,
+    "envoy-go / envoy-go (natslive)": NATSLIVE_JOB,
+    "envoy-go-checks / envoy-go-checks": COUNTED_JOBS[-1],
+}
 SKIP_COUNTER_STEP = "Test the database skip counter"
-PG_STAT_INVOCATION = "race-impossible-internal-dispatch-api-pg-stat"
+# The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
+# .github/actions/bazel-test wrote for the pg-stat unit's one target; and now the events it writes
+# for api_pg_stat_test in the race-impossible unit, which runs the job's four targets in one
+# bazel test. The older names stay for the runs that wrote them.
+PG_STAT_INVOCATIONS = (
+    "race-impossible-internal-dispatch-api-pg-stat",
+    "bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
+    "bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
+)
 PG_STAT_PACKAGE = "internal/dispatch/api"
 # The name of a Go job's artifact, by its job id.
 ARTIFACT = "go-test-events-{}"
@@ -351,6 +375,9 @@ NO_TEST_FILES = "no test files"
 NOT_RUN = "ran no test binary"
 SHOWS = (RAN, FAILED_BUILD, NO_TEST_FILES, NOT_RUN)
 
+# The step each Go job runs to install Bazel and restore its caches: setup, not test, in that
+# job's steps.
+BAZEL_SETUP_STEP = "Set up Bazel"
 # The setup steps, by the starts of their names as the jobs API gives them: what a job does before
 # its tests (a leg's steps: `Set up job`, `Initialize containers`, `Run actions/checkout@<sha>`,
 # `Run ./.github/actions/setup-bun`, `Run bun install --frozen-lockfile`, `Run actions/setup-go@
@@ -374,14 +401,13 @@ SETUP_STEPS = (
     "Sample the service's connections",
     "Start a Postgres that preloads",
     IDLE_ROUNDTRIPS_STEP_PREFIX,
+    BAZEL_SETUP_STEP,
 )
 # The setup step whose seconds are the factor cache_restore_s, so it has no `setup` column too.
 CACHE_RESTORE_STEP = "Run actions/cache/restore"
 # The steps that are neither setup nor test: what runs after the tests to report and clean up.
-# Every other step is a test step; in envoy-go-checks those are the harness steps, which start
-# the pool's harnesses, and the pool's wait step, which waits for them.
-CHECK_EVENTS_STEP = "Check the job kept go test events"
-NOT_TEST_STEP_NAMES = (CHECK_EVENTS_STEP, "Stop containers", "Complete job")
+# Every other step is a test step.
+NOT_TEST_STEP_NAMES = ("Stop containers", "Complete job")
 NOT_TEST_STEP_PREFIXES = ("Post ", "Report ", "Upload ")
 
 NUMERIC = "numeric"
@@ -511,6 +537,7 @@ def jobs_by_name(run_id: int, *, first_attempt: bool = False, names: set[str] | 
     selected = {}
     for job in read_jobs(run_id, first_attempt=first_attempt):
         name = job.get("name")
+        name = HISTORICAL_JOB_NAMES.get(name, name)
         if names is not None and name not in names:
             continue
         if name in selected:
@@ -1694,6 +1721,43 @@ class Invocation:
     clones: dict[str, CloneSummary]
     # By package, the top-level tests the events ran (Action `run`, a Test with no `/`).
     tests: dict[str, set[str]]
+    # The CPU rows a Bazel invocation's window is taken from (bazel_window); each is matched to it
+    # by id. Empty for an invocation whose events carry their own times.
+    rows: set[str] = field(default_factory=set)
+
+
+def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, int, set[str]] | None:
+    """The window of a Bazel events file, which holds no `Time`: .github/actions/bazel-test writes
+    it after the target ran, with `go tool test2json` over its test.log. Its test binary's own CPU
+    rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
+    package whose -test.run selects every top-level test the file ran, else the package's rows
+    with no -test.run (a whole-package target). None when no row is its."""
+    selected, whole = [], []
+    for file in sorted((artifact / "cpu").glob("*.json")):
+        try:
+            row = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        directory = package_dir(str(row.get("cwd", ""))) if isinstance(row, dict) else None
+        if (not directory or row.get("parent") is not None
+                or not str(row.get("binary", "")).endswith(".test") or not package.endswith(f"/{directory}")
+                or not is_number(row.get("start")) or not is_number(row.get("wall_s"))):
+            continue
+        selector = test_run_arg(row.get("args") or [])
+        if selector == "-":
+            whole.append(row)
+            continue
+        try:
+            if tests and all(re.search(selector, test) for test in tests):
+                selected.append(row)
+        except re.error:
+            continue
+    rows = selected or whole
+    if not rows:
+        return None
+    starts = [round(row["start"] * MICROS) for row in rows]
+    ends = [start + round(row["wall_s"] * MICROS) for start, row in zip(starts, rows)]
+    return min(starts) * 1000, max(ends) * 1000, {str(row.get("id")) for row in rows}
 
 
 def artifact_invocations(artifact: Path) -> list[Invocation]:
@@ -1733,9 +1797,15 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
                 if event.get("Action") in ("pass", "fail") and is_number(event.get("Elapsed")):
                     elapsed[package] = event["Elapsed"]
         start_ns, end_ns = timestamp_ns(first), timestamp_ns(last)
+        rows = set()
+        if (start_ns is None or end_ns is None) and path.name.startswith("bazel-") and len(packages) == 1:
+            package = next(iter(packages))
+            window = bazel_window(artifact, package, tests.get(package, set()))
+            if window is not None:
+                start_ns, end_ns, rows = window
         if start_ns is not None and end_ns is not None:
             invocations.append(Invocation(path.stem, path.stem, start_ns, end_ns, packages, elapsed,
-                                          (ran | elapsed.keys()) - no_binary, clones, tests))
+                                          (ran | elapsed.keys()) - no_binary, clones, tests, rows))
     for inv in sorted(invocations, key=lambda inv: (inv.first_ns, inv.raw_name)):
         writer, sep, part = inv.raw_name.rpartition("-")
         if sep and writer in RANDOM_INVOCATIONS and len(part) == RANDOM_INVOCATIONS[writer]:
@@ -1806,7 +1876,7 @@ def invocation_rows(
     entry: dict, rows: list[tuple[str, dict]], invocations: list[Invocation], module: str, include_package,
 ) -> list[InvocationRow]:
     """Match top-level event files first; rank otherwise-unmatched skip counter controls by start."""
-    job = entry["name"]
+    job = HISTORICAL_JOB_NAMES.get(entry["name"], entry["name"])
     by_package = defaultdict(list)
     for inv in invocations:
         for package in inv.packages:
@@ -1831,7 +1901,9 @@ def invocation_rows(
         start = round(start * MICROS)
         end = start + round(row["wall_s"] * MICROS)
         path = import_path(module, package)
-        hits = [inv for inv in by_package[path] if inv.first_ns <= start * 1000 <= inv.last_ns]
+        # A Bazel invocation holds the rows its window came from; any other holds a row by time.
+        hits = ([inv for inv in by_package[path] if row_id in inv.rows]
+                or [inv for inv in by_package[path] if not inv.rows and inv.first_ns <= start * 1000 <= inv.last_ns])
         if len(hits) > 1:
             hits = [overlapping_window(where, row, hits, path)]
         if hits:
@@ -2080,7 +2152,8 @@ GENERATED_COMMIT = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])")
 # A test server's address that the test puts in a subtest's name: internal/cipher/helper,
 # internal/cipherclient and internal/googleidentity name subtests by an httptest URL.
 GENERATED_PORT = re.compile(r"(?<=127\.0\.0\.1:)[0-9]{1,5}(?![0-9])")
-# A harness case that prints a path under a directory mktemp made (check-ci-filters.test.sh).
+# A path under a directory mktemp made, which a harness prints in a case's words
+# (forced-order.test.sh's replaced case).
 GENERATED_TMP = re.compile(r"/tmp/tmp\.[0-9A-Za-z]{10}(?![0-9A-Za-z])")
 TEST_DECLARATION = re.compile(r"^[ \t]*func\s+(Test\w*)\s*\(", re.M)
 SHELL_CASE = re.compile(r"(PASS|FAIL): (.+)")
@@ -2090,16 +2163,49 @@ DIRECT_EXIT = re.compile(r"##\[error\]Process completed with exit code ([+-]?\d+
 SKIP_HARNESS = f"{MODULE_DIR}/scripts/database-skips.test.sh"
 FORCED_HARNESS = f"{MODULE_DIR}/scripts/forced-order.test.sh"
 CALLOUT_PROOF = "scripts/callout-check.sh"
-RACE_LEG_SIX = "envoy-go-race / envoy-go-race (leg 6)"
+# The two scripts whose own go test printed go_test_exit= (database-skips.sh also database_skips=)
+# in its step before the Bazel cutover, each proof named by its script.
+DATABASE_SKIPS_PROOF = "scripts/database-skips.sh"
+BACKEND_COUNT_PROOF = "scripts/backend-count.sh"
+# In a Bazel run each of these proofs is a Bazel target, whose test.log holds the lines its step
+# printed in an older run.
+PROOF_TARGETS = {
+    f"//{MODULE_DIR}/scripts:database_skips_test": SKIP_HARNESS,
+    f"//{MODULE_DIR}/scripts:forced_order_test": FORCED_HARNESS,
+    f"//{MODULE_DIR}/scripts:callout_check_stack_test": CALLOUT_PROOF,
+}
+# The store-form rows whose go test backend-count.sh ran in an older run. In a Bazel run they are
+# these targets, whose test.log the skip counter's step "Count the store-form rows on each
+# backend" hands to backend-count.sh --report, which runs no go test: that go test's exit is their
+# Bazel verdict.
+BACKEND_COUNT_TARGETS = (
+    f"//{MODULE_DIR}/cmd/cipher:cipher_backend_count_test",
+    f"//{MODULE_DIR}/internal/cipher/api:api_backend_count_test",
+)
+# The line .github/actions/bazel-test prints before the targets of a leg, one a line: the leg's
+# artifact is bazel-bep-<job>-<unit>-<leg>.
+BAZEL_LEG = re.compile(r"bazel-test: (\S+)/(\S+) leg (\d+) of \d+ runs (\d+) target\(s\):")
+# The BEP file's overallStatus of a test that passed.
+BAZEL_PASSED = "PASSED"
+# Current and historical jobs that run forced-order.sh's proof.
+RACE_FORCED_ORDER_JOBS = (
+    "envoy-go-race / envoy-go-race (leg 6)",
+    "envoy-go-race / envoy-go-race (forced-order share)",
+    "envoy-go-race / envoy-go-race (forced-order)",
+)
 TEST_JOB = "test / test"
+# The pool's wait step. In a base run from before the Bazel cutover it is how kept finds the
+# jobs that ran harnesses in the pool beside the test job (envoy-go-checks, envoy-session-stall).
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
+# The harnesses a Bazel run runs as steps of their own, outside Bazel, each by its step's
+# name: gh-read.test.sh's --runner-worker case, since a Bazel test has no Runner.Worker among its
+# parents, and lint's two. kept judges such a step at head by its conclusion.
 DIRECT_HARNESS_STEPS = {
-    SKIP_HARNESS: SKIP_COUNTER_STEP,
-    FORCED_HARNESS: "Test forced-order.sh's refusals",
     ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
-    ".github/scripts/dispatch-browser-run-reads.test.sh": "Test the browser lane's run reads",
-    ".github/scripts/harness-pool.test.sh": "Test the harness pool",
+    ".github/scripts/ci-citations.test.sh": "Test the citation check",
+    ".github/scripts/ci-bazel-jobs.test.sh":
+        "Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph",
 }
 
 
@@ -2196,9 +2302,42 @@ def kept_events(artifact: Path, rows, name: str, module: str, changed: set[str],
 @dataclass
 class KeptLog:
     harnesses: dict[str, bool] = field(default_factory=dict)
-    unread_direct_steps: dict[str, str] = field(default_factory=dict)
+    # Why the verdict of a harness, or the verdicts of a proof, went unread, by its path.
+    unread: dict[str, str] = field(default_factory=dict)
     cases: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
     proofs: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
+    # The artifact of each leg the job ran through .github/actions/bazel-test, with its targets.
+    legs: list[tuple[str, set[str]]] = field(default_factory=list)
+    case_ranks: Counter = field(default_factory=Counter, repr=False)
+    proof_ranks: Counter = field(default_factory=Counter, repr=False)
+
+    def add_proof(self, key: tuple[str, str, str], verdict: str) -> None:
+        self.proof_ranks[key] += 1
+        self.proofs[(*key, self.proof_ranks[key])] = verdict.lower()
+
+    def read(self, line: str, harness: str, proof: str, case: str) -> str:
+        """One stripped line of what a harness or a proof printed: a case's heading, a harness
+        case's verdict, or a proof's. Returns the case the lines after it are in."""
+        if line.startswith("case: "):
+            case = GENERATED_TMP.sub("/tmp/<tmp>", line.removeprefix("case: "))
+        if harness and (match := SHELL_CASE.fullmatch(line)):
+            verdict, description = match.groups()
+            description = GENERATED_TMP.sub("/tmp/<tmp>", description)
+            key = (harness, case, description.split(" — ", 1)[0] if harness == SKIP_HARNESS else description)
+            self.case_ranks[key] += 1
+            self.cases[(*key, self.case_ranks[key])] = verdict.lower()
+        match = SHELL_CASE.fullmatch(line) if proof == SKIP_HARNESS else re.fullmatch(r"(PASS|FAIL) (.+)", line)
+        if proof in (SKIP_HARNESS, FORCED_HARNESS, CALLOUT_PROOF) and match:
+            verdict, description = match.groups()
+            separator = " — " if proof == SKIP_HARNESS else ":"
+            self.add_proof((proof, "", description.split(separator, 1)[0].strip()), verdict)
+        elif proof in (DATABASE_SKIPS_PROOF, BACKEND_COUNT_PROOF) and re.fullmatch(
+            r"(?:database_skips|go_test_exit)=\S+", line
+        ):
+            property_, value = line.split("=", 1)
+            passed = value == "0" or (property_ == "database_skips" and value == "NONE")
+            self.add_proof((proof, "", property_), "pass" if passed else "fail")
+        return case
 
 
 def harness_is(harness: str, path: str) -> bool:
@@ -2215,12 +2354,56 @@ def direct_path(header: str) -> str:
     return match[1].removeprefix("./") if match else ""
 
 
-def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
+def target_label(harness: str) -> str:
+    """The harness_test target of a *.test.sh (bazel/sh/defs.bzl): in the package of its directory,
+    named after its file with each - and . as _, less .sh."""
+    directory, _, name = harness.rpartition("/")
+    return f"//{directory}:{name.removesuffix('.sh').replace('-', '_').replace('.', '_')}"
+
+
+class JobLog:
+    """A job's log, read line by line as gh prints it, so that no whole log is held: iterating it
+    yields each line's text after its timestamp (log_lines). Once iterated, `why` is gh's reason
+    where gh gave no log, else None."""
+
+    def __init__(self, job_id: int):
+        self.endpoint = f"repos/{REPO}/actions/jobs/{job_id}/logs"
+        self.why: str | None = None
+
+    def __iter__(self):
+        try:
+            process = subprocess.Popen(["gh", "api", "--allow-escape-sequences", self.endpoint],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as error:
+            raise Failure(f"could not run gh: {error}") from error
+        with process:
+            for raw in process.stdout:
+                yield from log_lines(raw.decode("utf-8", "replace"))
+            err = process.stderr.read().decode("utf-8", "replace")
+        if process.returncode:
+            self.why = f"gh api --allow-escape-sequences {self.endpoint} exited {process.returncode}: {last_line(err)}"
+
+
+def kept_log(lines, harnesses: set[str], steps: list[dict]) -> KeptLog:
+    """What a job's log holds of harness and proof verdicts. A base run from before the Bazel
+    cutover holds them all in its jobs' logs: the pool's groups, the harnesses run as steps of
+    their own and the proofs' steps. A Bazel run's log holds only DIRECT_HARNESS_STEPS and, for
+    each leg the job ran through .github/actions/bazel-test, the leg's artifact and targets, whose
+    test logs kept_targets reads."""
     result = KeptLog()
     direct = pool = case = proof = ""
-    case_ranks, proof_ranks = Counter(), Counter()
+    leg_targets = 0
     conclusions = {step["name"]: step["conclusion"] for step in steps if step.get("conclusion") is not None}
-    for line in log_lines(log):
+    for line in lines:
+        if leg_targets:
+            result.legs[-1][1].add(line.strip())
+            leg_targets -= 1
+            continue
+        if leg := BAZEL_LEG.fullmatch(line.strip()):
+            job, unit, number, count = leg.groups()
+            result.legs.append((f"bazel-bep-{job}-{unit}-{number}", set()))
+            leg_targets = int(count)
+            continue
         if line.startswith(("##[group]", "::group::")):
             header = line.removeprefix("##[group]").removeprefix("::group::").strip()
             if match := POOL_GROUP.match(header):
@@ -2239,10 +2422,10 @@ def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
                     named_step = DIRECT_HARNESS_STEPS.get(direct)
                     conclusion = conclusions.get(named_step)
                     if named_step is None:
-                        result.unread_direct_steps.setdefault(
+                        result.unread.setdefault(
                             direct, f'its direct step "{header}" is not one kept knows, so its conclusion is unread')
                     elif conclusion is None:
-                        result.unread_direct_steps.setdefault(direct, f'its step "{named_step}" has no conclusion')
+                        result.unread.setdefault(direct, f'its step "{named_step}" has no conclusion')
                     result.harnesses[direct] = result.harnesses.get(direct, True) and conclusion == "success"
                 if harness_is(SKIP_HARNESS, path):
                     proof = SKIP_HARNESS
@@ -2250,8 +2433,8 @@ def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
                     proof = FORCED_HARNESS
             elif header == f"Run bash {CALLOUT_PROOF}":
                 proof = CALLOUT_PROOF
-            elif re.match(rf"Run (?:bash )?(?:(?:{MODULE_DIR}/)?scripts/|\./)(?:database-skips|backend-count)\.sh\b", header):
-                proof = header
+            elif script := re.match(rf"Run (?:bash )?(?:(?:{MODULE_DIR}/)?scripts/|\./)(database-skips|backend-count)\.sh\b", header):
+                proof = f"scripts/{script[1]}.sh"
             continue
         if line.strip() in ("##[endgroup]", "::endgroup::"):
             # Actions closes the command preview before the direct step prints its output.
@@ -2260,29 +2443,81 @@ def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
         line = line.strip()
         if direct and (line.startswith("FAIL:") or ((exit_code := DIRECT_EXIT.fullmatch(line)) and int(exit_code[1]))):
             result.harnesses[direct] = False
-        if line.startswith("case: "):
-            case = GENERATED_TMP.sub("/tmp/<tmp>", line.removeprefix("case: "))
-        harness = pool or direct
-        if harness and (match := SHELL_CASE.fullmatch(line)):
-            verdict, description = match.groups()
-            description = GENERATED_TMP.sub("/tmp/<tmp>", description)
-            key = (harness, case, description.split(" — ", 1)[0] if harness == SKIP_HARNESS else description)
-            case_ranks[key] += 1
-            result.cases[(*key, case_ranks[key])] = verdict.lower()
-        match = SHELL_CASE.fullmatch(line) if proof == SKIP_HARNESS else re.fullmatch(r"(PASS|FAIL) (.+)", line)
-        if proof in (SKIP_HARNESS, FORCED_HARNESS, CALLOUT_PROOF) and match:
-            verdict, description = match.groups()
-            separator = " — " if proof == SKIP_HARNESS else ":"
-            key = (proof, "", description.split(separator, 1)[0].strip())
-        elif proof.startswith("Run ") and re.fullmatch(r"(?:database_skips|go_test_exit)=\S+", line):
-            property_, value = line.split("=", 1)
-            key = (proof, "", property_)
-            verdict = "PASS" if value == "0" or (property_ == "database_skips" and value == "NONE") else "FAIL"
-        else:
-            continue
-        proof_ranks[key] += 1
-        result.proofs[(*key, proof_ranks[key])] = verdict.lower()
+        case = result.read(line, pool or direct, proof, case)
     return result
+
+
+def bazel_tests(bep: Path, labels: set[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Of each of the labels a BEP file holds: its verdict (its testSummary's overallStatus), and
+    the test.log of the last attempt of each of its shards and runs, by its path under testlogs/,
+    where .github/actions/bazel-test keeps it (the path after the log's URI's /testlogs/)."""
+    statuses, logs = {}, defaultdict(dict)
+    for event in json_events(bep) if bep.is_file() else ():
+        ident = event.get("id") or {}
+        if (summary := ident.get("testSummary")) and summary.get("label") in labels:
+            statuses[summary["label"]] = str((event.get("testSummary") or {}).get("overallStatus"))
+        elif (test := ident.get("testResult")) and test.get("label") in labels:
+            for output in (event.get("testResult") or {}).get("testActionOutput") or ():
+                uri = str(output.get("uri", ""))
+                if output.get("name") != "test.log" or "/testlogs/" not in uri:
+                    continue
+                shard, attempt = (test.get("shard", 0), test.get("run", 0)), test.get("attempt", 0)
+                if attempt >= logs[test["label"]].get(shard, (-1, ""))[0]:
+                    logs[test["label"]][shard] = (attempt, uri.split("/testlogs/", 1)[1])
+    return statuses, {label: [path for _, (_, path) in sorted(shards.items())] for label, shards in logs.items()}
+
+
+def kept_targets(run: int, result: KeptLog, harnesses: set[str], scratch: Path) -> None:
+    """Read into result what a job of a Bazel run holds in its targets' test logs: each changed
+    harness's verdict and cases, and each proof's verdicts, from the bazel-bep-<job>-<unit>-<leg>
+    artifact of each leg its log names that ran one of their targets. The job's log holds none of
+    them, since Bazel prints a test's output only where it failed (.bazelrc's --test_output)."""
+    harness_of = {target_label(harness): harness for harness in harnesses}
+    backend_passed = []
+    for artifact, labels in result.legs:
+        wanted = labels & (harness_of.keys() | PROOF_TARGETS.keys() | set(BACKEND_COUNT_TARGETS))
+        if not wanted:
+            continue
+        into = scratch / artifact
+        code, _, err = gh(["run", "download", str(run), "-R", REPO, "-n", artifact, "-D", str(into)])
+        try:
+            statuses, logs = bazel_tests(into / "bep.json", wanted) if code == 0 else ({}, {})
+            for label in sorted(wanted):
+                status, paths = statuses.get(label), [into / "testlogs" / path for path in logs.get(label, ())]
+                if code != 0:
+                    why = (f"no artifact {artifact}" if NO_ARTIFACT in err
+                           else f"gh run download {run} -R {REPO} -n {artifact} exited {code}: {last_line(err)}")
+                elif status is None:
+                    why = f"the bep.json of {artifact} holds no test summary of {label}"
+                elif label not in BACKEND_COUNT_TARGETS and not (paths and all(path.is_file() for path in paths)):
+                    why = f"{artifact} holds no test.log of {label}"
+                else:
+                    why = ""
+                if label in BACKEND_COUNT_TARGETS:
+                    if why:
+                        result.unread.setdefault(BACKEND_COUNT_PROOF, why)
+                    else:
+                        backend_passed.append(status == BAZEL_PASSED)
+                    continue
+                harness, proof = harness_of.get(label, ""), PROOF_TARGETS.get(label, "")
+                if harness:
+                    result.harnesses[harness] = result.harnesses.get(harness, True) and status == BAZEL_PASSED and not why
+                if why:
+                    for name in filter(None, (harness, proof)):
+                        result.unread.setdefault(name, why)
+                    continue
+                case = ""
+                for path in paths:
+                    with path.open(encoding="utf-8", errors="replace") as log:
+                        for line in log:
+                            line = line.strip()
+                            if harness and line.startswith("FAIL:"):
+                                result.harnesses[harness] = False
+                            case = result.read(line, harness, proof, case)
+        finally:
+            shutil.rmtree(into, ignore_errors=True)
+    if backend_passed:
+        result.add_proof((BACKEND_COUNT_PROOF, "", "go_test_exit"), "pass" if all(backend_passed) else "fail")
 
 
 def kept_job_name(jobs: dict[str, dict], name: str) -> str:
@@ -2322,13 +2557,17 @@ class KeptCache:
             self.jobs[run] = jobs_by_name(run)
         return self.jobs[run]
 
-    def log_at(self, run: int, job: dict) -> tuple[KeptLog, str | None]:
-        self.used_jobs[run, job["name"]] = job
+    def log_at(self, run: int, job: dict, scratch: Path) -> tuple[KeptLog, str | None]:
+        self.used_jobs[run, HISTORICAL_JOB_NAMES.get(job["name"], job["name"])] = job
         job_id = job["id"]
         if job_id not in self.logs:
-            text, why = read_log(job_id)
-            self.logs[job_id] = ((kept_log(text, self.harnesses, job.get("steps") or []), None)
-                                 if text is not None else (KeptLog(), why))
+            log = JobLog(job_id)
+            result = kept_log(log, self.harnesses, job.get("steps") or [])
+            if log.why:
+                self.logs[job_id] = (KeptLog(), log.why)
+            else:
+                kept_targets(run, result, self.harnesses, scratch)
+                self.logs[job_id] = (result, None)
         return self.logs[job_id]
 
     def events_at(self, run: int, name: str, scratch: Path) -> tuple[KeptEvents | None, str | None]:
@@ -2417,51 +2656,65 @@ def compare_proofs(old_report: tuple[KeptLog, str | None], head_report: tuple[Ke
         verdicts.fail(f"{where}: base log has no proof verdicts")
     else:
         for key, verdict in old.proofs.items():
-            actual = head.proofs.get(key, "absent")
+            why = head.unread.get(key[0])
+            actual = head.proofs.get(key, f"absent ({why})" if why else "absent")
             if verdict == "pass" and actual != "pass":
                 verdicts.fail(f"{where}, {key[0]}:{key[2]} #{key[3]}: {actual} (base passed)")
 
 
-def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts) -> dict[str, list[KeptLog]]:
-    by_harness = defaultdict(list)
+def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts,
+                       scratch: Path) -> tuple[dict[str, list[KeptLog]], bool]:
+    """The harness reports of the run's jobs that ran harnesses, and whether one of them went
+    unread (each such job already failed, naming why). In a Bazel run any job with Bazel may run
+    a harness's target."""
+    by_harness, unread = defaultdict(list), False
     for name, job in cache.jobs[run].items():
-        if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, RACE_LEG_SIX) or any(
-            step.get("name") == POOL_WAIT_STEP or ".test.sh" in step.get("name", "")
+        if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, *RACE_FORCED_ORDER_JOBS) or any(
+            step.get("name") in (BAZEL_SETUP_STEP, POOL_WAIT_STEP, *DIRECT_HARNESS_STEPS.values())
+            or ".test.sh" in step.get("name", "")
             for step in job.get("steps", ())
         )):
             continue
-        log, why = cache.log_at(run, job)
+        log, why = cache.log_at(run, job, scratch)
         if why:
             verdicts.fail(f"run {run}, {name}: {why}")
+            unread = True
         for harness in log.harnesses:
             by_harness[harness].append(log)
-    return by_harness
+    return by_harness, unread
 
 
-def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: KeptCache, verdicts: KeptVerdicts) -> None:
+def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: KeptCache, verdicts: KeptVerdicts,
+                          scratch: Path) -> None:
     if not cache.harnesses:
         return
-    base_shells = defaultdict(list)
+    base_shells, base_unread = defaultdict(list), False
     for base in base_runs:
         if cache.metadata[base].get("event") != "merge_group" and any(
             h not in (SKIP_HARNESS, FORCED_HARNESS) for h in cache.harnesses
         ) and not kept_job_ran(cache.jobs[base].get(TEST_JOB)):
             verdicts.fail(f"base run {base}: {TEST_JOB} is {cache.jobs[base].get(TEST_JOB, {}).get('conclusion', 'absent')}")
-        for harness, reports in kept_shell_reports(base, cache, verdicts).items():
-            base_shells[harness].extend((base, report) for report in reports)
+        reports, unread = kept_shell_reports(base, cache, verdicts, scratch)
+        base_unread = base_unread or unread
+        for harness, logs in reports.items():
+            base_shells[harness].extend((base, report) for report in logs)
     for head in head_runs:
-        head_shells = kept_shell_reports(head, cache, verdicts)
+        head_shells, head_unread = kept_shell_reports(head, cache, verdicts, scratch)
         for harness in sorted(cache.harnesses):
             if not head_shells[harness]:
-                verdicts.fail(f"head run {head}: no job ran harness {harness}")
+                if not head_unread:
+                    verdicts.fail(f"head run {head}: no job ran harness {harness}")
                 continue
             if not base_shells[harness]:
-                verdicts.fail(f"base runs: no job ran harness {harness}")
+                if not base_unread:
+                    verdicts.fail(f"base runs: no job ran harness {harness}")
                 continue
             for report in head_shells[harness]:
                 if not report.harnesses[harness]:
-                    why = report.unread_direct_steps.get(harness)
+                    why = report.unread.get(harness)
                     verdicts.fail(f"head run {head}: harness {harness}{f': {why}' if why else ' did not pass'}")
+                    if why and all(key[0] != harness for key in report.cases):
+                        continue
                 for base, old in base_shells[harness]:
                     for (path, case, description, rank), verdict in old.cases.items():
                         if path != harness or verdict != "pass":
@@ -2563,20 +2816,27 @@ def kept_command(args: argparse.Namespace) -> int:
                 if head_missing:
                     head_run, head_name = head_sources.get(name, (head, name))
                 head_events, why = cache.events_at(head_run, head_name, scratch)
+                proof_job = name in (SKIP_COUNTER_JOB, NATSLIVE_JOB, *RACE_FORCED_ORDER_JOBS)
                 if head_events is None:
                     hint = "; use --head-job for a missing job" if head_missing else ""
                     verdicts.fail(f"head run {head}, {name}: no head evidence ({why}){hint}")
-                    continue
+                    # Its proofs are in its log and its Bazel targets, not in its Go events, which
+                    # the forced-order job of a Bazel run keeps none of: judge them still.
+                    if not proof_job or not kept_job_ran(jobs[head_run].get(head_name)):
+                        continue
                 for base, old in sources:
                     label = "base Bk" if old.controls else "base"
                     where = f"{label} run {base} -> head run {head}, {name}"
                     if head_run != head or head_name != name:
                         where += f" (head source {head_run}: {head_name})"
                     before = verdicts.failed
-                    compare_go_tests(old, head_events, where, moves, verdicts)
-                    if name in (SKIP_COUNTER_JOB, NATSLIVE_JOB, RACE_LEG_SIX):
-                        compare_proofs(cache.log_at(base, jobs[base][name]),
-                                       cache.log_at(head_run, jobs[head_run][head_name]), where, verdicts)
+                    if head_events is not None:
+                        compare_go_tests(old, head_events, where, moves, verdicts)
+                    if proof_job:
+                        compare_proofs(cache.log_at(base, jobs[base][name], scratch),
+                                       cache.log_at(head_run, jobs[head_run][head_name], scratch), where, verdicts)
+                    if head_events is None:
+                        continue
                     compared += len(old.tests)
                     comparisons.append([
                         str(base), str(jobs[base][name]["id"]), label, name,
@@ -2585,7 +2845,7 @@ def kept_command(args: argparse.Namespace) -> int:
                         job_attempt(jobs[base][name]), job_attempt(jobs[head_run][head_name]),
                     ])
 
-    compare_harness_cases(args.base_runs, args.head_run, cache, verdicts)
+        compare_harness_cases(args.base_runs, args.head_run, cache, verdicts, scratch)
 
     if comparisons:
         table("kept job comparisons", ("base_run", "base_job_id", "base_kind", "base_job", "head_run",
@@ -2902,8 +3162,9 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
     mode = (pg / "mode.txt").read_text(encoding="utf-8").strip()
     mapping = declared_services(pg)
     race = entry["name"] == RACE_IMPOSSIBLE_JOB
-    if race and mapping.get(PG_STAT_INVOCATION) != "pg-stat-statements":
-        raise MissingEvidence(f"{PG_STAT_INVOCATION}: no pg-stat-statements declaration in pg/services.tsv")
+    stat_invocation = next((inv for inv in PG_STAT_INVOCATIONS if mapping.get(inv) == "pg-stat-statements"), None)
+    if race and stat_invocation is None:
+        raise MissingEvidence(f"{' or '.join(PG_STAT_INVOCATIONS)}: no pg-stat-statements declaration in pg/services.tsv")
     services = {"postgres", *mapping.values()}
     services.update(path.stem.removeprefix("roundtrips-") for path in pg.glob("roundtrips-*.tsv"))
     probes = {service: read_service_probe(pg / f"roundtrips-{service}.tsv") for service in sorted(services)}
@@ -2932,8 +3193,8 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
             directory = packages.local.get(package)
             if (inv.raw_name, package) not in seen and directory is not None and packages.uses_postgres(directory):
                 raise MissingEvidence(f"{inv.name}:{directory}: no CPU row (UNKNOWN)")
-    if race and (PG_STAT_INVOCATION, import_path(packages.module, PG_STAT_PACKAGE)) not in seen:
-        raise MissingEvidence(f"{PG_STAT_INVOCATION}:{PG_STAT_PACKAGE}: no CPU row (UNKNOWN)")
+    if race and (stat_invocation, import_path(packages.module, PG_STAT_PACKAGE)) not in seen:
+        raise MissingEvidence(f"{stat_invocation}:{PG_STAT_PACKAGE}: no CPU row (UNKNOWN)")
     by_service = defaultdict(list)
     for row in binaries:
         service = mapping.get(row.raw_invocation, mapping.get(row.invocation, "postgres"))

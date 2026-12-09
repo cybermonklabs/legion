@@ -59,6 +59,9 @@ type mapSourceGraph struct {
 	invocationFailures []error
 	invocationReported map[*ast.CallExpr]bool
 	invocationRoot     *mapSourceCall
+	// environments counts the per-call environments the source layer makes,
+	// which the diagnostic reports.
+	environments mapSourceEnvironments
 }
 
 type mapSourceFile struct {
@@ -133,6 +136,7 @@ func newMapSourceGraph() *mapSourceGraph {
 		callSites:          map[*mapSourceFunction][]mapSourceCall{},
 		contexts:           map[*mapSourceFunction][]*mapSourceEnv{},
 		invocationReported: map[*ast.CallExpr]bool{},
+		environments:       mapSourceEnvironments{perRoot: map[string]int{}},
 		typed:              &mapTypedCalls{},
 	}
 	for _, name := range graphstoretest.WriteFunctions() {
@@ -145,6 +149,12 @@ func newMapSourceGraph() *mapSourceGraph {
 // graph of packages/envoy. The repository scan passes dependencyBodies, for the
 // reason write_path_typed_test.go gives; a planted fixture's graph needs none.
 func readMapSources(root string, dependencyBodies bool) (*mapSourceGraph, error) {
+	return readMapSourcesInPhases(root, dependencyBodies, nil)
+}
+
+// readMapSourcesInPhases is readMapSources with phase called at the end of each
+// phase (load, program, summaries, source), with what the phase built.
+func readMapSourcesInPhases(root string, dependencyBodies bool, phase func(string, ...any)) (*mapSourceGraph, error) {
 	g := newMapSourceGraph()
 	var paths []string
 	// go.mod boundaries do not end this walk: fixtures and tools in other modules can
@@ -205,7 +215,10 @@ func readMapSources(root string, dependencyBodies bool) (*mapSourceGraph, error)
 	if err != nil {
 		return nil, err
 	}
-	g.typed, err = newMapTypedCalls(pkgs, g.writers)
+	if phase != nil {
+		phase("load", pkgs)
+	}
+	g.typed, err = newMapTypedCalls(pkgs, g.writers, phase)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +245,9 @@ func readMapSources(root string, dependencyBodies bool) (*mapSourceGraph, error)
 		return nil, fmt.Errorf("no production Go sources under %s", root)
 	}
 	g.connect()
+	if phase != nil {
+		phase("source", g)
+	}
 	return g, nil
 }
 
@@ -740,6 +756,7 @@ func (g *mapSourceGraph) bindTarget(target mapBoundSource, caller mapSourceRef, 
 		return env
 	}
 	env := &mapSourceEnv{values: map[*ast.Object][]mapSourceRef{}}
+	g.madeEnvironment(&g.environments.bindTarget)
 	if _, literal := fn.syntax.(*ast.FuncLit); literal {
 		env.parent = target.capture
 	}
@@ -990,6 +1007,7 @@ func (g *mapSourceGraph) connect() {
 	for changed := true; changed; {
 		changed = false
 		for _, fn := range g.functions {
+			g.environments.root = fn.file.path + " " + fn.name
 			if !fn.graph && g.writesGraphIn(fn.file, fn.body, nil, map[*mapSourceFunction]bool{fn: true}) {
 				fn.graph, changed = true, true
 			}
@@ -1001,6 +1019,7 @@ func (g *mapSourceGraph) connect() {
 	// Bound compiled records certify the contexts they resolved. Other incoming
 	// source bindings still apply residual effects in their own environments.
 	for _, fn := range g.functions {
+		g.environments.root = fn.file.path + " " + fn.name
 		if !fn.parametric || fn.graph {
 			continue
 		}
@@ -1209,6 +1228,7 @@ func (g *mapSourceGraph) queues() (map[string]map[string]bool, []error) {
 			return
 		}
 		visited[key] = true
+		g.madeEnvironment(&g.environments.queueVisits)
 		ast.Inspect(fn.body, func(node ast.Node) bool {
 			if _, nested := node.(*ast.FuncLit); nested {
 				return false
@@ -1223,6 +1243,7 @@ func (g *mapSourceGraph) queues() (map[string]map[string]bool, []error) {
 				}
 				if registered {
 					bound := &mapSourceEnv{values: map[*ast.Object][]mapSourceRef{}, parent: env}
+					g.madeEnvironment(&g.environments.queueVisits)
 					if env != nil {
 						bound.compiled = env.compiled
 					}
@@ -1278,6 +1299,7 @@ func (g *mapSourceGraph) queues() (map[string]map[string]bool, []error) {
 		})
 	}
 	for _, fn := range g.functions {
+		g.environments.root = fn.file.path + " " + fn.name
 		if fn.graph || fn.parametric {
 			for _, env := range g.sourceContexts(fn, map[*mapSourceFunction]bool{}) {
 				visit(fn, env, false, map[*mapSourceFunction]bool{})
@@ -1669,6 +1691,7 @@ func (g *mapSourceGraph) callbackGraph(ref mapSourceRef, rootFile *mapSourceFile
 		}
 		active[target.fn] = true
 		env := &mapSourceEnv{values: map[*ast.Object][]mapSourceRef{}}
+		g.madeEnvironment(&g.environments.callbackGraph)
 		if _, literal := target.fn.syntax.(*ast.FuncLit); literal {
 			env.parent = target.capture
 		}
@@ -1883,6 +1906,7 @@ func (g *mapSourceGraph) sourceContexts(fn *mapSourceFunction, active map[*mapSo
 					}
 				}
 				bound := &mapSourceEnv{values: map[*ast.Object][]mapSourceRef{}}
+				g.madeEnvironment(&g.environments.sourceContexts)
 				if _, literal := fn.syntax.(*ast.FuncLit); literal {
 					bound.parent = env
 				}
@@ -1908,4 +1932,20 @@ func (g *mapSourceGraph) sourceContexts(fn *mapSourceFunction, active map[*mapSo
 	}
 	g.contexts[fn] = found
 	return found
+}
+
+// mapSourceEnvironments counts the per-call environments the source layer
+// makes: those bindTarget binds, those callbackGraph binds for a callback, those
+// sourceContexts binds for a queue callback, and the queue visits with the
+// environments they bind. perRoot holds the count each top-level function of
+// the layer's passes made, under root's name.
+type mapSourceEnvironments struct {
+	bindTarget, callbackGraph, sourceContexts, queueVisits int
+	root                                                   string
+	perRoot                                                map[string]int
+}
+
+func (g *mapSourceGraph) madeEnvironment(kind *int) {
+	*kind++
+	g.environments.perRoot[g.environments.root]++
 }

@@ -356,6 +356,7 @@ func (g *mapSourceGraph) candidates() ([]mapWriteCandidate, []error) {
 	var found []mapWriteCandidate
 	var failures []error
 	for _, file := range g.files {
+		g.environments.root = file.path
 		seen := map[string]bool{}
 		ast.Inspect(file.syntax, func(node ast.Node) bool {
 			expression, ok := node.(ast.Expr)
@@ -454,6 +455,7 @@ func (g *mapSourceGraph) graphQueues(candidates []mapWriteCandidate) (map[string
 	var boundReads []string
 	for _, source := range g.sqlSources {
 		owner := g.owners[source.expr]
+		g.environments.root = source.file.path + " " + g.inside(source.file, source.expr)
 		for _, env := range writingContexts(owner) {
 			for _, value := range g.strings(mapSourceRef{source.file, source.expr, env}, map[ast.Expr]bool{}) {
 				text := value.text()
@@ -531,6 +533,7 @@ func (g *mapSourceGraph) graphQueues(candidates []mapWriteCandidate) (map[string
 	// surrounds it. An unresolved table there is a finding, not an exclusion.
 	unresolved := map[string]bool{}
 	for _, fn := range g.functions {
+		g.environments.root = fn.file.path + " " + fn.name
 		for _, env := range writingContexts(fn) {
 			ast.Inspect(fn.body, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)

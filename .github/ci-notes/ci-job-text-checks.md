@@ -2,17 +2,16 @@
 
 Derivations of `.github/workflows/ci-job-text-checks.yaml`.
 The citations that point here name the sections below.
-The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the-harness-pool`.
+The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
-## Which steps run in the pool, and which stay plain steps
+## Why no step of the job runs in the harness pool
 
-text-checks queues its six `go test` calls through the harness pool, each through gotestsum into its
-own events file, which no other call writes, so no call reads what another writes. Five are queued
-after setup-go and the gotestsum install, and the tools module's tests after the jj install, Bun's
-setup and the step that points origin/main at the commit TestRegistryMoves reads: legion-carry's
-tests run jj checkouts, and its specifier pass runs TypeScript's parser in Bun
-(tools/moves/internal/tsbridge), so on GitHub Actions those tests fail rather than skip without
-either. Those setup steps and that step stay plain steps: a pooled call takes the PATH the steps
-before its own left, and the origin/main step's fetch is the job's one fetch with a depth. The wait
-comes before the job's upload of the go test events, since a call's events file is whole only once
-the call has ended.
+The job's checks are the Go tests of its one Bazel unit, `text-checks/text-checks`, and `.github/actions/bazel-test` runs the reached ones in one `bazel test`.
+Bazel runs those targets beside each other, no more at once than the runner has cores, as the harness pool runs the independent checks of lint and envoy-go-build.
+So the job's six groups of checks run at the same time with no step that queues a command through the pool.
+Each target compiles its own test binary and reads its own files, and none writes what another reads.
+The step that points origin/main at the commit this run's tree lands onto stays a plain step before the Bazel run: TestRegistryMoves reads that ref, and the step's fetch is the job's one fetch with a depth.
+The jj install and Bun's setup stay plain steps before the Bazel run too: legion-carry's tests run jj checkouts, and its specifier pass runs TypeScript's parser in Bun (tools/moves/internal/tsbridge), so on GitHub Actions those tests fail rather than skip without either, and a test finds both on the runner's PATH, which `.bazelrc` passes to every test (`test --test_env=PATH`).
+So does the step that downloads the Go workspace's modules: legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls builds the command with the host go and GOPROXY=off, from the module cache that step fills, which `.bazelrc` passes to the tests (`test:ci --test_env=GOMODCACHE`).
+`//.github/ci/jobs:text-checks_steps` holds the setup-bun action in its data, and the bridge's script, its manifest and its lockfile are embedded sources of `//tools/moves/internal/tsbridge`, which each test that starts a bridge depends on, so a change to either reaches the job.
+Bazel keeps each target's log, with its own start and end, in the unit's `bazel-bep-text-checks-text-checks-<leg>` artifact, so the job needs no record of the pool's.

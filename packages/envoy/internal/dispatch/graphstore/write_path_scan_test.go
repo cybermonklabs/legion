@@ -950,7 +950,7 @@ func owe(q DB) { q.Exec(ctx, "update sql_work set owed_at = now()") }
 	t.Run("real decisions documents predicate", func(t *testing.T) {
 		root := writePathFixtureRoot(t)
 		const migration = "20261117093337_decisions_documents.up.sql"
-		source, err := os.ReadFile(filepath.Join(repositoryRoot(t), filepath.FromSlash(storeMigrations), migration))
+		source, err := os.ReadFile(filepath.Join(goWorkRoot(t), filepath.FromSlash(storeMigrations), migration))
 		if err != nil {
 			t.Fatal(err)
 		}

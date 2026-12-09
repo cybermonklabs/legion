@@ -10,9 +10,9 @@ import { z } from "zod";
 // LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd and
 // listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
 // ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
-// envoy-session-stall job links them once there before its harness pool starts and names the
-// directory on each step whose suite starts a stack of this file, so none of those suites links
-// them beside rows that read real clocks.
+// envoy-session-stall job links them once there in a step before its Bazel step, which passes the
+// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN), so none of those suites
+// links them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**

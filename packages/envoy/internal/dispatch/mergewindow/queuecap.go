@@ -182,12 +182,14 @@ func headKind(h headJudgement) VerdictKind {
 // the same pass: where that layer is freed, it was freed earlier in the pass and took its own
 // place; where it cannot be, the layer above waits for that layer, not for the cap (WaitsForLayer),
 // even behind the head that found too few, and while the line still runs it holds no place and
-// stops no one. A wait for the cap counts above it (CapWait.Above) each pull request that waits for
-// the cap before it, and each layer that waits for layers below it that each wait for the cap or
-// are so counted, since that layer takes a place right after them; a layer that waits for a layer
-// below it that cannot be freed in this pass, or that is Not judged, takes no next place and is not
-// counted. With a cap and the queue not read, the queue's length is not known, and every head
-// is Not judged, naming the queue.
+// stops no one. Each wait for the cap names the queue's length and cap, the places taken first
+// and the pull requests that take them, the places given to heads above it in this pass, and the
+// places its head needs. A wait for the cap counts above it (CapWait.Above) each pull request that
+// waits for the cap before it, and each layer that waits for layers below it that each wait for
+// the cap or are so counted, since that layer takes a place right after them; a layer that waits
+// for a layer below it that cannot be freed in this pass, or that is Not judged, takes no next
+// place and is not counted. With a cap and the queue not read, the queue's length is not known,
+// and every head is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
@@ -196,7 +198,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	// queued or on its way in, and each on its way in whose own verdict is Free. One on its way in
 	// whose own verdict is not Free is charged a place and is not settled.
 	freed := map[int]bool{}
-	taken := 0
+	var taken []int
 	for k, h := range heads {
 		if w.kept(h) {
 			heads[k].kept = true
@@ -205,7 +207,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 				case w.keptAsRecorded(i):
 					freed[i] = true
 				case w.onItsWayIn(i) || h.judged[m].kind == Free:
-					taken++
+					taken = append(taken, w.prs[i].Number)
 					freed[i] = true
 				}
 			}
@@ -220,7 +222,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if h.judged[m].kind == Queued || !w.onItsWayIn(i) {
 				continue
 			}
-			taken++
+			taken = append(taken, w.prs[i].Number)
 			if h.judged[m].kind == Free {
 				freed[i] = true
 				moving = i
@@ -243,14 +245,15 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if h.judged[m].kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.judged[m].kind != Free {
 				continue
 			}
-			taken++
+			taken = append(taken, w.prs[i].Number)
 			freed[i] = true
 			admissions = append(admissions, w.admission(i, h.head, kind,
 				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
 		}
 	}
 	length, limit := len(w.s.Queue), w.s.QueueCap
-	free := limit - length - taken
+	initialFree := limit - length - len(taken)
+	free := initialFree
 	switch {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
@@ -308,7 +311,10 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			continue
 		default:
 			stopped = true
-			waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Above: above})
+			waiting = w.wait(waiting, heads[c.head], c, CapWait{
+				Length: length, Cap: limit, Above: above, Taken: taken,
+				Given: initialFree - free, Needed: len(c.subjects),
+			})
 		}
 		above += len(c.subjects)
 		for _, i := range c.subjects {
