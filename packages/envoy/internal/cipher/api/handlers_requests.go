@@ -273,9 +273,11 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeInternal(w, "create request", err)
 		return
 	}
+	// The request is committed; a failed read of its key summary is the store's failure, which
+	// the session reads as retryable, and its next GET /v1/requests/{id} answers the request whole.
 	mode, keys, err := s.nativeRequestView(r.Context(), &req)
 	if err != nil {
-		writeInternal(w, "read the created request's keys", err)
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the created request's keys", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, createRequestResponse{
@@ -472,7 +474,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	}
 	mode, keys, err := s.nativeRequestView(r.Context(), &req)
 	if err != nil {
-		writeInternal(w, "read the request's keys", err)
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the request's keys", err)
 		return
 	}
 	resp := requestStatusResponse{
@@ -720,8 +722,12 @@ func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockReleas
 	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
 }
 
-// The requesting session already knows every requested name. Its additive
-// summary is complete; owner-facing reads are narrowed separately by login.
+// nativeRequestView is a per-key request's decision mode and key summary for the session that made
+// it, which already knows every requested name, so the summary is complete; owner-facing reads are
+// narrowed separately by login. It clears req.JudgeDeciding once a key is a person's to decide. A
+// record whose chain no longer verifies answers its mode with no keys, and a WARN line naming the
+// record: the request's own state still holds and its release is refused GRANT_CHAIN_INVALID, so
+// it is no failure for the session to retry. Any other failed read answers its error.
 func (s *server) nativeRequestView(ctx context.Context, req *requests.Request) (string, []wire.KeyDecisionResp, error) {
 	if req.Approver == nil || *req.Approver != record.AggregateApprover || req.RecordID == nil {
 		return "", nil, nil
@@ -729,6 +735,7 @@ func (s *server) nativeRequestView(ctx context.Context, req *requests.Request) (
 	detail, err := s.deps.Machine.ReadRecord(ctx, *req.RecordID)
 	if err != nil {
 		if errors.Is(err, requests.ErrGrantChainInvalid) {
+			slog.Warn("broker: a per-key request's record chain does not verify, so its answer leaves out its keys", "record_id", *req.RecordID, "error", err)
 			return "per-key", nil, nil
 		}
 		return "", nil, err

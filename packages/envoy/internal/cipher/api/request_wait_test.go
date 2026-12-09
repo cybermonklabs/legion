@@ -390,6 +390,64 @@ func TestReadRequestWaitAnswersAFailedStoreUnavailable(t *testing.T) {
 	}
 }
 
+// TestAFailedKeySummaryReadIsUnavailableAndTheRequestStands: the create answer and the status
+// answer of a per-key request each read its key summary from the store once the request itself is
+// read (nativeRequestView). A store that fails that read is answered 503 DATABASE_UNAVAILABLE,
+// which agent-secrets reads as a failed read and waits through (retryable), and not 500 INTERNAL,
+// which ends its wait while the request stays pending. The fault is the credential_request_events
+// table, which the record's read reads and the request's own reads do not, renamed away in this
+// test's own schema (storetest) from the judge's hook: after Create has committed the request and
+// before its answer is written. It stays away for one status read of the request. Once it is back,
+// a read of the same request answers it whole: pending, held for the judge, with its one key.
+func TestAFailedKeySummaryReadIsUnavailableAndTheRequestStands(t *testing.T) {
+	t.Parallel()
+	var away atomic.Bool
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		tagJudge(t, d, "DEEL_API_KEY", 900, "grant for the payroll export job")
+		pool := d.Machine.Store.Pool
+		// The hook runs on the create's handler goroutine, so it reports with t.Errorf.
+		d.Machine.Judge = func(requests.PendingRequest) {
+			if !away.Load() {
+				return
+			}
+			if _, err := pool.Exec(context.Background(), `alter table credential_request_events rename to credential_request_events_away`); err != nil {
+				t.Errorf("rename the events table away: %v", err)
+			}
+		}
+	})
+	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
+	away.Store(true)
+	status, _, body := ts.createFor(t, key, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
+	if status != http.StatusServiceUnavailable || decode[wireError](t, body).Code != "DATABASE_UNAVAILABLE" {
+		t.Fatalf("POST /v1/requests whose key summary read fails = %d %s, want 503 DATABASE_UNAVAILABLE", status, body)
+	}
+	var requestID string
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select id from requests where enrollment_id=$1 and state='pending' and decision_mode='per-key'`, enrollmentID).Scan(&requestID); err != nil {
+		t.Fatalf("read the request Create committed before its answer failed: %v", err)
+	}
+	path := "/v1/requests/" + requestID
+	status, body = ts.session(t, key, enrollmentID, http.MethodGet, path, nil)
+	if status != http.StatusServiceUnavailable || decode[wireError](t, body).Code != "DATABASE_UNAVAILABLE" {
+		t.Fatalf("GET /v1/requests/{id} whose key summary read fails = %d %s, want 503 DATABASE_UNAVAILABLE", status, body)
+	}
+
+	if _, err := ts.Store.Pool.Exec(t.Context(), `alter table credential_request_events_away rename to credential_request_events`); err != nil {
+		t.Fatalf("rename the events table back: %v", err)
+	}
+	status, body = ts.session(t, key, enrollmentID, http.MethodGet, path, nil)
+	got := decode[struct {
+		State         string `json:"state"`
+		JudgeDeciding *bool  `json:"judge_deciding"`
+		DecisionMode  string `json:"decision_mode"`
+		Keys          []struct {
+			Name string `json:"name"`
+		} `json:"keys"`
+	}](t, body)
+	if status != http.StatusOK || got.State != "pending" || got.JudgeDeciding == nil || !*got.JudgeDeciding || got.DecisionMode != "per-key" || len(got.Keys) != 1 || got.Keys[0].Name != "DEEL_API_KEY" {
+		t.Fatalf("GET /v1/requests/{id} once the store is back = %d %s, want 200, pending and held, with its one key DEEL_API_KEY", status, body)
+	}
+}
+
 // TestReadRequestWaitEndsWhenTheRequestMoves: a held read whose request moves to an enrollment of
 // another owner while it waits (the successor here records no owner, so it is its own) is
 // answered 403 NOT_YOURS at the next step, as a new read of it is, and not the request's state at
