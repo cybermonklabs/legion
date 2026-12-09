@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  countedReadsOf,
   judgeGrowth,
   judgeIssueGeometry,
   judgeIssuePair,
@@ -142,6 +143,48 @@ describe("the layout rows' budget and required groups", () => {
     };
     expect(layoutReadsOf(selected)).toHaveLength(11);
     expect(layoutRowTimeoutMs(selected)).toBe(66_000);
+    // The document route counts its real work as reads: each load and the document's opening,
+    // a route read's press on the mark, and each waiting step of the comment preservation of its
+    // plain reads at 390, 900 and 1440 px: the four counted-list presses, History and the
+    // collaborators, beside the phone's sidebar exercise and inert sheet, and the middle band's
+    // fold by press, by Shift+M and open again.
+    const document = layoutRoutes.find(({ documentComments }) => documentComments);
+    if (document === undefined) throw new Error("No route with document comments");
+    expect(document.name).toBe("issue-document-new");
+    expect(
+      Object.fromEntries(
+        [360, 390, 761, 900, 1280, 1440, 3840].map((width) => [
+          width,
+          countedReadsOf(document, { kind: "route", width }),
+        ])
+      )
+    ).toEqual({ 360: 3, 390: 11, 761: 3, 900: 12, 1280: 3, 1440: 9, 3840: 3 });
+    const [resized] = document.states ?? [];
+    const [body] = document.bodyStates ?? [];
+    if (resized === undefined || body === undefined)
+      throw new Error(`${document.name} lacks a reader state or a body state`);
+    expect(countedReadsOf(document, { kind: "route", state: resized, width: 1440 })).toBe(3);
+    expect(countedReadsOf(document, { kind: "pair", state: body, width: 1440 })).toBe(4);
+    expect(countedReadsOf(document, { kind: "inset", width: 896, body: 544 })).toBe(2);
+    expect(
+      Object.fromEntries(
+        layoutCases
+          .filter((entry) => entry.route === document)
+          .map((entry) => [
+            entry.mode,
+            {
+              reads: layoutReadsOf(entry).reduce(
+                (sum, read) => sum + countedReadsOf(document, read),
+                0
+              ),
+              timeoutMs: layoutRowTimeoutMs(entry),
+            },
+          ])
+      )
+    ).toEqual({
+      pairs: { reads: 54, timeoutMs: 324_000 },
+      unmodified: { reads: 86, timeoutMs: 516_000 },
+    });
   });
 
   test("reads the sorted union of shared and route widths", () => {
@@ -164,6 +207,9 @@ describe("the layout rows' budget and required groups", () => {
         if (entry.scrollbar === "classic")
           expect(reads.every(({ kind }) => kind === "route")).toBe(true);
         if (entry.mode === "pairs") expect(reads.every(({ kind }) => kind !== "route")).toBe(true);
+        // A route without document comments counts one read per load, a pair's two; the budget
+        // row holds the document route's own count.
+        if (route.documentComments === true) continue;
         const loads = reads.reduce((sum, read) => sum + (read.kind === "pair" ? 2 : 1), 0);
         expect(layoutRowTimeoutMs(entry)).toBe(Math.max(60_000, loads * 6_000));
       }
