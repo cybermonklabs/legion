@@ -403,11 +403,9 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
         "This ask was already answered, so your answer was not saved."
       )
     );
-    // The refused Retry is no longer out, and the card drawn again holds no pick of the kept
-    // answer: the action asks back again, and the box, which keeps the draft, is named for it.
+    // The card keeps the kept answer's pick after the refusal, so the box is still the answer's.
     expect(
-      (within(after.view.container).getByLabelText("Ask a question back") as HTMLTextAreaElement)
-        .value
+      (within(after.view.container).getByLabelText("Your answer") as HTMLTextAreaElement).value
     ).toBe("Keep this draft.");
   } finally {
     afterWrites.clear();
@@ -685,9 +683,8 @@ test("a kept answer's Retry holds Answer as Answering… while it is out, and it
     const user = userEvent.setup();
     const note = await screen.findByText(S3_ANSWER);
     expect(screen.queryByRole("alert")).toBeNull();
-    // Until its Retry is out the card drawn again holds no pick of the kept answer, so the action
-    // asks back and the box, which holds the answer's words, is named for the question back.
-    expect(screen.getByLabelText("Ask a question back")).toHaveValue("Ship it today.");
+    // The card shows the kept answer's pick, so the box is the answer's before its Retry too.
+    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
     await user.click(
@@ -833,9 +830,64 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(writes.rows()).toEqual([]);
-    // The refused Retry is no longer out and the card holds no pick: the box is the question
-    // back's again, and keeps the draft.
-    expect(screen.getByLabelText("Ask a question back")).toHaveValue("Ship it today.");
+    // The card keeps the kept answer's pick after the refusal, so the box is still the answer's.
+    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+  } finally {
+    writes.clear();
+    page.unmount();
+  }
+});
+
+// A kept answer is the reader's answer, its pick as well as its words: its Retry sends both. The
+// card drawn for its ask shows the pick, before the Retry and after Dispatch refuses it, so the
+// action reads Answer and the box is the answer's, and one press sends an answer, never the
+// answer's words as a question back.
+test("a kept answer keeps its pick before its Retry and after Dispatch refuses it, so the action answers", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+  const answerAsk = answerAskAnswers();
+  const posted = answerIssueComments();
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(answerPage(client, open));
+  try {
+    const user = userEvent.setup();
+    const note = await screen.findByText(S3_ANSWER);
+    expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
+    expect(screen.getByRole("button", { name: ASK_FORM_WORDS.answer })).toBeInTheDocument();
+    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+
+    const retried = Promise.withResolvers<Ask>();
+    answerAsk.mockImplementation(() => retried.promise);
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
+    });
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
+    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+    const action = screen.getByRole("button", { name: ASK_FORM_WORDS.answer });
+
+    const again = Promise.withResolvers<Ask>();
+    answerAsk.mockImplementation(() => again.promise);
+    await user.click(action);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.[1]).toEqual({
+      expected_edited_at: null,
+      selected: ["Ship"],
+      text: "Ship it today.",
+    });
+    expect(posted).not.toHaveBeenCalled();
+    await act(async () => {
+      again.resolve({
+        ...open,
+        answer: { ...firstAnswer, text: "Ship it today." },
+        state: "answered",
+      });
+    });
+    await waitFor(() => expect(screen.getByText(/Answered by/)).toBeInTheDocument());
   } finally {
     writes.clear();
     page.unmount();
@@ -1133,9 +1185,8 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
         )
       );
       expect(screen.getAllByRole("alert")).toHaveLength(1);
-      // The refused Retry is no longer out and the card holds no pick: the box is the question
-      // back's again, and keeps the draft.
-      expect(screen.getByLabelText("Ask a question back")).toHaveValue("Keep this draft.");
+      // The card keeps the kept answer's pick after the refusal, so the box is still the answer's.
+      expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this draft.");
       expect(writes.rows()).toEqual([]);
     } finally {
       page.unmount();

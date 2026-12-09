@@ -321,6 +321,21 @@ function keptAnswerText(body: unknown): string | undefined {
   return typeof text === "string" ? text : "";
 }
 
+/** The pick of a kept answer, read back from the body of the request it was kept as
+ *  (`AnswerAskInput`): its options, and Other where it picked none and carries words, as a
+ *  recorded answer's change reads its own (`startChanging`); `undefined` where the body is none. */
+function keptAnswerPick(
+  body: unknown
+): { readonly other: boolean; readonly selected: string[] } | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const { selected } = body as { readonly selected?: unknown };
+  const picked = Array.isArray(selected)
+    ? selected.filter((label): label is string => typeof label === "string")
+    : [];
+  const text = keptAnswerText(body);
+  return { other: picked.length === 0 && text !== undefined && text !== "", selected: picked };
+}
+
 /** The words of a kept question back, read back from the body of the request it was kept as
  *  (`CreateCommentInput`), or `undefined` where the body holds none. */
 function keptClarificationText(body: unknown): string | undefined {
@@ -670,6 +685,20 @@ export function useAskAnswerForm({
   if (formRefusal !== pickedFor) {
     setPickedFor(formRefusal);
     if (formRefusal !== undefined) setSelected(["Request changes"]);
+  }
+  // A kept answer's pick is the reader's, as its words are, and its Retry sends both: the card
+  // shows it picked from when it takes the write up, and keeps it picked once Dispatch refuses
+  // that Retry, so the action is the answer's and never sends the answer as a question back.
+  // The same pattern: picked once for each kept write, never unpicked for a frame.
+  const keptAnswerId = mutation.kept?.id;
+  const [pickedFromKept, setPickedFromKept] = useState<number | undefined>(undefined);
+  if (keptAnswerId !== undefined && keptAnswerId !== pickedFromKept) {
+    setPickedFromKept(keptAnswerId);
+    const pick = keptAnswerPick(mutation.kept?.body);
+    if (pick !== undefined) {
+      setSelected(pick.selected);
+      setOtherSelected(pick.other);
+    }
   }
   // The kept refusal puts its reason before the note in the request's draft, once for each
   // refusal, also when the press was in the document's header or in another card.
