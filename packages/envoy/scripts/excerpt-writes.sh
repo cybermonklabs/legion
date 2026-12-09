@@ -175,8 +175,10 @@
 # as it got and naming the step that failed; the logs stay under the scratch disk.
 #
 # Repair mode (--repair) uses the same isolated PostgreSQL 18, durability/memory settings, BASE
-# seed, builds and real upload endpoint. BASE may already hold freshness and owed tables. Health,
-# database drain state and quiet counters replace the historical schema/marking-log assumptions.
+# seed, builds and real upload endpoint. BASE must be a modern build: after its boot the database
+# must hold the freshness, whole-document owed and forms tables (reference_excerpt_freshness,
+# reference_excerpt_owed, refs_forms_owed), or the run fails. Health, database drain state and
+# quiet counters replace the historical schema/marking-log assumptions.
 # Each side independently creates 50 resolved citations in separate blocks, edits an uncited
 # paragraph (U), edits one cited block (C), then appends citation 51 in its own block (N).
 # A clone-local INSERT/UPDATE trigger records all ten columns, including no-value UPDATEs, before
@@ -1144,8 +1146,8 @@ plans() {
 }
 
 # Repair-only protocol controls run against real PostgreSQL and real HTTP servers. The empty
-# SQL reply is deliberately not a count; the HTTP empty reply is a known issue's artifact list,
-# never the 404 of a missing document.
+# SQL reply is deliberately not a count; the HTTP empty reply is the artifact list of a project
+# made for it, never the 404 of a missing owner or document.
 repair_sql_controls() {
   local dir="$scratch/repair-evidence/sql-controls" status=0
   repair_sql_capture "$dir/success" "select jsonb_build_object('major', current_setting('server_version_num')::int / 10000,
@@ -1160,24 +1162,27 @@ repair_sql_controls() {
 }
 
 repair_http_controls() {
-  local dir="$scratch/repair-evidence/http-$server_side" code empty_key
+  local dir="$scratch/repair-evidence/http-$server_side" code empty_project="EXR${server_side^^}"
   mkdir -p "$dir"
   code="$(repair_http GET "/api/v1/issues/$issue/artifacts" '' "$dir/success.body")"
   [[ "$code" == 200 ]] && jq -e 'type == "array" and length > 0' "$dir/success.body" >/dev/null ||
     fail "the real successful HTTP control was not a nonempty artifact list"
-  # A real empty owner is made outside all measured windows; a missing owner is not an empty
-  # result control. No text of the seeded documents is copied or uploaded.
-  jq -n --arg title "Excerpt response control $server_side $head_sha" \
-    '{project: "SEED1", title: $title, force: true}' >"$dir/empty-issue.json"
-  code="$(repair_http POST /api/v1/issues "$dir/empty-issue.json" "$dir/empty-issue.body")"
+  # The empty owner is a project each side creates here, outside all measured windows, under a
+  # key of its own (EXRBASE, EXRHEAD). A new issue cannot serve: its create always writes its
+  # spec.md. A missing owner answers 404, not an empty list. The create names no
+  # default_assignee, so the server stores this driver's person, whom header identity has
+  # recorded as signed in. No text of the seeded documents is copied or uploaded.
+  jq -n --arg key "$empty_project" --arg name "Excerpt repair empty-result control $server_side" \
+    '{key: $key, name: $name}' >"$dir/empty-project.json"
+  code="$(repair_http POST /api/v1/projects "$dir/empty-project.json" "$dir/empty-project.body")"
   [[ "$code" == 201 ]] || fail "the HTTP empty-result fixture create answered $code"
-  empty_key="$(jq -er '.key | strings | select(test("^SEED1-[0-9]+$"))' "$dir/empty-issue.body")" ||
-    fail "the empty-result fixture create named no issue key"
-  [[ "$(sql "select count(*) from issues where key = '$empty_key'")" == 1 ]] ||
-    fail "the empty-result fixture is not a real issue"
-  [[ "$(sql "select count(*) from artifacts where issue_key = '$empty_key'")" == 0 ]] ||
+  jq -e --arg key "$empty_project" '.key == $key' "$dir/empty-project.body" >/dev/null ||
+    fail "the empty-result fixture create did not answer project $empty_project"
+  [[ "$(sql "select count(*) from projects where key = '$empty_project'")" == 1 ]] ||
+    fail "the empty-result fixture is not a real project"
+  [[ "$(sql "select count(*) from artifacts where project_key = '$empty_project'")" == 0 ]] ||
     fail "the empty-result fixture already holds an artifact"
-  code="$(repair_http GET "/api/v1/issues/$empty_key/artifacts" '' "$dir/empty.body")"
+  code="$(repair_http GET "/api/v1/projects/$empty_project/artifacts" '' "$dir/empty.body")"
   [[ "$code" == 200 ]] && jq -e 'type == "array" and length == 0' "$dir/empty.body" >/dev/null ||
     fail "the real empty HTTP control was not a 200 empty artifact list"
   code="$(repair_http GET "/api/v1/issues/$issue/artifacts/excerpt-repair-does-not-exist/text" '' "$dir/refused.body")"
@@ -1508,6 +1513,10 @@ repair_measure() {
 
 repair_compare() {
   local version
+  # BASE's measured components are the negative control of the saving criterion: at creation
+  # (version 1) and at the new citation N (version 4), BASE must still make the ready excerpt
+  # UPDATEs (50 and 1) that HEAD must not make, with the same inserts and source_seq-only stamps
+  # on both sides and fewer total UPDATEs on HEAD.
   for version in 1 4; do
     jq -en --argjson version "$version" \
       --slurpfile b "$scratch/measure-repair-base/v$version.counts.json" \
@@ -1519,12 +1528,6 @@ repair_compare() {
       $h[0].excerpt_updates == 0 and $h[0].total_updates < $b[0].total_updates
     ' >/dev/null || fail "HEAD did not remove the ready excerpt UPDATEs at version $version with unchanged insertion/stamp multiplicity"
   done
-  # BASE's actual request must fail the ready-insertion component of the same saving criterion:
-  # unlike HEAD it still performs an excerpt UPDATE in addition to its provenance stamp.
-  if jq -e '.excerpt_updates == 0 and .total_updates == .source_seq_only_updates' \
-    "$scratch/measure-repair-base/v4.counts.json" >/dev/null; then
-    fail "BASE's new-citation negative control passed HEAD's ready-insertion criterion"
-  fi
   printf 'excerpt-writes: BASE N negative control fails HEAD strict saving, as required; HEAD saved ready excerpt UPDATEs without omitting provenance\n'
 }
 
