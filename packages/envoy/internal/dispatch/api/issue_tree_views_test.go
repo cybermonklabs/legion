@@ -23,11 +23,10 @@ func TestTreeViewsKeepEveryRequiredContext(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	send := treeTestSender(t, handler)
 	f := apitest.SeedTreeViewFixture(t, database.Pool, send, "VIEWS")
-	apitest.CheckTreeViews(t, f, send)
-	t.Run("descendant-owner-and-visibility-scope", func(t *testing.T) {
-		apitest.CheckTreeDescendantScope(t, database.Pool, send, f.Project)
+	t.Run("spec-root-role", func(t *testing.T) {
+		apitest.CheckTreeViews(t, f, send)
 	})
-	t.Run("human-voiced-anchored-thread-is-context", func(t *testing.T) {
+	t.Run("view-text-comment-roles", func(t *testing.T) {
 		apitest.CheckTreeKindIdentitiesAndThreads(t, database.Pool, send, f.Project)
 	})
 	t.Run("first-reference-pages", func(t *testing.T) {
@@ -159,6 +158,13 @@ func TestVerificationViewIncludesUnservedRequirements(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "T03 compulsory unserved requirement") {
 			t.Fatalf("omission control must fail the independent named assertion, got %v", err)
 		}
+	})
+	t.Run("legacy-proposed-check-exclusion", func(t *testing.T) {
+		// CheckTreeDescendantScope reads each verification view as one page, so it runs at the route's default page size.
+		pageNodes := served.deps.TreePageNodes
+		served.deps.TreePageNodes = 0
+		t.Cleanup(func() { served.deps.TreePageNodes = pageNodes })
+		apitest.CheckTreeDescendantScope(t, database.Pool, send, f.Project)
 	})
 }
 
