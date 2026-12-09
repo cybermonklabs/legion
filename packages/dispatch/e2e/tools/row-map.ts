@@ -37,6 +37,7 @@ import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
   busProjectNames,
   clockProjectNames,
+  firstLoadTimingProjectNames,
   multiprocessSpecs,
   rowsOfListing,
   stubProjectNames,
@@ -71,13 +72,8 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
-// the bus project (`busProjectNames`, the same module), in one listing.
-// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds none of the 53 clock rows in five files, including
-// `inbox-dismissed-timing.e2e.ts`, or any row of `answer-parties.bus.e2e.ts`. With only the default
-// listing, this tool originally refused with "the listing names no real-stack row in them:
-// heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
+// The second names the non-default wall-clock, first-load timing and bus projects
+// (e2e/configurations.ts) in one listing, since the default listing holds none of their rows.
 // Neither listing names a process count, so both run
 // one Dispatch process, which is the only mode whose project list declares these projects at all.
 const [defaultListing, clockListing] = await Promise.all([
@@ -86,7 +82,7 @@ const [defaultListing, clockListing] = await Promise.all([
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
+    projectArguments([...clockProjectNames, ...firstLoadTimingProjectNames, ...busProjectNames])
   ),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];

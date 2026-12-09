@@ -47,7 +47,7 @@ describe("the exact named timing instrument", () => {
       pass: true,
       errors: [],
       acknowledgment: 25,
-      requests: [{ path: "/required", ms: 10 }],
+      requests: [{ path: "/required", ms: 10, fromEventMs: 10 }],
       rows: [{ text: "The answer's words", at: 175, mode: "element", from: "answer", ms: 25 }],
     });
   });
@@ -101,6 +101,150 @@ describe("the exact named timing instrument", () => {
     );
     expect(verdict.pass).toBe(false);
     expect(verdict.errors).toContain("act→request /late: 250 ms > 200 ms");
+  });
+
+  test("chained reads record both clocks after the last parent answer", () => {
+    const seen = reading();
+    const verdict = judgeActTiming(
+      reading({
+        required: {
+          ...seen.required,
+          reads: ["/required", "/other"],
+          chainedReads: [{ path: "/child", after: ["/required", "/other"] }],
+        },
+        resources: [
+          ...seen.resources,
+          { path: "/other", startTime: 120, responseEnd: 160 },
+          { path: "/child", startTime: 170, responseEnd: 180 },
+        ],
+      })
+    );
+    expect(verdict.pass).toBe(true);
+    expect(verdict.requests).toContainEqual({
+      path: "/child",
+      ms: 70,
+      fromEventMs: 70,
+      fromParentMs: 10,
+    });
+  });
+
+  test("a fast parent-to-child clock never excuses a late event-to-request clock", () => {
+    const seen = reading();
+    const verdict = judgeActTiming(
+      reading({
+        required: {
+          ...seen.required,
+          reads: ["/required", "/child"],
+          chainedReads: [{ path: "/child", after: ["/required"] }],
+        },
+        resources: [
+          { path: "/required", startTime: 110, responseEnd: 340 },
+          { path: "/child", startTime: 350, responseEnd: 360 },
+        ],
+        paints: [{ token: "actual-row", renderTime: 375 }],
+      })
+    );
+    expect(verdict.pass).toBe(false);
+    expect(verdict.errors).toEqual(["act→request /child: 250 ms > 200 ms"]);
+    expect(verdict.requests.filter(({ path }) => path === "/child")).toEqual([
+      { path: "/child", ms: 250, fromEventMs: 250, fromParentMs: 10 },
+    ]);
+  });
+
+  test("a chained read at exactly 200 ms from the original input passes", () => {
+    const seen = reading();
+    const verdict = judgeActTiming(
+      reading({
+        required: {
+          ...seen.required,
+          chainedReads: [{ path: "/child", after: ["/required"] }],
+        },
+        resources: [...seen.resources, { path: "/child", startTime: 300, responseEnd: 310 }],
+      })
+    );
+    expect(verdict.pass).toBe(true);
+    expect(verdict.requests).toContainEqual({
+      path: "/child",
+      ms: 200,
+      fromEventMs: 200,
+      fromParentMs: 150,
+    });
+  });
+
+  test("a chained read cannot invent a missing parent response clock", () => {
+    const seen = reading();
+    const verdict = judgeActTiming(
+      reading({
+        required: {
+          ...seen.required,
+          chainedReads: [{ path: "/required", after: ["/missing"] }],
+        },
+      })
+    );
+    expect(verdict.pass).toBe(false);
+    expect(verdict.errors).toContain("Chained request /required has no completed parent answer");
+    expect(verdict.requests).toEqual([{ path: "/required", ms: 10, fromEventMs: 10 }]);
+  });
+
+  test("verified steps catch-ups do not replace or relax the first act-caused read", () => {
+    const steps = "/api/v1/issues/CORE-1/steps";
+    const seen = reading();
+    const snapshot = reading({
+      required: { ...seen.required, reads: [steps], paints: [] },
+      resources: [
+        { path: steps, startTime: 110, responseEnd: 150 },
+        { path: steps, startTime: 2_110, responseEnd: 2_150 },
+      ],
+      paints: [],
+      content: [],
+    });
+    const options = { allowExtraPaths: [{ path: steps, count: 1 }] };
+    expect(judgeActTiming(snapshot).errors).toContain(
+      `Required request ${steps}: expected once, found 2`
+    );
+    expect(judgeActTiming(snapshot, 200, options)).toMatchObject({
+      pass: true,
+      requests: [
+        { path: steps, ms: 10, fromEventMs: 10 },
+        { path: steps, ms: 2_010, fromEventMs: 2_010 },
+      ],
+    });
+    expect(
+      judgeActTiming(
+        {
+          ...snapshot,
+          resources: [{ path: steps, startTime: 350, responseEnd: 360 }, snapshot.resources[1]],
+        },
+        200,
+        options
+      ).errors
+    ).toContain(`act→request ${steps}: 250 ms > 200 ms`);
+    expect(
+      judgeActTiming(
+        {
+          ...snapshot,
+          resources: [...snapshot.resources, { path: steps, startTime: 2_200, responseEnd: 2_250 }],
+        },
+        200,
+        options
+      ).errors
+    ).toContain(`Required request ${steps}: expected 2, found 3`);
+    expect(
+      judgeActTiming({ ...snapshot, resources: [snapshot.resources[1]] }, 200, options).pass
+    ).toBe(false);
+  });
+
+  test("an extra-path allowance cannot exempt any route other than steps", () => {
+    const seen = reading();
+    const verdict = judgeActTiming(
+      reading({
+        resources: [...seen.resources, { path: "/required", startTime: 2_110, responseEnd: 2_150 }],
+      }),
+      200,
+      { allowExtraPaths: [{ path: "/required", count: 1 }] }
+    );
+    expect(verdict.errors).toContain("Required request /required: expected once, found 2");
+    expect(verdict.errors).toContain("act→request /required: 2010 ms > 200 ms");
   });
 
   test("missing, zero, unregistered placeholder and pre-answer paints all fail", () => {

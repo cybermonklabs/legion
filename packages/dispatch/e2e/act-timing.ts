@@ -18,6 +18,8 @@ export interface ActArm {
   readonly input: string;
   readonly scope: string;
   readonly reads: readonly string[];
+  /** Parent answers explain a chain; the original input still starts every request's bound. */
+  readonly chainedReads?: readonly { readonly path: string; readonly after: readonly string[] }[];
   readonly paints: readonly ActPaint[];
 }
 
@@ -327,7 +329,12 @@ export interface ActVerdict {
   readonly pass: boolean;
   readonly errors: readonly string[];
   readonly acknowledgment: number | "below 16 ms" | null;
-  readonly requests: readonly { readonly path: string; readonly ms: number }[];
+  readonly requests: readonly {
+    readonly path: string;
+    readonly ms: number;
+    readonly fromEventMs: number;
+    readonly fromParentMs?: number;
+  }[];
   readonly rows: readonly {
     readonly text: string;
     readonly ms: number;
@@ -339,7 +346,14 @@ export interface ActVerdict {
 
 /** Judges every required request and content target in its declared mode. Element mode requires
  * actual renderTime. Frame mode requires its own recorded frame. Neither substitutes for the other. */
-export function judgeActTiming(seen: ActSnapshot, limit = 200): ActVerdict {
+export function judgeActTiming(
+  seen: ActSnapshot,
+  limit = 200,
+  options: {
+    /** Only counts proven independent by attributeActGets, never an allowance inferred from a URL. */
+    readonly allowExtraPaths?: readonly { readonly path: string; readonly count: number }[];
+  } = {}
+): ActVerdict {
   const errors: string[] = [];
   for (const type of ["event", "element", "resource"]) {
     if (!seen.supported.includes(type)) errors.push(`Missing ${type} observer support`);
@@ -372,15 +386,49 @@ export function judgeActTiming(seen: ActSnapshot, limit = 200): ActVerdict {
       : Math.max(...events.map((entry) => entry.startTime + entry.duration)) - at;
   if (typeof acknowledgment === "number" && acknowledgment > limit)
     errors.push(`act→acknowledgment ${acknowledgment} ms > ${limit} ms`);
-  const requests = seen.required.reads.flatMap((path) => {
-    const reads = seen.resources.filter((entry) => entry.path === path && entry.startTime >= at);
-    if (reads.length !== 1)
-      errors.push(`Required request ${path}: expected once, found ${reads.length}`);
-    return reads.map((entry) => {
-      const ms = entry.startTime - at;
-      if (ms > limit) errors.push(`act→request ${path}: ${ms} ms > ${limit} ms`);
+  const paths = new Set([
+    ...seen.required.reads,
+    ...(seen.required.chainedReads ?? []).map(({ path }) => path),
+  ]);
+  const requests = [...paths].flatMap<ActVerdict["requests"][number]>((path) => {
+    const reads = seen.resources
+      .filter((entry) => entry.path === path && entry.startTime >= at)
+      .sort((left, right) => left.startTime - right.startTime);
+    // Details' initial steps read is still required. Only its verified useCatchUp reads are extra.
+    const extra = /^\/api\/v1\/issues\/[^/]+\/steps$/.test(path)
+      ? (options.allowExtraPaths?.find((entry) => entry.path === path)?.count ?? 0)
+      : 0;
+    const expected = 1 + extra;
+    if (reads.length !== expected)
+      errors.push(
+        `Required request ${path}: expected ${expected === 1 ? "once" : expected}, found ${reads.length}`
+      );
+    const chain = seen.required.chainedReads?.find((entry) => entry.path === path);
+    const parents = chain?.after.map((parent) =>
+      seen.resources.find((entry) => entry.path === parent && entry.startTime >= at)
+    );
+    const parentsAnswered =
+      parents !== undefined &&
+      parents.length > 0 &&
+      parents.every((entry) => entry !== undefined && entry.responseEnd > 0);
+    if (chain !== undefined && !parentsAnswered)
+      errors.push(`Chained request ${path} has no completed parent answer`);
+    return reads.map((entry, index) => {
+      const fromEventMs = entry.startTime - at;
+      if ((index === 0 || index > extra) && fromEventMs > limit)
+        errors.push(`act→request ${path}: ${fromEventMs} ms > ${limit} ms`);
       if (entry.responseEnd === 0) errors.push(`Required request ${path} has no completed answer`);
-      return { path, ms };
+      return {
+        path,
+        ms: fromEventMs,
+        fromEventMs,
+        ...(parentsAnswered
+          ? {
+              fromParentMs:
+                entry.startTime - Math.max(...parents.map((parent) => parent?.responseEnd ?? 0)),
+            }
+          : {}),
+      };
     });
   });
   const rows = seen.required.paints.flatMap<ActVerdict["rows"][number]>((paint, index) => {

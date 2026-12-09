@@ -1,7 +1,14 @@
 import type { Page, Request } from "@playwright/test";
 
 import { attributeActGets, installScheduledReadTracker } from "./act-read-attribution";
-import { type ActPaint, armAct, installActTiming, judgeActTiming, readAct } from "./act-timing";
+import {
+  type ActArm,
+  type ActPaint,
+  armAct,
+  installActTiming,
+  judgeActTiming,
+  readAct,
+} from "./act-timing";
 import { setLiveSessions } from "./agents";
 import {
   claimIssue,
@@ -11,6 +18,7 @@ import {
   listIssueMessages,
   listMyReplies,
   markThreadRead,
+  putIssueState,
 } from "./api";
 import { mainHolds, seedDashboard, seedMetStatements } from "./dashboard-seed";
 import { itemsOf, nextFive, TILES, waitingOf } from "./dashboard-support";
@@ -51,6 +59,7 @@ export interface PreparedAct {
   readonly input: string;
   readonly scope: string;
   readonly reads: readonly string[];
+  readonly chainedReads?: ActArm["chainedReads"];
   readonly paints: readonly ActPaint[];
   press(): Promise<void>;
   drawn(): Promise<void>;
@@ -68,8 +77,12 @@ export interface FirstLoadAct {
   readonly title: string;
   /** Only acts that neither seed extra records nor change issue content may share a seed. */
   readonly readOnly?: boolean;
-  /** True when the surface held open before the act already runs independent catch-up timers. */
+  /** Records independent useCatchUp reads without changing the page's schedule. */
   readonly attributeScheduledReads?: boolean;
+  /** Details opens one catch-up group; Reply must use a group established before the press. */
+  readonly allowActOpenedCatchUpGroup?: boolean;
+  /** An act with no moved read records timings without enforcing the R2 clock. */
+  readonly unboundedTiming?: boolean;
   prepare(page: Page, sharedSeed?: FirstLoadSeed): Promise<ActStart>;
 }
 
@@ -100,6 +113,8 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
   return {
     id: `details-${view}`,
     title: `Details from ${view === "spec" ? "Spec" : "Plan"} reads history once, keeps Files' version count, and reads no earlier result body`,
+    attributeScheduledReads: true,
+    allowActOpenedCatchUpGroup: true,
     async prepare(page) {
       const seed = await seedFirstLoad();
       const browser = page.context().browser();
@@ -118,21 +133,25 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
           const repo = issue.repo;
           if (repo === undefined || repo === null)
             throw new Error("The first-load fixture did not retain its seeded repository");
+          const pull = `/api/github/rest/repos/${repo}/pulls/11`;
           const prReads = [
-            `/api/github/rest/repos/${repo}/pulls/11`,
+            pull,
             `/api/github/rest/repos/${repo}/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1`,
             `/api/github/rest/repos/${repo}/actions/runs?head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&per_page=100&page=1`,
           ];
+          const events = issueReads(seed.key, [
+            "events?exclude_types=comment.answered%2Ccomment.created%2Ccomment.deleted%2Ccomment.edited%2Cmessage.accepted%2Cmessage.answered%2Cmessage.created%2Cmessage.deleted%2Cmessage.edited&limit=200&order=desc",
+          ]);
           const reads = [
             ...issueReads(seed.key, [
               "comments",
               "messages",
               ...(view === "plan" ? ["asks?state=all"] : []),
-              "events?exclude_types=comment.answered%2Ccomment.created%2Ccomment.deleted%2Ccomment.edited%2Cmessage.accepted%2Cmessage.answered%2Cmessage.created%2Cmessage.deleted%2Cmessage.edited&limit=200&order=desc",
               "handoffs",
               "steps",
               `results?check=${refusedCheck}&results=none`,
             ]),
+            ...events,
             ...prReads,
             "/api/v1/agents?id=legion-daemon%3ALAY",
             `/api/v1/references?kind=blocked_by&to=dispatch%3A%2F%2F${seed.key}`,
@@ -146,6 +165,11 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
             input: detailControl,
             scope: "body",
             reads,
+            chainedReads: [
+              { path: refused, after: events },
+              { path: "/api/v1/agents?id=legion-daemon%3ALAY", after: events },
+              ...prReads.slice(1).map((path) => ({ path, after: [pull] })),
+            ],
             paints: [
               p("[data-history-item]", FIRST_LOAD_WORDS.history, [comments]),
               framePaint(
@@ -394,6 +418,13 @@ function viewAct(
             input,
             scope: "[data-issue-page]",
             reads,
+            chainedReads: [
+              ...names.slice(0, 1).map((path) => ({
+                path,
+                after: issueReads(seed.key, paths),
+              })),
+              ...names.slice(1).map((path) => ({ path, after: names.slice(0, 1) })),
+            ],
             paints: [
               p("[data-node-row]", text, required),
               ...(to === "spec"
@@ -791,6 +822,8 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
     title: `Reply from ${place === "history" ? "Details history" : place === "threads" ? "an opened Threads record" : "Conversation"} uses the held post and sends no read`,
     attributeScheduledReads: place === "history",
     readOnly: place !== "history",
+    // Threads Reply opens the agent registry, so it still has a moved read to time.
+    unboundedTiming: place !== "threads",
     async prepare(page, sharedSeed) {
       const seed = sharedSeed ?? (await seedFirstLoad());
       return {
@@ -915,6 +948,13 @@ const treeNames: FirstLoadAct = {
     if (root === undefined) throw new Error("The unfold fixture holds no comment head");
     const body = `Held words cite ${reference}.`;
     const reply = await createComment(seed.key, { body, reply_to: root });
+    // Scrolling to the unfold can expose the outline's end. Seed the read mark so its dwell
+    // cannot send an unrelated state refresh inside this act's request window.
+    await putIssueState(
+      seed.key,
+      { last_read_seq: (await getIssue(seed.key)).last_seq },
+      { login: "alice" }
+    );
     const held = page
       .waitForResponse((response) => {
         const url = new URL(response.url());
@@ -1118,6 +1158,7 @@ export async function runFirstLoadAct(
         scope: ready.scope,
         reads: ready.reads,
         paints: ready.paints,
+        chainedReads: ready.chainedReads,
       });
     const observationStartedAt = Date.now();
     await ready.press();
@@ -1135,6 +1176,7 @@ export async function runFirstLoadAct(
       .filter(({ method }) => method === "GET")
       .map(({ path }) => path);
     let actGets = recordedGets;
+    let independentSteps = 0;
     if (act.attributeScheduledReads === true) {
       // Read the completed act's recorded fetch provenance after network quiet; every request has already settled.
       const tracker = await page.evaluate(() => {
@@ -1146,7 +1188,8 @@ export async function runFirstLoadAct(
         recordedGets,
         initial,
         tracker,
-        `/api/v1/issues/${start.key}/steps`
+        `/api/v1/issues/${start.key}/steps`,
+        { allowActOpenedCatchUpGroup: act.allowActOpenedCatchUpGroup }
       );
       await info.attach("act-read-attribution", {
         body: JSON.stringify(
@@ -1164,24 +1207,36 @@ export async function runFirstLoadAct(
         ),
         contentType: "application/json",
       });
-      expect(attributed.actCausedRestarts, "Reply restarted the history catch-up producer").toEqual(
-        []
-      );
+      expect(
+        attributed.actCausedRestarts,
+        `${act.title} restarted the history catch-up producer`
+      ).toEqual([]);
       expect(
         attributed.unknown,
         `Unattributed GET during ${act.title}: ${JSON.stringify(attributed.unknown)}`
       ).toEqual([]);
       actGets = attributed.actCaused.map(({ path }) => path);
+      independentSteps = attributed.independentlyScheduled.length;
     }
     if (timing) {
       const snapshot = await readAct(page);
-      const verdict = judgeActTiming(snapshot);
+      const verdict = judgeActTiming(snapshot, 200, {
+        allowExtraPaths: [{ path: `/api/v1/issues/${start.key}/steps`, count: independentSteps }],
+      });
       await info.attach("act-timing", {
         body: JSON.stringify({ id: act.id, pending, snapshot, verdict }, null, 2),
         contentType: "application/json",
       });
       expect([...actGets].sort()).toEqual([...ready.reads].sort());
-      expect(verdict.errors, JSON.stringify(verdict, null, 2)).toEqual([]);
+      expect(snapshot.input.length, "No trusted input reached the armed control").toBeGreaterThan(
+        0
+      );
+      expect(
+        snapshot.content.filter(({ present }) => !present),
+        "Required content not drawn"
+      ).toEqual([]);
+      if (act.unboundedTiming === true) expect(ready.reads).toEqual([]);
+      else expect(verdict.errors, JSON.stringify(verdict, null, 2)).toEqual([]);
     }
     if (!timing) expect([...actGets].sort()).toEqual([...ready.reads].sort());
     await ready.after?.();

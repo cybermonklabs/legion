@@ -27,7 +27,11 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { clockFileOnCommandLine, clockSpecPattern } from "../configurations";
+import {
+  clockFileOnCommandLine,
+  clockSpecPattern,
+  firstLoadTimingSpecPattern,
+} from "../configurations";
 import { optionValueClasses } from "../playwright-argv";
 
 const clockFile = "e2e/heavy-bodies.e2e.ts";
@@ -47,8 +51,13 @@ function playwrightArgv(...rest: readonly string[]): readonly string[] {
 
 const refused: readonly { title: string; argv: readonly string[]; answer: string }[] = [
   {
-    title: "the first-load wall-clock spec",
+    title: "the on-demand first-load timing spec",
     argv: playwrightArgv("e2e/issue-page-first-load.e2e.ts"),
+    answer: "e2e/issue-page-first-load.e2e.ts",
+  },
+  {
+    title: "first-load timing with the CI clock project instead of its own",
+    argv: playwrightArgv("--project=chromium-alone", "e2e/issue-page-first-load.e2e.ts"),
     answer: "e2e/issue-page-first-load.e2e.ts",
   },
   {
@@ -122,6 +131,14 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
 ];
 
 const allowed: readonly { title: string; argv: readonly string[] }[] = [
+  {
+    title: "first-load timing with its explicit on-demand project",
+    argv: playwrightArgv(
+      "--project=chromium-first-load-timing",
+      "e2e/issue-page-first-load.e2e.ts",
+      "--workers=1"
+    ),
+  },
   {
     title: "the parallel first-load request inventory, not the wall-clock spec",
     argv: playwrightArgv("e2e/issue-page-first-load-reads.e2e.ts"),
@@ -326,5 +343,14 @@ describe("the pattern the wall-clock projects select their files by", () => {
     expect(clockSpecPattern.test("e2e/heavy-bodies.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-bodies-page.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-streamed-turn.e2e.ts")).toBe(false);
+  });
+  test("first-load timing is separate from the five CI clock specs and request inventory", () => {
+    const timing = "e2e/issue-page-first-load.e2e.ts";
+    const reads = "e2e/issue-page-first-load-reads.e2e.ts";
+    expect(clockSpecPattern.test(timing)).toBe(false);
+    expect(clockSpecPattern.test(reads)).toBe(false);
+    expect(firstLoadTimingSpecPattern.test(timing)).toBe(true);
+    expect(firstLoadTimingSpecPattern.test(reads)).toBe(false);
+    expect(firstLoadTimingSpecPattern.test("e2e/issue-page-first-load.ts")).toBe(false);
   });
 });

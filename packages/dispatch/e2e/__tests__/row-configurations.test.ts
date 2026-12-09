@@ -8,6 +8,8 @@ import {
   clockProjectNames,
   clockSpecNames,
   duplicateRows,
+  firstLoadTimingProjectNames,
+  firstLoadTimingSpecPattern,
   type ListedRow,
   listedProjects,
   projectConfigurations,
@@ -38,12 +40,9 @@ const ambientProcessCount: Record<string, string> =
 // the second and third collect while the first does, which is most of this file's cost on a
 // two-core runner.
 //
-// The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
-// (`busProjectNames`, the same module), which carries it too. A listing that names no project
-// holds none of their rows. This listing includes the wall-clock and bus rows in one subprocess
-// rather than one subprocess for each group. A listing of the full config uses 300 to 500 MiB
-// (e2e/__tests__/shard-split.test.ts).
+// The third names the non-default wall-clock, first-load timing and bus projects in one
+// subprocess. A listing that names no project holds none of their rows. A listing of the full
+// config uses 300 to 500 MiB (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
 // these listings and two-process mode declares one project, the multiprocess one: measured at
@@ -66,7 +65,11 @@ const outOfDefaultListing =
           import.meta.url,
           "e2e/playwright.config.ts",
           ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames])
+          projectArguments([
+            ...clockProjectNames,
+            ...firstLoadTimingProjectNames,
+            ...busProjectNames,
+          ])
         )
       )
     : undefined;
@@ -145,8 +148,9 @@ test(
       "These projects of the configuration own no row of the listings this file reads, so " +
         "nothing here accounts for what they run. A project out of the default selection " +
         "(`default: false`) is listed only where a command names it, and the names this file " +
-        "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
-        "the project's name in the one its rows belong to. Otherwise its selectors match no file."
+        "passes are `clockProjectNames`, `firstLoadTimingProjectNames` and `busProjectNames` " +
+        "(e2e/configurations.ts): write the project's name in its list. Otherwise its " +
+        "selectors match no file."
     ).toEqual([]);
 
     if (harnessProcessCount === 1) {
@@ -282,6 +286,59 @@ test("`bun run e2e:clock` names every wall-clock project, in the list's order", 
       "`--project=<name>`, in the list's order."
   ).toEqual([...clockProjectNames]);
 });
+
+test(
+  "first-load timing runs alone on demand, outside the default and CI clock selections",
+  async () => {
+    expect(firstLoadTimingProjectNames).toEqual(["chromium-first-load-timing"]);
+    expect(clockSpecNames).toEqual([
+      "agent-workspace-budget",
+      "agent-workspace-timing",
+      "heavy-bodies",
+      "inbox-dismissed-timing",
+      "nested-directive",
+    ]);
+    for (const name of firstLoadTimingProjectNames) {
+      expect(clockProjectNames).not.toContain(name);
+      expect(scriptProjects("e2e:clock")).not.toContain(name);
+      const project = (realConfig.projects ?? []).find((candidate) => candidate.name === name);
+      if (harnessProcessCount !== 1) {
+        expect(project).toBeUndefined();
+        continue;
+      }
+      expect(project).toBeDefined();
+      expect(project?.default).toBe(false);
+      expect(project?.workers).toBe(1);
+      expect(project?.retries).toBe(0);
+      expect(project?.dependencies ?? []).toEqual([]);
+      expect(project?.testMatch).toEqual(firstLoadTimingSpecPattern);
+    }
+    const defaults = rowsOfListing(await realListing);
+    expect(defaults.filter((row) => firstLoadTimingSpecPattern.test(row.file))).toEqual([]);
+    if (outOfDefaultListing === undefined) return;
+    const rows = rowsOfListing(await outOfDefaultListing);
+    const timingRows = rows.filter((row) => firstLoadTimingProjectNames.includes(row.project));
+    expect(timingRows.length).toBeGreaterThan(0);
+    expect([...new Set(timingRows.map((row) => row.file))]).toEqual([
+      "issue-page-first-load.e2e.ts",
+    ]);
+    expect(
+      rows.filter(
+        (row) =>
+          firstLoadTimingSpecPattern.test(row.file) &&
+          !firstLoadTimingProjectNames.includes(row.project)
+      )
+    ).toEqual([]);
+    for (const project of ["chromium", "iphone"]) {
+      expect(
+        defaults.some(
+          (row) => row.project === project && row.file === "issue-page-first-load-reads.e2e.ts"
+        )
+      ).toBe(true);
+    }
+  },
+  rowLimit({ atOnce: ["listing", "listing"] })
+);
 
 // What a bus row's verdict rests on: that it runs where its stack has a bus, and nowhere else.
 // A project of the default selection that listed one would run it on a stack with no bus, where

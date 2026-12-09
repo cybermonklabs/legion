@@ -54,8 +54,8 @@ declare global {
  *  native timer callbacks and task boundaries without changing the browser proof's clock.
  *
  *  useCatchUp registers one callback at six exact delays in one synchronous turn. That complete,
- *  intact producer group must exist before the act. An arbitrary old timer is not evidence of
- *  independence, even when it reads the same URL. No callback or timer is delayed or suppressed. */
+ *  intact producer group identifies its later scheduled reads. Reply requires a pre-act group;
+ *  Details may open one explicitly. No callback or timer is delayed or suppressed. */
 export function installScheduledReadTracker(isolated?: unknown): void {
   const scope = (isolated ?? window) as Window & typeof globalThis;
   const nativeSetTimeout = scope.setTimeout.bind(scope);
@@ -202,15 +202,16 @@ export function installScheduledReadTracker(isolated?: unknown): void {
   };
 }
 
-/** Matches every network GET to its fetch record. Only the established useCatchUp group reading
- *  this issue's steps is independent. Restarted groups are act-caused; an old timer with no
- *  recognized producer, a cleared group, duplicate timer use or missing transport is unknown.
+/** Matches every network GET to its fetch record. Reply permits only an established pre-act
+ *  useCatchUp group. Details may permit the single group it opens, after its required initial
+ *  steps read. Restarts, incomplete groups, duplicate timer use and missing transport still fail.
  *  Records remain in the snapshot and result; none are silently discarded or excused by URL. */
 export function attributeActGets(
   recordedGets: readonly string[],
   initialGets: readonly string[],
   snapshot: ScheduledReadSnapshot,
-  stepsPath: string
+  stepsPath: string,
+  options: { readonly allowActOpenedCatchUpGroup?: boolean } = {}
 ): {
   readonly actCaused: readonly TrackedFetch[];
   readonly actCausedRestarts: readonly TrackedTimerGroup[];
@@ -224,6 +225,15 @@ export function attributeActGets(
   const timers = new Map(snapshot.timers.map((timer) => [timer.id, timer]));
   const groups = new Map(snapshot.groups.map((group) => [group.id, group]));
   const established = new Set(snapshot.establishedGroupIds);
+  const postActGroups = snapshot.groups.filter(
+    (group) =>
+      group.producer === "history-catch-up" &&
+      group.timerIds.some((id) => timers.get(id)?.scheduledBeforeAct === false)
+  );
+  const openedGroup =
+    options.allowActOpenedCatchUpGroup === true && !initialGets.includes(stepsPath)
+      ? postActGroups[0]
+      : undefined;
   const usedTimers = new Set<number>();
   const actCaused: TrackedFetch[] = [];
   const independentlyScheduled: (TrackedFetch & {
@@ -240,14 +250,16 @@ export function attributeActGets(
     const entry = remaining.splice(index, 1)[0];
     if (entry === undefined) throw new Error("The matching fetch record disappeared");
     if (entry.timerId === null) {
-      actCaused.push(entry);
+      if (
+        options.allowActOpenedCatchUpGroup === true &&
+        path === stepsPath &&
+        actCaused.some((fetch) => fetch.path === stepsPath)
+      )
+        unknown.push({ path, reason: "an extra steps read has no catch-up timer provenance" });
+      else actCaused.push(entry);
       continue;
     }
     const timer = timers.get(entry.timerId);
-    if (timer !== undefined && !timer.scheduledBeforeAct) {
-      actCaused.push(entry);
-      continue;
-    }
     const group = timer === undefined ? undefined : groups.get(timer.groupId);
     const intact = group?.timerIds.every((id) => {
       const member = timers.get(id);
@@ -255,21 +267,41 @@ export function attributeActGets(
         member !== undefined && (member.clearedOrder === null || member.clearedOrder > entry.order)
       );
     });
+    const actOpened =
+      group !== undefined &&
+      group.id === openedGroup?.id &&
+      group.finalized &&
+      group.timerIds.every((id) => {
+        const member = timers.get(id);
+        return member?.callbackId === group.callbackId && member.scheduledBeforeAct === false;
+      }) &&
+      actCaused.some((fetch) => fetch.path === stepsPath && fetch.at <= entry.at);
+    if (
+      timer !== undefined &&
+      !timer.scheduledBeforeAct &&
+      !(options.allowActOpenedCatchUpGroup === true && path === stepsPath)
+    ) {
+      actCaused.push(entry);
+      continue;
+    }
     if (
       timer !== undefined &&
       group !== undefined &&
-      established.has(group.id) &&
+      (established.has(group.id) || actOpened) &&
       intact === true &&
       timer.firedAt !== null &&
       timer.firedAt <= entry.at &&
       !usedTimers.has(timer.id) &&
       path === stepsPath &&
-      initialGets.includes(path)
+      (initialGets.includes(path) || actOpened)
     ) {
       usedTimers.add(timer.id);
       independentlyScheduled.push({ ...entry, producer: "history-catch-up", groupId: group.id });
     } else {
-      unknown.push({ path, reason: "no intact pre-act history catch-up producer for this fetch" });
+      unknown.push({
+        path,
+        reason: "no intact permitted history catch-up producer for this fetch",
+      });
     }
   }
   for (const entry of remaining) {
@@ -279,10 +311,15 @@ export function attributeActGets(
     });
   }
   // A restart also fails when an in-flight fetch or the scheduler coalesced its immediate read.
-  const actCausedRestarts = snapshot.groups.filter(
-    (group) =>
-      group.producer === "history-catch-up" &&
-      group.timerIds.some((id) => timers.get(id)?.scheduledBeforeAct === false)
-  );
+  const actCausedRestarts = postActGroups.filter((group) => group.id !== openedGroup?.id);
+  if (
+    options.allowActOpenedCatchUpGroup === true &&
+    openedGroup === undefined &&
+    !unknown.some(({ path }) => path === stepsPath)
+  )
+    unknown.push({
+      path: stepsPath,
+      reason: "Details registered no complete act-opened history catch-up group",
+    });
   return { actCaused, actCausedRestarts, independentlyScheduled, unknown };
 }
