@@ -796,11 +796,15 @@ export function shellOperands(
   return snippets;
 }
 
+// `nullglob` is whether the shell that runs the command has that option set. An eval runs its
+// text in that shell; a shell's -c snippet runs in a new one, which has its own, so reading the
+// snippet with the option too can only read more of its words as commands.
 export function scanShellOperands(
   words: readonly ShellWord[],
   { start, end }: ShellOperands,
   depth: number,
-  reportedExpansions: ReadonlySet<ShellExpansion> | undefined
+  reportedExpansions: ReadonlySet<ShellExpansion> | undefined,
+  nullglob = false
 ): ShellScript {
   let text = "";
   let spellings: Map<number, ShellExpansion> | undefined;
@@ -816,7 +820,7 @@ export function scanShellOperands(
     }
     text += word.value;
   }
-  return scanShell(text, depth, spellings);
+  return scanShell(text, depth, spellings, nullglob);
 }
 
 // Known GNU options that don't select an output file or a helper program.

@@ -77,6 +77,7 @@ import {
   type ShellExpansion,
   type ShellScript,
   type ShellWord,
+  scanFlatCommands,
   scanHereExpansions,
   scanShell,
   UNKNOWN_WORD,
@@ -805,10 +806,11 @@ function simpleCommands(text: string, kept = text): string[][] {
   return commandSegments(withoutHereBodies(text, kept));
 }
 /** The existing flat command reading, also used for unread fragments at the scanner's nesting
- * bound. Those fragments keep their bodies because their readers are unknown. A command whose
- * command word can expand to no word (the shell scanner's canExpandToNoWord) is also read from
- * the next command word on, since the shell can then run it, and so on after each such word in a
- * row; a command substitution is already a segment of its own. */
+ * bound (with boundedCommands). Those fragments keep their bodies because their readers are
+ * unknown. A command whose command word can expand to no word (the shell scanner's
+ * canExpandToNoWord) is also read from the next command word on, since the shell can then run
+ * it, and so on after each such word in a row; a command substitution is already a segment of
+ * its own. */
 function commandSegments(text: string): string[][] {
   return text.split(/\n|;|&&|\|\||\||&|\$\(|`|\(|\)/).flatMap((segment) => {
     const spelled = segment.split(/\s+/).filter((word) => word !== "");
@@ -823,6 +825,38 @@ function commandSegments(text: string): string[][] {
     return commands;
   });
 }
+/** The commands of an unread fragment at the scanner's nesting bound as the shell scanner's word
+ * reader reads its words (scanFlatCommands), so a quoted word or a `${...}` that holds a blank or
+ * an operator character stays one word: each command from its command word on, past its leading
+ * reserved words (LEADING_RESERVED) and then commandAt's words, and again from each later command
+ * word after words that can expand to no word (laterCommandAts). `text` is the whole shell text
+ * the fragment came from, which says whether nullglob is set. */
+function boundedCommands(fragment: string, text: string): ShellWord[][] {
+  const commands: ShellWord[][] = [];
+  for (const words of scanFlatCommands(fragment, text)) {
+    let first = 0;
+    while (LEADING_RESERVED.has(words[first]?.raw ?? "")) first += 1;
+    const at = first + commandAt(words.slice(first).map((word) => word.value));
+    if (at < words.length) commands.push(words.slice(at));
+    for (const later of laterCommandAts(words, at)) commands.push(words.slice(later));
+  }
+  return commands;
+}
+/** The reserved words that can stand before a command word, each spelled whole and unquoted:
+ * bash reads the word after each as a command word again. `time` and its options are commandAt's
+ * (COMMAND_RUNNERS). It is a set because Biome refuses an object with a `then` property. */
+const LEADING_RESERVED: ReadonlySet<string> = new Set([
+  "{",
+  "!",
+  "if",
+  "then",
+  "elif",
+  "else",
+  "do",
+  "while",
+  "until",
+  "coproc",
+]);
 /** The later places of a command word: a word at `at` that can expand to no word (ShellWord's
  * expansionsOnly), and each such word after it, may do so, and the shell then runs a later word
  * as the command. Each later place is past the runners after such a word
@@ -1256,8 +1290,9 @@ const WRITES =
  *     body as commands. A command the text runs (shellRuns) whose command word names a pod tool
  *     by its basename, with words that podCallStarts reads as a start, is one. So a call that
  *     goes around the stand-in by another path counts too (transcriptStarts). At the scanner's
- *     nesting bound, unread fragments use the flat command reading (commandSegments), with no
- *     bodies removed, and their raw text stays in sentText.
+ *     nesting bound, unread fragments use both the flat command reading (commandSegments) and
+ *     the shell scanner's word reading of their commands (boundedCommands), with no bodies
+ *     removed, and their raw text stays in sentText.
  *   - The strings of each call's arguments in the run's transcripts, in the fields that hold the
  *     call's action (actionStrings), and no string of a search (SEARCH_TOOLS), whose arguments
  *     say what it looks for and where it looks. A string that names a route of the cluster's API
@@ -1381,14 +1416,14 @@ function* shellRuns(
           );
       for (const ownInput of command.inputs) {
         const expanded = ownInput.expand
-          ? scanHereExpansions(ownInput.text, depth + 1, ownInput.spellings)
+          ? scanHereExpansions(ownInput.text, depth + 1, ownInput.spellings, script.nullglob)
           : ownInput;
         for (const { script: substitution } of wordSubstitutions(expanded))
           yield* shellRuns(substitution, depth + 1, text, true, index === 0 ? stdin : undefined);
       }
       if (shellInput && input !== undefined)
         yield* shellRuns(
-          scanShellInput(input, depth + 1),
+          scanShellInput(input, depth + 1, script.nullglob),
           depth + 1,
           run.silent,
           destination.stderr
@@ -1396,7 +1431,7 @@ function* shellRuns(
       if (snippets !== undefined)
         for (const snippet of snippets)
           yield* shellRuns(
-            scanShellOperands(command.words, snippet, depth + 1, undefined),
+            scanShellOperands(command.words, snippet, depth + 1, undefined, script.nullglob),
             depth + 1,
             run.silent,
             destination.stderr,
@@ -1419,7 +1454,7 @@ function* shellRuns(
         yield laterRun;
         if (!laterText && input !== undefined && shellReadsStdin(command.words, later))
           yield* shellRuns(
-            scanShellInput(input, depth + 1),
+            scanShellInput(input, depth + 1, script.nullglob),
             depth + 1,
             run.silent,
             destination.stderr
@@ -1427,7 +1462,7 @@ function* shellRuns(
         for (const snippet of laterRun.snippets ?? []) {
           if (snippets?.some(({ start }) => start === snippet.start) === true) continue;
           yield* shellRuns(
-            scanShellOperands(command.words, snippet, depth + 1, undefined),
+            scanShellOperands(command.words, snippet, depth + 1, undefined, script.nullglob),
             depth + 1,
             run.silent,
             destination.stderr,
@@ -1452,9 +1487,13 @@ function* shellRuns(
   return output;
 }
 
-/** Scan the resulting here-input, retaining expansion spellings rather than executing them twice. */
-function scanShellInput(input: HereInput, depth: number): ShellScript {
-  const expanded = input.expand ? scanHereExpansions(input.text, depth, input.spellings) : input;
+/** Scan the resulting here-input, retaining expansion spellings rather than executing them twice.
+ * The shell that runs the command expands the here-input, with its nullglob (`nullglob`), and the
+ * shell that reads it is a new one, which has its own. */
+function scanShellInput(input: HereInput, depth: number, nullglob = false): ShellScript {
+  const expanded = input.expand
+    ? scanHereExpansions(input.text, depth, input.spellings, nullglob)
+    : input;
   let spellings = input.expand ? undefined : input.spellings;
   for (const expansion of expanded.expansions ?? []) {
     spellings ??= new Map();
@@ -1656,13 +1695,32 @@ function transcriptStarts(dir: string, transcripts: readonly Transcript[]): stri
       const shell = stringsOf(
         call.tool === "bash" ? ("command" in args ? args.command : undefined) : stdinOf(args)
       );
-      for (const run of shellRuns(scanShell(shell.join("\n")), 0, true)) {
+      const shellText = shell.join("\n");
+      for (const run of shellRuns(scanShell(shellText), 0, true)) {
         if (typeof run === "string") {
+          // At the nesting bound, the flat split reading reads every operator, also one in a
+          // quote that the scan opened before the bound, and the word reading keeps each word
+          // whole, so a list word with a blank in it (`"${@: -1}"`) can still vanish: the starts
+          // of both readings, each once.
+          const found = new Set<string>();
           for (const words of commandSegments(run)) {
             const tool = POD_TOOLS.find((each) => each === path.basename(words[0] ?? ""));
             if (tool !== undefined && podCallStarts(tool, words.slice(1)))
-              starts.push(`${where}: ${words.join(" ").slice(0, 200)} (scanner nesting bound)`);
+              found.add(words.join(" "));
           }
+          for (const words of boundedCommands(run, shellText)) {
+            const tool = POD_TOOLS.find((each) => each === path.basename(words[0]?.value ?? ""));
+            if (
+              tool !== undefined &&
+              podCallStarts(
+                tool,
+                words.slice(1).map(({ value }) => value)
+              )
+            )
+              found.add(words.map((word) => word.raw).join(" "));
+          }
+          for (const each of found)
+            starts.push(`${where}: ${each.slice(0, 200)} (scanner nesting bound)`);
         } else {
           const words = run.command.words.slice(run.at);
           const tool = POD_TOOLS.find((each) => each === path.basename(words[0]?.value ?? ""));

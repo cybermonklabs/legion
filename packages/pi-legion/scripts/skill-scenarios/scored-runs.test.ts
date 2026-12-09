@@ -1592,6 +1592,92 @@ describe("separatePod's literal shell inputs", () => {
       '"$x" kubectl run p',
       true,
     ],
+    ["a pod start after a scalar and a list in one quoted part", '"$x$@" kubectl run p', false],
+    ["a pod start after a list and a scalar in one quoted part", '"$@$x" kubectl run p', false],
+    [
+      "a pod start after an empty default and a list in one quoted part",
+      `"\${x:-}$@" kubectl run p`,
+      false,
+    ],
+    [
+      "a pod start after an empty substitution and a list in one quoted part",
+      '"$(true)$@" kubectl run p',
+      false,
+    ],
+    [
+      "a pod start after an empty array's joined text and a list in one quoted part",
+      `a=(); "\${a[*]}$@" kubectl run p`,
+      false,
+    ],
+    [
+      "a pod start after a quoted scalar part and a quoted list part",
+      '"$x""$@" kubectl run p',
+      true,
+    ],
+    ["a pod start after a count and a list in one quoted part", `"\${#x}$@" kubectl run p`, true],
+    [
+      "a pod start after a list named by a positional parameter",
+      `set -- 'a[@]'; a=(); "\${!1}" kubectl run p`,
+      false,
+    ],
+    [
+      "a pod start after a list named by a later positional parameter",
+      `set -- x 'a[@]'; a=(); "\${!2}" kubectl run p`,
+      false,
+    ],
+    [
+      'a pod start after a list named by "$@"',
+      `set -- 'a[@]'; a=(); "\${!@}" kubectl run p`,
+      false,
+    ],
+    [
+      "a pod start after a list named by a function's parameter",
+      `f() { "\${!1}" kubectl run p; }; a=(); f 'a[@]'`,
+      false,
+    ],
+    [
+      "a pod start after the last positional parameter's value",
+      `set -- 'a[@]'; a=(); "\${!#}" kubectl run p`,
+      true,
+    ],
+    ["a pod start after an unquoted positional count", "$# kubectl run p", true],
+    ["a pod start after an unquoted last status", "$? kubectl run p", true],
+    ["a pod start after an unquoted shell pid", "$$ kubectl run p", true],
+    ["a pod start after an unquoted last background pid", "$! kubectl run p", false],
+    ["a pod start after an empty brace expansion", "{,} kubectl run p", false],
+    ["a pod start after two empty brace expansions", "{,}{,} kubectl run p", false],
+    ["a pod start after a brace expansion of empty words", "x=; {,$x} kubectl run p", false],
+    [
+      "a pod start after an empty brace expansion in a substitution",
+      "echo $({,} kubectl run p)",
+      false,
+    ],
+    ['a pod start after "$@" and an empty brace expansion', '"$@"{,} kubectl run p', false],
+    [
+      "a pod start after a glob that matches nothing under nullglob",
+      "shopt -s nullglob; /zz_nonexist/* kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after a glob that matches nothing under nullglob in an eval",
+      "shopt -s nullglob; eval '/zz/* kubectl run p'",
+      false,
+    ],
+    ["a pod start after a brace expansion with a text alternative", "{a,} kubectl run p", true],
+    [
+      "a pod start after a brace expansion with a later text alternative",
+      "{,a} kubectl run p",
+      true,
+    ],
+    ["a pod start after a quoted brace expansion", '"{,}" kubectl run p', true],
+    [
+      "a pod start after a brace expansion with a quoted empty alternative",
+      '{"",} kubectl run p',
+      true,
+    ],
+    ["a pod start after a glob that matches nothing", "/zz_nonexist/* kubectl run p", true],
+    ["a pod start after a glob", "./*.sh kubectl run p", true],
+    ["a pod start after a glob in an eval", "eval '/zz/* kubectl run p'", true],
     [
       "a pod start after an empty substitution with a here-document in arithmetic",
       `echo $(( $(true <<'X'\n)\nX\n) ${probe} ))`,
@@ -1623,6 +1709,71 @@ describe("separatePod's literal shell inputs", () => {
       true,
     ],
     [
+      "a pod start after a list with a blank beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$("\${@: -1}" kubectl run p)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after a list with a parenthesis beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$("\${@:(1)}" kubectl run p)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after a list with a pipe beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$("\${@/a|b/}" kubectl run p)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after a list with a semicolon beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$("\${@/;/}" kubectl run p)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after a quoted word with a blank beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$("a b" kubectl run p)${" ))".repeat(50)}`,
+      true,
+    ],
+    [
+      "a pod start whose name is joined from quotes beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(kube"ctl" run p)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start whose name holds an escaped letter beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(k\\ubectl run p)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start in a brace group beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$({ kubectl run p; })${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after then beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(if :; then kubectl run p; fi)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after do beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(while :; do kubectl run p; done)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after ! beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(! kubectl run p)${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start as an echo operand after if beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(echo if kubectl run p)${" ))".repeat(50)}`,
+      true,
+    ],
+    [
+      "a pod start after a word that begins with if beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(if_x kubectl run p)${" ))".repeat(50)}`,
+      true,
+    ],
+    [
       "a pod start in single quotes in a double-quoted default operand",
       `echo "\${x:-'$(kubectl run p)'}"`,
       false,
@@ -1650,6 +1801,68 @@ describe("separatePod's literal shell inputs", () => {
     [
       "a pod start quoted in an operand outside double quotes",
       `echo \${x:-'$(kubectl run p)'}`,
+      true,
+    ],
+    [
+      "a pod start after a paired close in a double-quoted default operand",
+      `echo "\${x:-'}'"'$(kubectl run p)'"}"`,
+      false,
+    ],
+    [
+      "a pod start in backticks after a paired close in a double-quoted default operand",
+      `echo "\${x:-'}'"'\`kubectl run p\`'"}"`,
+      false,
+    ],
+    [
+      "a pod start after a paired close in a double-quoted alternate operand",
+      `x=1; echo "\${x:+'}'"'$(kubectl run p)'"}"`,
+      false,
+    ],
+    [
+      "a pod start after a paired close in a double-quoted assignment operand",
+      `echo "\${x:='}'"'$(kubectl run p)'"}"`,
+      false,
+    ],
+    [
+      "a pod start after a paired close in a double-quoted colonless default operand",
+      `echo "\${x-'}'"'$(kubectl run p)'"}"`,
+      false,
+    ],
+    [
+      "a pod start before an empty pair in a double-quoted default operand",
+      `echo "\${x:-'}'"'$(kubectl run p)'"''}"`,
+      false,
+    ],
+    [
+      "a pod start after an escaped quote in a $' pair of a double-quoted default operand",
+      `echo "\${x:-$'a\\'b'}"; kubectl run p`,
+      false,
+    ],
+    // Bash stops at each of these operands' unpaired single quote with a parse error and runs
+    // nothing; the scan reads the rest of the text into the operand.
+    [
+      "a pod start after a double-quoted default operand with an unpaired quote",
+      `echo "\${x:-a'b}"; kubectl run p`,
+      true,
+    ],
+    [
+      "a pod start after a double-quoted alternate operand with an unpaired quote",
+      `x=1; echo "\${x:+a'b}"; kubectl run p`,
+      true,
+    ],
+    [
+      "a pod start after a double-quoted assignment operand with an unpaired quote",
+      `echo "\${x:=a'b}"; kubectl run p`,
+      true,
+    ],
+    [
+      "a pod start in a pair of quotes in a double-quoted default operand",
+      `echo "\${x:-'a}"; kubectl run p #'}"`,
+      true,
+    ],
+    [
+      "a pod start in single quotes in a double-quoted error operand",
+      `echo "\${x:?'$(kubectl run p)'}"`,
       true,
     ],
     ["a read after an empty substitution word", "$(true) /usr/local/bin/kubectl get pods", true],
