@@ -90,6 +90,7 @@ import {
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_BUSY,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
@@ -530,6 +531,10 @@ const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBED
 
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TIMEOUT)}
+
+// SearchDegradedMeaningBusy marks keyword results of a search that waited for a meaning slot and
+// found none free, so its meaning half never ran.
+const SearchDegradedMeaningBusy = ${JSON.stringify(SEARCH_DEGRADED_MEANING_BUSY)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a

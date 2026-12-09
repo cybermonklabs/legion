@@ -542,7 +542,8 @@ var (
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
-	// SearchAtCapacity is a meaning search refused before it can take a slot.
+	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
+	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}

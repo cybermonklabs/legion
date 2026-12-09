@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch search` names a `degraded: "meaning_busy"` answer: "Searched by keyword only: meaning
+  search was busy, so a hit that uses other words may be missing."
+time: 2026-12-09T05:24:25Z
+custom:
+    Issue: INFRA-8556

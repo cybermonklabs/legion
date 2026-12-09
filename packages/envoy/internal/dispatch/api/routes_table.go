@@ -478,7 +478,8 @@ func searchRefusalDescription() string {
 	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. A second search for the rarest words has its own limit. ", searchStatementBound) +
 		"After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. " +
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT. Try later or narrow the query. " +
-		fmt.Sprintf("A meaning search refused before it takes a slot returns 503 SEARCH_BUSY with Retry-After: %d.", searchBusyRetryAfterSeconds)
+		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=meaning_busy, ", meaningSlotWait) +
+		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran.", searchBusyRetryAfterSeconds)
 }
 
 // searchDescription is the prose of both search rows, which serve one handler and give one

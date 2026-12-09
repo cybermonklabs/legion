@@ -740,7 +740,7 @@ test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. 
     body: JSON.stringify({
       code: "SEARCH_TIMEOUT",
       error:
-        "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+        "the search statement ran past its 15s bound before it answered, so the result is unknown: matches may exist; try again later or narrow the query",
     }),
     contentType: "application/json",
     status: 503,
