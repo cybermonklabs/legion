@@ -91,7 +91,7 @@ export function coverageStatements(
 /**
  * How a check stands when it is due but has no result that stands at its basis.
  * Only `checkStanding` reads this fallback. Whether a pass stands is the server's answer
- * (`pass_stands`): a pass recorded before a later fail still stands, while a retracted pass,
+ * (`pass_stands`): a retracted pass,
  * a pass on older wording, and a pass at a commit no longer in scope do not stand.
  * The fallback states are:
  *
