@@ -59,6 +59,27 @@ func TestGuardRefusesAFlagThatDiffersFromTheStack(t *testing.T) {
 	}
 }
 
+func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
+	isolatePG(t)
+	e, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777/", metrics: "http://127.0.0.1:16062/"}, testStack())
+	if err != nil {
+		t.Fatalf("a flag equal to the stack's value was refused: %v", err)
+	}
+	if e.dispatch != "http://127.0.0.1:18777" || e.pg != "postgres://postgres@127.0.0.1:15432/dispatch?sslmode=disable" ||
+		e.listenerToken != "listener-secret" || e.natsServerName != "loadtest-abc" || e.metrics != "http://127.0.0.1:16062" {
+		t.Fatalf("endpoints %+v do not come from the stack", e)
+	}
+	if e.pids["postgres"] != 11 || e.pids["dispatch"] != 12 {
+		t.Fatalf("pids %v, want the stack's", e.pids)
+	}
+	if got := redactEndpoint("-pg", e.pg); got != "postgres://127.0.0.1:15432/dispatch" {
+		t.Fatalf("the stack's -pg recorded as %q, want its host, port and database", got)
+	}
+	if e.proxyStats != "http://127.0.0.1:15434" {
+		t.Fatalf("proxy stats %q, want the stack's proxy_stats port", e.proxyStats)
+	}
+}
+
 // foreignFlags gives every required endpoint flag a foreign value; -metrics stays empty.
 func foreignFlags() endpointFlags {
 	return endpointFlags{
