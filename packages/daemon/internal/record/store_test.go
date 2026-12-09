@@ -1277,10 +1277,10 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
 		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
 		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
-		// relook_seq and generation are read into their own fields and compared by
-		// sameProductionCheck, so each must stand apart from the other and from zero: a swap of the
-		// two, here or in scanProductionCheck, reads this check back wrong.
-		RelookSeq: 9, Generation: 7,
+		// relook_seq, result_floor and generation are read into their own fields and compared by
+		// sameProductionCheck, so each must stand apart from the others and from zero: a swap of
+		// any two, here or in scanProductionCheck, reads this check back wrong.
+		RelookSeq: 9, ResultFloor: 13, Generation: 7,
 	}
 	done := ProductionCheck{
 		Issue: other.Key, Project: "LEGION", Tree: other.Key, Repo: "sjawhar/legion", Number: 1310, MergeSHA: "e5f6a7", Role: claim.RoleImplementer,
@@ -1329,6 +1329,35 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 			t.Fatalf("open production checks of %s = %+v, want none: its one check is closed", other.Key, ofOther)
 		}
 	})
+	// A floor only rises: a write of a copy that holds a lower floor, as one read before a report
+	// would, keeps the stored floor, and every other field it writes stands. fresh, which no
+	// closing report reached, reads 0, the unknown floor of a row an older release wrote.
+	stale := woken
+	stale.ResultFloor, stale.FailedLooks = 4, 2
+	raised := fresh
+	raised.ResultFloor = 21
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutProductionCheck(ctx, tx, stale))
+		must(t, records.PutProductionCheck(ctx, tx, raised))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := stale
+		kept.ResultFloor = woken.ResultFloor
+		for _, want := range []ProductionCheck{kept, raised} {
+			got, err := records.ProductionCheckAt(ctx, tx, want.Issue, want.OpenedAt)
+			must(t, err)
+			if !sameProductionCheck(got, want) {
+				t.Fatalf("production check of %s after a write of floor %d = %+v, want %+v", want.Issue, want.ResultFloor, got, want)
+			}
+		}
+	})
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		negative := fresh
+		negative.ResultFloor = -1
+		return records.PutProductionCheck(ctx, tx, negative)
+	}); err == nil || !strings.Contains(err.Error(), "result floor -1 is negative") {
+		t.Fatalf("PutProductionCheck with a negative result floor = %v, want it refused before the write", err)
+	}
 	refused := done
 	refused.Outcome = "shrug"
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutProductionCheck(ctx, tx, refused) }); err == nil || !strings.Contains(err.Error(), "check constraint") {
@@ -1344,7 +1373,8 @@ func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
 		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
 		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
 		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
-		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.Generation == want.Generation && got.Task == want.Task
+		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.ResultFloor == want.ResultFloor &&
+		got.Generation == want.Generation && got.Task == want.Task
 }
 
 // sameInstant is whether two optional times are both absent or name the same instant.
@@ -3081,7 +3111,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "hold_reason", "children_wait_start", "children_wait_task", "children_wait_reason", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back", "children_wait_readmission", "start_readmission"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
 		"plan_key_names":    {"issue", "name", "agent_key", "generation"},
-		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation", "task"},
+		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation", "task", "result_floor"},
 		"defects": {"id", "issue", "generation", "kind", "text", "role", "head", "check_block", "result_id", "reported_at", "carried_by", "merged_at",
 			"withdrawn_at", "withdraw_reason", "person"},
 		"close_reads":  {"issue", "generation", "read_at", "failure", "answer", "recorded_at"},

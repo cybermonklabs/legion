@@ -6,11 +6,11 @@
 # Cases (each prints one PASS or FAIL line, and the problems it found):
 #   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
 #                              ci_ok_classes.py reads them off its if: (CI_OK_EXEMPT, run on
-#                              every change, or selected by an output of changes), and each job
-#                              an output selects has a unit: a BAZEL_UNIT and its BAZEL_TARGETS
-#                              in the env: of a sub-job of the workflow it calls, or of its
-#                              inline job, as `bazel/bazel-select.sh units` reads them, the
-#                              reader the first job's answer uses
+#                              every change, or selected by an output of changes).
+#                              A graph-backed selected job has a unit: BAZEL_UNIT and
+#                              BAZEL_TARGETS in its inline job or a sub-job of its called workflow,
+#                              as `bazel/bazel-select.sh units` reads them.
+#                              A policy-only native fallback needs no execution unit.
 #                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
 #                              Each config a
 #                              bazel-test step of a unit names among its flags (--config=<x>) is
@@ -60,10 +60,10 @@
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
 #                              it.
-#   every-test-target-in-a-unit each test target of the graph is held by a unit of some job, so the
-#                              job that unit belongs to runs it when the tool reaches it, or is
-#                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
-#                              change.
+#   every-test-target-in-a-unit each test target is held by a modelled unit, or its tests run
+#                              through an actual native fallback command, or ALWAYS_RUN_STEPS
+#                              names the always-run step that runs it.
+#                              Prepared native step targets remain declarations, not execution.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
@@ -118,6 +118,10 @@
 #
 # Usage: .github/scripts/ci-bazel-jobs.test.sh [case...]   (no case: every case)
 # BAZEL names the Bazel command to run (default: bazel).
+#
+# Timing records go live to stderr, outside the captured case diagnostics and Bazel answers.
+# Elapsed times use a monotonic clock. Python cases share one batch, and PASS/FAIL records
+# follow the requested order, including shell cases interleaved with the Python cases.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -128,6 +132,21 @@ source "$script_dir/test-lib.sh"
 
 export BAZEL=${BAZEL:-bazel}
 
+monotonic() {
+  python3 -c 'import time; print(time.monotonic())'
+}
+
+report_duration() {
+  python3 -u -c '
+import sys
+import time
+print(f"timing: {sys.argv[1]} elapsed={time.monotonic() - float(sys.argv[2]):.3f}s", file=sys.stderr, flush=True)
+' "$1" "$2"
+}
+
+harness_started=$(monotonic)
+echo "timing: harness start" >&2
+
 read -r -d '' PROGRAM <<'PY' || true
 from functools import cache
 import json
@@ -136,17 +155,19 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
 
 import yaml
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
-from ci_ok_classes import classes  # noqa: E402  (the reading of the classes ci-ok makes)
+from ci_ok_classes import classes, native_fallbacks  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
 modes = sys.argv[2:]
+timing = open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1)
 problems: list[str] = []
 F1 = Path("bazel/testdata/f1")
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -215,9 +236,14 @@ def ci_context():
     ci = load(".github/workflows/ci.yaml")
     ci_jobs = ci["jobs"]
     ci_classes = classes(ci)
-    # The jobs the tool models: each job an output of changes selects.
+    # Keep native callers here too: their step files still need declarations.
     ci_modelled = [name for name in ci_jobs if name in ci_classes["selected_by"]]
     return ci_jobs, ci_classes, ci_modelled
+
+
+@cache
+def ci_native():
+    return native_fallbacks(load(".github/workflows/ci.yaml"), ci_context()[1])
 
 
 @cache
@@ -240,6 +266,80 @@ def where_units(name):
     jobs, _, _ = ci_context()
     uses = jobs[name].get("uses")
     return f"a sub-job of {uses[2:]}" if isinstance(uses, str) and uses.startswith("./") else "its env:"
+
+
+
+def missing_execution_unit(name, units, native):
+    return not units and name not in native
+
+
+def pin_targets(name, units, native):
+    targets = [expression(entry["patterns"]) for _, entry in sorted(units.items())]
+    if name in native:
+        targets.append(f"//.github/ci/jobs:{name}_steps")
+    return " + ".join(targets)
+
+
+@cache
+def native_declarations():
+    """Native source holders for lint; live framework inventories belong to coverage-list."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("coverage_list", "bazel/coverage-list.py")
+    coverage = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(coverage)
+    checkout = coverage.Checkout(Path.cwd())
+    document = load(".github/workflows/ci.yaml")
+    native = ci_native()
+    rows = set()
+    for job in native:
+        for _, step in coverage.job_steps(checkout, document, job, ".github/workflows/ci.yaml", set(), native_only=True):
+            rows |= coverage.native_step_tests(checkout, step, list_live=False)
+    return coverage, checkout, rows, native
+
+
+def prepared_native_target(label, rule, coverage, checkout, rows, native):
+    if not native:
+        return False
+    if label in {f"//.github/ci/jobs:{name}_steps" for name in native}:
+        return True
+    command = coverage.checkout_command(rule)
+    if command is not None and ("native-command", command) in rows:
+        return True
+    if rule["kind"] == "go_test":
+        import go_legs
+
+        package = label[2:].partition(":")[0] or "."
+        names = set()
+        for source in rule["srcs"]:
+            path = path_of(source)
+            if path and path.endswith("_test.go"):
+                names.update(coverage.GO_TEST_DECL.findall(checkout.text(path)))
+        run_pattern = bazel_patterns.flag_value(rule["args"], "-test.run")
+        skip_pattern = bazel_patterns.flag_value(rule["args"], "-test.skip")
+        names = {name for name in names
+                 if name != "TestMain" and not name.startswith("Benchmark")
+                 and (run_pattern is None or re.search(run_pattern, name))
+                 and (skip_pattern is None or not re.search(skip_pattern, name))}
+        for kind, lister in rows:
+            if kind != "go-lister":
+                continue
+            module, job, skips = lister
+            try:
+                relative = Path(package).relative_to(module).as_posix()
+            except ValueError:
+                continue
+            entry = load(go_legs.LEGS)[module]
+            assigned = (relative in go_legs.job_packages(entry.get(job))
+                        or entry.get(go_legs.UNLISTED) == job and go_legs.unlisted(entry, [relative]))
+            if not assigned:
+                continue
+            if skips and (not names or any(re.search(pattern, name) for pattern in skips for name in names)):
+                continue
+            return True
+        return False
+    tests = coverage.holds(label, rule, {coverage.go_mode(checkout.expand([]))}, checkout)
+    return bool(tests) and tests <= rows
 
 
 def bazelrc_configs():
@@ -446,6 +546,7 @@ def step_files(name):
 
 def every_job_has_a_class():
     _, ci_classes, modelled = ci_context()
+    native = ci_native()
     units_by_job = ci_units()
     configs = bazelrc_configs()
     named = set()
@@ -457,8 +558,10 @@ def every_job_has_a_class():
         problems.append(f"{name}: ci-ok reads no one class off its if:, which tests the outputs {', '.join(outputs) or 'none'}")
     for name in modelled:
         units = units_by_job.get(name) or {}
-        if not units:
+        if missing_execution_unit(name, units, native):
             problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
+            continue
+        if not units:
             continue
         steps_target = f"//.github/ci/jobs:{name}_steps"
         for unit, entry in sorted(units.items()):
@@ -650,6 +753,7 @@ def lock_inputs():
 def pin_inputs():
     _, _, modelled = ci_context()
     units_by_job = ci_units()
+    native = ci_native()
     held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
@@ -664,16 +768,18 @@ def pin_inputs():
             if pin not in step_files(name):
                 continue
             units = units_by_job.get(name) or {}
-            if not units:
+            if missing_execution_unit(name, units, native):
                 problems.append(f"{name}: its steps read {pin}, and it has no unit whose target could hold it")
                 continue
-            readers[name] = " + ".join(expression(entry["patterns"]) for _, entry in sorted(units.items()))
+            readers[name] = pin_targets(name, units, native)
         if not readers:
             continue
         holders, _ = query(f'rdeps({" + ".join(readers.values())}, "{label_of(pin)}")')
         holder_set = set(holders) if holders is not None else None
         for name, targets in readers.items():
-            held = unit_targets(units_by_job[name], rules)
+            held = unit_targets(units_by_job.get(name, {}), rules)
+            if name in native and held is not None:
+                held.add(f"//.github/ci/jobs:{name}_steps")
             if holder_set is not None and held and held & holder_set:
                 continue
             found, error = query(f'({targets}) intersect rdeps({targets}, "{label_of(pin)}")')
@@ -704,7 +810,11 @@ def every_test_target_in_a_unit():
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return
+    coverage, checkout, native_rows, native = native_declarations()
+    rules = coverage.query_rules("set(" + " ".join(unheld) + ")") if unheld else {}
     for label in sorted(unheld):
+        if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
+            continue
         held = ALWAYS_RUN_STEPS.get(label)
         if held is None:
             problems.append(f"{label}: no unit of any job holds it, so no job runs it")
@@ -791,13 +901,18 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/openapi-files.ts",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble both Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v1 document from these entries during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "packages/contracts/schemas/dispatch-openapi-v2/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
@@ -806,13 +921,18 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/openapi-files.ts",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble both Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v1 document from these entries during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race-api_steps",
+        "packages/contracts/schemas/dispatch-openapi-v2/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
     ),
     (
         "//.github/ci/jobs:lint_go_notices_steps",
@@ -1245,10 +1365,16 @@ CASES = {
     "ignored-directories-untracked": ignored_directories_untracked,
 }
 for mode in modes:
-    problems.clear()
-    CASES[mode]()
-    (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
-    (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    os.environ["CI_BAZEL_JOBS_CASE"] = mode
+    started = monotonic()
+    print(f"timing: case {mode} start", file=timing, flush=True)
+    try:
+        problems.clear()
+        CASES[mode]()
+        (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
+        (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    finally:
+        print(f"timing: case {mode} elapsed={monotonic() - started:.3f}s", file=timing, flush=True)
 PY
 
 # bazel/tree_aggregates.py's nested(), imported and run over a scratch tree in which d holds a
@@ -1293,13 +1419,17 @@ tree_aggregates_complete() {
 
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
 run_case() {
-  local name=$1 out status
+  local name=$1 out status started
   shift
+  local -x CI_BAZEL_JOBS_CASE=$name
   echo "case: $name"
+  started=$(monotonic)
+  echo "timing: case $name start" >&2
   set +e
   out=$("$@" 2>&1)
   status=$?
   set -e
+  report_duration "case $name" "$started"
   if [ -n "$out" ]; then
     sed 's/^/    /' <<< "$out"
   fi
@@ -1326,14 +1456,61 @@ for name in "${cases[@]}"; do
   esac
 done
 
-py_dir=""
+py_dir=$(mktemp -d)
+trap 'rm -rf "$py_dir"' EXIT
+# A separate pipe keeps timing live even when a reader captures both of Bazel's output streams.
+# Keep one writer open until exit, then drain the reader before removing the scratch directory.
+export CI_BAZEL_JOBS_TIMING_PIPE="$py_dir/timing"
+mkfifo "$CI_BAZEL_JOBS_TIMING_PIPE"
+cat "$CI_BAZEL_JOBS_TIMING_PIPE" >&2 &
+timing_pid=$!
+exec {timing_fd}>"$CI_BAZEL_JOBS_TIMING_PIPE"
+trap 'exec {timing_fd}>&-; wait "$timing_pid" || true; rm -rf "$py_dir"' EXIT
+
+# All helpers already honor BAZEL. This temporary wrapper times their calls without buffering or
+# changing the real command's stdin, stdout or stderr, and without changing its cache options.
+export CI_BAZEL_JOBS_REAL_BAZEL=$BAZEL
+cat > "$py_dir/bazel" <<'PY'
+#!/usr/bin/env python3
+import os
+import shlex
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from time import monotonic
+
+command = [os.environ["CI_BAZEL_JOBS_REAL_BAZEL"], *sys.argv[1:]]
+identity = f"bazel[{os.getpid()}] case={os.environ['CI_BAZEL_JOBS_CASE']}"
+details = f"command={shlex.join(command)}"
+for argument in sys.argv[1:]:
+    if argument.startswith("--query_file="):
+        details += f" query={Path(argument.split('=', 1)[1]).read_text().strip()!r}"
+status = None
+with open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1) as timing:
+    started = monotonic()
+    print(f"timing: {identity} start {details}", file=timing, flush=True)
+    try:
+        status = subprocess.call(command)
+    finally:
+        print(f"timing: {identity} elapsed={monotonic() - started:.3f}s exit={status}", file=timing, flush=True)
+if status < 0:
+    if -status not in (signal.SIGKILL, signal.SIGSTOP):
+        signal.signal(-status, signal.SIG_DFL)
+    os.kill(os.getpid(), -status)
+sys.exit(status)
+PY
+chmod +x "$py_dir/bazel"
+export BAZEL="$py_dir/bazel"
+report_duration startup "$harness_started"
 py_err=""
 if [ "${#py_cases[@]}" -gt 0 ]; then
-  py_dir=$(mktemp -d)
-  trap 'rm -rf "$py_dir"' EXIT
+  batch_started=$(monotonic)
+  echo "timing: shared-python-batch start" >&2
   # All requested Python cases run in one process, sharing tracked files, units, step files and
   # graph queries; PYTHONDONTWRITEBYTECODE leaves no __pycache__ in .github/scripts or bazel.
-  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -u -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  report_duration shared-python-batch "$batch_started"
 fi
 
 for name in "${cases[@]}"; do
@@ -1359,4 +1536,5 @@ for name in "${cases[@]}"; do
   esac
 done
 
+report_duration total "$harness_started"
 summary "ci-bazel-jobs: the jobs of ci.yaml and the inputs of their Bazel targets"

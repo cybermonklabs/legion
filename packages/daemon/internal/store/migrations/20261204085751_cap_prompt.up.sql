@@ -16,17 +16,25 @@
 -- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
 -- (select version from schema_version order by version desc). A rollback runs the way back of
--- each migration that the store recorded and that release does not hold, newest release first,
+-- each migration that the store recorded and that release does not hold, in the order below,
 -- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
--- First run 20261207090000_request_asker, then 20261203182606_release_suspends_claims, then
--- 20261203182604_pod_resume_claim,
+-- First run 20261207090000_request_asker, then 20261208114023_production_check_result_floor,
+-- where the store recorded them and the destination release does not hold them.
+-- Then run 20261208143936_step_commits, where the rollback runs it.
+-- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
+-- where recorded and absent from the destination release.
+-- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
+-- and its key substituted for <PROJECT>, before pinning its earlier image.
+-- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
+-- Next run 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim,
 -- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
 -- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since, then this
 -- cap-prompt way back.
 -- Run this one before 20261204000500_stacked_merge_snapshots and the older ways back, and so
--- before 20261203030347_outbox_kinds, which drops outbox_kinds. The four run first because their
--- releases reached main later, the last three not because of their stamps. It deletes the queued cap_prompt rows
+-- before 20261203030347_outbox_kinds, which drops outbox_kinds. The three precede those older ways
+-- back because their
+-- release reached main later, not because of their stamps. It deletes the queued cap_prompt rows
 -- first, since the
 -- foreign key from outbox.kind refuses the delete of a kind a row still carries, then the kind's
 -- row of outbox_kinds, and this migration's schema_version row, so the roll forward inserts the

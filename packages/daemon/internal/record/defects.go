@@ -78,10 +78,10 @@ type Defect struct {
 func (d Defect) Open() bool { return d.WithdrawnAt == nil && d.MergedAt == nil }
 
 // CheckRead is one read of Dispatch's states of an issue's checks, as the close read stores it:
-// the generation it was read for, the moment its row began its first Dispatch call (ReadAt), and
-// what Dispatch answered, kept as the read's fact carried it (Answer: the results, the issue's
-// children and the Verification document's approval). A read that failed has no answer and says
-// why (Failure). RecordedAt is when the read was stored.
+// the issue generation captured before its first Dispatch call, the moment that call began
+// (ReadAt), and what Dispatch answered, kept as the read's fact carried it (Answer: the results,
+// the issue's children and the Verification document's approval). A read that failed has no
+// answer and says why (Failure). RecordedAt is when the read was stored.
 type CheckRead struct {
 	Issue      string
 	Generation uint64

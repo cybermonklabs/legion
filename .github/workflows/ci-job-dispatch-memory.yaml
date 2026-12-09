@@ -46,12 +46,12 @@ jobs:
     timeout-minutes: 75
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -118,6 +118,7 @@ jobs:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-memory
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-memory
@@ -133,8 +134,8 @@ jobs:
 
   # The CI store's memory test, in a job of its own so it runs beside the server's memory tests
   # rather than after them. The test runs its own NATS server in a child process and uses no
-  # database, so the job has no Postgres service; its one Go step is a Bazel run and no step runs
-  # the host go, so it sets up no Go and restores no Go family.
+  # database, so the job has no Postgres service. Bazel builds the test binary. The host Go
+  # converts the test's log with test2json. The job restores no Go family.
   dispatch-memory-cistore:
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['cistore'] != null
     runs-on: ubuntu-24.04-arm
@@ -148,6 +149,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -163,6 +170,7 @@ jobs:
       - name: Memory tests of the CI store
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-memory
           changes: ${{ inputs.ci-ok-changes }}
           unit: cistore

@@ -53,6 +53,7 @@ env:
 
 jobs:
   pi-legion:
+    name: pi-legion-share
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
     # The budget, added up part by part from slow runs of this job rather than
@@ -83,8 +84,8 @@ jobs:
     # single Test pi-legion command took 442 s (run 46871977679, job 143429515410), also under
     # 500 s. Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
-    # The row's own limit is 1,200 s, so a row that reaches it still
-    # leaves the job under the 40 minutes below. Run one after another, the files took a median
+    # The row takes the file's limit, 1,025 s (rig.test.ts's rowWaits), so a row that reaches it
+    # still leaves the job under the 40 minutes below. Run one after another, the files took a median
     # 774 s on 2026-11-22. The step's second command, `test:score`, runs score.test.ts alone,
     # which gives the other 20: in main's merge-group runs 45723571545, 45721434343 and
     # 45721301880 the file took at most 20 s inside the single `--parallel` run of main's test
@@ -128,7 +129,8 @@ jobs:
       # scripts/skill-scenarios/rig.test.ts runs rig.sh judge-omp's container with the runner's own
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
-      # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run` inside packages/daemon.
+      # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run`, and
+      # daemon-pane_test.go with `go test -c`, inside packages/daemon.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -158,6 +160,7 @@ jobs:
       - name: Run the reached pi-legion targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
@@ -170,6 +173,7 @@ jobs:
           job-status: ${{ job.status }}
 
   pi-legion-build:
+    name: pi-legion-build-share
     if: inputs.job == 'pi-legion-build'
     # arm64, as every job of ci.yaml that needs no x86_64 machine runs: what kept pi-legion on
     # ubuntu-24.04 is the pinned Oh My Pi build, whose release ships linux-x64 alone, and this job
@@ -210,12 +214,14 @@ jobs:
       - name: Run the reached pi-legion-build targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: pi-legion-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion-build
       # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
-      # its BEP file. The pack runs only on a run that reaches it, so a run with no tarball uploads
-      # none.
+      # its BEP file; a pass Bazel reused keeps its tarball there too. A run that does not reach the
+      # pack target has no tarball, and uploads none. Nothing in CI reads it.
+      # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-legion-pr

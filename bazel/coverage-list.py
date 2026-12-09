@@ -122,10 +122,17 @@ of each bazel-test step that runs it). A target holds, by its rule:
                        command's words name from <dir>;
   job-steps.sh         each test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
-and any test target, each lean_exe and lean_lib of a lakefile in its data. With them, each job
-that runs in every merge group (always_run of ci-ok-classes.jq) holds each test file its steps'
-run: lines name (a word that is a file of the checkout, from the step's working-directory or the
-root). --units reads the units from a file of `bazel/bazel-select.sh units` instead.
+and any test target, each lean_exe and lean_lib of a lakefile in its data.
+Jobs in ci-ok's always_run class and native fallbacks from ci_ok_classes.native_fallbacks
+also hold the tests their native steps run.
+Only native execution units count here, not modelled siblings in the same reusable workflow.
+Native Go-leg commands run their real go_legs.py lister for every static leg, with the command's
+build flags; this includes packages the lister assigns to the last leg at run time.
+Native Bun commands use their package.json script and path filters.
+A native Playwright script runs `bun run <script> --list --reporter=json` to read its files and
+projects from Playwright itself, listed as `browser` tests.
+Pull-request-only fallbacks are labelled as such, not described as merge-group execution.
+--units reads the units from a file of `bazel/bazel-select.sh units` instead.
 
 --compare <run list> <head list>: each test of the run, one a line: `held` with the head's holders
 (`<job>/<unit> <label>`, or the job), `deleted` with the reason, where the head has no such file,
@@ -150,13 +157,14 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
 from fnmatch import fnmatch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent / ".github" / "scripts")]
 import bazel_patterns  # noqa: E402  (beside this script)
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
 
@@ -302,6 +310,7 @@ class Checkout:
         self._declarations = {}
         self._rc = None
         self._libs = None
+        self._native = {}
 
     def files(self):
         """Every file under the root but the ones no test is (.git, .jj, node_modules, .lake), as
@@ -912,6 +921,20 @@ def unit_modes(checkout, entry):
     return modes or {go_mode(checkout.expand([]))}
 
 
+def checkout_command(rule):
+    """The (directory, command) of a step_test's checkout runner, or None for another rule: the
+    words after `--` as Bazel splits a test's args, as a Bourne shell does (step_test quotes each
+    word)."""
+    args = rule["args"]
+    if rule["srcs"] != [CHECKOUT_RUNNER] or args[:1] != ["--in"] or len(args) < 3 or "--" not in args:
+        return None
+    try:
+        command = tuple(token for word in args[args.index("--") + 1:] for token in shlex.split(word))
+    except ValueError as error:
+        raise Failed(f"step_test args {args} do not split as a shell's words: {error}") from error
+    return os.path.normpath(args[1]), command
+
+
 def holds(label, rule, modes, checkout):
     """(kind, test) of each test the target holds, under each (tags, race) its unit runs it."""
     kind = rule["kind"]
@@ -943,8 +966,7 @@ def holds(label, rule, modes, checkout):
             held.add((file_kind(rest[0]), os.path.normpath(rest[0])))
             held |= {("go-run", package) for package in harness_go_packages(checkout, rest[1:])}
     elif srcs == [CHECKOUT_RUNNER]:
-        directory = args[1] if len(args) > 1 else "."
-        command = args[args.index("--") + 1:] if "--" in args else []
+        directory, command = checkout_command(rule) or (".", ())
         for word in command:
             try:
                 tokens = shlex.split(word)
@@ -1042,11 +1064,117 @@ def harness_go_packages(checkout, args):
     return packages
 
 
-def head_jobs(checkout, units, listing):
-    """The `job` lines, and the tests the steps of each job that runs in every merge group name."""
-    import yaml  # the runners' and the pod's python3 carry PyYAML, as bazel-select.sh's reader does
+def native_command(checkout, command, directory):
+    """Run a native framework's inventory command, never its test execution."""
+    key = (directory, tuple(command))
+    if key in checkout._native:
+        return checkout._native[key]
+    try:
+        done = subprocess.run(command, cwd=checkout.root / directory, capture_output=True, text=True)
+    except OSError as error:
+        raise Failed(f"native inventory {shlex.join(command)} in {directory}: {error}") from error
+    if done.returncode:
+        raise Failed(f"native inventory {shlex.join(command)} in {directory} exits {done.returncode}: "
+                     f"{done.stderr.strip() or done.stdout.strip()}")
+    checkout._native[key] = done.stdout
+    return done.stdout
 
-    sys.path.insert(0, str(HERE.parent / ".github" / "scripts"))
+
+def suites(entries):
+    """Each Playwright suite, including its nested suites."""
+    for suite in entries:
+        yield suite
+        yield from suites(suite.get("suites", []))
+
+
+def native_step_tests(checkout, step, *, list_live=True):
+    """A native step's tests; with list_live=False, dynamic commands are declarations only."""
+    run = step.get("run")
+    if not isinstance(run, str):
+        return set()
+    base = step.get("working-directory") or "."
+    held = set()
+    for word in re.split(r"[\s'\"`;|&()<>=]+", run):
+        if STEP_HARNESS.fullmatch(word):
+            path = os.path.normpath(os.path.join(base, word))
+            if checkout.exists(path):
+                held.add(("harness", path))
+    for line in run.replace("\\\n", " ").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if "go_legs.py" in line:
+            legs = (step.get("_matrix") or {}).get("leg") or []
+            if not isinstance(legs, list) or not legs:
+                raise Failed(f"native go_legs.py command has no static leg matrix: {line}")
+            for leg in legs:
+                expanded = re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", str(leg), line)
+                expanded = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(len(legs)), expanded)
+                command = shlex.split(expanded)
+                pipe = command.index("|") if "|" in command else len(command)
+                lister = command[:pipe]
+                if "${{" in " ".join(lister):
+                    raise Failed(f"unresolved native go_legs.py inventory: {line}")
+                if not list_live:
+                    at = next((at for at, word in enumerate(lister) if os.path.basename(word) == "go_legs.py"), None)
+                    if at is None or len(lister) < at + 3:
+                        raise Failed(f"native go_legs.py command names no module and job: {line}")
+                    skips = tuple(pattern for flag in ("--skip", "-skip")
+                                  if (pattern := bazel_patterns.flag_value(command, flag)) is not None)
+                    held.add(("go-lister", (lister[at + 1], lister[at + 2], skips)))
+                    continue
+                packages = shlex.split(native_command(checkout, lister, base))
+                tags, race, _ = go_flags(shlex.split(str((step.get("_env") or {}).get("GOFLAGS", ""))) + command)
+                for package in packages:
+                    if not package.startswith("-"):
+                        path = os.path.normpath(os.path.join(base, package))
+                        if checkout.go_test_files(path):
+                            held.add(("go", go_test(path, tags, race)))
+            continue
+        command = command_words(line)
+        if command and command[0].endswith(".sh"):
+            path = os.path.normpath(os.path.join(base, command[0]))
+            if checkout.exists(path):
+                held.add(("harness", path))
+        for at in range(len(command)):
+            if command[at:at + 3] in (["python3", "-m", "unittest"], ["python", "-m", "unittest"]):
+                held |= {("python", module) for module in command[at + 3:]
+                         if not module.startswith("-") and not is_operator(module)}
+            if command[at] != "bun":
+                continue
+            words = command[at:]
+            expanded = script_words(checkout, base, words)
+            if expanded[:2] == ["playwright", "test"]:
+                if not list_live:
+                    held.add(("native-command", (base, tuple(words))))
+                    continue
+                text = native_command(checkout, words + ["--list", "--reporter=json"], base)
+                try:
+                    report = json.loads(text)
+                except ValueError as error:
+                    raise Failed(f"native Playwright listing is not JSON in {base}: {error}") from error
+                if report.get("errors"):
+                    raise Failed(f"native Playwright listing reports errors: {report['errors']}")
+                test_dir = (report.get("config") or {}).get("rootDir", base)
+                tests = set()
+                for suite in suites(report.get("suites", [])):
+                    for spec in suite.get("specs", []):
+                        path = os.path.relpath(Path(test_dir, spec["file"]), checkout.root)
+                        for test in spec.get("tests", []):
+                            tests.add(("browser", f"{path} project={test['projectName']}"))
+                if not tests:
+                    raise Failed(f"native Playwright listing names no test in {base}")
+                held |= tests
+            else:
+                tests = bun_words(checkout, base, words)
+                if tests is not None:
+                    held |= {("bun", path) for path in bun_tests(base, tests, checkout.files())}
+    return held
+
+
+def head_jobs(checkout, units, listing):
+    """Job admission and native tests, preserving each caller's actual event eligibility."""
+    import yaml
+
     import ci_ok_classes
 
     workflow = checkout.root / ".github" / "workflows" / "ci.yaml"
@@ -1057,49 +1185,78 @@ def head_jobs(checkout, units, listing):
         raise Failed(f"ci-ok-classes.jq could not read {workflow}: {error}") from error
     exempt = json.loads((document.get("env") or {}).get("CI_OK_EXEMPT") or "[]")
     always = set(classes.get("always_run", []))
+    native = ci_ok_classes.native_fallbacks(document, classes)
     for job in document.get("jobs", {}):
-        if job in units:
+        if job in native:
+            eligibility = ("pull-request-only" if job in classes.get("pull_request_only", []) else
+                           "merge-group-only" if job in classes.get("merge_group_only", []) else
+                           "runs in every eligible merge group")
+            detail = f"native fallback, {eligibility}; output {native[job]} has no own graph gate"
+            if job in units:
+                detail += "; modelled sibling units " + ", ".join(sorted(units[job]))
+            listing.add("job", job, job, detail)
+        elif job in units:
             listing.add("job", job, job, "units " + ", ".join(sorted(units[job])))
         elif job in always:
             listing.add("job", job, job, "always_run, which runs in every merge group")
         elif job in exempt:
             listing.add("job", job, job, "CI_OK_EXEMPT, which runs in every merge group")
-    for job in sorted(always):
-        for source, step in job_steps(checkout, document, job, ".github/workflows/ci.yaml", set()):
-            run = step.get("run")
-            if not isinstance(run, str):
+        elif job in classes["selected_by"]:
+            listing.problems.append(f"{job}: graph-backed output {classes['selected_by'][job]} has no Bazel unit")
+    for job in sorted(always | set(native)):
+        for source, step in job_steps(checkout, document, job, ".github/workflows/ci.yaml", set(),
+                                      native_only=job in native):
+            if job in native:
+                held = native_step_tests(checkout, step)
+            else:
+                # Always-run infrastructure steps retain their existing file inventory.
+                held = set()
+                for word in re.split(r"[\s'\"`;|&()<>=]+", str(step.get("run") or "")):
+                    if TEST_FILE.search(word):
+                        for path in (os.path.normpath(os.path.join(step.get("working-directory") or ".", word)),
+                                     os.path.normpath(word)):
+                            if checkout.exists(path):
+                                held.add((file_kind(path), path))
+                                break
+            if not held:
                 continue
-            base = step.get("working-directory") or "."
-            for word in re.split(r"[\s'\"`;|&()<>=]+", run):
-                if not TEST_FILE.search(word):
-                    continue
-                for path in (os.path.normpath(os.path.join(base, word)), os.path.normpath(word)):
-                    if checkout.exists(path):
-                        kind = file_kind(path)
-                        listing.add(kind, path, job, f"its step \"{step.get('name') or run.splitlines()[0]}\" of {source}")
-                        break
+            detail = f"its {'native ' if job in native else ''}step \"{step.get('name') or step['run'].splitlines()[0]}\" of {source}"
+            for kind, test in held:
+                listing.add(kind, test, job, detail)
 
 
-def job_steps(checkout, document, job, source, seen):
-    """(workflow, step) of each step the job runs, through the workflows it calls."""
+def job_steps(checkout, document, job, source, seen, native_only=False, inputs=None):
+    """Steps through local calls with known typed inputs and defaults; unknown gates remain
+    possible. Modelled execution units stay out of a native inventory."""
     definition = document.get("jobs", {}).get(job) or {}
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
         import yaml
+        from ci_router_outputs import Evaluator, Refused, runs, workflow_inputs
 
         called = uses[2:]
         if called in seen:
             return
-        seen.add(called)
+        seen = seen | {called}
         inner = yaml.safe_load((checkout.root / called).read_text())
-        for name in inner.get("jobs", {}):
-            yield from job_steps(checkout, inner, name, called, seen)
+        given = workflow_inputs(inner, definition.get("with") or {}, {"inputs": inputs or {}})
+        for name, entry in inner.get("jobs", {}).items():
+            try:
+                if not runs(entry, Evaluator({"inputs": given}), f"{called} job {name}"):
+                    continue
+            except Refused:
+                pass
+            yield from job_steps(checkout, inner, name, called, seen, native_only, given)
         return
-    default = ((definition.get("defaults") or {}).get("run") or {}).get("working-directory")
+    env = {**(document.get("env") or {}), **(definition.get("env") or {})}
+    if native_only and any(re.fullmatch(r"BAZEL_UNIT(?:_\d+)?", key) for key in env):
+        return
+    default = ((definition.get("defaults") or document.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
         if default and "working-directory" not in step:
             step = {**step, "working-directory": default}
-        yield source, step
+        yield source, {**step, "_env": {**env, **(step.get("env") or {})},
+                       "_matrix": (definition.get("strategy") or {}).get("matrix") or {}}
 
 
 def held_by_units(units, rules, checkout, listing):

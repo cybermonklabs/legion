@@ -340,7 +340,7 @@ func standAtAcceptance(t *testing.T, r *causalRig, sequence int64) {
 			if open == (record.StepEntry{}) {
 				break
 			}
-			if _, ended, err := r.records.EndStepStart(ctx, tx, mnwChild, open.Place); err != nil || !ended {
+			if _, ended, err := r.records.EndStepStart(ctx, tx, mnwChild, open.Place, ""); err != nil || !ended {
 				return fmt.Errorf("end the run %+v of %s before its acceptance: ended %t, %v", open, mnwChild, ended, err)
 			}
 		}

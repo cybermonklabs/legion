@@ -25,8 +25,7 @@
 # -timeout bounds each package's test binary, not the run, since go test runs the packages
 # several at a time, so a caller that must bound the run sets a limit of its own (under Bazel,
 # the harness's test timeout does).
-# `--skip PATTERN` is go test's -skip, which leaves tests out of the run. No CI step passes it:
-# the envoy-go jobs run the module's tests as Bazel targets and count their skips with --report.
+# `--skip PATTERN` is go test's -skip, which leaves tests out of the run.
 # go test reports nothing for a test -skip leaves out, so it is neither run nor counted as a skip
 # here.
 # `--count-table` runs every PACKAGE and counts the skips of DEFAULT_PACKAGES' packages (less
@@ -99,6 +98,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestRelatedCheckLatencyOnRecallCo
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy
 github.com/sjawhar/envoy/internal/dispatch/api TestAsOfCostOnACorpusCopy is a measurement on a copy of the production event log that DISPATCH_ASOF_CORPUS_URL names (as_of_cost_test.go says how to make one), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAsOfMeaningCostOnASyntheticCorpus is a measurement on a synthetic corpus at the counts of production in the database DISPATCH_ASOF_SYNTHETIC_URL names (as_of_meaning_cost_test.go says how to run it), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestExpertPressRoutesOnSeededCorpus is a measurement on a disposable clone of the expert-press seed that DISPATCH_EXPERT_PRESS_DATABASE_URL names (cmd/dispatch/README.md, Expert press corpus, says how to run it), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestThreadPagesHoldTheirBoundOnTheLargestIssues is a measurement on a database DISPATCH_BENCH_DATABASE_URL names, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestStatementTimings is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (benchtime.Open), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine

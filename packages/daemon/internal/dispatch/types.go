@@ -61,7 +61,9 @@ type Client interface {
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
 	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
-	// ISSUE_CHANGED rather than written over. The outbox's status row writes through it.
+	// ISSUE_CHANGED rather than written over. The outbox's status row writes through it, but the
+	// todo that starts a next change goes marked (SetStatusMarked), and through it only where
+	// Dispatch does not serve that route.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	// SetStatusAtKeyed is SetStatusAt under key (IdempotencyKeyHeader), whose answer reads as a
 	// Verdict (VerdictOf): every status write the daemon makes for a caller who asked for it goes
@@ -76,6 +78,16 @@ type Client interface {
 	// sign_off and close_root write their status with it, before the daemon records the
 	// acceptance or the close.
 	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)
+	// SetStatusMarked is SetStatusAt marked with writeID, a UUID of the caller's own, which
+	// Dispatch stores on the write's own issue event (`write_id`) and on no other, so the caller
+	// tells that event from any other write's: POST /api/v2/issues/{key}/status-writes, fenced on
+	// issue.LastSeq, under a key of the write, that sequence and keyRound, the count of the
+	// refusals that wrote nothing which the caller sent the write again after. Dispatch stores a
+	// given UUID on at most one event, so a writeID an event already carries is refused 409
+	// WriteIDTaken. The outbox sends the todo that starts a next change with it
+	// (record.NextChangeStatusRow). Its error, nil included, reads as a Verdict (VerdictOf), and a
+	// Dispatch that does not serve the route answers its router's 404 (NoRouteAtV2).
+	SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error)
 	// ReleaseClaim clears the issue's Dispatch claim through DELETE
 	// /api/v1/issues/{key}/claim, as the daemon's own session. Dispatch answers 409
 	// ISSUE_CLAIMED when this caller may not release the holder, and 409 CLAIM_CONTENDED when
@@ -148,6 +160,10 @@ type Client interface {
 	// record id of the issue, with the run's identity in write, on the record's experiment route.
 	// Dispatch writes each field once, so a pair sent again changes nothing.
 	PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error
+	// PutStepCommits writes the commits a run of the record id of the issue started and ended at,
+	// with the record's identity out of write, on the record's commits route. Dispatch writes each
+	// field once, so commits sent again change nothing.
+	PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error
 	// PutPlan writes the plan one run of the issue carries out onto Dispatch's plan id of the
 	// issue. Its source, document, version and tasks are one fact: a write whose version is above
 	// the version Dispatch holds replaces all four, and one at or below it changes nothing (a
@@ -188,8 +204,8 @@ type RoleHolder struct {
 // leaves out, and it takes a text field sent as "" as left out; a time and ReturnedTo are pointers
 // because their zero is a value (a moment, and the retro's place 0). Answers is a pointer because
 // an empty list is a value too, a step with no call, apart from not knowing. It mirrors the
-// record's own StepRecord, the rating and the experiment aside, because this package imports no
-// record of the daemon's.
+// record's own StepRecord, the rating, the experiment and the commits aside, because this package
+// imports no record of the daemon's.
 type StepWrite struct {
 	Task       string        `json:"task"`
 	Step       int           `json:"step"`
@@ -207,6 +223,13 @@ type StepWrite struct {
 	Result     *string       `json:"result,omitempty"`
 	ReturnedTo *int          `json:"returned_to,omitempty"`
 	Report     *string       `json:"report,omitempty"`
+}
+
+// identity is w's identity fields alone, every field the write may not know left out: the body a
+// write of a route beside the step route carries beside its own fields, which makes the record
+// where the run's start and end have not landed yet (HTTPClient.PutStepExperiment, PutStepCommits).
+func (w StepWrite) identity() StepWrite {
+	return StepWrite{Task: w.Task, Step: w.Step, Kind: w.Kind, Role: w.Role, Type: w.Type, Agent: w.Agent, Generation: w.Generation}
 }
 
 // ModelCalls is one model that answered a step's agent and the calls it answered, as Dispatch's
@@ -236,6 +259,17 @@ type PlanRating struct {
 type StepExperiment struct {
 	Experiment string `json:"experiment"`
 	Variant    string `json:"variant"`
+}
+
+// StepCommits is what the record's commits route takes beside the run's identity
+// (HTTPClient.PutStepCommits): the commit the run started at, its task's head then, and the commit
+// it ended at, the one the ending completion or review decision named, else its task's head then,
+// each 40 lowercase hexadecimal digits. Each is "" where the write names none, and left out of the
+// body then, which Dispatch takes as stating nothing. It mirrors the record's own StepRecord's two
+// fields of the same names, because this package imports no record of the daemon's.
+type StepCommits struct {
+	StartCommit string `json:"start_commit,omitempty"`
+	EndCommit   string `json:"end_commit,omitempty"`
 }
 
 // PlanWrite is the body of a plan's write, as Dispatch's route takes it, the actor aside: the run
@@ -1061,6 +1095,17 @@ func Contended(err error) bool {
 // the two spellings change together.
 const ParentContended = "PARENT_CONTENDED"
 
+// WriteIDTaken is Dispatch's 409 to a marked status write (HTTPClient.SetStatusMarked) whose UUID
+// an event already carries, on that issue or another: Dispatch stores a given UUID on at most one
+// event, so the write wrote nothing
+// (packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go, which
+// answers apicode.WriteIDTaken). Dispatch judges the request's fence first, so the event that
+// carries the UUID stands at or below the request's sequence, or on another issue. PermanentRefusal
+// takes it as permanent, as it takes every coded 409 but two; the outbox reads the issue's whole
+// log first (internal/daemon's nextChangeWrite.answer, which calls recover after 0). No mechanism
+// shares a value between this module and Dispatch's, so the two spellings change together.
+const WriteIDTaken = "WRITE_ID_TAKEN"
+
 // IssueClaimed and ClaimContended are Dispatch's own spellings of the two 409s a claim release
 // meets, neither of them final: ISSUE_CLAIMED is the holder still holding the claim
 // (packages/envoy/internal/dispatch/api/issue_claim.go, writeClaimError), and CLAIM_CONTENDED is
@@ -1104,6 +1149,22 @@ const (
 	noRouteCodeV2        = "NO_ROUTE"
 	noRouteMessagePrefix = "no route for "
 )
+
+// NoRouteAtV2 is whether err is a Dispatch process's answer that it has no route for a request
+// under /api/v2: its router's 404 under the code NO_ROUTE
+// (packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;
+// testdata/issue-row/no-route-status-writes-v2.json). Only the router answers that code, so the
+// code alone tells its answer from a handler's own 404, ISSUE_NOT_FOUND among them, with no
+// reading of the message, as NoRoute needs under /api/v1. A Dispatch older than the marked status
+// write (HTTPClient.SetStatusMarked) answers it so, and so does the older build while a release
+// rolls out: no handler ran, and nothing was written. No mechanism shares a value between this
+// module and Dispatch's, so the spellings change together.
+func NoRouteAtV2(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteAtV2Code
+}
+
+const noRouteAtV2Code = "NO_ROUTE"
 
 // PermanentRefusal is a write Dispatch will refuse the same way however many times it is made:
 // the issue is gone, or what it carries is something Dispatch will not take. Only a refusal

@@ -69,6 +69,7 @@ env:
 
 jobs:
   envoy-go-build:
+    name: envoy-go-build-share
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives
     # on. The pack step below builds those archives as the release does, with no CGO_ENABLED, and
     # Go turns cgo on for a native build where gcc is present and off for a cross build: on this
@@ -275,6 +276,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-build
@@ -290,6 +292,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['services'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: services
@@ -309,6 +312,7 @@ jobs:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin

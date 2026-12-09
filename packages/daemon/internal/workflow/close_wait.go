@@ -63,6 +63,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return closeView{}, err
 	}
+	checks = slices.DeleteFunc(checks, func(c record.ProductionCheck) bool { return c.ReplacedAssessment(issue) })
 	defects, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return closeView{}, err
@@ -292,9 +293,9 @@ const (
 // readFailedCause is the cause of a stored read that failed, with what the read said of why.
 func readFailedCause(failure string) string { return "the read failed: " + failure }
 
-// unreadCause is why the newest read does not count: none since the entry, a failed one, one in
-// flight across the entry, an answer that does not decode, or checks whose bases name no merge
-// commit of the newest merge, with what Dispatch said of each where it said anything.
+// unreadCause is why the newest read does not count: none since the entry, a failed one,
+// one in flight across the entry, an undecodable answer, or a check without a basis that
+// counts for the recorded merge. It includes Dispatch's diagnostics where available.
 func unreadCause(issue record.Issue, view closeView) string {
 	read := view.facts.Read
 	switch {
@@ -313,7 +314,7 @@ func unreadCause(issue record.Issue, view closeView) string {
 			said = append(said, fmt.Sprintf("%s: %s", check.BlockID, check.ComparedNothing))
 		}
 	}
-	cause := fmt.Sprintf("no basis of the read names the merge commit %s", issue.Merge.SHA)
+	cause := fmt.Sprintf("the read has a check whose basis does not count for recorded merge commit %s", issue.Merge.SHA)
 	if len(said) > 0 {
 		cause += ". Dispatch said:" + bulleted(said)
 	}
@@ -333,7 +334,8 @@ func worksOpenChange(issue record.Issue) bool {
 // checksJudged says whether a read of issue's checks lands on a judge: the close of an issue in
 // verifying (judgeClose), or the next change it works (worksOpenChange, judgeOpenChange). The
 // events that only a fresh read lets a judge decide on, a withdrawal and a new version or approval
-// of the Verification document, ask for that read where this holds.
+// of the Verification document, ask for that read where this holds, and a parked change asks for
+// none.
 func checksJudged(issue record.Issue) bool {
 	return issue.Phase == phase.Verifying || worksOpenChange(issue)
 }
@@ -385,10 +387,11 @@ func (e *Engine) publishWait(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return e.enqueue(ctx, tx, issue.Key, record.CloseWaitPublish{Generation: issue.Generation})
 }
 
-// closeReadAgain is when a read that did not decide is made again (readAgainSince): one whose
-// basis named no merge commit of the newest merge, or one with a check Dispatch could not place
-// or read. It is as long after now as the wait has stood so, between a minute and an hour, so a
-// merge Dispatch orders soon is read soon and one it never orders costs a read an hour.
+// closeReadAgain is when a read that did not decide is made again (readAgainSince): one with a
+// check whose basis does not count for the recorded merge (record.CloseWait.Unread), or one with a
+// check Dispatch could not place or read. It is as long after now as the wait has stood so, between
+// a minute and an hour, so a merge Dispatch orders soon is read soon and one it never orders costs
+// a read an hour.
 func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 	wait := min(max(now.Sub(unreadSince), time.Minute), time.Hour)
 	return now.Add(wait)
@@ -540,15 +543,17 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 
 // openCheckAtRead opens the production check of issue, which waits in verifying, at a fresh read
 // (D6): a read that counts, made after the issue's newest entry into verifying with each check's
-// basis at the newest merge (record.CloseWait.Unread), with nothing beneath it in the workflow, no
-// reason of a next change waiting, a reported one or a check Dispatch computes as failed, and no
-// change open, where no check stands for the issue's merge (checkStands, openCheck): in verifying,
-// only a check the close's production term counts, of the issue's generation and merge
+// basis counting for the recorded merge (record.CloseWait.Unread; an after_merge check's by
+// record.CloseFacts.AfterMergeBasis), with nothing beneath it in the workflow, no reason of a next
+// change waiting, a reported one or a check Dispatch computes as failed, and no change open, where
+// no check stands for the issue's merge (checkStands, openCheck): in verifying, only a check the
+// close's production term counts, of the issue's generation and merge
 // (record.ProductionCheck.CountsFor), since the opening and the term read one rule, or the close
 // would wait for an opening that nothing makes. So the bound never counts from a read that names an
-// earlier merge, and a fail's next change opens the check of its own merge. A merged root whose
-// children still run opens its check at the read its last child's leave queues, so its bound
-// counts from that open. A project that runs no production check opens nothing.
+// earlier merge, and a fail's next change opens the check of its own merge. A read that counts at a
+// later merge opens the check of the recorded merge all the same. A merged root whose children
+// still run opens its check at the read its last child's leave queues, so its bound counts from
+// that open. A project that runs no production check opens nothing.
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if e.checkRole() == "" {
 		return nil
@@ -576,12 +581,11 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.openCheck(ctx, tx, issue, issue.Merge, lingers)
 }
 
-// resultChanged is a change of what Dispatch computes for an issue's checks
-// (intake.DispatchResultChanged): a result recorded or retracted, a pull request's move, or a
-// deploy. It reads the issue once and takes one path. An issue in verifying has its checks read
-// again, since none of these decides a check, and a result recorded after the production check
-// closed as not run opens one more look (lookAfterNotRun). A done issue that this release closed
-// on its checks tells the controller of a fail (tellClosedCheckFailed).
+// resultChanged asks for a fresh read after a result, pull-request move or deploy.
+// In verifying, a recorded result may also reopen a not_run look. While a next change carries a
+// production failure, a recorded result may request that failure's assessment at the retained
+// merge. A read alone is no trigger.
+// A done issue that this release closed on its checks tells the controller of a fail.
 func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchResultChanged) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil || issue == nil {
@@ -599,21 +603,25 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// An open next change ends when each of its reasons is resolved, a check's by its pass, so a
 	// result's event reads the checks for it as for an issue in verifying (judgeOpenChange).
 	if record.OnNextChange(*issue) {
+		if err := e.reassessAfterResult(ctx, tx, *issue, fact); err != nil {
+			return intake.Result{}, err
+		}
 		return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
 	}
 	return intake.Result{}, nil
 }
 
 // lookAfterNotRun opens one more look when a result is recorded for a Verification check
-// without a pass in the newest read. A result at a merge commit of the current generation
-// selects only that merge's check. A result at any other commit selects every check of the
-// current generation that closed not_run. This includes results recorded at a later build
-// commit or a pull request's final head.
+// without a pass in the newest read, on an issue in verifying. A result at a merge commit of the
+// current generation selects only that merge's check. A result at any other commit selects every
+// check of the current generation that closed not_run. This includes results recorded at a later
+// build commit or a pull request's final head. An assessment that a corrective merge replaced
+// (record.ProductionCheck.ReplacedAssessment) is never selected.
 // No timer or deploy opens such a look. The check opens in place, with Last set and the look
 // counted on. Earlier rows and reports remain fenced by OpenedAt and look number. RelookSeq
 // records the event per check so a redelivery cannot reopen it again.
 func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchResultChanged) error {
-	if fact.Verdict == "" || fact.Check == "" {
+	if fact.Verdict == "" || fact.Check == "" || issue.Generation == 0 {
 		return nil
 	}
 	var candidates []record.ProductionCheck
@@ -629,39 +637,114 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 	if len(candidates) == 0 {
 		var err error
 		candidates, err = e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
-		if err != nil || len(candidates) == 0 || issue.Generation == 0 {
+		if err != nil {
 			return err
 		}
 	}
-	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
-	if err != nil || read == nil || len(read.Answer) == 0 {
+	reopens := func(c record.ProductionCheck) bool {
+		return !c.ReplacedAssessment(issue) && !c.Open() && c.Outcome == record.CheckNotRun && fact.Seq > c.RelookSeq
+	}
+	// The no-candidate path reads and decodes no Verification document.
+	if !slices.ContainsFunc(candidates, reopens) {
+		return nil
+	}
+	blocks, err := e.newestReadChecks(ctx, tx, issue.Key)
+	if err != nil || !slices.ContainsFunc(blocks, func(block dispatch.CheckBlock) bool {
+		return block.BlockID == fact.Check && block.PassStands.Answer != dispatch.PassStandsYes
+	}) {
 		return err
 	}
-	var answer record.CheckReadAnswer
-	if err := json.Unmarshal(read.Answer, &answer); err != nil {
-		return nil
-	}
-	withoutPass := false
-	for _, block := range answer.Results.Checks {
-		if block.BlockID == fact.Check && block.PassStands.Answer != dispatch.PassStandsYes {
-			withoutPass = true
-		}
-	}
-	if !withoutPass {
-		return nil
-	}
 	for _, check := range candidates {
-		if check.Open() || check.Outcome != record.CheckNotRun || fact.Seq <= check.RelookSeq {
+		if !reopens(check) {
 			continue
 		}
 		check.ClosedAt, check.Outcome, check.RelookSeq = nil, "", fact.Seq
 		e.logOnCommit(ctx, "workflow: a result after the production check closed as not run opens one more look", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
-		if err := e.startLook(ctx, tx, issue, &check, wakeResult, fmt.Sprintf("%s, recorded after the check closed as not run", fact.Check), true); err != nil {
+		if err := e.startLook(ctx, tx, issue, &check, wakeResult, fact.Check+", recorded after the check closed as not run", true); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// reassessAfterResult requests the assessment of the production failures an open next change
+// carries, at the merge the change retained, when a result is recorded for a check a production
+// look runs (productionLookBlock) in the newest read. The stored wait supplies the carry
+// (record.ProductionCheck.Reassesses).
+// A result at or below the report prefix of the merge requests nothing: the greatest result floor
+// (record.ProductionCheck.ResultFloor) of the issue's checks of that merge, whatever their
+// generation. Each fail, and each last-look pending that closed an assessment, read its floor
+// before it was applied. So a result its checking agent recorded before reporting, its own or a
+// sibling check's, is no new evidence however late it is delivered, and the failing check the
+// change started from fences its own results before any assessment exists. A result above the
+// floor may request one look, whatever its verdict. 0, a floor no such report wrote, fences nothing.
+// Opening and look IDs still fence each report. A corrective merge replaces the assessment
+// (record.ProductionCheck.ReplacedAssessment), and no result reopens it after that.
+func (e *Engine) reassessAfterResult(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchResultChanged) error {
+	if fact.Verdict == "" || fact.Check == "" || issue.Generation == 0 || e.checkRole() == "" {
+		return nil
+	}
+	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	// check is the newest unreplaced check of this generation at the retained merge, the one
+	// productionCheckOfMerge picks; floor is the report prefix of every check of that merge.
+	var check *record.ProductionCheck
+	var floor int64
+	for i := range checks {
+		if !checks[i].OfMerge(issue.Merge) {
+			continue
+		}
+		floor = max(floor, checks[i].ResultFloor)
+		if checks[i].Generation == issue.Generation && !checks[i].ReplacedAssessment(issue) {
+			check = &checks[i]
+		}
+	}
+	bound := check
+	if bound == nil {
+		bound = &record.ProductionCheck{Issue: issue.Key, Generation: issue.Generation,
+			Repo: issue.Merge.Repo, Number: issue.Merge.Number, MergeSHA: issue.Merge.SHA}
+	}
+	if !bound.Reassesses(issue) || check != nil && fact.Seq <= check.RelookSeq {
+		return nil
+	}
+	if fact.Seq <= floor {
+		e.logOnCommit(ctx, "workflow: a result recorded before the merge's newest closing report requests no production assessment",
+			"issue", issue.Key, "mergeCommit", issue.Merge.SHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq, "resultFloor", floor)
+		return nil
+	}
+	blocks, err := e.newestReadChecks(ctx, tx, issue.Key)
+	if err != nil || !slices.ContainsFunc(blocks, func(block dispatch.CheckBlock) bool {
+		return block.BlockID == fact.Check && productionLookBlock(block)
+	}) {
+		return err
+	}
+	if check == nil {
+		return e.openCheckWithSeq(ctx, tx, issue, issue.Merge, false, fact.Seq, wakeResult,
+			fmt.Sprintf("%s, recorded while next change %d carries a production failure", fact.Check, issue.NextChange))
+	}
+	check.RelookSeq = fact.Seq
+	if check.Open() || check.Outcome != record.CheckNotRun && check.Outcome != record.CheckDefect {
+		return e.store.PutProductionCheck(ctx, tx, *check)
+	}
+	check.ClosedAt, check.Outcome = nil, ""
+	e.logOnCommit(ctx, "workflow: a recorded result opens another production assessment look", "issue", issue.Key,
+		"mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
+	return e.startLook(ctx, tx, issue, check, wakeResult, fact.Check+", recorded after the production assessment closed", true)
+}
+
+func (e *Engine) newestReadChecks(ctx context.Context, tx pgx.Tx, issue string) ([]dispatch.CheckBlock, error) {
+	read, err := e.store.NewestCheckRead(ctx, tx, issue)
+	if err != nil || read == nil || read.Failure != "" || len(read.Answer) == 0 {
+		return nil, err
+	}
+	var answer record.CheckReadAnswer
+	if json.Unmarshal(read.Answer, &answer) != nil {
+		return nil, nil
+	}
+	return answer.Results.Checks, nil
 }
 
 // lookAfterNotRunRead opens one more look, the last, on each check of the issue's generation
@@ -699,7 +782,7 @@ func (e *Engine) lookAfterNotRunRead(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	for _, check := range checks {
-		if check.Outcome != record.CheckNotRun || check.ClosedAt == nil || !read.ReadAt.After(*check.ClosedAt) || check.LastWakeKind == wakeRead {
+		if check.ReplacedAssessment(issue) || check.Outcome != record.CheckNotRun || check.ClosedAt == nil || !read.ReadAt.After(*check.ClosedAt) || check.LastWakeKind == wakeRead {
 			continue
 		}
 		check.ClosedAt, check.Outcome = nil, ""
@@ -721,7 +804,7 @@ func (e *Engine) productionCheckOfMerge(ctx context.Context, tx pgx.Tx, issue re
 		return nil, err
 	}
 	for i := range slices.Backward(checks) {
-		if checks[i].OfMerge(merge) {
+		if !checks[i].ReplacedAssessment(issue) && checks[i].OfMerge(merge) {
 			return &checks[i], nil
 		}
 	}
@@ -740,18 +823,13 @@ func sameProductionHold(was, item record.WaitProduction) bool {
 // newest read: each such check with its answer and reason, and the check's outcome (D5, D6).
 func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) error {
 	var without []string
-	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
+	blocks, err := e.newestReadChecks(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
-		var answer record.CheckReadAnswer
-		if err := json.Unmarshal(read.Answer, &answer); err == nil {
-			for _, block := range answer.Results.Checks {
-				if block.PassStands.Answer != dispatch.PassStandsYes {
-					without = append(without, fmt.Sprintf("%s (%s)", block.BlockID, strings.Trim(block.PassStands.Answer+", "+block.PassStands.Reason, ", ")))
-				}
-			}
+	for _, block := range blocks {
+		if block.PassStands.Answer != dispatch.PassStandsYes {
+			without = append(without, fmt.Sprintf("%s (%s)", block.BlockID, strings.Trim(block.PassStands.Answer+", "+block.PassStands.Reason, ", ")))
 		}
 	}
 	if check.Outcome != record.CheckNotRun && len(without) == 0 {
@@ -793,7 +871,7 @@ func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.I
 // item came, went or changed its state, makes its one close-wait.md row due (publishWait), tells
 // the owning architect at once of a check newly failed, newly unknown for a pass and a fail at one
 // commit, or newly changed without approval, and reads again later a read that did not decide: a
-// basis named no merge commit of the newest merge, or Dispatch could not place or read a check.
+// check's basis did not count for the recorded merge, or Dispatch could not place or read a check.
 func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	return e.judgeCloseNoting(ctx, tx, issue, nil)
 }
@@ -866,9 +944,11 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 
 // readAgainSince is since when stored, the stored wait of view, has waited for what only a read
 // again decides, and false where it waits for nothing of the kind (D4). That is a read that
-// counts after the entry with a basis naming no merge commit of the newest merge (Unread), and
-// each check Dispatch answers unknown because it could not place a result or could not make the
-// read (not_placed, read_failed). The earliest of their since sets the backoff (closeReadAgain).
+// answered after the entry and left the wait unread, a check's basis not counting for the recorded
+// merge (Unread), and each check Dispatch answers unknown because it could not place a result or
+// could not make the read (not_placed, read_failed). Such a check at a basis that counts is listed
+// whether that basis is the recorded merge or a later one (record.CloseFacts.AfterMergeBasis), so
+// each is read again alike. The earliest of their since sets the backoff (closeReadAgain).
 // storeWait asks it for the close of an issue in verifying and for an open next change
 // (judgeOpenChange), which ends with no pull request only at a fresh read.
 func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) {
@@ -895,8 +975,8 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 // check unknown for a pass and a fail at one commit; and checks changed since the approved version,
 // which a person must approve. Under `production_check: off` it also tells, at the first read that
 // counts after the entry, each check with no pass, which an eligible agent must run (D5). A read
-// before it that counted only in part, some checks at no merge commit of the newest merge, told
-// nothing, since it left the wait unread.
+// before it that counted only in part, some check's basis not counting for the recorded merge,
+// told nothing, since it left the wait unread.
 func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait, wait record.CloseWait) error {
 	stood := func(check record.WaitCheck) bool {
 		for _, was := range old.Checks {
@@ -1007,7 +1087,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	return e.leave(ctx, tx, written, "done")
+	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
 }
 
 // closeLingeringMember writes the close of the issue of s, its task that merges, a member of a

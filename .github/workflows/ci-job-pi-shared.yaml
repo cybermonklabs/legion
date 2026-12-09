@@ -26,6 +26,7 @@ on:
 
 jobs:
   pi-shared:
+    name: pi-shared-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 11
     env:
@@ -55,6 +56,7 @@ jobs:
       - name: Run the reached pi-shared targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: pi-shared
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-shared

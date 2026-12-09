@@ -82,6 +82,21 @@ type DispatchIssue struct {
 	// wrote. A Dispatch user's own event is DispatchUser: a confirmation that work never merged and
 	// the asker of a request need that, never PersonActor alone.
 	PersonActor string
+	// WriteID is the UUID of the marked status write that made the event: the `write_id` that
+	// Dispatch's POST /api/v2/issues/{key}/status-writes stores on the issue of its own event and
+	// of no other. The daemon sends that write for the todo that starts a next change
+	// (record.NextChangeStatusRow), so the workflow tells the event of that todo by it from any
+	// other. Empty for an event of any other write, of a Dispatch that does not store it, and for
+	// a fact no event made.
+	WriteID string
+	// WriteSeq is the sequence of the status event that carried WriteID: a decoded event's own
+	// sequence, and for a listed fact the sequence of the status change the boot listing's
+	// preparation took WriteID from (the daemon's listedWrite), which a comment after that change
+	// moves the listing's own sequence (Seq) past. Seq stays the observation's sequence, which the
+	// fences and freshness of the engine and admission read; the workflow tells the write's own
+	// event by WriteSeq and records its match at it (record.StatusWriteID.MatchedSeq). Zero where
+	// WriteID is empty.
+	WriteSeq int64
 	// Requester is who asked for the status the daemon's own write made for a caller
 	// (OwnStatusWrite): the controller, an architect, or a person, the operator's legion issue
 	// status among them, as the write's row names it (record.OwnWriteAsker; the header of
@@ -1453,14 +1468,15 @@ type MergeQueueReadDone struct {
 func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
 // CloseChecksRead is the outbox's read of Dispatch's states for the close of Issue
-// (record.CloseRead), carried back as a fact: never decoded from an event. Generation is the
-// generation captured from the issue before the first Dispatch call, and ReadAt the moment that
-// call began, so a read in flight across an entry into verifying is not taken as a read after it.
-// Answer is what Dispatch answered, in the layout the close's stored read keeps
-// (record.CheckReadAnswer): the results, the results at the newest merge's final head where the
-// close needs them, the issue's children, and the Verification document's approval. It is nil
-// where the read failed, and Failure then says why. The workflow stores it as the issue's newest
-// read (record.CheckRead) and judges the close on it.
+// (record.CloseRead), carried back as a fact: never decoded from an event. Generation is captured
+// from the issue before the first Dispatch call, not from the queued row or after the read.
+// ReadAt is when that call began, so a read in flight across an entry into verifying or a change
+// of generation keeps its earlier identity. Answer is what Dispatch answered, in the layout the
+// close's stored read keeps (record.CheckReadAnswer): the results, the results at the recorded
+// merge's final head where the close needs them, the issue's children, the Verification
+// document's approval, and the directed ancestry GitHub showed for a different selected
+// after_merge basis. It is nil where the read failed, and Failure then says why. The workflow
+// stores it as the issue's newest read (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
 	Issue      string
 	Generation uint64
@@ -2082,9 +2098,16 @@ type ClaimFailed struct {
 	// fills them in where the fact is built (applyTerminal).
 	Budgets supervise.Budgets
 	Limits  supervise.Limits
-	// OpenedAt names a pending check look if there is one, otherwise the check the claim serves.
-	// A fact with no opening keeps the release-before reading.
+	// OpenedAt names the check of the claim's pending look task, or else the check the claim
+	// serves (supervise.Claim.ServingCheck), which a later phase, operator or resume task leaves
+	// in place. A fact with no opening reads the issue's newest check (workflow's claimFailed).
 	OpenedAt time.Time `json:",omitzero"`
+	// PendingLook is the look of the claim's pending task, the zero look for a pending task of no
+	// look: a phase's, an operator's or a resume. Nil means the claim held no pending task, or an
+	// older daemon recorded the fact. Its look number keeps a delayed failure from charging a
+	// newer look, and its zero look tells the workflow that, on an issue working its next change,
+	// the pending task, not the look the claim served, owns the failure.
+	PendingLook *supervise.CheckLook `json:",omitempty"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2101,14 +2124,17 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 // check, even if ServingCheck still points to a look the claim served before.
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	var openedAt time.Time
-	if pending := c.Pending; pending != nil && !pending.CheckLook.OpenedAt.IsZero() {
-		openedAt = pending.CheckLook.OpenedAt
-	} else {
+	var pendingLook *supervise.CheckLook
+	if pending := c.Pending; pending != nil {
+		look := pending.CheckLook
+		pendingLook, openedAt = &look, look.OpenedAt
+	}
+	if openedAt.IsZero() {
 		openedAt = c.ServingCheck().OpenedAt
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
@@ -2387,14 +2413,22 @@ func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 // OpenedAt names the check the route read, so a report cannot count against another merge's check.
 // An older fact with no opening reads as the issue's newest check (workflow's checkNamedOrNewest),
 // as a bound's and a claim failure's do.
+// ResultFloor is the report's prefix in the check's issue's Dispatch event log: the sequence that
+// log had reached (dispatch.Issue.LastSeq) when the route read it, after the checking agent's
+// acknowledged result writes and outside the fact's transaction. The route reads it for a fail, and
+// for a last-look pending that closes a retained-merge assessment as not_run, and refuses such a
+// report it cannot read one for, so a new closing report that needs a prefix never carries 0.
+// 0 belongs to a report that needs no prefix (a pass, an earlier pending or an ordinary final
+// pending), or to an older fact whose prefix is unknown.
 type CheckReport struct {
-	Issue    string
-	Claim    claim.Token
-	Look     int
-	OpenedAt time.Time `json:",omitzero"`
-	Verdict  string
-	Summary  string
-	WakeAt   *time.Time
+	Issue       string
+	Claim       claim.Token
+	Look        int
+	OpenedAt    time.Time `json:",omitzero"`
+	Verdict     string
+	Summary     string
+	WakeAt      *time.Time
+	ResultFloor int64 `json:",omitzero"`
 }
 
 func (f CheckReport) namedIssue() (string, bool) { return f.Issue, true }
@@ -3310,9 +3344,11 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		writes = local.InFlight()
 	}
 	joins := store.CommitScoped(ctx)
+	timing := applyTiming(ctx, joins)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	timing.mark(preparedStage)
 	turn := func() {}
 	if turns, ok := pool.(factTurns); ok && !joins {
 		release, err := turns.FactTurn(ctx)
@@ -3321,15 +3357,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		turn = release
 	}
+	timing.mark(turnedStage)
 	defer turn()
 	var result Result
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it.
-		store.OnCommit(ctx, turn)
+		store.OnCommit(ctx, timing.release(turn))
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
+		timing.mark(lockedStage)
+		defer timing.mark(handledStage)
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err

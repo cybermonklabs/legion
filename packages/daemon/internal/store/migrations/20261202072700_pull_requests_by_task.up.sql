@@ -28,7 +28,7 @@
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
 -- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1;
 -- a rollback past 20261202072600_task_copies too runs this block before that migration's own: this
--- version stands above it, the ways back of a rollback run newest first, and this block reads
+-- version stands above it, and this block reads
 -- plan_tasks.branch, which that one drops. The release before writes each row with `on conflict
 -- (issue)`, which needs the key of one row for each issue, and its record reads and writes the
 -- settled heads by the issue alone. So the block keeps, of each issue, the row on the branch of the

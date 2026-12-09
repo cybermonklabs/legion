@@ -110,10 +110,14 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, ids); err != nil {
 		return nil, err
 	}
-	// The status write is read against the status the record holds now, before the field below
-	// moves it: Dispatch's echo of that write then carries the status the record holds, so it
-	// re-enters nothing (dispatchIssue).
-	if err := e.status(ctx, tx, issue, "todo", ""); err != nil {
+	// The todo is the row of its own kind, record.NextChangeStatusRow (nextChangeStatus), observed
+	// at the status the record holds now, before the field below moves it. The outbox commits a
+	// UUID of the row before it sends the write, and Dispatch stores that UUID on the write's own
+	// event, so dispatchIssue matches the event by it and records it with no move, however far
+	// the record has gone on by the time the event comes back. An echo with no UUID, the write a
+	// Dispatch that does not serve the marked route takes on PATCH, takes the path of any todo, where
+	// a child whose change runs keeps that change (ReenterChild's keepNextChange).
+	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
 		return nil, err
 	}
 	started := issue
@@ -176,6 +180,18 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 // (requestedChangeReasons), so both work it out in this one place.
 func nextGeneration(issue record.Issue) uint64 {
 	return issue.Generation + 1
+}
+
+// nextChangeStatus queues the Dispatch write of the todo that starts issue's next change, as status
+// queues an ordinary move: none where the record already reads todo, and otherwise one row
+// observed at the status the record holds. The row is of its own kind
+// (record.NextChangeStatusWrite), so its event is told apart from any other todo by the UUID the
+// outbox gives it, whatever start of a change queued it.
+func (e *Engine) nextChangeStatus(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if issue.Status == "todo" {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.NextChangeStatusWrite("todo", issue.Status))
 }
 
 // nextChangeReason is the next-change notice: the change's generation, each reason it carries and
@@ -421,12 +437,15 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows, nil
 }
 
-// changeResolved says whether each reason the issue's open change carries is resolved (D7, B08):
-// a check's reason by that check passing in a fresh read of the generation (waitsInRead: a check
-// with no result or an unknown answer has not passed, so it resolves nothing), a reported defect
-// or a request by a withdrawal that ended it, and a production reason by the check this end opens.
-// The other terms of the close are not asked: the open change, the superseded check and the check
-// not yet opened hold nothing here.
+// changeResolved says whether each reason the issue's open change carries is resolved (D7, B08),
+// which only a counted read of the issue's own generation decides (record.CloseWait.Unread: a
+// counted read exists, answered, began after the newest entry into verifying and holds the newest
+// merge for each check). A read begun before the change started is of the generation the change
+// replaced, so even a change whose every reason was withdrawn still waits for a read of its own.
+// A check's reason is resolved by that check passing in that read (waitsInRead: a check with no
+// result or an unknown answer has not passed, so it resolves nothing), a reported defect or a
+// request by a withdrawal that ended it, and a production reason by a fresh production assessment
+// at the retained merge. A results read is not a production assessment.
 func changeResolved(issue record.Issue, view closeView) bool {
 	if view.wait.Unread || view.facts.Read.Generation != issue.Generation {
 		return false
@@ -437,6 +456,9 @@ func changeResolved(issue record.Issue, view closeView) bool {
 		}
 		switch defect.Kind {
 		case record.DefectKindProduction:
+			if !productionRecovered(issue, defect, view.facts.Production, view.facts.Read.ReadAt) {
+				return false
+			}
 		case record.DefectKindCheck:
 			if waitsInRead(view, defect.Check) {
 				return false
@@ -446,6 +468,27 @@ func changeResolved(issue record.Issue, view closeView) bool {
 		}
 	}
 	return true
+}
+
+// productionRecovered reads only the newest assessment bound to this carried failure.
+// Its opening must follow the failure, and a results read must follow its report.
+// Missing legacy identity is not evidence of recovery; a normal corrective merge remains valid.
+func productionRecovered(issue record.Issue, defect record.Defect, checks []record.ProductionCheck, readAt time.Time) bool {
+	for i := range slices.Backward(checks) {
+		check := checks[i]
+		reasons := check.ReassessmentReasons(issue)
+		if len(reasons) == 0 {
+			continue
+		}
+		if !slices.ContainsFunc(reasons, func(reason record.WaitReason) bool { return reason.ID == defect.ID }) ||
+			check.ClosedAt != nil && readAt.Before(*check.ClosedAt) {
+			return false
+		}
+		return defect.Head != "" && check.OfMerge(record.Merge{SHA: defect.Head}) &&
+			defect.Generation < issue.Generation && check.OpenedAt.After(defect.ReportedAt) &&
+			!check.Open() && check.Outcome == record.CheckRecorded
+	}
+	return false
 }
 
 // endChange ends the issue's open next change with no pull request, once each reason it carries

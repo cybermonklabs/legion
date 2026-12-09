@@ -1819,6 +1819,31 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
+	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
+	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
+	// launch, carried on the pause's row. The outbox marks the merger's claim for this row before it
+	// runs it (store.MarkClaimSignOff), so the launch it raises waits in the wake pacing's first
+	// queue (supervise.Claim.SignOffMarked); the pause's row marks it only while the issue stands in
+	// merging on the entry of the start it carries on. The validation refuses it on every row but a
+	// `start` of the merger in merging that carries a task and its entry, or a pause's start of the
+	// merger with no phase, no entry and no task. A release before this key refuses a row that
+	// carries it (DisallowUnknownFields), so the way back of store migration
+	// 20261206053940_sign_off_wake takes it off every supervise row.
+	AfterSignOff bool `json:"afterSignOff,omitempty"`
+}
+
+// signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
+// merging with its task and its entry, or the pause's start of the merger (pods.WakePause) with no
+// phase, no entry and no task, which carries on the launch of that start the pause stopped.
+func signOffStart(value SuperviseRequest) bool {
+	if value.Op != "start" || value.Role != claim.RoleMerger {
+		return false
+	}
+	if value.WakeKind == pods.WakePause {
+		return value.Pause > 0 && value.Phase == "" && value.Entry == 0 && value.Task == ""
+	}
+	return value.Phase == phase.Merging && value.Entry > 0 && value.Task != ""
 }
 
 // StartAt is where a next change's working copy starts (SuperviseRequest.StartAt): Bookmark, the
@@ -2367,7 +2392,8 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // /api/v1/issues/{key}/steps/{id}): the start of the step, its end, or the report alone of a
 // completion that landed after that end (workflow's reportEndedStep). ID is the record's id, a
 // uuid every write of one run of the step computes, and the row's issue column is the issue. Each
-// other field is a field of the route's body under the same name.
+// other field is a field of the route's body under the same name, but the commits (StartCommit and
+// EndCommit), which Dispatch takes on a route of their own.
 //
 // Dispatch writes each field once and keeps every field a write leaves out, so the writes of one
 // run merge in any order and a write that runs again changes nothing. Every write carries the
@@ -2400,6 +2426,11 @@ type StepRecord struct {
 	Result     *string       `json:"result,omitempty"`
 	ReturnedTo *int          `json:"returned_to,omitempty"`
 	Report     *string       `json:"report,omitempty"`
+	// StartCommit and EndCommit are the commits the run of the step started and ended at. Each is
+	// nil where the write does not name it. The release before decodes strictly, so the way back
+	// of 20261208143936_step_commits takes the two off each queued record.
+	StartCommit *string `json:"startCommit,omitempty"`
+	EndCommit   *string `json:"endCommit,omitempty"`
 	// PlanRating is the rating the retro gave the plan, with its reason: the one write that carries
 	// it is the retro's rating, which Dispatch takes on the record's rating route
 	// (dispatch.HTTPClient.PutStep), and every other write leaves it out. It is embedded, so its two
@@ -2561,8 +2592,10 @@ func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 
 // CloseRead reads Dispatch's states of the row's issue's checks (GET /api/v1/issues/{key}/results),
 // its children (dispatch.Client.IssueChildren) and the approval of its Verification document, and
-// carries them back as a fact the judge of the close reads. Generation is the generation the read
-// was queued for. One row stands for an issue at a time.
+// carries them back as a fact the judge of the close reads. Generation is the generation the row
+// was first queued for. A waiting row can outlive that generation: the executor captures the
+// issue's generation before its first Dispatch call and keeps it throughout that read.
+// One waiting row stands for an issue at a time.
 type CloseRead struct {
 	Generation uint64 `json:"generation"`
 }
@@ -4179,6 +4212,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
 		}
+		if value.AfterSignOff && !signOffStart(value) {
+			return fmt.Errorf("a supervise %s of the %s in phase %q is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task and its entry, or a pause's start of that merger with no phase, no entry and no task, is marked so",
+				value.Op, value.Role, value.Phase)
+		}
 	case RoleMessage:
 		if value.Role == "" {
 			return fmt.Errorf("role message requires role")
@@ -4940,7 +4977,7 @@ func namedClaim(named claim.Token, issue string) error {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
 	}
 	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
-		return fmt.Errorf("a supervise row names the claim %q, which is not of the issue %q", named, issue)
+		return fmt.Errorf("a row names the claim %q, which is not of the issue %q", named, issue)
 	}
 	return nil
 }

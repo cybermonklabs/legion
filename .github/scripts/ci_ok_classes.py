@@ -9,10 +9,12 @@ job's class two ways. It needs jq on PATH, as the shell readers do.
 """
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
 PROGRAM = Path(__file__).resolve().parent / "ci-ok-classes.jq"
+SELECT_READ = re.compile(r"steps\.select\.outputs\.([A-Za-z0-9_-]+)", re.I)
 
 
 class Unreadable(Exception):
@@ -31,3 +33,24 @@ def classes(document: dict, program: Path = PROGRAM) -> dict:
     if done.returncode != 0:
         raise Unreadable(done.stderr.strip() or f"jq exited {done.returncode}")
     return json.loads(done.stdout)
+
+
+def select_reads(expression: str) -> set[str]:
+    """The selector outputs an expression reads, in canonical lowercase spelling."""
+    return {name.lower() for name in SELECT_READ.findall(str(expression))}
+
+
+def native_fallbacks(document: dict, classified: dict) -> dict:
+    """Jobs selected by policy rather than their own graph output, mapped to that output.
+
+    A reference to another output can suppress a native call when a modelled lane replaces it.
+    Only the selector's answer for this job's own output makes the admission graph-backed.
+    This classifies callers, not every execution unit of a reusable workflow they call.
+    """
+    selected = classified["selected_by"]
+    outputs = (document.get("jobs", {}).get("changes") or {}).get("outputs") or {}
+    return {
+        job: output
+        for job, output in selected.items()
+        if output in outputs and output.lower() not in select_reads(outputs[output])
+    }

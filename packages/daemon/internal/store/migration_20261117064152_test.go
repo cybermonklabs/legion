@@ -208,18 +208,34 @@ func (s rollBackStore) recordID(place string) string {
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert names it, and no newer-key index answers it.
 // The following list is the schema's higher-stamp inventory, not a way-back execution sequence.
-// This fixture omits those ways back; the operator runs request asker, release claims, pod-resume
-// claim and step suspension first, before production check of each merge, claim launch failure times,
-// release holds, claim start, cap prompt and the older releases. Seventeen higher-stamped migrations
-// are recorded here too, in stamp order:
+// This fixture omits those ways back. The operator runs request asker, result floor, step
+// commits, status write ids for each project that rolls back, sign-off wake, release claims,
+// pod-resume claim and step suspension, in that order, before production check of each merge,
+// claim launch failure times, release holds, claim start, cap prompt and the older releases.
+// The higher-stamped migrations are recorded here too, in stamp order:
 // 20261203110224_claim_session_agent, 20261203131223_step_suspension_and_delivery_agent,
 // 20261203182604_pod_resume_claim, 20261203182606_release_suspends_claims, 20261204000100_task_held,
 // 20261204000200_step_wait, 20261204000201_waited_starts, 20261204000300_delivery_branch,
 // 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
 // 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
 // 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending,
-// 20261207001429_production_check_of_each_merge and 20261207090000_request_asker.
+// 20261206053940_sign_off_wake, 20261207001429_production_check_of_each_merge,
+// 20261207052802_status_write_ids, 20261207090000_request_asker,
+// 20261208114023_production_check_result_floor and 20261208143936_step_commits.
 // The index of pod releases has no way back and stays. wayBack leaves the other ways back out.
+// The result floor's drops production_checks.result_floor and its version row, which no test
+// here reads.
+// The step commits' takes the keys startCommit and endCommit off the queued step records and the
+// kept starts and drops step_starts.start_commit and step_starts.end_commit and its version row;
+// no test here seeds a step record or a kept start that names a commit, or reads either column,
+// so left out it changes nothing they read.
+// The sign-off wake's takes afterSignOff off queued supervise rows, clears sign-off obligations
+// and reasons in step_starts and marks in claims, and deletes its version row while leaving its
+// five columns and their check standing. rollBackStore's tests seed no sign-off state or supervise
+// row and read none of those columns, so omitting it changes nothing they read.
+// The status write ids' gives each queued next-change-todo status row of the project the kind
+// ordinary, leaving status_write_ids, its rows and its version row standing. rollBackStore's tests
+// queue no next-change-todo status row, so that way back would change no row of this fixture.
 // The production check of each merge's touches production_checks and queued check_bound rows,
 // which the tests do not seed.
 // The claim launch failure times' takes the key readmission off queued supervise rows and the
@@ -232,7 +248,7 @@ func (s rollBackStore) recordID(place string) string {
 // way back keeps and the one the roll forward reads are both the tree run's step_run_witness,
 // since the roll forward applies only the two migrations these ways back re-arm. The request
 // asker's touches only defects, the queued merge reads, the queued merge-unread notices and the
-// table own_write_askers, which it drops. The other nine
+// table own_write_askers, which it drops. The others
 // touch only plan_tasks, pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases,
 // queued supervise starts and claim_agent_from_steps, which 20261203110224_claim_session_agent
 // creates over step_starts and plan_steps and whose way back drops it. None of rollBackStore's

@@ -1,0 +1,85 @@
+{
+  "properties": {
+    "age_seconds": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "human_replied": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "last_reply": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskLastReply"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "owner": {
+      "$ref": "#/components/schemas/OpenAskItemOwner"
+    },
+    "priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "question": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "urgency": {
+      "type": "string"
+    },
+    "waiting_on": {
+      "type": "string"
+    },
+    "waiting_on_person": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "ref",
+    "question",
+    "kind",
+    "urgency",
+    "created_at",
+    "age_seconds",
+    "priority",
+    "resolved_priority",
+    "priority_from",
+    "owner",
+    "human_replied",
+    "last_reply",
+    "waiting_on",
+    "waiting_on_person"
+  ],
+  "type": "object"
+}

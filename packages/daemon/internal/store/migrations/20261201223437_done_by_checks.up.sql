@@ -64,8 +64,9 @@
 -- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
 -- (select version from schema_version order by version desc). A rollback runs the way back of each
--- migration that the store recorded and that release does not hold, newest first, whatever its
--- version: a version number does not say which release added a migration, so one below this one,
+-- migration that the store recorded and that release does not hold, in the order their rollback
+-- sections give, whatever its version. A version number does not say which release added a
+-- migration, so one below this one,
 -- such as 20261201090000_run_retro_beside_merge, can be one of them. At this one's place in that
 -- order, after the ways back of the migrations above it and before those below it, block A runs
 -- once for each project, with <PROJECT> its key, in any order. Block B runs once, after block A

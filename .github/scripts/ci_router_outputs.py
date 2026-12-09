@@ -22,7 +22,9 @@ a called workflow runs and the legs its matrix lists (the fail-open jobs' sub-jo
 did not succeed); and it reads, with --ci-jobs, whether each job of the workflow runs, and, with
 --verdict-event, the EVENT ci-ok's verdict step hands ci-ok.sh: the harness holds the worker-image
 job to running on a merge group's first attempt alone, where the tool reached the image's target,
-and ci-ok's verdict on each run to that job's result.
+and ci-ok's verdict on each run to that job's result. The browser and pgvector-textsearch image
+jobs instead run whole without a graph gate, and ci-ok requires their success even when the
+tool reaches no target.
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
@@ -51,11 +53,14 @@ read as unset), `steps.<id>.outputs.<name>`, `steps.<id>.outputs`
 and `steps.<id>.outcome`, and under --steps, --jobs, --ci-jobs and --verdict-event
 `needs.changes.result`, `needs.changes.outputs.<name>` and `needs.changes`, and under the first
 three any other job's result and outputs, read as a job that succeeded and wrote
-none; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
+none; `github.repository` and `github.event.pull_request.head.repo.full_name` only where a caller's
+context supplies them, as ci_workflow_rules.py's check_pr_disk_cache_saves does, and the router's
+own context does not, so it refuses a read of either; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
 `toJSON`, `fromJSON` and `format`; and the status functions `always()`, `success()`, `failure()`
 and `cancelled()` with no argument, read as on a run where every step and job before succeeded.
 `&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
-'false' is truthy), `==` and `!=` compare strings without regard to case, `contains` of an array
+'false' is truthy), `==` and `!=` compare strings without regard to case and coerce mismatched
+primitive types to numbers; arrays and objects compare by identity. `contains` of an array
 asks whether an element equals the item, and `contains` of a string whether it holds the item,
 without regard to case. `format` is GitHub's: in its first argument `{0}` is the argument after it
 written as text, `{1}` the one after that and so on, `{{` and `}}` are a brace each, and any other
@@ -117,6 +122,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from itertools import product
 from pathlib import Path
 
 import yaml
@@ -125,10 +131,12 @@ import yaml
 # place, so one left there would be a file in the tree no change made.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_ok_classes import classes  # noqa: E402
+from ci_ok_classes import classes, select_reads  # noqa: E402
 
+# A quoted string of an expression, where a doubled single quote is one quote inside it.
+STRING = r"'(?:[^']|'')*'"
 TOKEN = re.compile(r"""\s*(?:
-    (?P<string>'(?:[^']|'')*')
+    (?P<string>""" + STRING + r""")
   | (?P<number>-?\d+(?:\.\d+)?)
   | (?P<op>==|!=|&&|\|\||!|\(|\)|\[|\]|,|\.)
   | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))*)
@@ -139,22 +147,51 @@ class Refused(Exception):
     pass
 
 
-# The contexts an expression may read, whole: the event's name, the run's ref, commit, id and
-# attempt, the pull request's number, draft and base commit, the merge group's base commit, the
-# runner's temporary directory, an input, a repository variable, and a
-# step's outputs, one of them or its outcome; and under --steps, --jobs, --ci-jobs and
+class Unresolved(Refused):
+    """A value exists only when the workflow runs, rather than being malformed."""
+
+
+class Unknown:
+    def __init__(self, description):
+        self.description = description
+
+
+def unknown_in(value):
+    if isinstance(value, Unknown):
+        return value
+    if isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            unknown = unknown_in(item)
+            if unknown is not None:
+                return unknown
+    return None
+
+
+def known(value):
+    unknown = unknown_in(value)
+    if unknown is not None:
+        raise Unresolved(unknown.description)
+    return value
+
+
+# The contexts an expression may read, whole: the event's name, the run's ref, commit, id, attempt
+# and repository, the pull request's number, draft, base commit and head repository full_name, the
+# merge group's base commit, the runner's temporary directory, an input, a repository variable, and
+# a step's outputs, one of them or its outcome; and under --steps, --jobs, --ci-jobs and
 # --verdict-event the changes job's result and outputs, and under the first three any other needed
 # job's result and outputs (read as a job that succeeded and wrote none), which only those modes'
-# context holds. A read of anything else,
-# `github.event.pull_request` or `github.event`
+# context holds. Matrix readers may supply matrix and its properties, and cache-save checks may
+# supply `github.repository` and `github.event.pull_request.head.repo.full_name`. A read of anything
+# else, `github.event.pull_request` or `github.event`
 # as a whole among them, is refused. The pull request's labels are refused too: an output reads
 # them only from the event step (LABELS_READ), which reads them, or a dispatch's
 # as-pull-request-labels, off the payload, so no expression decides a second way which labels a
 # run selects with.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
-                      r"|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
-                      r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
-                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+"
+                      r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
+                      r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
+                      r"|github\.event\.merge_group\.base_sha"
+                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 # The one read of the labels a run selects with: the event step's output, which
@@ -196,10 +233,131 @@ def truthy(value):
     return value not in (False, None, "", 0) and value == value
 
 
+def number(value):
+    """GitHub's numeric coercion for equality, including its string-number syntax."""
+    if value is None:
+        return 0
+    if isinstance(value, (bool, int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0
+        if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+            return float(text)
+        if text in ("Infinity", "-Infinity"):
+            return float(text)
+        if re.fullmatch(r"0x[0-9a-fA-F]+|0o[0-7]+", text):
+            integer = int(text[2:], 16 if text[1] == "x" else 8)
+            if integer < 2 ** 32:
+                return integer if integer < 2 ** 31 else integer - 2 ** 32
+    return float("nan")
+
+
 def equal(a, b):
+    """Expression AbstractEqual: case-insensitive strings, numeric primitive coercion,
+    and reference equality for arrays and objects."""
+    known(a)
+    known(b)
+    if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
+        return a is b
     if isinstance(a, str) and isinstance(b, str):
         return a.lower() == b.lower()
-    return a == b
+    if type(a) is type(b) and not isinstance(a, (int, float)):
+        return a == b
+    return number(a) == number(b)
+
+
+def matrix_match(value, wanted):
+    """Match each filter leaf, as actions/runner's MatrixFilter does, not whole objects.
+    None means a runtime value prevents proving either a match or a mismatch."""
+    if isinstance(value, Unknown) or isinstance(wanted, Unknown):
+        return None
+    if isinstance(wanted, dict):
+        actual = {str(key).lower(): item for key, item in value.items()} if isinstance(value, dict) else {}
+        matches = [matrix_match(actual.get(str(key).lower()), item) for key, item in wanted.items()]
+    elif isinstance(wanted, list):
+        matches = [matrix_match(value[index] if isinstance(value, list) and index < len(value) else None, item)
+                   for index, item in enumerate(wanted)]
+    else:
+        return equal(value, wanted)
+    return False if False in matches else None if None in matches else True
+
+
+def matrix_rows(axes: dict, includes: list | None = None, excludes: list | None = None) -> list:
+    """Product, exclusions, then non-overwriting includes, retaining possible runtime rows.
+
+    Unknown axes stand for possible values, not empty arrays. Only a proven exclusion removes
+    a row. Include filters compare original-axis leaves with expression equality; extras from
+    later includes replace earlier extras, never the original values.
+    Keys match without regard to case; replacing an extra keeps its first spelling.
+    """
+    if not axes and includes is None and excludes is None:
+        return [{}]
+    axis_names = {str(key).lower() for key in axes}
+    vectors = ([values] if isinstance(values, Unknown) else values for values in axes.values())
+    originals = [dict(zip(axes, values)) for values in product(*vectors)] if axes else []
+    rows = [(row, dict(row)) for row in originals
+            if isinstance(excludes, Unknown)
+            or not any(all(str(key).lower() in axis_names for key in excluded) and matrix_match(row, excluded) is True
+                       for excluded in excludes or [])]
+    if isinstance(includes, Unknown):
+        # It may enrich any product row or add a new row. Its unknown shape must not delete
+        # finite axes, nor prove that an include-only matrix has no users.
+        return [row for _, row in rows] + [includes]
+    added = []
+    for index, included in enumerate(includes or []):
+        matched = False
+        filters = {key: value for key, value in included.items() if str(key).lower() in axis_names}
+        extras = {key: value for key, value in included.items() if str(key).lower() not in axis_names}
+        for original, row in rows:
+            match = matrix_match(original, filters)
+            if match is True:
+                matched = True
+            elif match is False:
+                continue
+            row_names = {str(key).lower(): key for key in row}
+            for key, value in extras.items():
+                row[row_names.setdefault(str(key).lower(), key)] = (
+                    value if match is True
+                    else Unknown(f"matrix.include entry {index + 1} depends on runtime matrix values"))
+        if not matched:
+            added.append(dict(included))
+    return [row for _, row in rows] + added
+
+
+def resolved_matrix(matrix, evaluator):
+    """Resolve each matrix part independently, keeping runtime-only parts unknown.
+
+    A refused runtime lookup is unknown; an evaluated value of the wrong type, invalid JSON or
+    unsupported syntax is malformed and remains a refusal. Callers choose which resulting
+    properties their runner or cache contract needs; this reader selects no event or targets.
+    """
+    unresolved = {}
+
+    def value(raw, where):
+        try:
+            return interpolate(raw, evaluator)
+        except Unresolved as failure:
+            unresolved[where] = raw
+            return Unknown(f"matrix.{where} cannot be resolved: {failure}" if where != "matrix"
+                           else f"matrix cannot be resolved: {failure}")
+
+    matrix = value(matrix, "matrix")
+    if isinstance(matrix, Unknown):
+        return [matrix], unresolved
+    if not isinstance(matrix, dict):
+        raise Refused(f"matrix is not an object: {matrix!r}")
+    parts = {key: value(raw, key) for key, raw in matrix.items()}
+    for key, part in parts.items():
+        if isinstance(part, Unknown):
+            continue
+        if not isinstance(part, list):
+            raise Refused(f"matrix.{key} is not an array: {part!r}")
+        if key in ("include", "exclude") and any(not isinstance(entry, dict) for entry in part):
+            raise Refused(f"matrix.{key} entries must be objects: {part!r}")
+    included, excluded = parts.pop("include", None), parts.pop("exclude", None)
+    return matrix_rows(parts, included, excluded), unresolved
 
 
 class Evaluator:
@@ -282,6 +440,8 @@ class Evaluator:
                 if pkind != "name":
                     raise Refused(f"expected property after '.', read {attr!r}")
                 for part in attr.split("."):
+                    if isinstance(result, Unknown):
+                        known(result)
                     if isinstance(result, dict):
                         key = next((k for k in result if str(k).lower() == part.lower()), None)
                         result = result[key] if key is not None else None
@@ -291,6 +451,8 @@ class Evaluator:
                 self.take("[")
                 idx = self.either()
                 self.take("]")
+                if isinstance(result, Unknown):
+                    known(result)
                 if isinstance(result, dict):
                     key = next((k for k in result if str(k).lower() == str(idx).lower()), None)
                     result = result[key] if key is not None else None
@@ -299,7 +461,7 @@ class Evaluator:
                     result = result[i] if 0 <= i < len(result) else None
                 else:
                     result = None
-        return result
+        return known(result)
 
     def call(self, function):
         self.take("(")
@@ -341,6 +503,8 @@ class Evaluator:
             return ""
         value = self.context
         for at, part in enumerate(parts):
+            if isinstance(value, Unknown):
+                known(value)
             if part == "*":
                 if not isinstance(value, list):
                     raise Refused(f"{'.'.join(parts[:at])} is no array in {path}")
@@ -362,7 +526,8 @@ class Evaluator:
                 # GitHub reads one.
                 if at == 3 and len(parts) == 4 and parts[0].lower() in ("steps", "needs") and parts[2].lower() == "outputs":
                     return ""
-                raise Refused(f"context {path} is outside the modelled contexts")
+                refusal = Refused if parts[0].lower() == "matrix" else Unresolved
+                raise refusal(f"context {path} is outside the modelled contexts")
             value = value[key]
         return value
 
@@ -377,6 +542,12 @@ def text_of(value):
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+def input_enabled(value=True):
+    """A composite action's switch is disabled only by false, as `inputs.flag != 'false'`
+    reads it: booleans use their GitHub text, comparison ignores case but not whitespace."""
+    return text_of(value).lower() != "false"
 
 
 FORMAT_PART = re.compile(r"\{\{|\}\}|\{([0-9]+)\}|[{}]")
@@ -400,15 +571,38 @@ def formatted(template, values):
     return FORMAT_PART.sub(part, template)
 
 
-EMBEDDED = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+# A closing delimiter inside a quoted string is part of the expression.
+EMBEDDED = re.compile(r"\$\{\{((?:" + STRING + r"|.)*?)\}\}", re.S)
 
 
 def interpolate(text, evaluator):
-    text = str(text)
-    whole = EMBEDDED.fullmatch(text.strip())
-    if whole:
+    """Keep literal and whole-expression values typed, and write embedded values as text."""
+    if not isinstance(text, str):
+        return text
+    stripped = text.strip()
+    whole = EMBEDDED.match(stripped)
+    # fullmatch could backtrack past the first closing delimiter and join several expressions.
+    if whole and whole.end() == len(stripped):
         return evaluator.evaluate(whole.group(1))
     return EMBEDDED.sub(lambda m: text_of(evaluator.evaluate(m.group(1))), text)
+
+
+def workflow_inputs(document, given, context):
+    """Known typed workflow_call inputs, including defaults. A passed runtime expression
+    replaces its default with an unknown input, never with expression text."""
+    triggers = document.get("on", document.get(True)) or {}
+    declared = ((triggers.get("workflow_call") if isinstance(triggers, dict) else None) or {}).get("inputs") or {}
+    defaults = {"boolean": False, "number": 0, "string": ""}
+    values = {str(name): (spec or {}).get("default", defaults.get((spec or {}).get("type"), ""))
+              for name, spec in declared.items()}
+    values.update({str(name): value for name, value in given.items()})
+    passed = {}
+    for name, value in values.items():
+        try:
+            passed[name] = interpolate(value, Evaluator(context))
+        except Refused:
+            pass
+    return passed
 
 
 def expression_of(text):
@@ -585,8 +779,7 @@ def called_of(workflow, document, job_id, outputs, context, result):
               for name, spec in declared.items()}
     from_changes = set()
     for name, value in (caller.get("with") or {}).items():
-        expression = expression_of(value)
-        passed[str(name)] = text_of(evaluator.evaluate(expression)) if expression is not None else text_of(value)
+        passed[str(name)] = interpolate(value, evaluator)
         if NAMES_CHANGES.search(str(value)):
             from_changes.add(str(name))
     # The called job's own steps, not the changes job's: each read as one that succeeded.
@@ -707,7 +900,7 @@ def main():
     # steps.select.outputs.<name>, bazel_units and selector_failed among them.
     answered = []
     for expression in outputs.values():
-        for name in re.findall(r"\bsteps\.select\.outputs\.([A-Za-z0-9_-]+)", str(expression)):
+        for name in sorted(select_reads(str(expression))):
             if name not in answered:
                 answered.append(name)
     machinery = {"bazel_units": "{}", "selector_failed": "false"}

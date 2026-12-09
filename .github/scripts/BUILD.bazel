@@ -23,16 +23,22 @@ _WORKFLOW_CHECK_MODULES = [
     "bun_test_steps.py",
     "ci-ok-classes.jq",
     "ci_ok_classes.py",
+    "ci_router_outputs.py",
     "ci_workflow_rules.py",
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
     "workflow_paths.py",
+    "//:github_workflows",
+    "//bazel:cache-fill.sh",
+    "//bazel:bazel-select.sh",
+    "//bazel:bazel_patterns.py",
 ]
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
 # real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so Bazel runs
-# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the job's step
-# "Read the job's start off the real Runner.Worker" runs that case with --runner-worker.
+# it alone. Its case that reads the real Runner.Worker passes over under Bazel; the test job runs
+# the complete native harness on the step's shell, including that case by default
+# (.github/workflows/ci-job-test.yaml).
 harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
@@ -80,6 +86,7 @@ harness_test(
         "release-bump.sh",
         "release-push.sh",
         "test-lib.sh",
+        "workflow_conditions.py",
         "//:.github/ci-tools.yaml",
         "//:.github/private-names.toml",
         "//:.github/workflows/release.yaml",
@@ -121,13 +128,8 @@ harness_test(
     ],
 )
 
-# Job test: the Go CPU record's reader. It reads fixtures captured from real runs, served by a
-# stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
-# fixture Go modules it writes, and its R0 cases hold the reader's job and step names to the
-# workflows: ci-job-envoy-go.yaml's Postgres jobs and steps match, each harness a Bazel run leaves
-# to a step of its own is that step's run line in ci-job-test.yaml or ci-job-lint.yaml, the pool's
-# wait step it keeps for older runs is in no step of ci-job-test.yaml, and the forced-order job it
-# names is a job of ci-job-envoy-go-race.yaml.
+# The Go CPU and kept-proof reader over captured artifacts served by a stand-in gh.
+# Cases exercise fixture Go modules and current or historical job evidence without network reads.
 harness_test(
     name = "go_cpu_record_test",
     src = "go_cpu_record.test.sh",
@@ -136,10 +138,6 @@ harness_test(
         "go_build_tags.py",
         "go_cpu_record.py",
         "test-lib.sh",
-        "//:.github/workflows/ci-job-envoy-go.yaml",
-        "//:.github/workflows/ci-job-envoy-go-race.yaml",
-        "//:.github/workflows/ci-job-lint.yaml",
-        "//:.github/workflows/ci-job-test.yaml",
     ],
 )
 
@@ -209,7 +207,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow path model the path checks import.
+# Job test: the shared YAML loader.
 harness_test(
     name = "workflow_paths_test",
     src = "workflow_paths.test.sh",
@@ -255,8 +253,9 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
-        "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
 )
 
@@ -271,8 +270,9 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
-        "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
 )
 
@@ -348,14 +348,13 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check. A case holds the guide that names the check to exist.
+# Job test: the workflow boundary harness.
 harness_test(
     name = "check_workflow_files_test",
     src = "check-workflow-files.test.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -368,7 +367,6 @@ harness_test(
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -546,6 +544,7 @@ harness_test(
         "check-release-credentials.sh",
         "shell_commands.py",
         "test-lib.sh",
+        "workflow_conditions.py",
     ],
 )
 
@@ -588,7 +587,9 @@ harness_test(
     src = "go-tagged-tests.test.sh",
     data = [
         "go-tagged-tests.sh",
+        "go_build_tags.py",
         "test-lib.sh",
+        "//bazel/go:defs.bzl",
         "//packages/envoy/cmd/listener:test_files",
     ],
 )
@@ -696,18 +697,25 @@ harness_test(
     data = [
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
     ],
 )
 
 # Job test: the merge queue's cancel acts and their report (a stand-in gh).
+# The harness does not read the shared table. The table is an input so that a change to the
+# shared decision contract also runs these act-level compatibility checks.
 harness_test(
     name = "cancel_started_act_test",
     src = "cancel-started-act.test.sh",
     data = [
         "cancel-started-act.sh",
+        "cancel-started-act-workflow-test-lib.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/merge-group-removed.yaml",
     ],
 )
 
@@ -826,16 +834,6 @@ harness_test(
     src = "dispatch-browser-shard-record.test.sh",
     data = [
         "dispatch-browser-shard-record.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the race memory sampler.
-harness_test(
-    name = "race_memory_test",
-    src = "race_memory.test.sh",
-    data = [
-        "race_memory.py",
         "test-lib.sh",
     ],
 )
@@ -1033,6 +1031,7 @@ harness_test(
 # ci-ok-classes.sh beside them, on copies of those files where a case changes one. One case reads
 # every workflow ci.yaml calls, for any gate that reads the event's pull request. The worker-image
 # cases run ci-ok.sh over each run as ci.yaml's verdict step runs it, with a stand-in gh.
+# The interpolation case also reads bazel-test's real Go-event step environment.
 harness_test(
     name = "ci_router_outputs_test",
     timeout = "long",
@@ -1048,6 +1047,7 @@ harness_test(
         "lane-verdicts.py",
         "runner-shutdown.sh",
         "test-lib.sh",
+        "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
     ],
@@ -1108,8 +1108,9 @@ harness_test(
         "ci_images.py",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
-        "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
     tags = ["requires-network"],
 )
@@ -1127,9 +1128,7 @@ harness_test(
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
-        "//:.github/ci-notes/README.md",
         "//:dispatch_spec",
-        "//:github_workflows",
         "//.github/actions:tree",
     ],
 )
@@ -1210,12 +1209,11 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# The shard job's wait script, named in its step target's data.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
 
@@ -1246,6 +1244,7 @@ exports_files(
         "ci-tools.sh",
         "ci_images.py",
         "ci_ok_classes.py",
+        "ci_router_outputs.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
@@ -1275,6 +1274,7 @@ exports_files(
         "go-release-notices.sh",
         "go-tagged-tests.sh",
         "go_build_tags.py",
+        "go_legs.py",
         "harness-pool.sh",
         "harness_line_times.py",
         "install-frozen-bun.sh",

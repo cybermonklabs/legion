@@ -26,7 +26,7 @@
 -- row, so the roll forward applies this file again. A rollback past an older migration whose way
 -- back writes outbox_kind_check, 20261202072600_task_copies, 20261201223438_merged_new_work,
 -- 20261201223437_done_by_checks or 20261129041016_drop_merge_holds, runs this transaction before
--- the way back of that migration: the ways back of a rollback run newest first, and each of theirs
+-- the way back of that migration: each of theirs
 -- writes the check again, so run while this version stayed recorded, it would leave the database
 -- with the check and the foreign key together. The roll forward inserts this file's forty-one
 -- kinds alone, so the way back of a later migration that inserted a kind runs before this one: it

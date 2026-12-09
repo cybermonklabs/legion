@@ -23,8 +23,9 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py postgres-packages [--root <dir>]
 
 `spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
-counter and natslive) and `envoy-go-checks / envoy-go-checks`, by the jobs API names in
-COUNTED_JOBS. A job-run counts when its conclusion is `success`; every other job-run is listed
+counter and natslive) and `envoy-go-checks / envoy-go-checks-share`, using COUNTED_JOBS' current
+names and the historical names in HISTORICAL_JOB_NAMES. A job-run counts when its conclusion is
+`success`; every other job-run is listed
 with its conclusion. A job-run's wall is its `completed_at` less its `started_at`, in seconds,
 which leaves out the time it queued.
 
@@ -140,11 +141,13 @@ for each job: its rows of each class, its files that are no row, its total (user
 its test, list and outside rows) and the cpu= of its log's `go-cpu job:` line, and whether they
 agree within the 0.01 the line's two decimals allow. It exits 1, naming each such job on stderr
 once every job is printed, for a job with no artifact or with no row in its artifact (UNKNOWN),
-a log that gives no job line, or a total that does not agree; 0 otherwise. A Go job the run does
-not hold is listed as absent.
+a log that gives no job line, or a total that does not agree; 0 otherwise.
+A complete all-reused Bazel invocation may have no new rows: the pre-execution ledger and full
+BEP graph must account for every target and Go result, and it is reported as reused, not executed.
+A Go job the run does not hold is listed as absent.
 
 `cpu --by-invocation` matches each test and outside row to the top-level events file that names
-its package and contains its start (a Bazel target's file, which holds no times, holds instead the
+its package and contains its start (a Bazel target's file, which holds no `Time` stamps, holds instead the
 rows its window was taken from, bazel_window); where two or more such files contain it, to the one
 whose events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$`
 list) and no other top-level test. Two such files are an ambiguity; where there is none, the row is
@@ -160,6 +163,8 @@ tab-separated `job, ratio, A1 or B1` line per job to judge; a ratio must be belo
 `--rows` selector adds a package comparison for that job. Take it from the `selector` column
 of `cpu --by-invocation`.
 Row walls come from package-level Elapsed when present, otherwise from the CPU wall.
+For a Bazel invocation, InvocationRow.wall_s is the result's BEP testAttemptDurationMillis
+divided by 1000, not the converter's wall time.
 `--changes` accepts tab-separated `package, moved:old->new, reason` records to compare the
 old invocation at the reference with the new one at the runs. A requested head package absent
 from both the reference runs and `--base-sha`'s tree is printed but not judged.
@@ -179,8 +184,9 @@ packages/envoy of its cwd, where a harness ran a copy of the tree. A row needs n
 run, nested and outside rows have none of their own, and the skip counter's database-skips
 harness keeps none for its control runs. It prints, for each job, each package its events name,
 what they show of it and its rows, then a row for each job; it exits 1, naming each job and
-package on stderr, where a package that ran has no row, and for a job with no events, or no
-artifact, which it prints as UNKNOWN; 0 otherwise.
+package on stderr, where a package that ran has no row, and for a job with no events or no
+artifact (UNKNOWN), unless complete all-reused Bazel evidence explains the absence of events.
+Native jobs retain their no-events refusal.
 
 `rule` runs the same rule over a table in a file, so it can be tested on numbers chosen by hand:
 `{"median_spread": <fraction>, "rows": [{"d": <number>, "<factor>": <value>, ...}, ...]}`, a
@@ -322,32 +328,43 @@ JOBS_PAGE = 30
 MIN_RUNS = 5
 UNKNOWN = "UNKNOWN"
 
-# The jobs counted, in the order the tables print them, by the names the jobs API gives.
+# The current job names, in the order the tables print them.
 COUNTED_JOBS = (
     "envoy-go / envoy-go (leg 1)",
     "envoy-go / envoy-go (leg 2)",
     "envoy-go / envoy-go (leg 3)",
     "envoy-go / envoy-go (leg 4)",
     "envoy-go / envoy-go (leg 5)",
-    "envoy-go / envoy-go (alone)",
-    "envoy-go / envoy-go (race-impossible)",
-    "envoy-go / envoy-go (skip counter)",
-    "envoy-go / envoy-go (natslive)",
-    "envoy-go-checks / envoy-go-checks",
+    "envoy-go / envoy-go (alone share)",
+    "envoy-go / envoy-go (race-impossible share)",
+    "envoy-go / envoy-go (skip counter share)",
+    "envoy-go / envoy-go (natslive share)",
+    "envoy-go-checks / envoy-go-checks-share",
 )
 # The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
 GO_JOBS = COUNTED_JOBS[:9]
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
+# Compare historical runs under the current role names without changing their recorded jobs.
+HISTORICAL_JOB_NAMES = {
+    "envoy-go / envoy-go (alone)": ALONE_JOB,
+    "envoy-go / envoy-go (race-impossible)": RACE_IMPOSSIBLE_JOB,
+    "envoy-go / envoy-go (skip counter)": SKIP_COUNTER_JOB,
+    "envoy-go / envoy-go (natslive)": NATSLIVE_JOB,
+    "envoy-go-checks / envoy-go-checks": COUNTED_JOBS[-1],
+}
 SKIP_COUNTER_STEP = "Test the database skip counter"
 # The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
-# .github/actions/bazel-test wrote for the pg-stat unit's one target; and now the events it writes
+# .github/actions/bazel-test wrote for the pg-stat unit's one target; then the events it wrote
 # for api_pg_stat_test in the race-impossible unit, which runs the job's four targets in one
-# bazel test. The older names stay for the runs that wrote them.
+# bazel test; and now that file under the name of its first run, shard and attempt (-1-0-1), which
+# bazel-test gives each executed result's events. The older names stay for the runs that wrote
+# them.
 PG_STAT_INVOCATIONS = (
     "race-impossible-internal-dispatch-api-pg-stat",
     "bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
     "bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
+    "bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1",
 )
 PG_STAT_PACKAGE = "internal/dispatch/api"
 # The name of a Go job's artifact, by its job id.
@@ -528,6 +545,7 @@ def jobs_by_name(run_id: int, *, first_attempt: bool = False, names: set[str] | 
     selected = {}
     for job in read_jobs(run_id, first_attempt=first_attempt):
         name = job.get("name")
+        name = HISTORICAL_JOB_NAMES.get(name, name)
         if names is not None and name not in names:
             continue
         if name in selected:
@@ -1379,8 +1397,73 @@ def json_events(path: Path):
                 yield event
 
 
-def fetch(run: int, job: int, scratch: Path, *, inspect=None) -> dict:
-    """Read the downloaded CPU rows and optionally the caller's artifact data.
+def bazel_cache_evidence(artifact: Path) -> dict:
+    """Read observed BEP results, never replayed logs, to account for a job's executed and reused
+    Go results.
+
+    The pre-execution ledger names every invocation, and each invocation's executed.jsonl names
+    the events file of each executed result by its BEP id. Require a complete BEP event graph,
+    every selected target, every Go summary/result, and the events of every executed result, so
+    missing evidence cannot look like reuse."""
+    root = artifact / "bazel"
+    if not root.exists():
+        return {}
+    reused, executed = 0, 0
+    try:
+        names = [json.loads(line)["name"] for line in (root / "invocations.jsonl").read_text().splitlines()]
+        if not names or len(names) != len(set(names)) or set(names) != {
+                path.name for path in root.iterdir() if path.is_dir()}:
+            raise ValueError("missing or duplicate invocation in the pre-execution ledger")
+        for name in names:
+            directory = root / name
+            files = {json.dumps(record["id"], sort_keys=True): record["events"]
+                     for record in map(json.loads, (directory / "executed.jsonl").read_text().splitlines())}
+            selected = {line.strip() for line in (directory / "targets.txt").read_text().splitlines() if line.strip()}
+            events = [json.loads(line) for line in (directory / "bep.json").read_text().splitlines()]
+            identities = [json.dumps(event["id"], sort_keys=True) for event in events]
+            announced = {json.dumps(child, sort_keys=True) for event in events for child in event.get("children", [])}
+            if (not selected or len(identities) != len(set(identities))
+                    or not announced.issubset(set(identities))
+                    or not any(event.get("lastMessage") is True for event in events)
+                    or not any(event.get("finished", {}).get("overallSuccess") is True
+                               and event["finished"].get("exitCode", {}).get("code", 0) == 0
+                               for event in events)):
+                raise ValueError(f"{name}: incomplete or unsuccessful BEP")
+            configured = {event["id"]["targetConfigured"]["label"]: event.get("configured", {})
+                          for event in events if "targetConfigured" in event["id"]}
+            if not selected.issubset({label.removeprefix("@@") for label in configured}):
+                raise ValueError(f"{name}: selected target missing from BEP")
+            for label, configured_target in configured.items():
+                if configured_target.get("targetKind") != "go_test rule":
+                    continue
+                results = [event for event in events if event["id"].get("testResult", {}).get("label") == label]
+                summaries = [event["testSummary"] for event in events
+                             if event["id"].get("testSummary", {}).get("label") == label]
+                if (not results or not summaries
+                        or any(summary.get("overallStatus") != BAZEL_PASSED for summary in summaries)
+                        or sum(summary.get("totalRunCount", 0) for summary in summaries) != len(results)):
+                    raise ValueError(f"{name}: missing Go results or summaries for {label}")
+                for event in results:
+                    result, identity = event["testResult"], event["id"]["testResult"]
+                    if result.get("cachedLocally") is True or result.get("executionInfo", {}).get("cachedRemotely") is True:
+                        if result.get("status") != BAZEL_PASSED:
+                            raise ValueError(f"{name}: non-passing cached result for {label}")
+                        reused += 1
+                    else:
+                        executed += 1
+                        events_file = files.get(json.dumps(identity, sort_keys=True))
+                        if events_file is None or not any(
+                                isinstance(row.get("Package"), str) for row in json_events(artifact / events_file)):
+                            raise ValueError(f"{name}: no execution events for {label}")
+        return {"reused": reused, "executed": executed,
+                "all_reused": reused > 0 and executed == 0 and not list(artifact.glob("*.jsonl"))}
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"why": f"Bazel execution/reuse evidence: {error}"}
+
+
+def fetch(run: int, job: int, scratch: Path, *, inspect=None, bazel: bool = False) -> dict:
+    """Read the downloaded CPU rows and optionally the caller's artifact data, and with `bazel` the
+    artifact's Bazel execution and reuse evidence (bazel_cache_evidence).
     Remove the artifact as soon as the readers return."""
     name = ARTIFACT.format(job)
     into = scratch / name
@@ -1392,6 +1475,8 @@ def fetch(run: int, job: int, scratch: Path, *, inspect=None) -> dict:
             return {"why": f"gh run download {run} -R {REPO} -n {name} exited {code}: {last_line(err)}"}
         rows, bad = read_rows(into / "cpu")
         found: dict = {"rows": rows, "bad": bad}
+        if bazel:
+            found["bazel"] = bazel_cache_evidence(into)
         if inspect is not None:
             found["inspection"] = inspect(into, rows)
         return found
@@ -1479,11 +1564,11 @@ def print_cpu_invocations(title: str, rows: list["InvocationRow"]) -> None:
 
 
 def fetch_cpu_packages(run: int, entry: dict, scratch: Path, _module: str) -> dict:
-    return fetch(run, entry["id"], scratch)
+    return fetch(run, entry["id"], scratch, bazel=True)
 
 
 def fetch_cpu_invocations(run: int, entry: dict, scratch: Path, module: str) -> dict:
-    return fetch(run, entry["id"], scratch,
+    return fetch(run, entry["id"], scratch, bazel=True,
                  inspect=lambda path, rows: read_cpu_invocations(path, rows, entry, module))
 
 
@@ -1530,6 +1615,14 @@ def cpu_command(args: argparse.Namespace) -> int:
             except (OSError, UnicodeError, MissingEvidence) as error:
                 found = {"why": str(error)}
             why = no_rows(found, e["id"])
+            reuse = found.get("bazel", {})
+            # A bazel/ directory's evidence decides wherever it fails: an executed result with no
+            # events fails a job that has rows too. Complete all-reused evidence explains no rows.
+            if "why" not in found and reuse.get("why"):
+                why = reuse["why"]
+            elif why is not None and "why" not in found and not found["rows"] and not found["bad"] \
+                    and reuse.get("all_reused"):
+                why = None
             if why is not None:
                 summary.append([e["name"], str(e["id"])] + ["-"] * 6 + [UNKNOWN, "-", f"UNKNOWN: {why}", attempt])
                 failed.append(f"{title}: UNKNOWN: {why}")
@@ -1564,6 +1657,8 @@ def cpu_command(args: argparse.Namespace) -> int:
                 verdict = f"differs: {total:.2f} here, {logged:.2f} in its log"
             if verdict != "agrees":
                 failed.append(f"{title}: {verdict}")
+            if verdict == "agrees" and not found["rows"] and reuse.get("all_reused"):
+                verdict = f"reused ({reuse['reused']} Go results; no execution)"
             summary.append(
                 [e["name"], str(e["id"])]
                 + [str(counts[kind]) for kind in ("test", "list", "outside", "run", "nested")]
@@ -1598,11 +1693,15 @@ def coverage_command(args: argparse.Namespace) -> int:
             if e["job"] is None:
                 summary.append([e["name"], "-"] + ["-"] * 5 + ["absent", attempt])
                 continue
-            found = fetch(args.run, e["id"], Path(scratch), inspect=lambda path, _: event_packages(path))
+            found = fetch(args.run, e["id"], Path(scratch), bazel=True,
+                          inspect=lambda path, _: event_packages(path))
             why = found.get("why")
+            reuse = found.get("bazel", {})
             if why is None:
                 files, bad_lines, packages = found["inspection"]
-                if not files:
+                if reuse.get("why"):
+                    why = reuse["why"]
+                elif not files and not reuse.get("all_reused"):
                     why = f"no events: no *.jsonl beside the cpu/ of artifact {ARTIFACT.format(e['id'])}"
             if why is not None:
                 summary.append([e["name"], str(e["id"])] + ["-"] * 5 + [f"UNKNOWN: {why}", attempt])
@@ -1629,7 +1728,8 @@ def coverage_command(args: argparse.Namespace) -> int:
             ran = sum(shows == RAN for shows in packages.values())
             summary.append(
                 [e["name"], str(e["id"]), str(len(files)), str(bad_lines)]
-                + [str(ran), str(ran - len(missing)), str(len(missing)), "MISSING" if missing else "covered", attempt]
+                + [str(ran), str(ran - len(missing)), str(len(missing)),
+                   "MISSING" if missing else f"reused ({reuse['reused']} Go results)" if not files else "covered", attempt]
             )
             failed.extend(
                 f"{e['name']} ({e['id']}): {package} ran a test binary, and no test or outside row is of it"
@@ -1718,8 +1818,9 @@ class Invocation:
 
 def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, int, set[str]] | None:
     """The window of a Bazel events file, which holds no `Time`: .github/actions/bazel-test writes
-    it after the target ran, with `go tool test2json` over its test.log. Its test binary's own CPU
-    rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
+    it after the target ran, with `go tool test2json -t` over its test.log, dropping conversion-time
+    `Time` stamps but keeping per-test `Elapsed` and the BEP result's test time as package `Elapsed`.
+    Its test binary's own CPU rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
     package whose -test.run selects every top-level test the file ran, else the package's rows
     with no -test.run (a whole-package target). None when no row is its."""
     selected, whole = [], []
@@ -1866,7 +1967,7 @@ def invocation_rows(
     entry: dict, rows: list[tuple[str, dict]], invocations: list[Invocation], module: str, include_package,
 ) -> list[InvocationRow]:
     """Match top-level event files first; rank otherwise-unmatched skip counter controls by start."""
-    job = entry["name"]
+    job = HISTORICAL_JOB_NAMES.get(entry["name"], entry["name"])
     by_package = defaultdict(list)
     for inv in invocations:
         for package in inv.packages:
@@ -2177,20 +2278,22 @@ BACKEND_COUNT_TARGETS = (
 BAZEL_LEG = re.compile(r"bazel-test: (\S+)/(\S+) leg (\d+) of \d+ runs (\d+) target\(s\):")
 # The BEP file's overallStatus of a test that passed.
 BAZEL_PASSED = "PASSED"
-# The job that runs forced-order.sh's proof: race leg 6 before the Bazel cutover, and
-# the forced-order job of ci-job-envoy-go-race.yaml after it.
-RACE_FORCED_ORDER_JOBS = ("envoy-go-race / envoy-go-race (leg 6)", "envoy-go-race / envoy-go-race (forced-order)")
+# Current and historical jobs that run forced-order.sh's proof.
+RACE_FORCED_ORDER_JOBS = (
+    "envoy-go-race / envoy-go-race (leg 6)",
+    "envoy-go-race / envoy-go-race (forced-order share)",
+    "envoy-go-race / envoy-go-race (forced-order)",
+)
 TEST_JOB = "test / test"
 # The pool's wait step. In a base run from before the Bazel cutover it is how kept finds the
 # jobs that ran harnesses in the pool beside the test job (envoy-go-checks, envoy-session-stall).
-# No Bazel run has it.
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
 # The harnesses a Bazel run runs as steps of their own, outside Bazel, each by its step's
 # name: gh-read.test.sh's --runner-worker case, since a Bazel test has no Runner.Worker among its
 # parents, and lint's two. kept judges such a step at head by its conclusion.
 DIRECT_HARNESS_STEPS = {
-    ".github/scripts/gh-read.test.sh": "Read the job's start off the real Runner.Worker",
+    ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
     ".github/scripts/ci-citations.test.sh": "Test the citation check",
     ".github/scripts/ci-bazel-jobs.test.sh":
         "Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph",
@@ -2546,7 +2649,7 @@ class KeptCache:
         return self.jobs[run]
 
     def log_at(self, run: int, job: dict, scratch: Path) -> tuple[KeptLog, str | None]:
-        self.used_jobs[run, job["name"]] = job
+        self.used_jobs[run, HISTORICAL_JOB_NAMES.get(job["name"], job["name"])] = job
         job_id = job["id"]
         if job_id not in self.logs:
             log = JobLog(job_id)

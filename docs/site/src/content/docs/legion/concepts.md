@@ -268,6 +268,7 @@ so does an issue whose work started before its owner gave it a plan, until the o
 task with `stop_task` and gives a plan whose one task replaces it.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
+A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
 An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
 its earlier owner gave: at its first step Legion deletes that plan, logs
 `workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
@@ -847,7 +848,7 @@ After its merge, the issue stands in `verifying`, with the Dispatch status `test
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
-- each check of its Verification document passes, as Dispatch computes it at the newest merge;
+- each check of its Verification document passes at a basis that counts for the recorded merge;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
 - no issue beneath it is in the workflow, and no open child beneath it;
 - no defect waits, and no next change is open.
@@ -863,6 +864,16 @@ for it.
 Each read of the checks also reads the issue's children from Dispatch, so a child that the
 architect files holds the close as soon as Dispatch holds it.
 A role's word that the issue is done closes nothing: the close reads the checks.
+
+An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.
+It also counts at a later merge on that same repository and base when the daemon proves that the later merge contains the recorded one.
+The proof binds both merge commits, the repository and the base branch to that read.
+A missing or failed proof leaves a different merge unread.
+Legion reads again on its existing backoff.
+Dispatch's basis and computed result stay unchanged, so a counted fail still starts the next change.
+A `before_merge` check still needs its pass at the recorded primary pull request's final head.
+A pass at an independent repair's head cannot replace it.
+The ancestry proof changes no `default_branch` rule.
 
 What the close waits for is in the issue's document `close-wait.md`, and in `legion state`'s
 `closeWait`.
@@ -905,6 +916,45 @@ tells the owning architect and the controller, and goes on.
 The tree's architect keeps its run through a next change of its root: its pending task and a
 request for approval in flight stand, and the notice `next-change` tells it of the change.
 The next change is no deferral, because the issue stays open and Legion starts the work by itself.
+
+A next change that opens no pull request can end when every reason it carries is resolved.
+Every reason, including a withdrawn report, still requires a counted verification-results read of the active change's generation.
+The read that created the change belongs to the prior generation and cannot end it.
+A read queued before the change can supply that fresh read if it starts after the change begins.
+A read already in progress when the change begins keeps its earlier generation and cannot end the change.
+Withdrawing a reason of an active change requests that read immediately, without waiting for an unrelated result event.
+A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
+
+A production failure needs a fresh production assessment at the merge the change retained, not just a new read of verification results.
+Recording a result for an `after_merge` or `default_branch` Verification check with no `ci_check` requests that assessment while the change remains open.
+The daemon delivers its task to the checking role, using the production-check opening, look ID, pending wake and whole-check bound.
+The task names the carried production failures it assesses.
+Its delivery, retry after a failed checking claim, daemon recovery and fresh-session replacement keep the same change generation and retained merge.
+A failed assessment can be assessed again after another recorded result.
+Each fail report reads the check's own issue's Dispatch event-log position before applying, as does a final pending report that closes a current reassessment.
+Results at or below that report prefix, including the failed look's own result and sibling results recorded before it reported, request no new assessment of that retained merge across generations.
+The prefix is not an atomic cross-store close: another writer can commit after the read and before local close.
+If consumed after close, that result can request one eligible look; if consumed while the look is open, it is spent without another look on redelivery.
+Failure to obtain a positive position refuses the closing report so the caller can report again.
+Older rows and report facts have an unknown prefix, 0, and keep their unfenced trigger behavior until a new closing report supplies one.
+
+Pending and failed assessments preserve the change's unfinished work, including a planner at work or a wait for an open child.
+If the checking claim later takes a phase task, that task owns its failure; a remembered assessment does not.
+An assessment wake cannot retry a failed or held phase worker.
+
+A final pending report closes the assessment as `not_run`, which also proves no recovery.
+A later recorded result can request another look of that assessment without ending the change first.
+Redelivery and repeated reads start no assessment loop.
+An old pass, a pass of another merge, or a report naming another assessment or a superseded look proves no recovery.
+The current look can still report after its timeout until another look replaces it.
+
+Once a fresh pass and a fresh verification-results read resolve every carried reason, the change ends in `verifying` at the same generation.
+Its own tasks end, but no child's work is cancelled.
+Legacy records with no failure merge or assessment identity cannot establish this no-pull-request recovery; a corrective merge still ends their change normally.
+
+If the change instead opens and merges a corrective pull request, that merge ends the retained-merge assessment.
+The assessment keeps its actual failed or `not_run` outcome, but no longer holds the corrective merge's close or starts another change.
+The corrective merge needs its own production pass, and every ordinary check of the same generation still needs its pass.
 
 **What changes a check, and who else closes an issue.**
 Only a new version of the Verification document that a person approves removes or rewords a check,
@@ -968,7 +1018,7 @@ Where your project asks for it, the close also waits for a production check:
 default.
 The check opens at the first read of the issue's checks after its merge that counts, where no issue
 beneath it is in the workflow.
-A read counts only where Dispatch read each check at the newest merge.
+A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
 It opens at no read where a check fails or a defect waits: the next change's merge opens its own.
 The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
 one.
@@ -983,10 +1033,14 @@ carries the role, written when the check opened, so changing the setting leaves 
 the role it started under, and only that role may report on it.
 The look's task names each check of the issue whose `when` is `after_merge` or `default_branch`
 and that names no `ci_check`, and the checking role runs each of them at each look.
-A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the
-newest merge.
-A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the
-live system runs, which holds the merge.
+The production check keeps the recorded merge's identity, even when a read counts at a later containing merge.
+Only the look's production target and its `after_merge` result basis use that accepted later merge.
+The task lists the recorded pull request and its merge separately from that production target.
+Checks owned by CI contribute to that target even though the task does not list them as work for the look.
+A read that counts at a later containing merge does not by itself open a second check beside the open one or restart that check's current look.
+A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the task's result basis.
+A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the live system runs, which holds that basis.
+The task keeps the recorded merge as the result basis for `default_branch` checks.
 A pass of a check after the merge comes from CI, another program, or an agent that made no commit
 of the change, never from the implementer: the tester qualifies.
 Each look of the check reaches the deploy as your deployment instructions say (the merge commit

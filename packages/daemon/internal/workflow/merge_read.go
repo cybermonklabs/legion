@@ -496,10 +496,13 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 // move of it, a person's icebox or triage and any move by the operator's grant, a controller, an
 // architect, a session, the boot listing or an event of no actor, keeps the record's own status
 // done with the observation, so the next request is again a closed issue's, and answers true:
-// nothing leaves the workflow again. A done after such a move, other than the daemon's own write,
-// is a move all the same, since Dispatch showed another status: dispatchIssue takes it on the one
-// path of a done, and its leave ran at the close. A done move, and every move of an issue whose
-// merge is known or that never closed, goes on as today.
+// nothing leaves the workflow again. The move still reaches the agent of the issue's open retro
+// after its close, which the retro keeps with its pod: in a turn of the issue's phase work, that
+// agent is told the work stops, as a leave at the same status tells it (tellKeptTurns). A done
+// after such a move, other than the daemon's own write, is a move all the same, since Dispatch
+// showed another status: dispatchIssue takes it on the one path of a done, and its leave ran at
+// the close. A done move, and every move of an issue whose merge is known or that never closed,
+// goes on as today.
 func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
 	if err != nil {
@@ -531,7 +534,17 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	kept.Status = record.DoneStatus
 	e.logOnCommit(ctx, "workflow: the record keeps a closed issue closed: only a person's backlog confirms that its work never merged",
 		"issue", issue.Key, "status", fact.Status, "class", history.Class)
-	return true, e.WriteIssue(ctx, tx, kept)
+	if err := e.WriteIssue(ctx, tx, kept); err != nil {
+		return true, err
+	}
+	// Only a retro's agent is kept here. A move that is no done starts and runs no retro
+	// (retroAtClose), and with no proof of the issue's merge no check of it runs that a park keeps
+	// the checking role for (leave).
+	retro, err := e.keptRetroAgents(ctx, tx, issue, retroClosePlan{})
+	if err != nil {
+		return true, err
+	}
+	return true, e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, "", "")
 }
 
 // MergeReadRequest is the standing request a merge read's fact answers (intake.MergeRead), read

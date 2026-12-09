@@ -73,8 +73,10 @@ func OutOfWorkflow(status string) bool {
 // operation of the legion tool makes it. Each thing the rule says stops a loss
 // that the move alone does not stop. A fold names its carrier, and the issues that wait on the
 // folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done ends its turn and its pod at once, except for the agent and session
-// of a retro that the close starts or finds running (workflow's retro.go). An open pull request
+// pushes first, because done stops each worker that the close does not keep. The close keeps
+// the agent of a retro it starts or finds open (workflow's retro.go) and a merged child's
+// checking worker. The running turn and session of a kept agent continue, and a kept phase
+// turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
 // leaves the merge queue and closes unless its work should land, because the daemon changes no
 // pull request.
 // Backlog and icebox are for a person's request or a restart, and finished work is done. A child
@@ -96,7 +98,13 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
 	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
-	"Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
+	"Done stops workers the close does not keep. " +
+	"It keeps the agent and session of a retro it starts or finds open. " +
+	"A merged child's production-check worker is also kept. " +
+	"The pod stays while an agent it keeps still needs it. " +
+	"A move out of the workflow keeps the running turn of any agent it keeps. " +
+	"The daemon tells a kept phase turn that its phase work stops. " +
+	"For a retro's agent, the notice also says the retro follows. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
@@ -142,11 +150,11 @@ func InWorkflow(issue Issue) bool {
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
 // waiting in verifying for the checks of its goal. It is the production check's "runs again": an
 // issue in verifying has merged its work and no role works the wait, so its looks run there, and
-// a look is deferred only while its issue runs again with its check open: a root reopened inside
-// its linger, or a done child set back to todo (workflow's ReenterChild). A next change's start
-// closes the open check as not run (workflow's StartNextChange), so no look waits for a next
-// change. The production check's readers (workflow's check.go, the outbox's checkLookHolds) and a
-// claim's failure (workflow's claimFailed) read it.
+// ordinary looks are deferred while a root reopened inside its linger or a done child set back
+// to todo runs again. A next change closes the earlier run's open check as not run, but may open
+// its own retained-merge reassessment (ProductionCheck.Reassesses) beside its phase work.
+// Readers that admit those looks use that distinction without weakening this predicate.
+// Look cleanup still leaves the running issue's claims and pod alone.
 func RunsAgain(issue Issue) bool {
 	return InWorkflow(issue) && issue.Phase != phase.Verifying
 }
@@ -168,12 +176,12 @@ func OnNextChange(issue Issue) bool {
 //
 // A carry of a check's reason or of a production check's (DefectKindCheck, DefectKindProduction)
 // always holds, whatever generation the issue stands at since. The change that carried such a
-// reason answered it: by its merge, by its end with no pull request on the check's pass or on the
-// production check its end opens (workflow's changeResolved), or, where a re-admission ended it,
-// by the re-run, whose merge the checks read again. A check that fails again is a reason of its
-// own, by its new deciding result (workflow's recordCheckReasons), and the production check of the
-// newest merge answers a production reason. So a carried reason of these kinds is never a reason
-// again.
+// reason answered it: by its corrective merge, by its end with no pull request after a check's
+// pass or a fresh retained-merge production assessment (workflow's changeResolved), or, where a
+// re-admission ended it, by the re-run, whose merge the checks read again. A check that fails
+// again is a reason of its own, by its new deciding result (workflow's recordCheckReasons).
+// A corrective merge gets its own production check and replaces only the retained assessment.
+// Such carried reasons never become reasons again.
 //
 // A reported defect and a request (DefectKindDefect, DefectKindRequest) hold the close until a
 // merged change carries them or a withdrawal ends them, and no read answers them. So a carry of

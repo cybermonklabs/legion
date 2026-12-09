@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -51,11 +52,11 @@ import (
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
 // (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
-// which askedOfPersonExpression decides: the person the ask was handed to, the assignee of its
-// issue until somebody hands it on, and its project's default assignee while the issue holds
-// nobody. The issue is reached by a left join, deliberately, and so are the ask's own document
-// and their project, so an ask on a project document is tested too: it waits on the person it
-// was handed to, else on that project's default, and either way it is that person's Inbox row
+// which askedOfPersonExpression decides: the explicit recipient, the assignee of its issue
+// when no recipient is named, and its project's default assignee while the issue holds nobody.
+// The issue is reached by a left join, deliberately, and so are the ask's own document and
+// their project, so an ask on a project document is tested too: it waits on its explicit
+// recipient, else on that project's default, and either way it is that person's Inbox row
 // and not their Reply row. An ask on another person's issue is a Reply row here the same way. A
 // close withdraws its issue's open asks, so an open ask on a closed issue is one a close by an
 // older release left during a roll; it stays too.
@@ -584,7 +585,41 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// noteInboxRead names on a replies read's request line the state it read, whether its page is
+// past the top of that state (a cursor, or an offset above 0; an empty cursor= is the top), and
+// how many of the rows it answered carry an approval gate or are comments anchored to document
+// text, the rows the Inbox opens in their document, orphaned or not. GET /api/v2/me/threads,
+// which reads through readMyReplies too, names none of them.
+func noteInboxRead(ctx context.Context, state string, past bool, rows []model.MyReplyRow) {
+	switch state {
+	case myRepliesStateUnread:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateUnread)
+	case myRepliesStateInbox:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateInbox)
+	case myRepliesStateDismissed:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateDismissed)
+	}
+	page := accesslog.InboxPageFirst
+	if past {
+		page = accesslog.InboxPageNext
+	}
+	accesslog.NoteInboxPage(ctx, page)
+	gated, quoted := 0, 0
+	for index := range rows {
+		row := &rows[index]
+		if len(row.ApprovalGate) > 0 {
+			gated++
+		}
+		if row.Kind == "comment" && row.Anchor != nil {
+			quoted++
+		}
+	}
+	accesslog.NoteInboxGated(ctx, gated)
+	accesslog.NoteInboxQuoted(ctx, quoted)
 }
 
 // myRepliesRead is one read of the caller's Inbox threads, as a route has read it off its own
@@ -623,7 +658,8 @@ type myRepliesRead struct {
 // offset+limit of its own order cannot be inside the merged page, and the total is then counted by
 // a statement of its own. An unpaged read needs neither: in the same snapshot over the same filter
 // it reads every matching row, so what it read is the total. The Agent rows' sessions are named
-// after the cut (nameAgentSessions), so a row the page throws away costs no title.
+// after the cut (delivery.QueueSessionTitles, on the page's batch below), so a row the page throws
+// away costs no title.
 //
 // The two kinds' blocks below stay two blocks. They share a shape - count when the read is
 // paged, then read the rows - but every line of it differs: a pair of queries each, a login

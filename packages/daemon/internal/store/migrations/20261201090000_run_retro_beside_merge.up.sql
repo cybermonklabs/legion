@@ -28,7 +28,8 @@
 -- packages/daemon/internal/store/migrations, with <tag> that release's tag, lists the migrations
 -- it holds, to compare with the versions the store recorded (select version from schema_version
 -- order by version desc). A rollback runs this one after the way back of each migration above it
--- that the store recorded and that release does not hold, newest first, and after the blocks of
+-- that the store recorded and that release does not hold, in the order their rollback sections
+-- give, and after the blocks of
 -- 20261201223437_done_by_checks where that migration's header runs them, and before the way back
 -- of each migration below it that the rollback runs. The release before names each column of
 -- run_retros it reads and writes (record's runRetroColumns and its inserts), so it fails on no

@@ -27,12 +27,20 @@
 -- takes no default. Every daemon on the database moves together, and the way back below drops the
 -- column before that release starts.
 --
--- At a rollback, run 20261207090000_request_asker first, then 20261203182606_release_suspends_claims, then this way
--- back,
+-- At a rollback, run 20261207090000_request_asker first, then
+-- 20261208114023_production_check_result_floor, where the store recorded them and the
+-- destination release does not hold them.
+-- Then run 20261208143936_step_commits, where the rollback runs it.
+-- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
+-- where recorded and absent from the destination release.
+-- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
+-- and its key substituted for <PROJECT>, before pinning its earlier image.
+-- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
+-- Next run 20261203182606_release_suspends_claims, then this way back,
 -- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
 -- release holds, claim start, cap prompt, then the older releases, in that order.
--- Newest means the newest to reach main, not the largest migration stamp.
+-- Run the ways back in the order this header gives, not in the order of their migration stamps.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

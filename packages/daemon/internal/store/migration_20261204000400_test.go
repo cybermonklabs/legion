@@ -45,11 +45,11 @@ func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseW
 // docs/kubernetes.md gives them: the release that marks a release's claims by their tokens
 // (20261203182606_release_suspends_claims), then the release that keys a pod resume by its claim
 // (20261203182604_pod_resume_claim), then the release that marks a claim's step suspension and
-// records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). They reached main
-// after every other release whose way back these tests run but the request asker's
-// (20261207090000_request_asker), so a rollback past them runs these three right after that one,
-// whatever their stamps, and each test that runs them runs this before any other way back but the
-// request asker's.
+// records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). A rollback past
+// them runs them before the way back of every older release, whatever their stamps.
+// Where required, first run request asker (20261207090000_request_asker), then result floor
+// (20261208114023_production_check_result_floor), then step commits (20261208143936_step_commits),
+// then status write ids for each project that rolls back, then sign-off wake.
 func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,

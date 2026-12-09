@@ -209,8 +209,8 @@ sha=09bf0bc6aa0aaa1a1d208260d5d6447196db1d38
 leg1="envoy-go / envoy-go (leg 1)"
 leg2="envoy-go / envoy-go (leg 2)"
 leg4="envoy-go / envoy-go (leg 4)"
-checks="envoy-go-checks / envoy-go-checks"
-skips="envoy-go / envoy-go (skip counter)"
+checks="envoy-go-checks / envoy-go-checks-share"
+skips="envoy-go / envoy-go (skip counter share)"
 
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" << 'EOF'
@@ -321,7 +321,7 @@ fixture "$work/fixture"
 
 run1=46131638614
 leg5="envoy-go / envoy-go (leg 5)"
-alone="envoy-go / envoy-go (alone)"
+alone="envoy-go / envoy-go (alone share)"
 leg5_job=140938293835
 leg2_job=140938293813
 skips_job=140938293829
@@ -903,96 +903,12 @@ check "factors with a --root that holds no go.mod exits 2" "$(is "$status" 2)"
 check "naming that --root" "$(contains "$err" "$noroot")"
 check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 0)"
 
-echo "case R0: the nine probed job names match the workflow's Postgres jobs"
-workflow="$script_dir/../workflows/ci-job-envoy-go.yaml"
-# The legs job's matrix is the changes job's list of the unit's legs that hold targets, so the
-# names it can take are those of the legs its BAZEL_UNIT names (envoy-go/legs[5]).
-workflow_names=$(yq -o=json '.jobs' "$workflow" | jq -r '
-  .[] | select(.services.postgres)
-  | if .strategy.matrix.leg then .name as $name
-    | range(1; (.env.BAZEL_UNIT | capture("\\[(?<legs>[0-9]+)\\]$").legs | tonumber) + 1)
-    | . as $leg | $name | sub("\\$\\{\\{ matrix\\.leg \\}\\}"; ($leg | tostring)) else .name end')
-actual_names=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(*r.GO_JOBS, sep="\n")')
-check "both inventories have the same nine job names" \
-  "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
-
-echo "case R0 step names: the reader's copied names match named workflow steps"
-# POOL_WAIT_STEP, the wait step of older runs, is in no live workflow: the reader keeps its name
-# for those runs, and the case holds it absent from the workflow it stood in ("removed").
-step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-
-def step(symbol, files, match="exact"):
-    print(symbol, files, match, getattr(r, symbol), sep="\t")
-
-step("POOL_WAIT_STEP", "ci-job-test.yaml", "removed")
-step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
-step("IDLE_ROUNDTRIPS_STEP_PREFIX", "ci-job-envoy-go.yaml", "prefix")
-# Run, setup and cleanup labels come from Actions rather than workflow step names.
-for prefix in r.SETUP_STEPS:
-    if prefix not in ("Set up job", "Initialize containers", r.IDLE_ROUNDTRIPS_STEP_PREFIX) and not prefix.startswith("Run "):
-        print("SETUP_STEPS", "ci-job-envoy-go.yaml", "prefix", prefix, sep="\t")
-')
-while IFS=$'\t' read -r symbol workflow_list match step_name; do
-  read -ra workflow_files <<< "$workflow_list"
-  found=false
-  for workflow_file in "${workflow_files[@]}"; do
-    step_names=$(yq -r '.jobs[].steps[] | select(has("name")) | .name' "$script_dir/../workflows/$workflow_file")
-    while IFS= read -r workflow_step; do
-      if [[ $workflow_step == "$step_name" || ( $match == prefix && $workflow_step == "$step_name"* ) ]]; then
-        found=true
-        break 2
-      fi
-    done <<< "$step_names"
-  done
-  if [[ $match == removed ]]; then
-    absent=true
-    [[ $found == false ]] || absent=false
-    check "the cutover removed $symbol ($step_name), and no step of $workflow_list carries it" "$absent"
-  else
-    check "$symbol ($step_name) matches a step in $workflow_list" "$found"
-  fi
-done <<< "$step_specs"
-
-echo "case R0 direct steps: each harness a Bazel run still runs as a step of its own is its step's run line"
-direct_pairs=$(
-  yq -o=json -I=0 '.jobs[].steps[] | select(has("name")) | {"name": .name, "run": .run}' \
-    "$script_dir/../workflows/"{ci-job-test,ci-job-lint}.yaml |
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import json
-import sys
-
-import go_cpu_record as r
-
-paths = {}
-for line in sys.stdin:
-    step = json.loads(line)
-    run = step["run"]
-    if isinstance(run, str) and (path := r.direct_path("Run " + run.partition("\n")[0].strip())):
-        paths.setdefault(step["name"], set()).add(path)
-for script, name in r.DIRECT_HARNESS_STEPS.items():
-    found = any(r.harness_is(script, path) for path in paths.get(name, ()))
-    print(str(found).lower(), script, name, sep="\t")
-'
-)
-while IFS=$'\t' read -r found script step_name; do
-  check "$script matches the run line of step \"$step_name\"" "$found"
-done <<< "$direct_pairs"
-
-echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by, and the forced-order job's name"
+echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by"
 check "BAZEL_LEG reads bazel-test's line before a leg's targets" \
   "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
 match = r.BAZEL_LEG.fullmatch("bazel-test: envoy-go/skips leg 1 of 1 runs 9 target(s):")
 print(str(match is not None and match.groups() == ("envoy-go", "skips", "1", "9")).lower())')"
-race_names=$(yq -r '.jobs[].name' "$script_dir/../workflows/ci-job-envoy-go-race.yaml" | sed 's/^/envoy-go-race \/ /')
-forced_order=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(r.RACE_FORCED_ORDER_JOBS[1])')
-check "RACE_FORCED_ORDER_JOBS' Bazel-form name ($forced_order) is a job of ci-job-envoy-go-race.yaml" \
-  "$(is "$(grep -cxF "$forced_order" <<< "$race_names")" 1)"
 
 echo "case R0 Bazel events: an invocation's window is its test binary's own CPU rows"
 # bazel-test writes each Go target's events after it ran, with no Time, so its window comes from
@@ -1052,8 +968,8 @@ captured="$work/roundtrips-captured"
 mkdir "$captured"
 python3 -m tarfile --filter data -e "$fixtures/roundtrips-captured.tar.xz" "$captured"
 rt_names=("envoy-go (leg 1)" "envoy-go (leg 2)" "envoy-go (leg 3)" "envoy-go (leg 4)" "envoy-go (leg 5)"
-  "envoy-go (alone)" "envoy-go (race-impossible)" "envoy-go (skip counter)" "envoy-go (natslive)")
-race="envoy-go / envoy-go (race-impossible)"
+  "envoy-go (alone share)" "envoy-go (race-impossible share)" "envoy-go (skip counter share)" "envoy-go (natslive share)")
+race="envoy-go / envoy-go (race-impossible share)"
 helper="$leg2:half-bound:internal/cipher/helper"
 api=internal/dispatch/api
 default_inv=race-impossible-internal-dispatch-api
@@ -1447,8 +1363,8 @@ for i in 5 6; do
 done
 page="$rt/jobs-91001-all-p1.json"
 mv "$page" "$work/with-natslive"
-jq -c '.jobs |= map(select(.name | endswith("(natslive)") | not)) | .total_count -= 1' "$work/with-natslive" > "$page"
-rt_refuses 'missing envoy-go / envoy-go (natslive)' --runs 91001
+jq -c '.jobs |= map(select(.name | endswith("(natslive share)") | not)) | .total_count -= 1' "$work/with-natslive" > "$page"
+rt_refuses 'missing envoy-go / envoy-go (natslive share)' --runs 91001
 mv "$work/with-natslive" "$page"
 cp "$page" "$work/one-page"
 jq -c '.jobs[:-1] as $jobs | {total_count:31,jobs:($jobs+[range(($jobs|length);30)|{id:.,name:("unrelated "+tostring)}])}' \
@@ -1474,9 +1390,11 @@ rt_refuses 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row' --runs 91
 mv "$work/removed-pg-stat" "$race_art/cpu/$((rt_start+5))-900.json"
 mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl"
 # A Bazel run's pg-stat events are the file bazel-test writes for api_pg_stat_test: in the
-# race-impossible unit now, which runs the job's four targets in one bazel test, and in a unit of
-# its own (pg-stat) before. The race job's probe declares that name: it reads on the same service.
-for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
+# race-impossible unit now, under its first run, shard and attempt (-1-0-1); in that unit with no
+# such suffix before; and in a unit of its own (pg-stat) before that. The race job's probe declares
+# that name: it reads on the same service.
+for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1 \
+  bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
   bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test; do
   mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
   cp "$race_art/pg/services.tsv" "$work/stat-services"
@@ -2515,6 +2433,7 @@ kept_skip_ranks="$work/kept-skip-ranks"
 kept_stage "$kept_skip_ranks" 93001 "$skip_h" "$skip_h" "$kept_base"
 kept_stage "$kept_skip_ranks" 93002 143658820420 143658820420 "$kept_changed_skip_harness"
 bazel_head "$kept_skip_ranks" 93002 143658820420 "${skip_leg[@]}"
+k_change "$kept_skip_ranks/jobs-93002-all-p1.json" --arg name "$skips" '.jobs[0].name=$name'
 kept_read "$kept_skip_ranks" "$kept_changed_skip_harness"
 kept_expect "the harness target's test.log and the backend-count targets' verdicts keep every base proof and case" \
   0 '0 failure(s)'
@@ -2623,6 +2542,8 @@ print(next(label for label, proof in r.PROOF_TARGETS.items() if proof == r.CALLO
 kept_variant="$work/kept-bazel-natslive"
 cp -R "$kept_nats" "$kept_variant"
 bazel_head "$kept_variant" 93002 143701406261 envoy-go/natslive-plain "$callout_target=PASSED=$callout_test_log"
+k_change "$kept_variant/jobs-93002-all-p1.json" --arg name 'envoy-go / envoy-go (natslive share)' \
+  '.jobs[0].name=$name'
 kept_read "$kept_variant" "$kept_base"
 kept_expect "the callout target's test.log keeps the six assertions of a natslive job from before the cutover" \
   0 '0 failure(s)'

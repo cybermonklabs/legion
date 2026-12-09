@@ -28,13 +28,21 @@
 -- the tokens of its own mark, and would append roles to it, which this release then reads as no
 -- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes.md).
 --
--- At a rollback, run 20261207090000_request_asker first, then this way back, then
--- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, where
--- the rollback runs them.
+-- At a rollback, run 20261207090000_request_asker first, then
+-- 20261208114023_production_check_result_floor, where the store recorded them and the
+-- destination release does not hold them.
+-- Then run 20261208143936_step_commits, where the rollback runs it.
+-- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
+-- where recorded and absent from the destination release.
+-- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
+-- and its key substituted for <PROJECT>, before pinning its earlier image.
+-- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
+-- Next run this way back, then 20261203182604_pod_resume_claim, then
+-- 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
 -- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
 -- 20261204085751_cap_prompt, then the older releases, in that order.
--- Newest means the newest to reach main, not the largest migration stamp.
+-- Run the ways back in the order this header gives, not in the order of their migration stamps.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

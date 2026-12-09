@@ -5,10 +5,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// requestAskerVersion is the version of the migration this file tests, so each test can migrate
-// through everything before it whatever lands beside it.
+// requestAskerVersion is the version of the migration this file tests.
 const requestAskerVersion = 20261207090000
 
 // requestAskerRelease names the release whose way back the migration's header carries, as a
@@ -41,8 +42,8 @@ const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, pe
 // read, the merge reads and the merge-unread notices, keeps every other row of the outbox and
 // every row of defects, and drops the table own_write_askers and the column. Run a second time it
 // fails nothing, prints the first and the third list empty and the kept requests again, which it
-// keeps, and the server's notices that the table and the column are gone. The store is then exactly
-// the store the release before migrated, which is the store that release boots on.
+// keeps, and the server's notices that the table and the column are gone. The store then matches
+// every current embedded migration except this one, including those with higher versions.
 //
 // The negative controls are the migration absent, where the check's refusals are taken and the
 // test fails there, the way back without its delete of the merge reads, where the outbox still
@@ -51,8 +52,23 @@ const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, pe
 func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	migrateWithoutRequestAsker := func(t *testing.T, store *Store) {
+		t.Helper()
+		for _, migration := range all {
+			if migration.Version == requestAskerVersion {
+				continue
+			}
+			if _, err := store.apply(t.Context(), migration); err != nil {
+				t.Fatalf("apply %s without the request-asker migration: %v", migration.Name, err)
+			}
+		}
+	}
 	store := emptyStore(t)
-	migrateThrough(t, store, requestAskerVersion-1)
+	migrateWithoutRequestAsker(t, store)
 	execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2),
 		`insert into defects (issue, generation, kind, text, role, reported_at) values ('ACME-1', 2, 'request', 'found at the upgrade', 'person', now())`)
 	if _, err := store.Pool().Exec(ctx, requestAskerColumn); err == nil {
@@ -201,10 +217,10 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 			t.Fatalf("the way back run again printed %q, want the first and the third list empty, the kept requests as before and the two skipped drops", again)
 		}
 		released := emptyStore(t)
-		migrateThrough(t, released, requestAskerVersion-1)
+		migrateWithoutRequestAsker(t, released)
 		if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 			extra, missing := shapeDiff(got, want)
-			t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
+			t.Fatalf("the store after the way back is not the schema without the request-asker migration:\nit holds besides: %q\nit lacks: %q", extra, missing)
 		}
 	})
 }
