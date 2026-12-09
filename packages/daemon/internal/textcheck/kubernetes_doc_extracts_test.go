@@ -1,8 +1,5 @@
 package textcheck
 
-//ci:reads docs/kubernetes.md TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it under ../../../.. (shippedText)
-//ci:reads packages/daemon/internal/launcher/testpg_disk_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../launcher/testpg_disk_doc_extract.txt, the committed copy it holds the guide's region to (readExtract)
-
 import (
 	"errors"
 	"fmt"
@@ -14,13 +11,11 @@ import (
 )
 
 // internal/launcher's testpg_disk_doc_test.go holds the line a reset of the test database writes,
-// and the command that shows it, to the program's name. That comparison is in two halves, because
-// a test that reads the guide puts the guide in its job's filter — a declared read applies to
-// every compiled source file of a run — and a documentation-only edit would then start the whole
-// daemon Go lane. The product half reads testpg_disk_doc_extract.txt, a copy of the region
-// committed beside internal/launcher, through internal/testdoc; this half holds that region to
-// docs/kubernetes.md itself. Neither half alone is the guarantee: together they hold the region
-// to the guide and to the code.
+// and the command that shows it, to the program's name. That comparison is in two halves.
+// The product half reads testpg_disk_doc_extract.txt, a copy of the region committed beside
+// internal/launcher, through internal/testdoc. This half reads docs/kubernetes.md and that copy
+// and holds the region to the guide itself.
+// Neither half alone is the guarantee: together they hold the region to the guide and to the code.
 //
 // What it proves: each region of any copy is the run of the guide's lines, byte for byte, that the
 // region's own two markers bound, and those are the markers its product test reads it by, since
