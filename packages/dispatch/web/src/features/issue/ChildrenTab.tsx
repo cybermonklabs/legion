@@ -25,7 +25,8 @@ const IssueMap = lazy(() =>
  * groups, in this order: the child (its key and title, which wrap inside the link), its state (the
  * status pill and how much of its subtree is done, one group that does not split), when it was
  * last active, and its links (at most 10, then "+N"). When a line is too narrow, a group moves to
- * the next line whole.
+ * the next line whole. The planned changes stand in a box of their own that is hidden while it is
+ * empty, so the map and the list (`#issue-children-panel > ul`) stay the panel's own children.
  */
 export function ChildrenTab({
   issue,
@@ -36,14 +37,16 @@ export function ChildrenTab({
 }): ReactNode {
   const children = issue.children ?? [];
   return (
-    <div className="space-y-3">
-      <PlannedChanges
-        surface={{
-          children: children.map((child) => child.key),
-          issue: issue.key,
-          kind: "children",
-        }}
-      />
+    <>
+      <div className="mb-3 empty:hidden">
+        <PlannedChanges
+          surface={{
+            children: children.map((child) => child.key),
+            issue: issue.key,
+            kind: "children",
+          }}
+        />
+      </div>
       {children.length === 0 ? (
         <EmptyState label="Children empty state" message="No child issues" />
       ) : (
@@ -96,6 +99,6 @@ export function ChildrenTab({
           </ul>
         </>
       )}
-    </div>
+    </>
   );
 }
