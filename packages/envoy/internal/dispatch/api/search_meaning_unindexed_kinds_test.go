@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -200,46 +201,166 @@ var presentMeaningReadKinds = func() []string {
 }()
 
 // embeddingsKindBounds matches each form a plan or an index predicate writes a bound on
-// embeddings.kind in: one kind (`kind = 'issue'::text`), a list (`kind = ANY (ARRAY['issue'::text,
-// ...])` as pg_get_expr writes it, or `kind = ANY ('{issue,...}'::text[])` as EXPLAIN does), and
-// the anchored alternation migration 20261118011208 and its kin index by.
+// embeddings.kind in, as the whole of one operand: one kind (`kind = 'issue'::text`), a list
+// (`kind = ANY (ARRAY['issue'::text, ...])` as pg_get_expr writes it, or `kind = ANY
+// ('{issue,...}'::text[])` as EXPLAIN does), and the anchored alternation migration
+// 20261118011208 and its kin index by. The column may carry its relation's alias (`e.kind`).
 var embeddingsKindBounds = []*regexp.Regexp{
-	regexp.MustCompile(`kind = '([a-z_]+)'`),
-	regexp.MustCompile(`kind = ANY \(ARRAY\[([^\]]*)\]\)`),
-	regexp.MustCompile(`kind = ANY \('\{([^}]*)\}'`),
-	regexp.MustCompile(`kind ~ '\^\(([a-z_|]+)\)\$'`),
+	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = '([a-z_]+)'::text$`),
+	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \(ARRAY\[([^\]]*)\]\)$`),
+	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \('\{([^}]*)\}'::text\[\]\)$`),
+	regexp.MustCompile(`^(?:[a-z_]+\.)?kind ~ '\^\(([a-z_|]+)\)\$'::text$`),
 }
 
 // embeddingsKindsBound is the kinds expression lets a read of embeddings reach, and false where
-// it bounds the kind nowhere: the intersection of every bound it holds (embeddingsKindBounds).
+// it bounds the kind nowhere. expression is read as PostgreSQL writes a condition, an operand of
+// an AND or an OR in parentheses of its own, and an OR read before an AND, as SQL binds them: an
+// OR reaches the kinds any of its operands reaches, and every kind where one of them bounds none;
+// an AND reaches the kinds every operand that bounds the kind reaches; and an operand that is
+// none of embeddingsKindBounds' forms, a NOT among them, bounds none.
 func embeddingsKindsBound(expression string) ([]string, bool) {
-	var kinds []string
-	bound := false
-	for _, pattern := range embeddingsKindBounds {
-		for _, match := range pattern.FindAllStringSubmatch(expression, -1) {
-			var these []string
-			for _, item := range strings.FieldsFunc(match[1], func(r rune) bool { return r == ',' || r == '|' }) {
-				these = append(these, strings.Trim(strings.TrimSuffix(strings.TrimSpace(item), "::text"), "'"))
-			}
+	expression = strings.TrimSpace(expression)
+	for {
+		inner, wrapped := embeddingsParenthesised(expression)
+		if !wrapped {
+			break
+		}
+		expression = inner
+	}
+	if operands := embeddingsOperands(expression, " OR "); len(operands) > 1 {
+		var kinds []string
+		for _, operand := range operands {
+			these, bound := embeddingsKindsBound(operand)
 			if !bound {
-				kinds, bound = these, true
-				continue
+				return nil, false
 			}
-			kinds = slices.DeleteFunc(kinds, func(kind string) bool { return !slices.Contains(these, kind) })
+			for _, kind := range these {
+				if !slices.Contains(kinds, kind) {
+					kinds = append(kinds, kind)
+				}
+			}
+		}
+		return kinds, true
+	}
+	if operands := embeddingsOperands(expression, " AND "); len(operands) > 1 {
+		var kinds []string
+		bound := false
+		for _, operand := range operands {
+			these, operandBound := embeddingsKindsBound(operand)
+			switch {
+			case !operandBound:
+			case !bound:
+				kinds, bound = these, true
+			default:
+				kinds = slices.DeleteFunc(kinds, func(kind string) bool { return !slices.Contains(these, kind) })
+			}
+		}
+		return kinds, bound
+	}
+	for _, pattern := range embeddingsKindBounds {
+		if match := pattern.FindStringSubmatch(expression); match != nil {
+			var kinds []string
+			for _, item := range strings.FieldsFunc(match[1], func(r rune) bool { return r == ',' || r == '|' }) {
+				kinds = append(kinds, strings.Trim(strings.TrimSuffix(strings.TrimSpace(item), "::text"), "'"))
+			}
+			return kinds, true
 		}
 	}
-	return kinds, bound
+	return nil, false
+}
+
+// embeddingsParenthesised is expression without the parentheses around the whole of it, and
+// false where none are: where its first parenthesis closes before its end, or it opens with none.
+func embeddingsParenthesised(expression string) (string, bool) {
+	if !strings.HasPrefix(expression, "(") {
+		return expression, false
+	}
+	depth, quoted := 0, false
+	for at, r := range expression {
+		switch {
+		case r == '\'':
+			quoted = !quoted
+		case quoted:
+		case r == '(':
+			depth++
+		case r == ')':
+			depth--
+			if depth == 0 {
+				if at != len(expression)-1 {
+					return expression, false
+				}
+				return strings.TrimSpace(expression[1:at]), true
+			}
+		}
+	}
+	return expression, false
+}
+
+// embeddingsOperands is expression split at each operator that stands outside every parenthesis
+// and string literal of it, and expression alone where none does.
+func embeddingsOperands(expression, operator string) []string {
+	var operands []string
+	depth, quoted, start := 0, false, 0
+	for at := 0; at < len(expression); at++ {
+		switch character := expression[at]; {
+		case character == '\'':
+			quoted = !quoted
+		case quoted:
+		case character == '(':
+			depth++
+		case character == ')':
+			depth--
+		case depth == 0 && strings.HasPrefix(expression[at:], operator):
+			operands = append(operands, expression[start:at])
+			start = at + len(operator)
+			at = start - 1
+		}
+	}
+	return append(operands, expression[start:])
+}
+
+// embeddingsConjunction is the AND of every condition of conditions that is not empty, each in
+// parentheses of its own, as embeddingsKindsBound reads one.
+func embeddingsConjunction(conditions ...string) string {
+	var operands []string
+	for _, condition := range conditions {
+		if condition != "" {
+			operands = append(operands, "("+condition+")")
+		}
+	}
+	return strings.Join(operands, " AND ")
+}
+
+// bitmapCondition is the condition the bitmap at holds rows by: a Bitmap Index Scan's index
+// condition and its index's predicate, a BitmapAnd's children's conditions ANDed and a
+// BitmapOr's ORed, each child in parentheses of its own so that a child bounding no kind leaves
+// an OR unbounded.
+func (tree searchPlanTree) bitmapCondition(t *testing.T, at int, catalog *planIndexCatalog) string {
+	t.Helper()
+	node := tree.nodes[at]
+	if node.Type == "Bitmap Index Scan" {
+		return embeddingsConjunction(node.IndexCond, catalog.predicate(t, node.Index))
+	}
+	var children []string
+	for _, child := range tree.children[at] {
+		children = append(children, "("+tree.bitmapCondition(t, child, catalog)+")")
+	}
+	operator := " AND "
+	if node.Type == "BitmapOr" {
+		operator = " OR "
+	}
+	return strings.Join(children, operator)
 }
 
 // presentMeaningReadProblems is every read of embeddings in tree that hands up windows of a kind
 // outside presentMeaningReadKinds, or of every kind, one line each, and the kinds each read of
 // embeddings hands up. What a read hands up is what its index's predicate and every condition it
 // tests leave of embeddings.kind - its index condition, its recheck and its filter, and for a
-// Bitmap Heap Scan the index condition and the predicate of each Bitmap Index Scan under it - and
-// a read testing no kind, a sequential scan among them, hands up every kind. Which index a read of
-// the issue, ask or message arm walks is the planner's choice, which a fixture this small does not
-// settle (searchMeaningIssueArm): on it, the ask and message arms walk embeddings_cosine under
-// their kind's filter.
+// Bitmap Heap Scan the bitmap under it (bitmapCondition) - and a read testing no kind, a
+// sequential scan among them, hands up every kind. Which index a read of the issue, ask or
+// message arm walks is the planner's choice, which a fixture this small does not settle
+// (searchMeaningIssueArm): on it, the ask and message arms walk embeddings_cosine under their
+// kind's filter.
 func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog) (problems, tested []string) {
 	t.Helper()
 	for at, node := range tree.nodes {
@@ -251,13 +372,13 @@ func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *plan
 			bounds = append(bounds, catalog.predicate(t, node.Index))
 		}
 		if node.Type == "Bitmap Heap Scan" {
-			for _, under := range explaintest.Subtree(tree.nodes, at)[1:] {
-				if child := tree.nodes[under]; child.Type == "Bitmap Index Scan" {
-					bounds = append(bounds, child.IndexCond, catalog.predicate(t, child.Index))
+			for _, child := range tree.children[at] {
+				if slices.Contains([]string{"Bitmap Index Scan", "BitmapAnd", "BitmapOr"}, tree.nodes[child].Type) {
+					bounds = append(bounds, tree.bitmapCondition(t, child, catalog))
 				}
 			}
 		}
-		kinds, bound := embeddingsKindsBound(strings.Join(bounds, " AND "))
+		kinds, bound := embeddingsKindsBound(embeddingsConjunction(bounds...))
 		tested = append(tested, kinds...)
 		if bound && !slices.ContainsFunc(kinds, func(kind string) bool { return !slices.Contains(presentMeaningReadKinds, kind) }) {
 			continue
@@ -389,7 +510,10 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 }
 
 // The bounds a plan and an index predicate write on embeddings.kind read as the kinds they let a
-// read reach (embeddingsKindsBound), and an expression bounding no kind reads as unbounded.
+// read reach (embeddingsKindsBound), and an expression bounding no kind reads as unbounded. An OR
+// reaches what any of its operands reaches, and every kind where one of them bounds none, so the
+// OR of the issue's kind and the document's reads as both, which a reading that intersected every
+// equality it met, the AND's reading, would take for no kind at all and so for a safe read.
 func TestEmbeddingsKindsBoundReadsEachFormOfABound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -398,6 +522,7 @@ func TestEmbeddingsKindsBoundReadsEachFormOfABound(t *testing.T) {
 		bound      bool
 	}{
 		{"(kind = 'issue'::text)", []string{"issue"}, true},
+		{"(e.kind = 'issue'::text)", []string{"issue"}, true},
 		{"((kind = 'issue'::text) AND (embedding IS NOT NULL))", []string{"issue"}, true},
 		{"(kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text]))",
 			[]string{"issue", "document_block", "comment_block"}, true},
@@ -405,12 +530,59 @@ func TestEmbeddingsKindsBoundReadsEachFormOfABound(t *testing.T) {
 		{"(kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text)",
 			[]string{"document_block", "comment_block", "message_block", "ask_part"}, true},
 		{"(kind = ANY (ARRAY['issue'::text, 'document_block'::text])) AND (kind = 'issue'::text)", []string{"issue"}, true},
+		{"((kind = 'issue'::text) OR (kind = 'document_block'::text))", []string{"issue", "document_block"}, true},
+		{"((kind = 'issue'::text) OR (embedding IS NOT NULL))", nil, false},
+		{"((kind = ANY (ARRAY['issue'::text, 'document_block'::text])) AND ((kind = 'issue'::text) OR (kind = 'ask_part'::text)))",
+			[]string{"issue"}, true},
+		{"((kind = 'issue'::text) AND ((kind = 'document_block'::text) OR (embedding IS NOT NULL)))", []string{"issue"}, true},
+		{"(NOT (kind = 'issue'::text))", nil, false},
+		{"(kind <> 'issue'::text)", nil, false},
+		{"((kind)::text = 'issue'::text)", nil, false},
 		{"(embedding IS NOT NULL)", nil, false},
 		{"", nil, false},
 	} {
 		kinds, bound := embeddingsKindsBound(row.expression)
 		if bound != row.bound || !slices.Equal(kinds, row.kinds) {
 			t.Errorf("embeddingsKindsBound(%q) = %v, %t, want %v, %t", row.expression, kinds, bound, row.kinds, row.bound)
+		}
+	}
+}
+
+// A Bitmap Heap Scan of embeddings hands up what the bitmap under it holds (bitmapCondition): a
+// BitmapOr of a scan of the issue's kind and one of the document's hands up both, which
+// presentMeaningReadProblems names, and a BitmapAnd of a scan of the issue's and the document's
+// kinds and one of the issue's alone hands up the issue's, which it does not. Neither heap scan
+// rechecks or filters the kind, so the bitmap is all that bounds it.
+func TestPresentMeaningReadProblemsReadsTheBitmapUnderAHeapScan(t *testing.T) {
+	t.Parallel()
+	catalog := &planIndexCatalog{read: map[string][3]string{
+		"embeddings_issue_kind":    {"embeddings", "btree", ""},
+		"embeddings_kinds":         {"embeddings", "btree", ""},
+		"embeddings_document_kind": {"embeddings", "btree", ""},
+	}}
+	heap := func(bitmap, first, firstCond, second, secondCond string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"Node Type": "Bitmap Heap Scan", "Relation Name": "embeddings", "Plans": [
+			{"Node Type": %q, "Parent Relationship": "Outer", "Plans": [
+				{"Node Type": "Bitmap Index Scan", "Parent Relationship": "Member", "Index Name": %q, "Index Cond": %q},
+				{"Node Type": "Bitmap Index Scan", "Parent Relationship": "Member", "Index Name": %q, "Index Cond": %q}]}]}`,
+			bitmap, first, firstCond, second, secondCond))
+	}
+	for _, row := range []struct {
+		name     string
+		plan     json.RawMessage
+		problems int
+		tested   []string
+	}{
+		{"a BitmapOr of the issue's kind and the document's",
+			heap("BitmapOr", "embeddings_issue_kind", "(kind = 'issue'::text)", "embeddings_document_kind", "(kind = 'document_block'::text)"),
+			1, []string{"issue", "document_block"}},
+		{"a BitmapAnd of the issue's and the document's kinds and the issue's alone",
+			heap("BitmapAnd", "embeddings_kinds", "(kind = ANY ('{issue,document_block}'::text[]))", "embeddings_issue_kind", "(kind = 'issue'::text)"),
+			0, []string{"issue"}},
+	} {
+		problems, tested := presentMeaningReadProblems(t, newSearchPlanTree(t, row.plan), catalog)
+		if len(problems) != row.problems || !slices.Equal(tested, row.tested) {
+			t.Errorf("%s: problems %v, kinds handed up %v, want %d problems and %v", row.name, problems, tested, row.problems, row.tested)
 		}
 	}
 }
