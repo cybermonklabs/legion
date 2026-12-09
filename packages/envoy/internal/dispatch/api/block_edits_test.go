@@ -79,7 +79,8 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 
 // A document that already holds a block the parser refuses, as a browser edit can leave one,
 // still takes replaces elsewhere and inside that block. An edit cannot introduce another
-// unreadable block.
+// unreadable block, beside that block or inside a block that holds it
+// (TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged).
 func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -115,29 +116,32 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 // Editing elsewhere before settlement stamps it must compare against the same minted ids.
 func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"block HTML", "stale spread"} {
+	for _, test := range []struct {
+		name, markdown string
+		// damage leaves the parsed block reading back otherwise, as a browser edit can.
+		damage func(*testing.T, *pmdoc.Node)
+	}{
+		{"block HTML", "foo <div>x</div> bar\n", func(t *testing.T, added *pmdoc.Node) {
+			if !replaceInTextRun(added, "foo ", "") {
+				t.Fatal("the browser's paragraph has no lead to remove")
+			}
+		}},
+		{"stale spread", "- one\n- two\n", func(_ *testing.T, added *pmdoc.Node) {
+			item := added.Children[0].Children[1]
+			attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
+			attrs.Spread = pmdoc.Some(true)
+			item.Attrs.Core = attrs
+		}},
+	} {
 		for _, conditional := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/conditional=%v", kind, conditional), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				documentService, handler, _ := browserDocumentService(t)
 				issue := createInteractionIssue(t, handler, "TEST", "Unstamped browser block", "Intro.\n\nOther text.\n")
-				markdown := "foo <div>x</div> bar\n"
-				if kind == "stale spread" {
-					markdown = "- one\n- two\n"
-				}
-				added, err := pmdoc.Parse(markdown)
+				added, err := pmdoc.Parse(test.markdown)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if kind == "block HTML" {
-					if !replaceInTextRun(added, "foo ", "") {
-						t.Fatal("the browser's paragraph has no lead to remove")
-					}
-				} else {
-					item := added.Children[0].Children[1]
-					attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
-					attrs.Spread = pmdoc.Some(true)
-					item.Attrs.Core = attrs
-				}
+				test.damage(t, added)
 				pmdoc.Walk(added, func(node *pmdoc.Node) bool {
 					node.Attrs.BlockID = pmdoc.Attr[string]{}
 					return true
@@ -200,6 +204,57 @@ func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 				"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
 			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
 				t.Fatalf("the refused edit left %q, want %q", after, before)
+			}
+		})
+	}
+}
+
+// An old block-HTML refusal inside a list excuses only the textblock the parser refuses alone:
+// every other part of the list is judged, on both edit paths. Emptying a task item of that list is
+// refused as reading back otherwise, deleting the lead of a third item's inline HTML is refused as
+// a new unreadable block, and an edit that leaves the list reading back as written is stored.
+func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
+			documentService, handler, _ := browserDocumentService(t)
+			issue := createInteractionIssue(t, handler, "TEST", "Old refusal inside a list", "Intro.\n\n- foo <div>x</div> bar\n- [ ] Done\n- baz <p>y</p> end\n")
+			replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
+			before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+				t.Fatalf("the browser's text %q has no refused block", before)
+			}
+			edit := func(op map[string]any) *httptest.ResponseRecorder {
+				body := map[string]any{"ops": []map[string]any{op}}
+				if conditional {
+					body["precondition"] = map[string]any{"document": token}
+				}
+				return editDocument(t, handler, issue.PrimaryArtifactID, body)
+			}
+			for _, refused := range []struct {
+				what, message string
+				op            map[string]any
+			}{
+				{"emptying a task in the list holding old block HTML",
+					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)",
+					map[string]any{"op": "replace", "find": "Done", "with": ""}},
+				{"block HTML in another item of that list",
+					"the markdown the document would be stored as cannot be read back: outside Proof schema: block HTML is not accepted by Proof",
+					map[string]any{"op": "delete", "find": "baz "}},
+			} {
+				requireRefusal(t, refused.what, edit(refused.op), "INVALID_OP", refused.message)
+				if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+					t.Fatalf("%s left %q, want %q", refused.what, after, before)
+				}
+			}
+			if renamed := edit(map[string]any{"op": "replace", "find": "Done", "with": "Finished"}); renamed.Code != http.StatusOK {
+				t.Fatalf("renaming the task in the list holding old block HTML: status=%d body=%s, want 200", renamed.Code, renamed.Body.String())
+			}
+			if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "Done", "Finished", 1) {
+				t.Fatalf("the rename stored %q, want only the task renamed in %q", stored, before)
 			}
 		})
 	}

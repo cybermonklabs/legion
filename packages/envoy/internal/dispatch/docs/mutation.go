@@ -346,12 +346,11 @@ type liveWriteOptions struct {
 	//
 	// kept for one release: decisions-step
 	decisionsStep bool
-	// refuse, where set, has the text the operation stores judged as an upload of that text is
-	// judged (pmdoc.RefuseMisreadStored), and answers its refusal. An edit batch sets it: a
-	// replace's own checks read back the blocks it changed for their shape alone, and an insert's
-	// compare fresh renderings of the trees on either side of it (pmdoc.NewMisread), so none of
-	// them reads the text the batch stores. An upload judged its rendering as it parsed it, and
-	// sets none.
+	// refuse, where set, is the edit batch that judges the text the operation stores as an upload
+	// of that text is judged (batchWrite.judgeStored). An edit batch sets it: a replace's own
+	// checks read back the blocks it changed for their shape alone, and an insert's compare fresh
+	// renderings of the trees on either side of it (pmdoc.NewMisread), so none of them reads the
+	// text the batch stores. An upload judged its rendering as it parsed it, and sets none.
 	refuse *batchWrite
 }
 
@@ -478,29 +477,18 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}}); err != nil {
 		return err
 	}
-	// The text the write stores, judged as an upload of it would be: markdown exactly as the
-	// version and the room will hold it, against the tree the fork holds, excusing only a block
-	// that read back otherwise the same way in beforeMarkdown, the text the fork was stored as
-	// before the write. The blocks of that text are matched by id with the tree the write started
-	// from (batchWrite.judgedFrom), not weighedFrom: a block a browser added has no id until
-	// settlement stamps it, and an edit stamps it first, so only the edit's tree names it with the
-	// id the fork now holds. Where the fork before the write was outside the schema (weighedFrom is
-	// nil), no text of it excuses anything. A write that leaves the text as it was stores nothing
-	// to judge. The blocks the check excused are logged only once it has refused nothing, so a
-	// batch it refuses logs none of them.
+	// The text the write stores, markdown exactly as the version and the room will hold it,
+	// judged as an upload of it would be by the batch that wrote it, against beforeMarkdown, the
+	// text the fork was stored as before the write, where that tree was inside the schema
+	// (batchWrite.judgeStored). A write that leaves the text as it was stores nothing to judge.
+	// The blocks the judgement excused are logged only once it has refused nothing, so a batch it
+	// refuses logs none of them.
 	if opts.refuse != nil && !unchanged {
-		from := weighedFrom
-		if from != nil {
-			from = opts.refuse.judgedFrom()
-		}
-		verdict, err := pmdoc.RefuseMisreadStored(from, beforeMarkdown, tree.Node(), markdown)
+		excused, err := opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, tree.Node(), markdown)
 		if err != nil {
 			return err
 		}
-		if verdict.Refusal != nil {
-			return opts.refuse.refusal(verdict)
-		}
-		s.logExcusedBlocks(artifactID, verdict.Excused)
+		s.logExcusedBlocks(artifactID, excused)
 	}
 	// An agent's or API write is refused when a check block it introduces breaks a rule of a check
 	// CI proves or of `ci_repo`, a block pointer it introduces names a block of a type its
@@ -2406,9 +2394,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 
 // batchWrite is what an edit route's mutate leaves for the operation that records it
 // (applyLiveOperation): the batch of ops, the tree it wrote and that tree's rendering, which the
-// operation stores rather than rendering the fork again, and whose text is judged as an upload's
-// would be, against the tree the batch started from (batchWrite.judgedFrom), its refusal named by the
-// operation that wrote the refused block (editBatch.storedRefusal).
+// operation stores rather than rendering the fork again, and whose text the batch judges as an
+// upload's would be (judgeStored).
 type batchWrite struct {
 	ops     []model.EditOp
 	batch   editBatch
@@ -2421,13 +2408,29 @@ func (w *batchWrite) options() liveWriteOptions {
 	return liveWriteOptions{rendered: &w.written, refuse: w}
 }
 
-// judgedFrom is the tree the batch started from (editBatch.beforeTree), which holds the block ids
-// the edit stamped on the blocks a browser added without one (stampAskBlockIDs), the ids the fork
-// holds them under after the write.
-func (w *batchWrite) judgedFrom() *pmdoc.Node { return w.batch.beforeTree }
-
-func (w *batchWrite) refusal(verdict pmdoc.StoredVerdict) error {
-	return w.batch.storedRefusal(w.ops, w.valid, verdict)
+// judgeStored judges markdown, the text the write stores as after, as an upload of it would be
+// judged (pmdoc.RefuseMisreadStored), and answers the blocks that judgement excused, or its
+// refusal named by the operation that wrote the refused block (editBatch.storedRefusal).
+// previous is the text the document was stored as before the write. It is compared with the tree
+// the batch started from (editBatch.beforeTree), not the one the operation read: a block a
+// browser added has no id until settlement stamps it, and the edit stamps it first
+// (stampAskBlockIDs), so only the batch's tree names it with the id the fork holds it under after
+// the write, which the judgement matches the two texts' blocks by. Where the tree the operation
+// read before the write was outside the schema (beforeValid false), no text of it excuses
+// anything, and the judgement is against nothing.
+func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
+	var before *pmdoc.Node
+	if beforeValid {
+		before = w.batch.beforeTree
+	}
+	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+	if err != nil {
+		return nil, err
+	}
+	if verdict.Refusal != nil {
+		return nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
+	}
+	return verdict.Excused, nil
 }
 
 // finishBatch is the tail both edit routes run once their batch has applied (ApplyOps,

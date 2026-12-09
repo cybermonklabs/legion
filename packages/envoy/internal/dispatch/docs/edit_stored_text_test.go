@@ -83,7 +83,9 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 
 const excusedBlockMessage = "dispatch: the stored-text check excused a block that already read back otherwise before the write"
 
-// A browser-set spread on an untouched item is excused, without logging the item's text.
+// A browser-set spread on an untouched item is excused, without logging the item's text. The edit
+// settles the spread of only the lists and list items it changed (pmdoc.SettleDerived), so the
+// untouched item keeps the spread the browser gave it, which its markdown does not carry.
 func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -101,6 +103,57 @@ func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(
 	}
 	if got := documentText(t, service, artifactID); got != "- Changed.\n- two\n" {
 		t.Fatalf("the stored edit = %q, want the changed first item and unchanged second item", got)
+	}
+	if spread := liveTree(t, service, artifactID).Children[0].Children[1].Attrs.Core.(pmdoc.ListItemAttrs).Spread; spread != pmdoc.Some(true) {
+		t.Fatalf("the untouched sibling's spread = %v, want true", spread)
+	}
+}
+
+// A text the parser refuses still tells which of its blocks already read back otherwise: the old
+// differences outside its refused blocks are read with those blocks set aside. So deleting an old
+// block-HTML paragraph, the only refused block or one of two, beside an item whose spread a
+// browser set is stored on both edit paths, though the spread still reads back otherwise.
+func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// damage is what the browser leaves unreadable besides the paragraph the edit deletes.
+		damage []func(*pmdoc.Node) *pmdoc.Node
+	}{
+		{"the only refused block", []func(*pmdoc.Node) *pmdoc.Node{deleteRun("foo ")}},
+		{"one of two refused blocks", []func(*pmdoc.Node) *pmdoc.Node{deleteRun("foo "), deleteRun("qux ")}},
+	} {
+		for _, conditional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
+				service, artifactID := newTestService(t)
+				service.settle = time.Hour
+				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div>x</div> bar\n\nqux <p>y</p> end\n")
+				browserSpreadsSecondItem(t, service, artifactID)
+				for _, damage := range test.damage {
+					editLiveTree(t, service, artifactID, damage)
+				}
+				before := documentText(t, service, artifactID)
+				if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+					t.Fatalf("the browser's text %q has no refused block", before)
+				}
+				tree := liveTree(t, service, artifactID)
+				var precondition *model.EditPrecondition
+				if conditional {
+					token, err := nodeToken(tree)
+					if err != nil {
+						t.Fatal(err)
+					}
+					precondition = &model.EditPrecondition{Document: token}
+				}
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: tree.Children[1].ID()}}, editingSession, precondition); err != nil {
+					t.Fatalf("the delete of the old unreadable block returned %v, want it stored", err)
+				}
+				want := strings.Replace(before, "<div>x</div> bar\n\n", "", 1)
+				if got := documentText(t, service, artifactID); want == before || got != want {
+					t.Fatalf("the delete stored %q, want %q", got, want)
+				}
+			})
+		}
 	}
 }
 
@@ -165,30 +218,6 @@ func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string)
 		return tree
 	})
 	return id
-}
-
-// An edit settles the spread of only the lists and list items it changed (pmdoc.SettleDerived): an
-// item beside the text it writes keeps the spread a browser edit gave it, which its markdown does
-// not carry, since that spread is not the edit's, and the edit is stored all the same.
-func TestAnEditLeavesTheSpreadOfAnItemBesideTheTextItWrites(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "- Body.\n- two\n")
-	sibling := func(tree *pmdoc.Node) *pmdoc.Node { return tree.Children[0].Children[1] }
-	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		item := sibling(tree)
-		attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
-		attrs.Spread = pmdoc.Some(true)
-		item.Attrs.Core = attrs
-		return tree
-	})
-	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Body.", With: "Changed."}}, editingSession, nil); err != nil {
-		t.Fatalf("the edit of the first item was refused: %v", err)
-	}
-	if spread := sibling(liveTree(t, service, artifactID)).Attrs.Core.(pmdoc.ListItemAttrs).Spread; spread != pmdoc.Some(true) {
-		t.Fatalf("the untouched sibling's spread = %v, want true", spread)
-	}
 }
 
 // countBlockReadBacks counts every read-back of a document-level block the package makes from here
