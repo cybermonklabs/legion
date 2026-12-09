@@ -50,10 +50,10 @@ export type Cleanup = (() => Promise<void>)[];
  *
  * The root's path holds no '?': Bun, which Oh My Pi runs on, loads no module from a path that
  * holds one, in any form, so under such a root Oh My Pi loads neither its natives nor an extension
- * a case writes there. It is under os.tmpdir() when that holds no '?', else under its closest
- * ancestor that holds none, else under this package's .cache/test-omp, else /tmp; the case fails
- * naming what each base answered when none takes one (`ompScratch`, test-paths.ts). A base on
- * another filesystem than the natives cache takes symlinks to it in place of hardlinks
+ * a case writes there. It is under os.tmpdir() when that holds no '?' or '\', else under its
+ * closest ancestor that holds neither, else under this package's .cache/test-omp, else /tmp;
+ * the case fails naming what each base answered when none takes one (`ompScratch`, test-paths.ts).
+ * A base on another filesystem than the natives cache takes symlinks to it in place of hardlinks
  * (omp-natives.ts's `linkTree`). A case that binds a unix socket under the root names its path
  * relative to the root in `socket`: the root is then under the first of os.tmpdir(), its ancestor,
  * /tmp and the package's .cache that also leaves that path within the 107 bytes Linux takes.

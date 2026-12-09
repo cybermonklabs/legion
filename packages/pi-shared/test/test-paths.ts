@@ -2,7 +2,7 @@
 // space, a `'`, a `?` or a `\` in TMPDIR, as in a TMPDIR under a directory named `tmp with space`,
 // `tmp-sq'x`, `tmp-q?x` or `tmp-back\slash`.
 //
-// A shell takes any path as one single-quoted word (`shellQuote`). Three kinds of path cannot be
+// A shell takes any path as one single-quoted word (`shellQuote`). Two kinds of path cannot be
 // fixed that way, and are made here instead, under a base whose path holds none of the characters:
 //
 //   - a path Bun loads a module from. Bun, which Oh My Pi runs on, loads no module from a path that
@@ -13,11 +13,7 @@
 //   - a path a test keeps as one unquoted word, where quoting it would change what is tested: a
 //     command line whose form a parser under test reads (AskGate's grammar, score.ts's skill
 //     reads). Those hold none of UNQUOTED_WORD_REFUSES (`wordDirectory`), which refuses a `\` as
-//     well: in an unquoted word the shell reads a `\` as an escape;
-//   - a path a script takes only when it is plain: rig.sh and the model route installers it runs
-//     write a path into a `!command` or a mount, or split a list of them on blanks. Those hold none
-//     of PLAIN_WORD_REFUSES; the rig tests put theirs under @legion/test-fixtures' memoryRoot, or
-//     /tmp where that path is not plain (rig.test.ts, rig-isolation.test.ts).
+//     well: in an unquoted word the shell reads a `\` as an escape.
 import { afterAll, beforeAll } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync } from "node:fs";
@@ -36,11 +32,6 @@ export const MODULE_PATH_REFUSES = /[?\\]/g;
  * opens a quote, a `?`, which globs, and a `\`, which the shell reads as an escape. The `?` and the
  * `\` are MODULE_PATH_REFUSES too, so Bun loads a module from such a path as well. */
 export const UNQUOTED_WORD_REFUSES = /[ '?\\]/g;
-
-/** What rig.sh and scripts/e2e/lib's model route installers refuse in a path they are given:
- * anything but `[A-Za-z0-9/._-]` (rig.sh's judge_keys, install-key-file-model-route.sh,
- * install-model-gateway.sh). It holds MODULE_PATH_REFUSES and UNQUOTED_WORD_REFUSES. */
-export const PLAIN_WORD_REFUSES = /[^A-Za-z0-9/._-]/g;
 
 /** The longest unix socket path Linux takes: its sun_path holds 108 bytes with the terminating
  * zero (the Go tests' testtmp.maxSocketPath). */
@@ -133,20 +124,14 @@ export function baseWithout(
  * `scratchWithout` in the shape of @legion/test-fixtures' `temporaryDirectory`, for one directory
  * a whole file or `describe` shares: call it where that fixture is called, never in a test body.
  * The base is chosen at the call (`baseWithout`); the path under it is reserved then, made in the
- * `beforeAll` this registers and removed in its `afterAll`. `real` joins the name onto the base's
- * realpath.
+ * `beforeAll` this registers and removed in its `afterAll`.
  */
 export function directoryWithout(
   refuses: RegExp,
   bases: readonly string[],
-  prefix: string,
-  options: {
-    readonly real?: boolean;
-    readonly accept?: (directory: string) => string | undefined;
-  } = {}
+  prefix: string
 ): string {
-  const chosen = baseWithout(refuses, bases, options.accept);
-  const base = options.real === true ? realpathSync(chosen) : chosen;
+  const base = baseWithout(refuses, bases);
   const directory = path.join(base, `${prefix}${randomBytes(4).toString("hex")}`);
   beforeAll(() => {
     mkdirSync(directory, { mode: 0o700 });
@@ -232,13 +217,7 @@ export function wordDirectory(from: string, prefix: string): string {
  * relative to it (`socket`), and takes /tmp, the shortest base, before the package's `.cache`, and
  * only a base that leaves the socket's path within the bytes Linux takes.
  */
-export function ompScratch(
-  prefix: string,
-  options: {
-    readonly socket?: string;
-    readonly accept?: (directory: string) => string | undefined;
-  } = {}
-): string {
+export function ompScratch(prefix: string, options: { readonly socket?: string } = {}): string {
   const cache = packageCache(import.meta.dir, "test-omp");
   const first = [os.tmpdir(), ...cleanAncestor(os.tmpdir(), MODULE_PATH_REFUSES)];
   const bases =
