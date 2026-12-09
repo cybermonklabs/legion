@@ -303,13 +303,12 @@ func (g *gitCheckout) Next(o Outcome, m Merge) string {
 		if len(m.Companions) == 0 {
 			fmt.Fprintf(&next, "; resolve the listed paths, `git -C %s add` each one, then `git -C %s commit --no-edit`", root, root)
 		} else {
-			var held, remove []string
+			remove := make([]string, 0, len(m.Companions))
 			for _, c := range m.Companions {
-				held = append(held, fmt.Sprintf("%s holds map %s's at %s", refuse.Path(c.Path), c.Map, refuse.Path(c.Real)))
 				remove = append(remove, ShellQuoted(c.Path))
 			}
-			// The companion names are carry-made and safe to print; no other path is printed.
-			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the first side and stage 3 hold the patch postimage, not %s, the middle and stage 1 the patch preimage, and the last side and stage 2 your branch's input; resolve the other listed paths and reconcile the choices and clean hunks of both conflicts into each real path, `git -C %s add` each resolved path (`git -C %s rm` one you intend to delete), remove only the companions with `git -C %s rm -q -- %s`, then `git -C %s commit --no-edit`", strings.Join(held, "; "), m.Target, root, root, root, strings.Join(remove, " "), root)
+			// Companion names are carry-made and shell-quoted in the command; real paths are escaped with refuse.Path.
+			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the first side and stage 3 hold the patch postimage, not %s, the middle and stage 1 the patch preimage, and the last side and stage 2 your branch's input; resolve any other listed paths and %s, `git -C %s add` each resolved path (`git -C %s rm` one you intend to delete), remove only the companions with `git -C %s rm -q -- %s`, then `git -C %s commit --no-edit`", companionSummary(m.Companions), m.Target, companionReconcile(m.Companions, ""), root, root, root, strings.Join(remove, " "), root)
 		}
 		fmt.Fprintf(&next, "; to drop the carry, `git -C %s merge --abort`", root)
 		return next.String()

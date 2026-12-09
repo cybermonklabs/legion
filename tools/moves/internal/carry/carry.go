@@ -197,7 +197,11 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH REPAIRED: map %s: %s: stage 3 and the target side of the markers hold the target with the patch's change at each patched hunk where the target had your branch's line or already held the patch's change\n", c.MapID, refuse.Path(c.Path))
 	}
 	for _, c := range companions {
-		_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH COMPANION: map %s: %s keeps its final conflict with the target, and the companion %s holds the patch's own conflict there, with the clean hunks of both: its base (stage 1) is the patch preimage, index stage 2 your branch's input, and index stage 3, in jj the side whose label names the target, the patch postimage\n", c.Map, refuse.Path(c.Real), refuse.Path(c.Path))
+		if c.Settled {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH COMPANION: map %s: %s was settled by a settle rule (see the SETTLED line above), and the companion %s holds the patch's own conflict there to reconcile into the real file: its base (stage 1) is the patch preimage, index stage 2 your branch's input, and index stage 3, in jj the side whose label names the target, the patch postimage\n", c.Map, refuse.Path(c.Real), refuse.Path(c.Path))
+		} else {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH COMPANION: map %s: %s keeps its final conflict with the target, and the companion %s holds the patch's own conflict there, with the clean hunks of both: its base (stage 1) is the patch preimage, index stage 2 your branch's input, and index stage 3, in jj the side whose label names the target, the patch postimage\n", c.Map, refuse.Path(c.Real), refuse.Path(c.Path))
+		}
 	}
 	_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
 	for _, p := range merged.Conflicted {
@@ -236,16 +240,17 @@ func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.
 		if err != nil {
 			return merged, nil, err
 		}
-		entry, stages, err := companionConflict(ctx, r, empty, name, c.Stages)
+		entry, stages, err := companionConflict(ctx, r, empty, c.Path, name, c.Stages)
 		if err != nil {
 			return merged, nil, err
 		}
 		if entry != nil {
 			edits = append(edits, *entry)
 		}
+		settled := !slices.Contains(merged.Conflicted, c.Path)
 		merged.Stages = append(merged.Stages, stages...)
 		merged.Conflicted = append(merged.Conflicted, name)
-		companions = append(companions, vcs.Companion{Path: name, Real: c.Path, Map: c.MapID})
+		companions = append(companions, vcs.Companion{Path: name, Real: c.Path, Map: c.MapID, Settled: settled})
 	}
 	if merged.Tree, err = r.EditTree(ctx, merged.Tree, edits); err != nil {
 		return merged, nil, err
@@ -256,7 +261,7 @@ func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.
 
 // takenNames holds the first path element of each entry of trees, of each unmerged path of stages
 // and of the unresolved conflicts, and, where the checkout has an index (git's, or a colocated jj
-// workspace's), of each index entry.
+// workspace's), of each index entry whose name can collide with companionPrefix.
 func takenNames(ctx context.Context, r *gitx.Repo, trees []string, stages []gitx.Stage, unresolved []transform.PatchConflict) (map[string]bool, error) {
 	taken := map[string]bool{}
 	add := func(p string) {
@@ -286,7 +291,7 @@ func takenNames(ctx context.Context, r *gitx.Repo, trees []string, stages []gitx
 		}
 	}
 	if !r.JJ || r.Colocated {
-		if err := list("ls-files", "-z"); err != nil {
+		if err := list("ls-files", "-z", "--", companionPrefix+"*"); err != nil {
 			return nil, err
 		}
 	}
@@ -322,20 +327,21 @@ func companionName(root string, taken map[string]bool) (string, error) {
 }
 
 // companionConflict is the patch conflict of native, in git apply's numbering (1 the preimage, 2
-// your branch's input, 3 the patch postimage), at path. git merge-tree merges three trees that
-// hold path alone, so its rename detection pairs path with no other: the preimage is the base, the
-// postimage takes the target slot and the input the branch slot, each at its own mode, and a side
-// the native conflict lacks stays missing. It returns path's entry in that merge, the marker file
-// or the side a deletion conflict keeps (none where the merge holds none), and native in
-// merge-tree's numbering, the stages of that merge.
-func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, native []gitx.Stage) (*gitx.Edit, []gitx.Stage, error) {
+// your branch's input, 3 the patch postimage), merged at real's path and placed at path. git
+// merge-tree merges three trees that hold real alone, so its rename detection pairs real with no
+// other while git reads real's own attributes: the preimage is the base, the postimage takes the
+// target slot and the input the branch slot, each at its own mode, and a side the native conflict
+// lacks stays missing. It returns path's entry from that merge, the marker file or the side a
+// deletion conflict keeps (none where the merge holds none), and native in merge-tree's numbering
+// at path.
+func companionConflict(ctx context.Context, r *gitx.Repo, empty, real, path string, native []gitx.Stage) (*gitx.Edit, []gitx.Stage, error) {
 	// slot is merge-tree's stage for each of git apply's.
 	slot := [4]int{1: 1, 2: 3, 3: 2}
 	trees := [3]string{empty, empty, empty}
 	stages := make([]gitx.Stage, 0, len(native))
 	for _, s := range native {
 		n := slot[s.Number]
-		tree, err := r.EditTree(ctx, empty, []gitx.Edit{{Path: path, Mode: s.Mode, OID: s.OID}})
+		tree, err := r.EditTree(ctx, empty, []gitx.Edit{{Path: real, Mode: s.Mode, OID: s.OID}})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -351,7 +357,7 @@ func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, na
 	if err != nil {
 		return nil, nil, err
 	}
-	i := slices.IndexFunc(entries, func(e gitx.Entry) bool { return e.Path == path })
+	i := slices.IndexFunc(entries, func(e gitx.Entry) bool { return e.Path == real })
 	if i < 0 {
 		return nil, stages, nil
 	}

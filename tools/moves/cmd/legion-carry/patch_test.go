@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -439,6 +440,9 @@ func TestPatchConflictGit(t *testing.T) {
 			t.Fatal("base-side deletion failure wrote the checkout")
 		}
 	})
+	t.Run("settled real path keeps companion", func(t *testing.T) {
+		checkPatchSettleCompanion(t, bin, false)
+	})
 }
 
 func (f *patchFixture) deletionPatch(t *testing.T) {
@@ -480,6 +484,9 @@ func TestPatchConflictJJ(t *testing.T) {
 			c.check(t, c.carryJJ(t, bin))
 		})
 	}
+	t.Run("settled real path keeps companion", func(t *testing.T) {
+		checkPatchSettleCompanion(t, bin, true)
+	})
 }
 
 // patchOutcome is what a carry of patchCases must leave at the patch's conflicted path.
@@ -512,7 +519,7 @@ type patchCase struct {
 	// targetChoices are what stage 3 of a repaired path holds.
 	targetChoices []string
 	companions    []patchCompanion
-	seeds         []patchSeed
+	occupants     []patchOccupant
 	// facts holds the carry to the case's own facts.
 	facts func(t *testing.T, r patchRun)
 	// recover follows the README's and the Next line's recovery of the first companion.
@@ -528,9 +535,9 @@ type patchCompanion struct {
 	has, lacks, realHas []string
 }
 
-// patchSeed is an entry that takes the first companion name: the carry leaves it as entry, and
-// tracked or not.
-type patchSeed struct {
+// patchOccupant is an entry that takes the first companion name: the carry leaves it as entry,
+// and tracked or not.
+type patchOccupant struct {
 	path    string
 	entry   patchSide
 	tracked bool
@@ -590,17 +597,19 @@ func patchCases() []patchCase {
 			testrepo.Commit(t, f.dir, nil, nil, message)
 		}
 	}
-	deleted := patchCompanion{real: "delete.txt", modes: []string{"100644", "100644", ""},
-		has: []string{"branch edit of deleted file"}, realHas: []string{"branch edit of deleted file"}}
-	const seedName = ".legion-carry-patch-0"
-	collision := func(name string, seed func(*testing.T, string), branch func(*testing.T, patchFixture), target func(*testing.T, *patchFixture), checkout func(*testing.T, string), seeds ...patchSeed) patchCase {
+	deleted := func(name string) patchCompanion {
+		return patchCompanion{real: "delete.txt", name: name, modes: []string{"100644", "100644", ""},
+			has: []string{"branch edit of deleted file"}, realHas: []string{"branch edit of deleted file"}}
+	}
+	const firstCompanion = ".legion-carry-patch-0"
+	collision := func(name string, seed func(*testing.T, string), branch func(*testing.T, patchFixture), target func(*testing.T, *patchFixture), checkout func(*testing.T, string), occupants ...patchOccupant) patchCase {
 		if target == nil {
 			target = distinct
 		}
 		return patchCase{name: "collision " + name, seed: seed, target: target, conflict: true, branch: branch, checkout: checkout,
-			outcome: patchUnresolved, companions: []patchCompanion{companion(".legion-carry-patch-1", distinctReal)}, seeds: seeds}
+			outcome: patchUnresolved, companions: []patchCompanion{companion(".legion-carry-patch-1", distinctReal)}, occupants: occupants}
 	}
-	seedFile := patchSeed{path: seedName, entry: patchSide{mode: "100644", content: "seed"}, tracked: true}
+	occupantFile := patchOccupant{path: firstCompanion, entry: patchSide{mode: "100644", content: "seed"}, tracked: true}
 	return []patchCase{
 		{name: "repaired agreeing hunk, ordinary conflict elsewhere", target: agree, conflict: true, outcome: patchRepaired,
 			targetChoices: []string{`const Choice = "patch-line"`, "branch-slot: target"}},
@@ -613,20 +622,20 @@ func patchCases() []patchCase {
 		{name: "kept patch line, ordinary conflict elsewhere", target: edit(append([]string{"branch-slot: base", "branch-slot: target"}, finalTarget...)...),
 			conflict: true, outcome: patchKept},
 		{name: "unresolved distinct target line", target: distinct, conflict: true, outcome: patchUnresolved,
-			companions: []patchCompanion{companion(seedName, distinctReal)}},
+			companions: []patchCompanion{companion(firstCompanion, distinctReal)}},
 		// The target reverts the patch, and conflicts with the branch at the branch's slot.
 		{name: "unresolved target never took the patch",
 			target:   edit(`"patch-line"`, `"base-line"`, "clean-slot: patch", "clean-slot: base", "branch-slot: base", "branch-slot: target"),
 			conflict: true, outcome: patchUnresolved,
-			companions: []patchCompanion{companion(seedName, []string{`const Choice = "branch-line"`, "clean-slot: patch", "branch-slot: target", "branch-slot: branch"}, "branch-slot: target")}},
+			companions: []patchCompanion{companion(firstCompanion, []string{`const Choice = "branch-line"`, "clean-slot: patch", "branch-slot: target", "branch-slot: branch"}, "branch-slot: target")}},
 		{name: "unresolved adjacent target edit",
 			target:   edit(append([]string{"\"patch-line\"\n// spacer\n", "\"patch-line\"\n// target-adjacent\n"}, finalTarget...)...),
 			conflict: true, outcome: patchUnresolved,
-			companions: []patchCompanion{companion(seedName, []string{`const Choice = "patch-line"`, "target-adjacent", `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"}, "target-adjacent")}},
+			companions: []patchCompanion{companion(firstCompanion, []string{`const Choice = "patch-line"`, "target-adjacent", `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"}, "target-adjacent")}},
 		{name: "unresolved overlapping target edit",
 			target:   edit(append([]string{"\"patch-line\"\n// spacer\n", "\"target-overlap\"\n// target-overlap\n"}, finalTarget...)...),
 			conflict: true, outcome: patchUnresolved,
-			companions: []patchCompanion{companion(seedName, []string{`const Choice = "target-overlap"`, "// target-overlap", `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"}, "target-overlap")}},
+			companions: []patchCompanion{companion(firstCompanion, []string{`const Choice = "target-overlap"`, "// target-overlap", `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"}, "target-overlap")}},
 		// The target agrees with the branch at the patched line, a zone the repair takes, and has
 		// a line of its own where the patch and the branch also conflict at the clean slot.
 		{name: "unresolved repairable and unresolved zones",
@@ -638,7 +647,7 @@ func patchCases() []patchCase {
 			},
 			outcome: patchUnresolved,
 			companions: []patchCompanion{func() patchCompanion {
-				c := companion(seedName, []string{`const Choice = "branch-line"`, "clean-slot: target", "clean-slot: branch", "main-slot: final-target", "branch-slot: branch"}, "clean-slot: target")
+				c := companion(firstCompanion, []string{`const Choice = "branch-line"`, "clean-slot: target", "clean-slot: branch", "main-slot: final-target", "branch-slot: branch"}, "clean-slot: target")
 				c.has = append(c.has, "clean-slot: branch")
 				return c
 			}()}},
@@ -653,7 +662,7 @@ func patchCases() []patchCase {
 			outcome: patchUnresolved,
 			// git apply --3way stages every side at the mode of the branch's input.
 			companions: []patchCompanion{func() patchCompanion {
-				c := companion(seedName, []string{`const Choice = "patch-line"`, `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"})
+				c := companion(firstCompanion, []string{`const Choice = "patch-line"`, `const Choice = "branch-line"`, "main-slot: final-target", "clean-slot: patch", "branch-slot: branch"})
 				c.modes = []string{"100755", "100755", "100755"}
 				return c
 			}()}},
@@ -665,19 +674,18 @@ func patchCases() []patchCase {
 			},
 			branch:     commit(link("link", "link-branch"), "branch retargets the link"),
 			outcome:    patchUnresolved,
-			companions: []patchCompanion{{real: "link", name: seedName, modes: []string{"120000", "120000", "120000"}}}},
+			companions: []patchCompanion{{real: "link", name: firstCompanion, modes: []string{"120000", "120000", "120000"}}}},
 		{name: "unresolved merge attribute", seed: write(map[string]string{".gitattributes": patchFile + " merge=text\n"}),
 			target: agree, conflict: true, outcome: patchUnresolved,
-			companions: []patchCompanion{companion(seedName, []string{`const Choice = "branch-line"`, "branch-slot: target", "branch-slot: branch", "main-slot: final-target", "clean-slot: patch"}, "branch-slot: target")}},
+			companions: []patchCompanion{companion(firstCompanion, []string{`const Choice = "branch-line"`, "branch-slot: target", "branch-slot: branch", "main-slot: final-target", "clean-slot: patch"}, "branch-slot: target")}},
+		{name: "unresolved merge attribute on companion name", seed: write(map[string]string{".gitattributes": "* merge=union\n" + patchFile + " merge=text\n"}),
+			target: distinct, conflict: true, outcome: patchUnresolved,
+			companions: []patchCompanion{companion(firstCompanion, distinctReal)}},
 		{name: "unresolved delete-modify from the deletion fallback",
-			target:  func(t *testing.T, f *patchFixture) { t.Helper(); f.deletionPatch(t) },
-			branch:  commit(write(map[string]string{"delete.txt": "branch edit of deleted file\n"}), "modify deleted input"),
-			outcome: patchUnresolved,
-			companions: []patchCompanion{func() patchCompanion {
-				c := deleted
-				c.name = seedName
-				return c
-			}()},
+			target:     func(t *testing.T, f *patchFixture) { t.Helper(); f.deletionPatch(t) },
+			branch:     commit(write(map[string]string{"delete.txt": "branch edit of deleted file\n"}), "modify deleted input"),
+			outcome:    patchUnresolved,
+			companions: []patchCompanion{deleted(firstCompanion)},
 			facts: func(t *testing.T, r patchRun) {
 				t.Helper()
 				testrepo.Contains(t, patchFile, testrepo.Read(t, r.dir, patchFile), "patch-line")
@@ -693,7 +701,7 @@ func patchCases() []patchCase {
 			},
 			branch:     commit(write(map[string]string{"blob.bin": "\x00\x01branch\x00\n"}), "branch edits the binary file"),
 			outcome:    patchUnresolved,
-			companions: []patchCompanion{{real: "blob.bin", name: seedName}}},
+			companions: []patchCompanion{{real: "blob.bin", name: firstCompanion}}},
 		// Each unresolved path takes its own companion, the next unused name.
 		{name: "unresolved two paths take two companions",
 			target: func(t *testing.T, f *patchFixture) {
@@ -701,14 +709,10 @@ func patchCases() []patchCase {
 				distinct(t, f)
 				f.deletionPatch(t)
 			},
-			conflict: true,
-			branch:   commit(write(map[string]string{"delete.txt": "branch edit of deleted file\n"}), "modify deleted input"),
-			outcome:  patchUnresolved,
-			companions: []patchCompanion{companion(seedName, distinctReal), func() patchCompanion {
-				c := deleted
-				c.name = ".legion-carry-patch-1"
-				return c
-			}()}},
+			conflict:   true,
+			branch:     commit(write(map[string]string{"delete.txt": "branch edit of deleted file\n"}), "modify deleted input"),
+			outcome:    patchUnresolved,
+			companions: []patchCompanion{companion(firstCompanion, distinctReal), deleted(".legion-carry-patch-1")}},
 		// git apply --3way refuses a new file whose path the branch also adds.
 		{name: "refused add-add",
 			target: func(t *testing.T, f *patchFixture) {
@@ -718,23 +722,23 @@ func patchCases() []patchCase {
 			},
 			branch:  commit(write(map[string]string{"added.txt": "the branch adds\n"}), "branch adds the patch's new file"),
 			outcome: patchRefused},
-		collision("tracked file in the merge base", write(map[string]string{seedName: "seed\n"}), nil, nil, nil, seedFile),
-		collision("tracked file in the branch", nil, commit(write(map[string]string{seedName: "seed\n"}), "branch seed"), nil, nil, seedFile),
+		collision("tracked file in the merge base", write(map[string]string{firstCompanion: "seed\n"}), nil, nil, nil, occupantFile),
+		collision("tracked file in the branch", nil, commit(write(map[string]string{firstCompanion: "seed\n"}), "branch seed"), nil, nil, occupantFile),
 		collision("tracked file in the target", nil, nil, func(t *testing.T, f *patchFixture) {
 			t.Helper()
 			distinct(t, f)
-			testrepo.Commit(t, f.dir, map[string]string{seedName: "seed\n"}, nil, "target seed")
-		}, nil, seedFile),
-		collision("tracked directory", write(map[string]string{seedName + "/child.txt": "seed child\n"}), nil, nil, nil,
-			patchSeed{path: seedName + "/child.txt", entry: patchSide{mode: "100644", content: "seed child"}, tracked: true}),
-		collision("tracked symlink", link(seedName, "clean.txt"), nil, nil, nil,
-			patchSeed{path: seedName, entry: patchSide{mode: "120000", content: "clean.txt"}, tracked: true}),
-		collision("ignored file", write(map[string]string{".gitignore": "/" + seedName + "\n"}), nil, nil, write(map[string]string{seedName: "ignored seed\n"}),
-			patchSeed{path: seedName, entry: patchSide{mode: "100644", content: "ignored seed"}}),
-		collision("ignored directory", write(map[string]string{".gitignore": "/" + seedName + "/\n"}), nil, nil, write(map[string]string{seedName + "/inside.txt": "ignored seed\n"}),
-			patchSeed{path: seedName + "/inside.txt", entry: patchSide{mode: "100644", content: "ignored seed"}}),
+			testrepo.Commit(t, f.dir, map[string]string{firstCompanion: "seed\n"}, nil, "target seed")
+		}, nil, occupantFile),
+		collision("tracked directory", write(map[string]string{firstCompanion + "/child.txt": "seed child\n"}), nil, nil, nil,
+			patchOccupant{path: firstCompanion + "/child.txt", entry: patchSide{mode: "100644", content: "seed child"}, tracked: true}),
+		collision("tracked symlink", link(firstCompanion, "clean.txt"), nil, nil, nil,
+			patchOccupant{path: firstCompanion, entry: patchSide{mode: "120000", content: "clean.txt"}, tracked: true}),
+		collision("ignored file", write(map[string]string{".gitignore": "/" + firstCompanion + "\n"}), nil, nil, write(map[string]string{firstCompanion: "ignored seed\n"}),
+			patchOccupant{path: firstCompanion, entry: patchSide{mode: "100644", content: "ignored seed"}}),
+		collision("ignored directory", write(map[string]string{".gitignore": "/" + firstCompanion + "/\n"}), nil, nil, write(map[string]string{firstCompanion + "/inside.txt": "ignored seed\n"}),
+			patchOccupant{path: firstCompanion + "/inside.txt", entry: patchSide{mode: "100644", content: "ignored seed"}}),
 		{name: "recovery", target: distinct, conflict: true, outcome: patchUnresolved,
-			companions: []patchCompanion{companion(seedName, distinctReal)}, recover: true},
+			companions: []patchCompanion{companion(firstCompanion, distinctReal)}, recover: true},
 	}
 }
 
@@ -816,7 +820,7 @@ func (c patchCase) carryJJ(t *testing.T, bin string) patchRun {
 	return r
 }
 
-// check holds the carry r to the case's outcome, then to its seeds, its own facts and its recovery.
+// check holds the carry r to the case's outcome, then to its occupants, its own facts and its recovery.
 func (c patchCase) check(t *testing.T, r patchRun) {
 	t.Helper()
 	switch c.outcome {
@@ -835,12 +839,12 @@ func (c patchCase) check(t *testing.T, r patchRun) {
 	case patchUnresolved:
 		r.requireCompanions(t, c.companions)
 	}
-	for _, s := range c.seeds {
-		if got := worktreeEntry(t, r.dir, s.path); !same(got, s.entry) {
-			t.Fatalf("the carry changed %s from %+v to %+v", s.path, s.entry, got)
+	for _, o := range c.occupants {
+		if got := worktreeEntry(t, r.dir, o.path); !same(got, o.entry) {
+			t.Fatalf("the carry changed %s from %+v to %+v", o.path, o.entry, got)
 		}
-		if tracked := slices.Contains(r.tracked(t), s.path); tracked != s.tracked {
-			t.Fatalf("%s is tracked: %v, want %v", s.path, tracked, s.tracked)
+		if tracked := slices.Contains(r.tracked(t), o.path); tracked != o.tracked {
+			t.Fatalf("%s is tracked: %v, want %v", o.path, tracked, o.tracked)
 		}
 	}
 	if c.facts != nil {
@@ -936,8 +940,13 @@ func (r patchRun) requireCompanions(t *testing.T, companions []patchCompanion) {
 				t.Fatalf("stage 3 of %s is %s %q, want the target's own version, %s %q", c.real, got.mode, got.content, target.mode, target.content)
 			}
 		}
-		if !r.jj && c.real == patchFile {
-			requirePatchConflictAt(t, r.dir, c.name, "patch-line", false)
+		if !r.jj {
+			if c.real == patchFile {
+				requirePatchConflictAt(t, r.dir, c.name, "patch-line", false)
+			}
+			if isTextSide(native[1]) && isTextSide(native[2]) {
+				requireTextConflictMarkers(t, c.name, testrepo.Read(t, r.dir, c.name), native[2].content, native[1].content)
+			}
 		}
 		if len(c.has)+len(c.lacks) > 0 {
 			content := testrepo.Read(t, r.dir, c.name)
@@ -956,6 +965,181 @@ func (r patchRun) requireCompanions(t *testing.T, companions []patchCompanion) {
 		if out, err := testrepo.Try(r.dir, "git", "commit", "-m", "must refuse"); err == nil {
 			t.Fatalf("git commit accepted the unresolved index:\n%s", out)
 		}
+	}
+}
+
+// isTextSide reports whether s is an existing regular file with no NUL byte.
+func isTextSide(s patchSide) bool {
+	return (s.mode == "100644" || s.mode == "100755") && !strings.ContainsRune(s.content, 0)
+}
+
+// requireTextConflictMarkers fails unless content holds native diff3/merge conflict markers with
+// patchSide on the first (target/patch) side and branchSide on the second (branch) side.
+func requireTextConflictMarkers(t *testing.T, path, content, patchSide, branchSide string) {
+	t.Helper()
+	blocks := strings.Split(content, "<<<<<<<")
+	if len(blocks) < 2 {
+		t.Fatalf("%s holds no native conflict markers:\n%s", path, content)
+	}
+	for _, block := range blocks[1:] {
+		_, body, ok := strings.Cut(block, "\n")
+		if !ok {
+			continue
+		}
+		region, _, ok := strings.Cut(body, ">>>>>>>")
+		if !ok {
+			continue
+		}
+		top, branchChunk, ok := strings.Cut(region, "=======\n")
+		if !ok {
+			continue
+		}
+		patchChunk, _, _ := strings.Cut(top, "|||||||")
+		patchText := strings.TrimSuffix(patchChunk, "\n")
+		branchText := strings.TrimSuffix(branchChunk, "\n")
+		if patchText == branchText {
+			continue
+		}
+		if (patchText == "" || strings.Contains(patchSide, patchText)) && (branchText == "" || strings.Contains(branchSide, branchText)) {
+			return
+		}
+	}
+	t.Fatalf("%s holds no native patch-versus-branch conflict markers:\n%s", path, content)
+}
+
+// checkPatchSettleCompanion drives the CLI on a file_split map with settle ["appended"] that also
+// patches an entry: the head patch conflicts natively, the final merge conflicts at that entry,
+// the agreeing-hunk repair leaves it unresolved, and settle then resolves the real path. The
+// carry must still exit 2, keep the companion with all native patch stages, keep the real path
+// settled, and classify the real path as settled rather than conflicted in both the report and
+// the Next line.
+func checkPatchSettleCompanion(t *testing.T, bin string, jj bool) {
+	t.Helper()
+	const (
+		guideID     = "20261201150000-guide"
+		guideShared = "docs/guide.md"
+		guideDir    = "docs/guide"
+		alpha       = guideDir + "/entry-alpha"
+		guide       = "# The guide.\nRead each entry.\n\n# Alpha's reason.\nentry alpha\n  value 1\n\nentry beta\n  value 2\n\n# Gamma's reason.\nentry gamma\n  value 3\n"
+		companion   = ".legion-carry-patch-0"
+	)
+	dir := testrepo.Init(t, map[string]string{guideShared: guide, "README.md": "readme\n"})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	m := splittest.Map(guideID, guideShared, guideDir, "^entry ", "appended")
+	registry := manifest.RegistryDir + "/" + guideID + "/"
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
+	testrepo.Commit(t, dir, map[string]string{
+		registry + "manifest.json": mapJSON(t, m),
+		registry + "split.go":      splittest.Splitter,
+	}, nil, "kind-only split map")
+	patchCLI(t, dir, bin, 0, "apply", "-C", dir, guideID)
+	preimageOID := testrepo.Git(t, dir, "rev-parse", ":"+alpha)
+	alphaPreimage := testrepo.Read(t, dir, alpha)
+	alphaPostimage := replaced(t, alphaPreimage, "# Alpha's reason.\n", "# Alpha's reason.\n#Patch\n")
+	testrepo.Write(t, dir, map[string]string{alpha: alphaPostimage})
+	diff := testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--", alpha) + "\n"
+	testrepo.Git(t, dir, "restore", "--source=HEAD", "--staged", "--worktree", ".")
+	m.Patches, m.PatchesBase = []string{"diffs/comment.diff"}, base
+	testrepo.Commit(t, dir, map[string]string{
+		registry + "manifest.json": mapJSON(t, m),
+		registry + m.Patches[0]:    diff,
+	}, nil, "split map with patch")
+	patchCLI(t, dir, bin, 0, "apply", "-C", dir, guideID)
+	testrepo.Commit(t, dir, nil, nil, "kind then patch")
+	targetAlpha := replaced(t, alphaPostimage, "#Patch\n", "#Branch\n#TargetOther\n")
+	testrepo.Commit(t, dir, map[string]string{alpha: targetAlpha}, nil, "target replaces patch comment")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	branchGuide := replaced(t, guide, "# Alpha's reason.\n", "# Alpha's reason.\n#Branch\n#HeadOther\n")
+	testrepo.Commit(t, dir, map[string]string{guideShared: branchGuide}, nil, "branch adds comment lines")
+	alphaBranch := replaced(t, alphaPreimage, "# Alpha's reason.\n", "# Alpha's reason.\n#Branch\n#HeadOther\n")
+	wantSettled := "# Alpha's reason.\n#Branch\n#TargetOther\n#Branch\n#HeadOther\nentry alpha\n  value 1\n\n"
+
+	var workDir, targetRef, remoteBefore string
+	if jj {
+		remoteBefore = testrepo.Git(t, dir, "show-ref")
+		workDir = filepath.Join(t.TempDir(), "jj")
+		testrepo.JJ(t, filepath.Dir(workDir), "git", "clone", dir, workDir)
+		testrepo.JJ(t, workDir, "new", "branch@origin")
+		targetRef = "move@origin"
+	} else {
+		workDir = filepath.Join(t.TempDir(), "clone")
+		testrepo.Git(t, filepath.Dir(workDir), "clone", "-q", "--no-local", "--branch", "branch", dir, workDir)
+		if _, err := testrepo.Try(workDir, "git", "cat-file", "-e", preimageOID); err == nil {
+			t.Fatal("fresh clone already holds the kind-generated preimage")
+		}
+		targetRef = "origin/move"
+	}
+
+	out := patchCLI(t, workDir, bin, 2, "-C", workDir, targetRef)
+	r := patchRun{dir: workDir, jj: jj, out: out}
+
+	if got := r.conflicted(t); !slices.Equal(got, []string{companion}) {
+		t.Fatalf("conflicted paths %q, want %q alone\n%s", got, companion, out)
+	}
+	if got := testrepo.Read(t, workDir, alpha); got != wantSettled {
+		t.Fatalf("settled real path %s reads %q, want %q", alpha, got, wantSettled)
+	}
+	wantBranch := patchSide{mode: "100644", content: strings.TrimRight(alphaBranch, "\n")}
+	wantPatch := patchSide{mode: "100644", content: strings.TrimRight(alphaPostimage, "\n")}
+	if jj {
+		if after := testrepo.Git(t, dir, "show-ref"); after != remoteBefore {
+			t.Fatalf("the carry pushed to the fixture remote:\nbefore %s\nafter %s", remoteBefore, after)
+		}
+		if got := testrepo.JJ(t, workDir, "log", "-r", "@", "--no-graph", "-T", "conflict"); got != "true" {
+			t.Fatalf("@ is not a real jj conflict: %q", got)
+		}
+		if got := r.side(t, companion, 2); !same(got, wantBranch) {
+			t.Fatalf("jj :ours of %s is %+v, want %+v", companion, got, wantBranch)
+		}
+		if got := r.side(t, companion, 3); !same(got, wantPatch) {
+			t.Fatalf("jj :theirs of %s is %+v, want %+v", companion, got, wantPatch)
+		}
+		testrepo.JJ(t, workDir, "bookmark", "create", "carried", "-r", "@")
+		if pushOut, err := testrepo.Try(workDir, "jj", "git", "push", "--bookmark", "carried"); err == nil {
+			t.Fatalf("jj pushed the conflicted merge:\n%s", pushOut)
+		}
+	} else {
+		if unmerged := testrepo.Git(t, workDir, "ls-files", "-u", "--", alpha); unmerged != "" {
+			t.Fatalf("settled real path %s still has unmerged stages:\n%s", alpha, unmerged)
+		}
+		if stage0 := testrepo.Git(t, workDir, "ls-files", "--stage", "--", alpha); !strings.Contains(stage0, " 0\t"+alpha) {
+			t.Fatalf("settled real path %s is not staged at stage 0:\n%s", alpha, stage0)
+		}
+		wantPreimage := patchSide{mode: "100644", content: strings.TrimRight(alphaPreimage, "\n")}
+		for n, want := range map[int]patchSide{1: wantPreimage, 2: wantBranch, 3: wantPatch} {
+			if got := r.side(t, companion, n); !same(got, want) {
+				t.Fatalf("stage %d of %s is %+v, want %+v", n, companion, got, want)
+			}
+		}
+		requireTextConflictMarkers(t, companion, testrepo.Read(t, workDir, companion), alphaPostimage, alphaBranch)
+		if commitOut, err := testrepo.Try(workDir, "git", "commit", "-m", "must refuse"); err == nil {
+			t.Fatalf("git commit accepted the unresolved companion:\n%s", commitOut)
+		}
+	}
+
+	r.requireLine(t, "legion-carry: SETTLED [appended]:", alpha)
+	var companionLine, nextLine string
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, "legion-carry: PATCH COMPANION:") {
+			companionLine = line
+		}
+		if strings.HasPrefix(line, "Next:") {
+			nextLine = line
+		}
+	}
+	if companionLine == "" {
+		t.Fatalf("missing PATCH COMPANION report line:\n%s", out)
+	}
+	testrepo.Contains(t, "PATCH COMPANION line", companionLine, guideID, alpha, companion)
+	if !strings.Contains(strings.ToLower(companionLine), "settled") || strings.Contains(companionLine, "keeps its final conflict") {
+		t.Fatalf("PATCH COMPANION line misclassifies settled real path as conflicted:\n%s", companionLine)
+	}
+	if nextLine == "" {
+		t.Fatalf("missing Next line:\n%s", out)
+	}
+	testrepo.Contains(t, "Next line", nextLine, alpha, companion)
+	if !strings.Contains(strings.ToLower(nextLine), "settled") || strings.Contains(nextLine, "both conflicts") {
+		t.Fatalf("Next line misclassifies settled real path as conflicted:\n%s", nextLine)
 	}
 }
 

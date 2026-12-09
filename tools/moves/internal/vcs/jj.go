@@ -465,13 +465,12 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 			fmt.Fprintf(&next, "; at %s, whose patch conflict the carry repaired, the side labelled %q holds the target with the patch's change at each patched hunk where the target had your branch's line or already held the patch's change", refuse.Paths(m.Repaired), targetLabel(m))
 		}
 		if len(m.Companions) > 0 {
-			var held, remove []string
+			remove := make([]string, 0, len(m.Companions))
 			for _, c := range m.Companions {
-				held = append(held, fmt.Sprintf("%s holds map %s's at %s", refuse.Path(c.Path), c.Map, refuse.Path(c.Real)))
-				remove = append(remove, ShellQuoted(filepath.Join(j.root, filepath.FromSlash(c.Path))))
+				remove = append(remove, ShellQuoted(filepath.Join(j.root, c.Path)))
 			}
-			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the side labelled %q is the patch postimage, not the target, so `--tool :theirs` takes the patch postimage, the base is the patch preimage, and your branch's side is your branch's input; reconcile the choices and clean hunks of both conflicts into each real path in @, then remove only the companions (`rm -- %s`) and describe the merge (`jj -R %s describe -m <message>`)",
-				strings.Join(held, "; "), targetLabel(m), strings.Join(remove, " "), root)
+			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the side labelled %q is the patch postimage, not the target, so `--tool :theirs` takes the patch postimage, the base is the patch preimage, and your branch's side is your branch's input; %s, then remove only the companions (`rm -- %s`) and describe the merge (`jj -R %s describe -m <message>`)",
+				companionSummary(m.Companions), targetLabel(m), companionReconcile(m.Companions, " in @"), strings.Join(remove, " "), root)
 		}
 		fmt.Fprintf(&next, "; `jj -R %s resolve --list` lists what is left, then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`", root, root, root, root, gitx.Short(m.Head))
 		return next.String()

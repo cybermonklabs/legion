@@ -241,9 +241,11 @@ func (r *Repo) MergeFile(ctx context.Context, ours, base, theirs, favor string) 
 	if err == nil {
 		return strings.TrimSpace(string(out)), nil
 	}
-	if code := exitCode(err); code > 0 && code <= 127 {
+	code := exitCode(err)
+	if code > 0 && code <= 127 {
 		return "", nil
-	} else if code != 255 {
+	}
+	if code != 255 {
 		return "", err
 	}
 	// merge-file rejects binary blobs even with a favor flag. Confirm with Git's

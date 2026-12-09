@@ -83,9 +83,12 @@ type Merge struct {
 // Companion is a path at the repository root that holds the original native conflict the patch
 // of map Map left at the real path Real. In merge-tree's numbering its stage 1 is the patch
 // preimage, its stage 2, the target slot, the patch postimage, and its stage 3, the branch slot,
-// your branch's input; a side the patch conflict lacks is missing.
+// your branch's input; a side the patch conflict lacks is missing. Settled is true when a settle
+// rule resolved the final conflict at Real, leaving Real settled while the companion still holds
+// the patch's conflict.
 type Companion struct {
 	Path, Real, Map string
+	Settled         bool
 }
 
 // Merge-tree's stage numbers, as m.Stages holds them: it merged U first, so stage 2 is the
@@ -160,4 +163,39 @@ func run(ctx context.Context, dir string, program string, args ...string) (strin
 // holds.
 func ShellQuoted(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// companionSummary describes each companion in cs and whether its real path stayed conflicted or
+// was settled by a settle rule.
+func companionSummary(cs []Companion) string {
+	held := make([]string, 0, len(cs))
+	for _, c := range cs {
+		state := "real path conflicted"
+		if c.Settled {
+			state = "settled by a settle rule"
+		}
+		held = append(held, fmt.Sprintf("%s holds map %s's at %s (%s)", refuse.Path(c.Path), c.Map, refuse.Path(c.Real), state))
+	}
+	return strings.Join(held, "; ")
+}
+
+// companionReconcile says how to reconcile the companions in cs into their real paths, in place
+// (empty in git, " in @" in jj).
+func companionReconcile(cs []Companion, inPlace string) string {
+	var settled, conflicted bool
+	for _, c := range cs {
+		if c.Settled {
+			settled = true
+		} else {
+			conflicted = true
+		}
+	}
+	switch {
+	case settled && !conflicted:
+		return "reconcile each companion's patch conflict into its settled real path" + inPlace
+	case settled && conflicted:
+		return "reconcile the choices and clean hunks of both conflicts into each conflicted real path" + inPlace + ", and reconcile each settled path's companion into that real file"
+	default:
+		return "reconcile the choices and clean hunks of both conflicts into each real path" + inPlace
+	}
 }

@@ -360,12 +360,13 @@ Where the target already held the patch's change in each such zone, the merge's 
 
 Every other path that the final merge leaves conflicted with a patch conflict is unresolved: the target has a line of its own in a patched zone, edits next to or across it, or lacks the patch, or the path is a symbolic link, a binary file or a deletion, its sides differ in mode, or it has a `merge` attribute.
 The real path keeps the final conflict of the merge base, your branch and the actual target, with its clean hunks.
+If a `file_split` settle rule then settles the real path (reported by a `legion-carry: SETTLED` line), the real path holds the settled result while the carry still keeps the companion and exits 2 so the patch's choices are not lost.
 Beside it, the carry adds a companion path at the repository root that holds the original patch conflict as Git applied it: each side's blob and mode, any missing side, and the applied clean hunks.
 The companion's name is the first `.legion-carry-patch-<n>`, counting `n` from 0, that no tree, index entry or earlier companion of the carry holds and that is not in the working tree, ignored files, directories and symbolic links included, so the carry overwrites nothing.
-A `legion-carry: PATCH COMPANION:` line names the map, the real path and its companion.
+A `legion-carry: PATCH COMPANION:` line names the map, the real path, whether the real path kept its conflict or was settled by a settle rule, and its companion.
 At the companion, the base (stage 1, the middle of Git's markers) is the patch preimage, index stage 2 (the last side of Git's markers, and in jj your branch's side) is your branch's input, and index stage 3 (the first side of Git's markers, and in jj the side labelled `legion-carry: the target, <target>`) is the patch postimage, not the target.
 
-To recover, resolve the other conflicted paths, and reconcile the choices and the clean hunks of both conflicts, the real path's and its companion's, into the real file.
+To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.
 In Git, stage the real file with `git add` (or its intended deletion with `git rm`), remove only the named companion with `git rm`, and commit with `git commit --no-edit`.
 The `Next:` line gives the companion's own command, `git rm -q -- <companion>`; add each other path by name, so `git commit` still refuses while any conflicted path is left unstaged.
 In jj, resolve the real file in `@`, delete only the named companion (the `Next:` line gives its `rm` command), describe the merge, and run `jj new`.

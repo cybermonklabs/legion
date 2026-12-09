@@ -364,9 +364,10 @@ const (
 )
 
 // restorePatchContentConflict carries only the patch's conflicting choices from the head
-// probe H onto U, and only when that unbiased merge is clean: in each zone where X takes
-// the patch, U equals H or U equals X. The favored intermediate X is never staged;
-// merge-tree regenerates the path from the ancestor, new target and branch.
+// probe H onto U, and only when that unbiased merge is clean: in each zone where the
+// intermediate takes the patch, U equals H or U equals the intermediate. The favored
+// intermediate is never staged; merge-tree regenerates the path from the ancestor, new
+// target and branch.
 func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patched, path string, merged gitx.MergeResult) (gitx.MergeResult, patchRepair, error) {
 	var sides [3]gitx.Stage
 	for _, s := range merged.Stages {
