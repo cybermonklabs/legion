@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -63,6 +64,8 @@ var testSettingRows = []setting{
 		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often a test process's CI reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile's interval after each pass's start: `5m`, or `DISPATCH_TEST_CI_RECONCILE_INTERVAL`", Required: "no",
+		Description: "When each CI reconcile pass of a test process ends, instead of the interval after its start. Accepts an RFC 3339 moment or `none` for no end. A test that waits for a complete pass sets its own give-up moment, so a short interval does not interrupt the pass. The interval stays the loop's period. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_REDELIVERY_INTERVAL", Default: "`2m`", Required: "no",
 		Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
@@ -174,6 +177,9 @@ func resolveTestSettings(env settingValues, boot *bootConfig) error {
 			return err
 		}
 	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", &boot.CIReconcilePassDeadline); err != nil {
+		return err
+	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
 		return fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff)
@@ -271,6 +277,22 @@ func testHookDuration(env settingValues, name string, target *time.Duration) err
 		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
 	}
 	*target = value
+	return nil
+}
+
+// testHookDeadline reads the test-only deadline setting name into target, leaving target as it is
+// when the setting is unset. A value clock.ParseDeadline does not read, an RFC 3339 moment or
+// `none` for no end, is refused.
+func testHookDeadline(env settingValues, name string, target *clock.Deadline) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	deadline, err := clock.ParseDeadline(raw)
+	if err != nil {
+		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
+	}
+	*target = deadline
 	return nil
 }
 

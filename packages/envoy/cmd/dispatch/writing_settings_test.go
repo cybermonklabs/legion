@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
@@ -21,6 +22,19 @@ const (
 
 // rewriteDefineGroup is Rewrite and Define's model group of a resolved boot.
 func rewriteDefineGroup(w writingSettings) modelGroup { return w.RewriteDefineModel }
+
+// standInGroup is a model group under prefix as a dispatchd-test process sets it beside the
+// stand-in model (DISPATCH_TEST_MODEL_URL): its kind, its deployment and its ceiling. The
+// production build refuses the stand-in setting, so only a test of dispatchd-test, in process or
+// started as a process, resolves it.
+func standInGroup(prefix, kind string, overrides map[string]string) map[string]string {
+	return withOverrides(map[string]string{
+		"DISPATCH_TEST_MODEL_URL":    "http://127.0.0.1:9040",
+		prefix + "KIND":              kind,
+		prefix + "DEPLOYMENT":        "stand-in-" + strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(prefix, "DISPATCH_"), "_MODEL_")),
+		prefix + "TOKENS_PER_MINUTE": "1000000",
+	}, overrides)
+}
 
 // azureGroup is a whole azure model group under prefix, with the shared Azure sign-in beside it,
 // which the group reads with no azure embedder or answerer.

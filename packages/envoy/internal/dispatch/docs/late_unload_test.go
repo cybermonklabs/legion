@@ -787,14 +787,6 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 	r.requireNothingCounted("once the synchronous settlement that took the retry over has ended")
 }
 
-// signal sends on c, a channel with room for one value, unless it already holds one.
-func signal(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
-	}
-}
-
 // lateUnloadSettleDeadline is past any run. Both callers hand settleOwedNow testwait.Context(t),
 // which ends at the shared give-up and has no end under -timeout 0. This moment only keeps
 // settleOwedNow's own deadline from ending its wait first.

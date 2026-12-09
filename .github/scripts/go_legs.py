@@ -48,7 +48,7 @@ It exits 1 on a problem that is an error, naming each, and 2 on a usage error an
 has no such module, job or leg.
 
 The repository is the one this script sits in, so a copy of it in a fixture tree reads that
-tree's file and module: go-legs.test.sh runs it so.
+tree's file and module.
 """
 
 import os
@@ -301,11 +301,10 @@ def go_packages(module: str) -> list:
     workspace it downloads a module the cache lacks and writes its checksum into go.work.sum when a
     proxy answers, so GOPROXY=off is what keeps the listing offline: a cold machine, the changes
     job's, lists the module with no network and writes nothing. -e keeps a package with an error of
-    its own, a parse error say, in the listing rather than failing it. go-legs.test.sh holds the
-    offline listing with a workspace whose module imports one only a file:// proxy serves. The
-    directories are the same as `go list ./...` prints under the base tag, which every go test of
-    the module passes: a directory whose every file a constraint excludes is no package either way,
-    and one whose every file carries the base tag is one."""
+    its own, a parse error say, in the listing rather than failing it. The directories are the same
+    as `go list ./...` prints under the base tag, which every go test of the module passes: a
+    directory whose every file a constraint excludes is no package either way, and one whose every
+    file carries the base tag is one."""
     directory = ROOT / module
     tag = go_build_tags.BASE_TAGS.get(module)
     listing = subprocess.run(["go", "list", "-e", "-find", *(["-tags", tag] if tag else []), "-f", "{{.Dir}}", "./..."],

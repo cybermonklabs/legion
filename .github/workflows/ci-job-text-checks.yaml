@@ -36,11 +36,10 @@ name: CI job text-checks
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
 #
-# A reached test always runs: these tests read files outside their own modules - a guide under
-# docs/, a skill under skills/, the committed extract beside the code it pins - and each one's
-# target names those files in its data, so Bazel reaches the test when one of them changes; the ci
-# configuration also sets --nocache_test_results (.bazelrc), so a reached test is run, never read
-# from a cache.
+# A reached test runs when a file it reads changed: these tests read files outside their own
+# modules - a guide under docs/, a skill under skills/, the committed extract beside the code it
+# pins - and each one's target names those files in its data, so a change to one of them reaches
+# the test and changes its inputs, and Bazel runs it rather than reuse a cached pass.
 #
 # The job's checks run as two units, so only envoy's selects testhooks, and bazel test runs each
 # unit's reached targets beside each other. No step queues through .github/scripts/harness-pool.sh
@@ -172,6 +171,7 @@ jobs:
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
@@ -180,6 +180,7 @@ jobs:
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['envoy'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy

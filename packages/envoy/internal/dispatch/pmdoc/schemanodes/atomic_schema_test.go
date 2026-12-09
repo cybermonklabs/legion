@@ -581,15 +581,6 @@ func setStoreVersion(t *testing.T, ctx context.Context, pool *store.Pool, versio
 	}
 }
 
-func decodeSchema(t *testing.T, body []byte) pmdoc.BlockSchema {
-	t.Helper()
-	var value pmdoc.BlockSchema
-	if err := json.Unmarshal(body, &value); err != nil {
-		t.Fatalf("decode a block schema: %v", err)
-	}
-	return value
-}
-
 // storeReadsKept is how many read moments a recording store keeps unread; a read past them is
 // not recorded rather than blocking the installer, and the reads kept already name the defect.
 const storeReadsKept = 8

@@ -138,6 +138,10 @@
 #
 # Usage: .github/scripts/ci-bazel-jobs.test.sh [case...]   (no case: every case)
 # BAZEL names the Bazel command to run (default: bazel).
+#
+# Timing records go live to stderr, outside the captured case diagnostics and Bazel answers.
+# Elapsed times use a monotonic clock. Python cases share one batch, and PASS/FAIL records
+# follow the requested order, including shell cases interleaved with the Python cases.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -147,6 +151,21 @@ cd "$script_dir/../.."
 source "$script_dir/test-lib.sh"
 
 export BAZEL=${BAZEL:-bazel}
+
+monotonic() {
+  python3 -c 'import time; print(time.monotonic())'
+}
+
+report_duration() {
+  python3 -u -c '
+import sys
+import time
+print(f"timing: {sys.argv[1]} elapsed={time.monotonic() - float(sys.argv[2]):.3f}s", file=sys.stderr, flush=True)
+' "$1" "$2"
+}
+
+harness_started=$(monotonic)
+echo "timing: harness start" >&2
 
 read -r -d '' PROGRAM <<'PY' || true
 from functools import cache
@@ -161,6 +180,7 @@ import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from time import monotonic
 from typing import NamedTuple
 
 import yaml
@@ -175,6 +195,7 @@ from ci_workflow_rules import pin_difference, script_lines, step_workdir  # noqa
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
 modes = sys.argv[2:]
+timing = open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1)
 problems: list[str] = []
 F1 = Path("bazel/testdata/f1")
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -512,11 +533,11 @@ AUDITED_GO_SCRIPTS = {
         "the matches are its refusal messages, which tell a person to run go test in packages/daemon; "
         "its subprocess calls run git alone"),
     ".github/scripts/go_build_tags.py": AuditedScript(
-        "b103b87a520d6ffe5af5fbd883737e38fdec36f6b161b2e5dbefcd7761603b2b", (),
+        "73b2a8248b5056714eea9d1b25f9df79114b6f9d743d85d161968471512a68f4", (),
         'go() runs ["go", *args] with its two callers\' argv alone, tool dist list and list -e -find; '
         "the docstring's go vet loop is the generated Darwin vet of the go_vet_darwin targets"),
     ".github/scripts/go_legs.py": AuditedScript(
-        "576b978fe2647a3419e51e8a8449596e37ced33a1df105f017b7a4dce44cb40d",
+        "362637253bc0e2a469610b9923074d4280079c16770170a412245adc244b149e",
         (("packages/envoy", "go list -e -find -tags testhooks -f {{.Dir}} ./..."),
          ("packages/envoy", "go test -list . -race -tags=testhooks ./internal/dispatch/docs/")),
         "go_packages lists the module it is given under go_build_tags.BASE_TAGS' tag, and go_tests "
@@ -526,17 +547,12 @@ AUDITED_GO_SCRIPTS = {
         "go command): envoy-go's legs pass no flag and split no package, so they run the go list "
         "alone, and envoy-go-race-docs passes -race -tags=testhooks for internal/dispatch/docs; the "
         "other matches are its docstrings and messages"),
-    ".github/scripts/go-legs.test.sh": AuditedScript(
-        "5dc984998446115814461f63a1d65fed7dd813fe8b24085f696f8b77c3cc152e", (),
-        "each go test it runs, and the go list and go test -list of the go_legs.py copies it runs, "
-        "runs in a fixture repository it writes under mktemp -d (the modules mod and example.com/envoy "
-        "at packages/envoy), no module of this repository"),
     ".github/scripts/go_legs_groups.py": AuditedScript(
         "1177f3883b45d9cfb51577229682556bf0d194771ae25955f707d86a831c73bd", (),
         "the matches are its docstrings: it reads a go test -list listing and go test -json runs "
         "from the files it is given, and starts no process"),
     ".github/scripts/race_memory.py": AuditedScript(
-        "2024a99ed68c25ae5da3bc075647f834e9d4caaf174f42c222b681f24e55518b", (),
+        "de87a2278aeec7eeadaa4e21ae1b377052b4932353ac4fe7228c77b3c8732764", (),
         "the matches are its docstrings: it runs the command it is given, whose go test is its "
         "caller's (envoy-go-race-docs' step line, which this case reads as a step's go test), and "
         "no go of its own"),
@@ -545,7 +561,7 @@ AUDITED_GO_SCRIPTS = {
         "the matches are its docstring: it runs the binary go test -exec or Bazel's --run_under "
         "hands it, and no go"),
     ".github/scripts/go_cpu_record.py": AuditedScript(
-        "df852948b8b593a044c8a12c54a8c04ed5a15261a9997fb8ffbac2968ac67f14", (),
+        "374b276d81fd2c17ca59c24230525e81eb886e061e5940e210f4d75fec765f5b", (),
         "the match is its docstring; its subprocess calls run gh and git alone"),
     ".github/scripts/testcontainers_links.py": AuditedScript(
         "71f7c2bc4ebbe07d380c776cd3e97442d8ea46666103adb2f0520d30429686b7", (),
@@ -556,15 +572,15 @@ AUDITED_GO_SCRIPTS = {
         'the match, "$bun" test, is a line of the fixture workflow it writes for check-workflow-files.sh\'s '
         "rule 10 to read as no bun test; it runs no go"),
     ".github/scripts/ci-workflow-rules.test.sh": AuditedScript(
-        "43cb36d61810785474252975127acbc25519cc171f1f9422c33990df0f089060", (),
+        "99e16ad9b208713c78eb0f66e827a6e989512dd09385dd3ddb69fe7b09879fe6", (),
         "the matches are lines of the fixture workflows it writes for check-workflow-files.sh's rules "
         "18 and 19 to read, and the messages it expects of them; it runs no go"),
     "bazel/bazel-select.test.sh": AuditedScript(
-        "d32ef9bdefacc9d1df5e1d73724c3bd53fabb74ffeb12e9500a4e34ddb5600d1", (),
+        "0f116b92d617f44de05834b400b8f8d026748479a922f54bec4eb2f1fe27ea42", (),
         "the match is bazel-select.sh's leg verb, leg <file> <legs> <leg> <command>, given the leg "
         '"$n" and the Bazel command test, against a stand-in bazel; it runs no go'),
     "bazel/coverage-list.py": AuditedScript(
-        "4f754e8ffec7d9c434ccd4c96c49d4751cd239217f88ebc2a3c6f506b321de82", (),
+        "8a16eb0a14613626c52d648bcd689c5b5f929bba01b90f6eba9f2f029b5086ed", (),
         "the matches are its docstrings; native_command, its one subprocess call, runs a native "
         "step's inventory alone: the go_legs.py lister before the step's pipe (whose reading holds "
         "its commands) and bun run <script> --list, never the step's go test"),
@@ -611,7 +627,7 @@ AUDITED_GO_SCRIPTS = {
         (("packages/daemon", 'go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api'),),
         'compile() runs it after cd "$daemon", the label checkout\'s packages/daemon'),
     "scripts/e2e/lib/live-daemon-proof.sh": AuditedScript(
-        "1a1486fc6b8f4f3be986ec042a450f38d91b4a2748969aef33946c81eb34046e",
+        "26d32d3ded259b3a08c2ea329d67ea2bae6410f7cf4aede4ccde995fb4d2f370",
         (("packages/daemon", 'go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" '
           "./internal/daemon"),),
         "-C moves into the checkout's packages/daemon"),
@@ -2393,10 +2409,16 @@ CASES = {
     "ignored-directories-untracked": ignored_directories_untracked,
 }
 for mode in modes:
-    problems.clear()
-    CASES[mode]()
-    (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
-    (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    os.environ["CI_BAZEL_JOBS_CASE"] = mode
+    started = monotonic()
+    print(f"timing: case {mode} start", file=timing, flush=True)
+    try:
+        problems.clear()
+        CASES[mode]()
+        (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
+        (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    finally:
+        print(f"timing: case {mode} elapsed={monotonic() - started:.3f}s", file=timing, flush=True)
 PY
 
 # bazel/tree_aggregates.py's nested(), imported and run over a scratch tree in which d holds a
@@ -2441,13 +2463,17 @@ tree_aggregates_complete() {
 
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
 run_case() {
-  local name=$1 out status
+  local name=$1 out status started
   shift
+  local -x CI_BAZEL_JOBS_CASE=$name
   echo "case: $name"
+  started=$(monotonic)
+  echo "timing: case $name start" >&2
   set +e
   out=$("$@" 2>&1)
   status=$?
   set -e
+  report_duration "case $name" "$started"
   if [ -n "$out" ]; then
     sed 's/^/    /' <<< "$out"
   fi
@@ -2474,14 +2500,61 @@ for name in "${cases[@]}"; do
   esac
 done
 
-py_dir=""
+py_dir=$(mktemp -d)
+trap 'rm -rf "$py_dir"' EXIT
+# A separate pipe keeps timing live even when a reader captures both of Bazel's output streams.
+# Keep one writer open until exit, then drain the reader before removing the scratch directory.
+export CI_BAZEL_JOBS_TIMING_PIPE="$py_dir/timing"
+mkfifo "$CI_BAZEL_JOBS_TIMING_PIPE"
+cat "$CI_BAZEL_JOBS_TIMING_PIPE" >&2 &
+timing_pid=$!
+exec {timing_fd}>"$CI_BAZEL_JOBS_TIMING_PIPE"
+trap 'exec {timing_fd}>&-; wait "$timing_pid" || true; rm -rf "$py_dir"' EXIT
+
+# All helpers already honor BAZEL. This temporary wrapper times their calls without buffering or
+# changing the real command's stdin, stdout or stderr, and without changing its cache options.
+export CI_BAZEL_JOBS_REAL_BAZEL=$BAZEL
+cat > "$py_dir/bazel" <<'PY'
+#!/usr/bin/env python3
+import os
+import shlex
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from time import monotonic
+
+command = [os.environ["CI_BAZEL_JOBS_REAL_BAZEL"], *sys.argv[1:]]
+identity = f"bazel[{os.getpid()}] case={os.environ['CI_BAZEL_JOBS_CASE']}"
+details = f"command={shlex.join(command)}"
+for argument in sys.argv[1:]:
+    if argument.startswith("--query_file="):
+        details += f" query={Path(argument.split('=', 1)[1]).read_text().strip()!r}"
+status = None
+with open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1) as timing:
+    started = monotonic()
+    print(f"timing: {identity} start {details}", file=timing, flush=True)
+    try:
+        status = subprocess.call(command)
+    finally:
+        print(f"timing: {identity} elapsed={monotonic() - started:.3f}s exit={status}", file=timing, flush=True)
+if status < 0:
+    if -status not in (signal.SIGKILL, signal.SIGSTOP):
+        signal.signal(-status, signal.SIG_DFL)
+    os.kill(os.getpid(), -status)
+sys.exit(status)
+PY
+chmod +x "$py_dir/bazel"
+export BAZEL="$py_dir/bazel"
+report_duration startup "$harness_started"
 py_err=""
 if [ "${#py_cases[@]}" -gt 0 ]; then
-  py_dir=$(mktemp -d)
-  trap 'rm -rf "$py_dir"' EXIT
+  batch_started=$(monotonic)
+  echo "timing: shared-python-batch start" >&2
   # All requested Python cases run in one process, sharing tracked files, units, step files and
   # graph queries; PYTHONDONTWRITEBYTECODE leaves no __pycache__ in .github/scripts or bazel.
-  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -u -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  report_duration shared-python-batch "$batch_started"
 fi
 
 for name in "${cases[@]}"; do
@@ -2507,4 +2580,5 @@ for name in "${cases[@]}"; do
   esac
 done
 
+report_duration total "$harness_started"
 summary "ci-bazel-jobs: the jobs of ci.yaml and the inputs of their Bazel targets"

@@ -15,17 +15,6 @@ import (
 // (DISPATCH_TEST_MODEL_URL) and the test models (DISPATCH_TEST_MODELS, DISPATCH_TEST_MODELS_<KIND>_*).
 // The production build refuses each of them by name (TestTheProductionBuildRefusesEachTestSetting).
 
-// standInGroup is a model group under prefix as a test process sets it beside the stand-in model:
-// its kind, its deployment and its ceiling, under the test hooks.
-func standInGroup(prefix, kind string, overrides map[string]string) map[string]string {
-	return withOverrides(map[string]string{
-		"DISPATCH_TEST_MODEL_URL":    "http://127.0.0.1:9040",
-		prefix + "KIND":              kind,
-		prefix + "DEPLOYMENT":        "stand-in-" + strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(prefix, "DISPATCH_"), "_MODEL_")),
-		prefix + "TOKENS_PER_MINUTE": "1000000",
-	}, overrides)
-}
-
 // DISPATCH_TEST_MODEL_URL sends a set group's calls to the stand-in, naming the group's
 // deployment, with no credential: the group needs no endpoint, key file or sign-in, and refuses
 // them. The stand-in alone sets no group.

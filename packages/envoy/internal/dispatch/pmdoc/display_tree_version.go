@@ -25,4 +25,4 @@ package pmdoc
 // background fill (texttreefill) runs one pass per version, and only a version's first pass reads
 // every stored text, so the raise is what gives the texts stored before the mode their trees in
 // it.
-const DisplayTreeVersion = 7
+const DisplayTreeVersion = 8
