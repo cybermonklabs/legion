@@ -308,8 +308,9 @@ def go_packages(module: str) -> list:
 
 def go_tests(module: str, package: str, flags: list) -> list:
     """The top-level tests `go test -list .` prints for the package under the leg's build flags:
-    each name -run matches, a benchmark's apart. It runs under go_build_tags.go_environment(),
-    with the module's resolved toolchain under GOTOOLCHAIN=local (go_packages says why)."""
+    each name -run matches, a benchmark's apart. It runs under go_build_tags.go_environment() too,
+    so a caller's GOTOOLCHAIN or GOFLAGS changes no listing, and on the binary of the module's own
+    toolchain under GOTOOLCHAIN=local (go_packages says why)."""
     directory = ROOT / module
     target = package_argument(package)
     listing = subprocess.run([toolchain_go(directory), "test", "-list", ".", *flags, target], cwd=directory,
