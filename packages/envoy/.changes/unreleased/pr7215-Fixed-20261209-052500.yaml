@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Bazel Go tests keep live timed test2json events beside their CPU rows and database spans, with target, package, unit, leg, run and shard identity.
+  The wrapper forwards each output channel unchanged, preserves the binary's exit or signal status, and reads the API pg-stat server's counters as well as the other configured test servers.
+  BEP-named testlogs and untimed event files retain configuration, run, shard and retry distinctions instead of overwriting another execution's evidence.
+time: 2026-12-09T05:25:00Z
+custom:
+  Issue: pr7215

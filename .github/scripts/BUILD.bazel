@@ -1231,6 +1231,7 @@ exports_files(
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
     [
+        "bazel-go-test-events.py",
         "build-envoy-command.sh",
         "bun_test_record.py",
         "bun_test_run.py",

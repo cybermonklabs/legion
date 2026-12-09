@@ -79,12 +79,12 @@ inputs:
       The CPU record's wrapper, .github/scripts/go-cpu-exec.py, from the workspace's root, for the
       jobs that run a database-using Go package
       (.github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary); empty for
-      none. Bazel runs each test under it (`--run_under=<wrapper> --bazel`), which writes a row of
-      each Go test binary's CPU into `$RUNNER_TEMP/go-test-events/cpu`, and the spans of
-      packages/envoy/testdbcost go to `$RUNNER_TEMP/go-test-events/database-cost`, where a
-      sandboxed test may write them (`--sandbox_writable_path`); the test gets GO_CPU_DIR,
-      DATABASE_COST_DIR, GO_CPU_PG_COUNTERS (the job's `$RUNNER_TEMP/pg-counters`), GITHUB_JOB and
-      GITHUB_ACTION.
+      none. Bazel runs each test under it (`--run_under=<wrapper> --bazel`), which writes each Go
+      binary's row to `$RUNNER_TEMP/go-test-events/cpu/<id>.json`, its live timed test2json events
+      to `live/<id>.jsonl`, and testdbcost's spans to `database-cost/<id>-<pid>.jsonl` beside cpu/.
+      Those directories are sandbox-writable; GO_CPU_PG_COUNTERS names the job's reachable
+      `$RUNNER_TEMP/pg-counters`. GITHUB_WORKSPACE resolves the nearest go.mod; GO_CPU_UNIT,
+      GO_CPU_LEG, GITHUB_JOB and GITHUB_ACTION bind the row to this invocation.
     required: false
     default: ""
   list-only:
@@ -206,15 +206,25 @@ runs:
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
           spans="$RUNNER_TEMP/go-test-events/database-cost"
-          mkdir -p "$cpu" "$spans"
-          extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" "--test_env=DATABASE_COST_DIR=$spans" "--test_env=GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu" "--sandbox_writable_path=$spans")
+          live="$RUNNER_TEMP/go-test-events/live"
+          mkdir -p "$cpu" "$spans" "$live"
+          extra+=(
+            "--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel"
+            "--test_env=GO_CPU_DIR=$cpu"
+            "--test_env=DATABASE_COST_DIR=$spans"
+            "--test_env=GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters"
+            "--test_env=GO_CPU_UNIT=$UNIT" "--test_env=GO_CPU_LEG=$LEG"
+            --test_env=GITHUB_WORKSPACE --test_env=GITHUB_JOB --test_env=GITHUB_ACTION
+            --test_env=DISPATCH_PG_STAT_DATABASE_URL --test_env=DISPATCH_BENCH_DATABASE_URL
+            "--sandbox_writable_path=$cpu" "--sandbox_writable_path=$spans"
+            "--sandbox_writable_path=$live"
+          )
         fi
         bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
           --build_event_json_file="$out/bep.json" \
           --target_pattern_file="$out/targets.txt"
 
-    # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
-    # path holds whatever configuration the unit's flags chose.
+    # Keep the BEP-named configuration/run/shard/attempt paths, including undeclared outputs.
     - name: Keep each target's test.xml, test.log and outputs beside the BEP file
       if: always() && inputs.list-only != 'true'
       shell: bash
@@ -222,22 +232,10 @@ runs:
         OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
       run: |
         set -euo pipefail
-        [ -f "$OUT/bep.json" ] || exit 0
-        jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$OUT/bep.json" |
-          sed 's|^file://||' | while IFS= read -r log; do
-            dir=$(dirname -- "$log")
-            [ -d "$dir" ] || continue
-            relative=${dir#*/testlogs/}
-            mkdir -p "$OUT/testlogs/$relative"
-            cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
-          done
+        python3 "$GITHUB_ACTION_PATH/../../scripts/bazel-go-test-events.py" logs "$OUT"
 
-    # Read each Go test target's test.log (-test.v=test2json, .bazelrc's ci configuration)
-    # into go test -json events under $RUNNER_TEMP/go-test-events/. The events do not depend on
-    # the optional CPU record in cpu/. With CPU records, go_cpu_record.py coverage checks that
-    # every package that ran has a record. BEP targetConfigured identifies go_test rules, and a
-    # BEP file that names none has nothing to convert. The nearest go.mod supplies each
-    # target's module path, and the target's package supplies the rest of its import path.
+    # Untimed records of what ran, one per BEP Go result. The helper preserves run/shard/attempt
+    # distinctions; only the wrapper's live/ files supply per-test times.
     - name: Keep each Go test target's test2json events
       if: always() && inputs.list-only != 'true'
       shell: bash
@@ -247,33 +245,7 @@ runs:
         LEG: ${{ inputs.leg }}
       run: |
         set -euo pipefail
-        [ -f "$OUT/bep.json" ] || exit 0
-        grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
-        events="$RUNNER_TEMP/go-test-events"
-        mkdir -p "$events"
-        jq -r 'select(.id.targetConfigured and .configured.targetKind == "go_test rule") | .id.targetConfigured.label' "$OUT/bep.json" |
-          sort -u | while IFS= read -r label; do
-            target=${label#"${label%%//*}"}
-            target=${target#//}
-            package=${target%%:*}
-            name=${target#*:}
-            log="$OUT/testlogs/$package/$name/test.log"
-            [ -f "$log" ] || continue
-            module=$package
-            while [ -n "$module" ] && [ ! -f "$GITHUB_WORKSPACE/$module/go.mod" ]; do
-              case "$module" in
-                */*) module=${module%/*} ;;
-                *) module= ;;
-              esac
-            done
-            [ -n "$module" ] || continue
-            path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
-            if ! command -v go > /dev/null; then
-              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Run actions/setup-go before bazel-test." >&2
-              exit 1
-            fi
-            go tool test2json -p "$path${package#"$module"}" < "$log" > "$events/bazel-$UNIT-$LEG-${package//\//-}-$name.jsonl"
-          done
+        python3 "$GITHUB_ACTION_PATH/../../scripts/bazel-go-test-events.py" events "$OUT"
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the

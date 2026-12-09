@@ -43,7 +43,7 @@ trap 'chmod -R u+rwx "$work" 2> /dev/null || true; rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 cd "$work"
 # No case reads a real server, and only the M4 cases, which set them, run a pg-counters.
-unset DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL GO_CPU_PG_COUNTERS
+unset DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL DISPATCH_PG_STAT_DATABASE_URL GO_CPU_PG_COUNTERS
 
 # program <path>: writes this shell's stdin to <path> and makes it executable.
 program() {
@@ -164,10 +164,10 @@ standin "$d/bin" read
 m4_binary "$d/x.test"
 mkdir -p "$d/runner"
 run env -u GO_CPU_PARENT -u GO_CPU_DIR RUNNER_TEMP="$d/runner" DATABASE_COST_DIR="$d/cost" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" \
-  DISPATCH_TEST_DATABASE_URL="$service_dsn" BROKER_TEST_DATABASE_URL="$second_dsn" LEGION_TEST_PG_DSN="$service_dsn" DISPATCH_BENCH_DATABASE_URL="$second_dsn" \
+  DISPATCH_TEST_DATABASE_URL="$service_dsn" BROKER_TEST_DATABASE_URL="$second_dsn" LEGION_TEST_PG_DSN="$service_dsn" DISPATCH_BENCH_DATABASE_URL="$second_dsn" DISPATCH_PG_STAT_DATABASE_URL="$second_dsn" \
   "$wrapper" "$d/x.test" "$d/bin/pid" 0
 check "the wrapper exits 0, and pg-counters ran twice" "$(is "$status:$(called "$d/bin" 'len(calls)')" 0:2)"
-check "each time its arguments were the four variables' names and nothing else" "$(called "$d/bin" 'all(c["argv"] == a for c in calls)' DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL)"
+check "each time its arguments were the five variables' names and nothing else" "$(called "$d/bin" 'all(c["argv"] == a for c in calls)' DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL DISPATCH_PG_STAT_DATABASE_URL)"
 check "none of which holds ://, an @ or the password" "$(called "$d/bin" 'len(calls) == 2 and not any("://" in x or "@" in x or a[0] in x for c in calls for x in c["argv"])' "$m4_password")"
 check "while each variable was set in its environment, for it to read" "$(called "$d/bin" 'len(calls) == 2 and all(all(c["set"]) for c in calls)')"
 check "which held neither DATABASE_COST_DIR nor RUNNER_TEMP, so a pg-counters that links testdbcost writes no span file" "$(called "$d/bin" 'len(calls) == 2 and not any(n in c["environ"] for c in calls for n in ("DATABASE_COST_DIR", "RUNNER_TEMP"))')"
@@ -179,7 +179,7 @@ d="$work/m4i"
 standin "$d/bin" read
 for phase in before after; do
   run env -u GO_CPU_DIR RUNNER_TEMP="$d/runner" DATABASE_COST_DIR="$d/cost" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" \
-    DISPATCH_TEST_DATABASE_URL="$service_dsn" BROKER_TEST_DATABASE_URL="$service_dsn" "$service_readings" "$phase"
+    DISPATCH_TEST_DATABASE_URL="$service_dsn" BROKER_TEST_DATABASE_URL="$service_dsn" DISPATCH_PG_STAT_DATABASE_URL="$second_dsn" "$service_readings" "$phase"
   check "$phase: it exits 0 and prints the server's first variable and instance id, and no ://, @ or password" \
     "$(is "$status:$(contains "$(cat "$work/stdout")" "^pg-service $phase: DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 "):$(grep -c -e '://' -e '@' -e "$m4_password" "$work/stdout" || true)" 0:true:0)"
 done

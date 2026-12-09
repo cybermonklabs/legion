@@ -16,16 +16,17 @@ wrapper execs the binary in its own process and records nothing, so a run outsid
 for this interpreter's start.
 
 A row is `<dir>/<id>.json`, written whole under a dot name and renamed into place, so a reader
-that lists the directory sees only whole rows. Its id is the time the binary started, in
-nanoseconds, and the wrapper's pid, so two wrappers never share one; the row names the binary's
+that lists the directory sees only whole rows. Its id is its allocation time, in nanoseconds,
+and the wrapper's pid, so two wrappers never share one; the row names the binary's
 own pid too, `pid`. A test binary (a basename ending `.test`) is given GO_CPU_PARENT=<id> in its
 environment, so a wrapper a test runs below it (a test that runs `go test` or `go run` itself)
 names this row as its parent, and the span file packages/envoy/testdbcost writes for it is
 <GO_CPU_PARENT>-<pid>.jsonl.
 
 A test binary whose environment sets one or more of DISPATCH_TEST_DATABASE_URL,
-BROKER_TEST_DATABASE_URL, LEGION_TEST_PG_DSN and DISPATCH_BENCH_DATABASE_URL, the variables that
-name a Postgres server, and that runs its tests (no -test.list argument, under which it lists them
+BROKER_TEST_DATABASE_URL, LEGION_TEST_PG_DSN, DISPATCH_BENCH_DATABASE_URL and
+DISPATCH_PG_STAT_DATABASE_URL, the variables that name a Postgres server, and that runs its tests
+(no -test.list argument, under which it lists them
 and runs none) gets the checkpoint counters of each server they name: the wrapper runs
 `pg-counters <VAR>...` (packages/envoy/testdbcost/pgcounters), the names of the variables set and
 never their values, once before it starts the binary and, when that run read a server, once after
@@ -59,8 +60,27 @@ the form `<this> --bazel <test executable> <args...>`, for every test of the com
 test's runfiles directory. There a Go test is rules_go's `<package>/<name>_/<name>`, and its row
 names the package of the target Bazel runs ($TEST_TARGET, `//<package>:<name>`) as its directory,
 from the workspace's root, and `<the package's last element>.test` as its binary, as go test
-names them, so its readers read the rows of a Bazel run as they read go test's. Any other test
-(a harness, a Bun run), or one with no TEST_TARGET, is run as with no record directory.
+names them. Any other test (a harness, a Bun run), or one with no TEST_TARGET, is run as with no
+record directory.
+
+Only the recording Bazel path also feeds the binary's stdout and stderr live to
+`go tool test2json -t -p <import path>`, while forwarding each channel's original bytes on that
+channel. Neither its arguments nor its semantic environment values change. The converter's
+output is `<GO_CPU_DIR>/../live/<id>.jsonl`, normally
+$RUNNER_TEMP/go-test-events/live/<id>.jsonl. `live` in cpu/<id>.json is its path relative to
+go-test-events/, or null with `live_unread`: `no package import path`, `cannot start test2json`,
+`cannot write live events`, `live stream failed` or `test2json failed`. Partial captures are not
+advertised as live evidence. These are standard test2json events, including native per-test Time;
+the post-run bazel-<unit>-<leg>-<package>-<target>.jsonl stays an untimed record of what ran.
+A reader uses the live file for the timeline, never timestamps a replay or counts both streams.
+
+Bazel rows also hold `target`, `package_dir`, `import_path` (null when unresolved), `shard` and
+`shards` (TEST_SHARD_INDEX and TEST_TOTAL_SHARDS, null when absent), `run` (TEST_RUN_NUMBER),
+`unit` and `leg` (GO_CPU_UNIT and GO_CPU_LEG), and `test_xml` (XML_OUTPUT_FILE, including the
+configuration/run/shard path). Bazel 8.9.0 exposes no retry-attempt environment variable:
+`attempt` is null and `attempt_unread` is `Bazel does not expose the test attempt`.
+TEST_RUN_NUMBER is a repeated run, not a retry attempt. Native -exec rows have no live or Bazel
+identity fields: go test, or label-texts.sh's own test2json, supplies their timed events upstream.
 
 Standard library only. Linux only: it reads /proc and uses waitid and PR_SET_PDEATHSIG.
 """
@@ -70,10 +90,12 @@ import ctypes
 import json
 import math
 import os
+import select
 import signal
 import subprocess
 import sys
 import time
+import threading
 
 # The signals passed on to the binary. go sends a test binary SIGQUIT at its -timeout plus one
 # minute and SIGKILL 5 s later, and the binary must get the SIGQUIT to print its goroutine dump;
@@ -95,6 +117,7 @@ PG_VARS = (
     "BROKER_TEST_DATABASE_URL",
     "LEGION_TEST_PG_DSN",
     "DISPATCH_BENCH_DATABASE_URL",
+    "DISPATCH_PG_STAT_DATABASE_URL",
 )
 
 # How long one run of pg-counters may take: its own bound of 5 s for each server, which it reads at
@@ -394,9 +417,184 @@ def bazel_go_test(executable: str) -> str | None:
     return package[2:]
 
 
-def run_and_record(argv: list[str], directory: str, cwd: str, binary: str) -> None:
-    """Run the binary as a child, wait for it, write its row, which names cwd as its directory and
-    binary as its binary, and exit as it did."""
+def bazel_import_path(package: str) -> str | None:
+    """Resolve a target's package with its nearest go.mod, as bazel-test's post-run converter does."""
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    if not workspace:
+        return None
+    directory = package
+    while True:
+        try:
+            with open(os.path.join(workspace, directory, "go.mod"), encoding="utf-8") as module:
+                for line in module:
+                    words = line.split()
+                    if len(words) >= 2 and words[0] == "module":
+                        path = words[1].strip('"')
+                        suffix = os.path.relpath(package or ".", directory or ".")
+                        return path + ("/" + suffix if suffix != "." else "")
+                return None
+        except FileNotFoundError:
+            if not directory:
+                return None
+            directory = os.path.dirname(directory)
+        except OSError:
+            return None
+
+
+def bazel_number(name: str) -> int | None:
+    value = os.environ.get(name, "")
+    return int(value) if value.isascii() and value.isdecimal() else None
+
+
+def write_bytes(descriptor: int, block: bytes) -> None:
+    """Write every byte, including after a short write."""
+    remaining = memoryview(block)
+    while remaining:
+        remaining = remaining[os.write(descriptor, remaining):]
+
+
+class LiveEvents:
+    """Tee the two channels without giving test2json ownership of the tested process.
+
+    Only the main thread waits for and signals the binary. The pump starts after its fork, and
+    a wake pipe ends it after reaping: a descendant that kept an output open cannot keep the
+    wrapper waiting for EOF. Drain bytes already available, without waiting for that descendant.
+    """
+
+    def __init__(self, directory: str, row_id: str, package: str | None, clean_env: dict[bytes, bytes], in_child) -> None:
+        self.path = os.path.join(os.path.dirname(os.path.abspath(directory)), "live", row_id + ".jsonl")
+        self.relative = "live/" + row_id + ".jsonl"
+        self.unread = None
+        self.converter = None
+        self.pump = None
+        self.wake = None
+        self.output = None
+        self.output_pump = None
+        if package is None:
+            self.unread = "no package import path"
+            return
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            self.output = open(self.path, "xb", buffering=0)
+        except OSError:
+            self.unread = "cannot write live events"
+            return
+        try:
+            # The converter inherits no unrelated descriptors and no database recording context.
+            # Its process and CPU are separate from wait4(binary), including on a failed test.
+            self.converter = subprocess.Popen(
+                ["go", "tool", "test2json", "-t", "-p", package],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=clean_env,
+                preexec_fn=in_child,
+            )
+        except (OSError, subprocess.SubprocessError):
+            self.unread = "cannot start test2json"
+            self._abort_init()
+            return
+        # NewConverter emits its start event before it reads input. Wait for that real event
+        # before starting the binary: a cold go tool start must not timestamp buffered tests.
+        first = self.converter.stdout.readline()
+        if not first:
+            self.unread = "test2json failed"
+            self._abort_init()
+            return
+        try:
+            write_bytes(self.output.fileno(), first)
+        except OSError:
+            self.unread = "cannot write live events"
+            self._abort_init()
+
+    def _abort_init(self) -> None:
+        if self.converter is not None:
+            with contextlib.suppress(OSError):
+                self.converter.stdin.close()
+            self.converter.wait()
+            self.converter.stdout.close()
+            self.converter = None
+        if self.output is not None:
+            self.output.close()
+            self.output = None
+        with contextlib.suppress(OSError):
+            os.unlink(self.path)
+
+    def start(self, process: subprocess.Popen) -> None:
+        self.wake = os.pipe()
+
+        def output_pump() -> None:
+            for block in iter(lambda: os.read(self.converter.stdout.fileno(), 65536), b""):
+                try:
+                    write_bytes(self.output.fileno(), block)
+                except OSError:
+                    self.unread = "cannot write live events"
+            self.converter.stdout.close()
+
+        self.output_pump = threading.Thread(target=output_pump)
+        self.output_pump.start()
+
+        def pump() -> None:
+            channels = {process.stdout.fileno(): 1, process.stderr.fileno(): 2}
+            for descriptor in channels:
+                os.set_blocking(descriptor, False)
+            stopping = False
+            while channels:
+                ready, _, _ = select.select([*channels, self.wake[0]], [], [], 0 if stopping else None)
+                if self.wake[0] in ready:
+                    stopping = True
+                    ready.remove(self.wake[0])
+                if stopping and not ready:
+                    break
+                for descriptor in ready:
+                    try:
+                        block = os.read(descriptor, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not block:
+                        del channels[descriptor]
+                        continue
+                    try:
+                        write_bytes(channels[descriptor], block)
+                    except OSError:
+                        # A closed destination must not leave the binary blocked on our pipe.
+                        (process.stdout if channels[descriptor] == 1 else process.stderr).close()
+                        del channels[descriptor]
+                    if self.unread is None:
+                        try:
+                            write_bytes(self.converter.stdin.fileno(), block)
+                        except OSError:
+                            self.unread = "live stream failed"
+            process.stdout.close()
+            process.stderr.close()
+
+        self.pump = threading.Thread(target=pump)
+        self.pump.start()
+
+    def finish(self) -> dict:
+        if self.pump is not None:
+            os.write(self.wake[1], b"x")
+            self.pump.join()
+            for descriptor in self.wake:
+                os.close(descriptor)
+        if self.converter is not None:
+            with contextlib.suppress(OSError):
+                self.converter.stdin.close()
+            if self.output_pump is not None:
+                self.output_pump.join()
+            else:
+                self.converter.stdout.close()
+            if self.converter.wait() and self.unread is None:
+                self.unread = "test2json failed"
+        if self.output is not None:
+            self.output.close()
+        if self.unread is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(self.path)
+            return {"live": None, "live_unread": self.unread}
+        return {"live": self.relative}
+
+
+def run_and_record(argv: list[str], directory: str, cwd: str, binary: str, bazel: bool = False) -> None:
+    """Run the binary as a child, wait for it, write its row, and exit as it did."""
     global _child
     wrapper_pid = os.getpid()
     go_pid = os.getppid()
@@ -426,25 +624,36 @@ def run_and_record(argv: list[str], directory: str, cwd: str, binary: str) -> No
     # The reading before the binary, outside its wall time. A signal that comes while it runs
     # waits in _early for the binary.
     names = postgres_names(argv, binary, environment)
+    clean_env = {k: v for k, v in environment.items() if k not in NOT_FOR_PG_COUNTERS} if (names or bazel) else {}
     if names:
         reader = pg_counters()
-        reader_environment = {k: v for k, v in environment.items() if k not in NOT_FOR_PG_COUNTERS}
-        before = read_counters(reader, names, reader_environment)
+        before = read_counters(reader, names, clean_env)
 
     start_ns = time.time_ns()
     started = time.monotonic_ns()
     row_id = f"{start_ns}-{wrapper_pid}"
     if binary.endswith(".test"):
         environment[b"GO_CPU_PARENT"] = row_id.encode()
+    capture = None
+    if bazel:
+        import_path = bazel_import_path(cwd)
+        capture = LiveEvents(directory, row_id, import_path, clean_env, in_child)
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture and capture.unread is None else {}
+    if bazel:
+        # Converter startup is outside the binary's wall window, like its counter probes.
+        start_ns = time.time_ns()
+        started = time.monotonic_ns()
     try:
         # close_fds=False: the binary gets every descriptor the wrapper was given, as an exec
         # would give it. The wrapper's own descriptors are close-on-exec, as Python opens them.
-        process = subprocess.Popen(argv, env=environment, close_fds=False, preexec_fn=in_child)
+        process = subprocess.Popen(argv, env=environment, close_fds=False, preexec_fn=in_child, **streams)
     except (OSError, subprocess.SubprocessError) as error:
         cannot_start(error)
     _child = process.pid
     for number in _early:
         forward(number, None)
+    if streams:
+        capture.start(process)
 
     # WNOWAIT leaves the binary a zombie, whose /proc/<pid>/stat still holds its own CPU and its
     # children's apart; the reap after it gives the rusage of the two together. Python retries
@@ -455,11 +664,12 @@ def run_and_record(argv: list[str], directory: str, cwd: str, binary: str) -> No
     # Forwarding stops before the reap, after which the pid may be another process's.
     pid, _child = _child, 0
     _, status, usage = os.wait4(pid, 0)
+    live = capture.finish() if capture else None
     # The reading after the binary, of use only where the one before it read a server.
     if names:
         after = {"lines": [], "unread": NO_READER, "seconds": 0.0}
         if any("unread" not in line for line in before["lines"]):
-            after = read_counters(reader, names, reader_environment)
+            after = read_counters(reader, names, clean_env)
 
     try:
         row = {
@@ -485,6 +695,16 @@ def run_and_record(argv: list[str], directory: str, cwd: str, binary: str) -> No
             "exit": os.WEXITSTATUS(status) if os.WIFEXITED(status) else None,
             "signal": os.WTERMSIG(status) if os.WIFSIGNALED(status) else None,
         }
+        if bazel:
+            row.update(
+                target=os.environ.get("TEST_TARGET"), package_dir=cwd, import_path=import_path,
+                shard=bazel_number("TEST_SHARD_INDEX"), shards=bazel_number("TEST_TOTAL_SHARDS"),
+                run=bazel_number("TEST_RUN_NUMBER"), attempt=None,
+                attempt_unread="Bazel does not expose the test attempt",
+                unit=os.environ.get("GO_CPU_UNIT"), leg=os.environ.get("GO_CPU_LEG"),
+                test_xml=os.environ.get("XML_OUTPUT_FILE"),
+                **live,
+            )
         if runs_tests(argv, binary):
             row["postgres"] = postgres_field(names, before, after) if names else []
         write_row(directory, row_id, row)
@@ -508,7 +728,7 @@ def main() -> None:
     elif not bazel:
         run_and_record(argv, directory, cwd_field(), os.path.basename(argv[0]))
     elif (package := bazel_go_test(argv[0])) is not None:
-        run_and_record(argv, directory, package, os.path.basename(package) + ".test")
+        run_and_record(argv, directory, package, os.path.basename(package) + ".test", bazel=True)
     else:
         become(argv)
 
