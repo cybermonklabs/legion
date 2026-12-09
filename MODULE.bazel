@@ -233,6 +233,32 @@ ci_tool(
     },
 )
 
+# Distribution v3.0.0, the registry matrix's fixture, from the pins rows distribution and
+# distribution-aarch64 of .github/ci-tools.yaml: its `registry` executable, and its release tarball
+# whole. tools/citoolsproof/BUILD.bazel names each for bazel/tools/defs.bzl's `distribution` and
+# `distribution_archive` tools. tools/citoolsproof/registry.go reads the same rows' url and digest,
+# holds the tarball to that digest and the executable to its own SHA-256, and records all three
+# in the matrix's evidence.
+ci_tool(
+    name = "distribution",
+    archive_type = "tar.gz",
+    executables = {"registry": "registry"},
+    rows = {
+        "amd64": "distribution",
+        "arm64": "distribution-aarch64",
+    },
+)
+
+ci_tool(
+    name = "distribution_archive",
+    archive_type = "file",
+    executables = {"tarball": "{asset}.tar.gz"},
+    rows = {
+        "amd64": "distribution",
+        "arm64": "distribution-aarch64",
+    },
+)
+
 ci_tool(
     name = "gh",
     executables = {"gh": "bin/gh"},
@@ -422,48 +448,6 @@ ci_tool(
         "amd64": "uv",
         "arm64": "uv-aarch64",
     },
-)
-
-# The registry matrix's Distribution fixture, separate from shared installer rows. The same
-# verified archive is extracted and retained as an overlay, which bazel/tools/defs.bzl's
-# `distribution_archive` tool binds to the matrix. regRegistryPrerequisites
-# (tools/citoolsproof/registry.go) holds that archive to its machine's digest below and the
-# extracted executable to its own binary digest, both in regDistributionPin, and the matrix's
-# evidence records the release URL, the archive SHA-256 and the executable SHA-256 apart.
-http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-
-distribution_amd64_urls = ["https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_amd64.tar.gz"]
-
-distribution_amd64_integrity = "sha256-YcmiwNWYGnhIICW2tpcoUh+8eFBtaLIj1KLrgl3lyj0="
-
-distribution_arm64_urls = ["https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_arm64.tar.gz"]
-
-distribution_arm64_integrity = "sha256-bC7h0TVib6QuDW+2ag4PQuIkOeUFAIfQT0xf9TZViS4="
-
-distribution_build_file = """exports_files(
-    ["registry", "registry.tar.gz"],
-    visibility = ["//visibility:public"],
-)
-"""
-
-http_archive(
-    name = "distribution_linux_amd64",
-    build_file_content = distribution_build_file,
-    integrity = distribution_amd64_integrity,
-    remote_file_integrity = {"registry.tar.gz": distribution_amd64_integrity},
-    remote_file_urls = {"registry.tar.gz": distribution_amd64_urls},
-    type = "tar.gz",
-    urls = distribution_amd64_urls,
-)
-
-http_archive(
-    name = "distribution_linux_arm64",
-    build_file_content = distribution_build_file,
-    integrity = distribution_arm64_integrity,
-    remote_file_integrity = {"registry.tar.gz": distribution_arm64_integrity},
-    remote_file_urls = {"registry.tar.gz": distribution_arm64_urls},
-    type = "tar.gz",
-    urls = distribution_arm64_urls,
 )
 
 # The Go fuzz corpus of the airlock model's FuzzAirlock (bazel/go/fuzz_corpus.bzl), which ci.yaml's

@@ -18,6 +18,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/citoolsproof",
     visibility = ["//visibility:public"],
+    deps = ["//tools/bazelci/pins"],
 )
 
 go_test(
@@ -130,16 +131,14 @@ go_test_part(
 )
 
 # Distribution is matrix instrumentation, not an installer row or an ordinary checker tool.
-# Both labels have one output on each supported Linux architecture, suitable for rootpath.
+# Both labels have one output, from the row of the host's machine (amd64 or arm64) that its
+# ci_tool repository of MODULE.bazel reads, suitable for rootpath.
 # The registry matrix reads this archive through bazel/tools/defs.bzl's `distribution_archive`
 # tool.
 # keep
 filegroup(
     name = "distribution_archive",
-    srcs = select({
-        "@platforms//cpu:aarch64": ["@distribution_linux_arm64//:registry.tar.gz"],
-        "@platforms//cpu:x86_64": ["@distribution_linux_amd64//:registry.tar.gz"],
-    }),
+    srcs = ["@distribution_archive//:tarball"],
     target_compatible_with = ["@platforms//os:linux"],
 )
 
@@ -147,10 +146,7 @@ filegroup(
 # keep
 filegroup(
     name = "distribution_binary",
-    srcs = select({
-        "@platforms//cpu:aarch64": ["@distribution_linux_arm64//:registry"],
-        "@platforms//cpu:x86_64": ["@distribution_linux_amd64//:registry"],
-    }),
+    srcs = ["@distribution//:registry"],
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//.github/scripts:__pkg__"],
 )

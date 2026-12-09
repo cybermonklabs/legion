@@ -1089,6 +1089,27 @@ pins:
     digest: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
     digest_of: the release tarball lean-4.35.0-linux_aarch64.tar.zst, whole
 
+  # Distribution v3.0.0, the registry matrix's fixture pins: the registry TestRegistryMatrix
+  # (tools/citoolsproof) and the copier harness (.github/scripts/mirror-ci-tools.test.sh) serve
+  # their package from. They are no installer rows and no fallback subjects. Two ci_tool
+  # repositories of MODULE.bazel read the host's row: `distribution` extracts the release
+  # tarball's top-level `registry` executable, and `distribution_archive` keeps the tarball whole.
+  # tools/citoolsproof/registry.go reads the same row's url and digest, holds that tarball to the
+  # digest and records both in the matrix's evidence. The SHA-256 of the registry executable each
+  # tarball holds is in no row: registry.go holds it, and holds the executable to it.
+  - name: distribution
+    version: 3.0.0
+    url: https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_amd64.tar.gz
+    digest: 61c9a2c0d5981a78482025b6b69728521fbc78506d68b223d4a2eb825de5ca3d
+    digest_of: the release tarball registry_3.0.0_linux_amd64.tar.gz, whole
+
+  # Distribution for an arm64 host, the release of the row above, built for arm64.
+  - name: distribution-aarch64
+    version: 3.0.0
+    url: https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_arm64.tar.gz
+    digest: 6c2ee1d135626fa42e0d6fb66a0e0f42e22439e5050087d04f4c5ff53655892e
+    digest_of: the release tarball registry_3.0.0_linux_arm64.tar.gz, whole
+
   # ShellCheck, the release the shellcheck CI image of .github/ci-images.yaml carries (0.11.0):
   # the `shellcheck` ci_tool of MODULE.bazel fetches it for the lint job's error-severity check of
   # each shell file a change adds or edits, which runs it in that image's container for the

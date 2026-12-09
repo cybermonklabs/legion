@@ -28,7 +28,7 @@ func init() {
 func TestRegistryMatrix(t *testing.T) {
 	ctx := regTestContext(t, 20*time.Minute)
 	args := append(append([]string(nil), regTestArguments...), flag.Args()...)
-	options, err := regRegistryPrerequisites(ctx, args, os.Getenv)
+	options, err := regRegistryPrerequisites(ctx, regRepoRoot(t), args, os.Getenv)
 	if err != nil {
 		t.Fatal(err)
 	}

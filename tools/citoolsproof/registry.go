@@ -1,14 +1,17 @@
-// The native registry fixture provider declares Distribution's public release URLs
-// and archive integrity in MODULE.bazel. It retains the verified archive and extracts
-// registry through http_archive. tools/citoolsproof/BUILD.bazel selects the host's
-// distribution_archive and distribution_binary. bazel/tools/defs.bzl's `distribution`
-// tool binds the executable's runfile path to CI_TOOLS_PROOF_REGISTRY_BINARY, and its
-// `distribution_archive` tool binds the archive's to CI_TOOLS_PROOF_REGISTRY_ARCHIVE.
+// The native registry fixture is Distribution v3.0.0, whose release URL and archive SHA-256 for
+// each Linux machine are a pins row of .github/ci-tools.yaml: distribution on amd64,
+// distribution-aarch64 on arm64. Two ci_tool repositories of MODULE.bazel read the host's row: one
+// extracts the registry executable, the other retains the verified release archive whole.
+// tools/citoolsproof/BUILD.bazel names them distribution_binary and distribution_archive.
+// bazel/tools/defs.bzl's `distribution` tool binds the executable's runfile path to
+// CI_TOOLS_PROOF_REGISTRY_BINARY, and its `distribution_archive` tool binds the archive's to
+// CI_TOOLS_PROOF_REGISTRY_ARCHIVE.
 //
-// TestRegistryMatrix runs through the external builds route. Its prerequisite check holds
-// the executable and the archive each to this machine's pin in regDistributionPin, the
-// digests MODULE.bazel declares, and writes the release URL, the archive SHA-256 and the
-// executable SHA-256 as separate fields of its evidence file distribution.json.
+// TestRegistryMatrix runs through the external builds route. Its prerequisite check holds the
+// executable to this machine's executable SHA-256 in regDistributionPins, which no row carries,
+// and the archive to the digest of this machine's row of the checkout's .github/ci-tools.yaml,
+// which it reads as tools/bazelci/pins reads a row. It writes the row's release URL, the archive
+// SHA-256 and the executable SHA-256 as separate fields of its evidence file distribution.json.
 //
 // The tests download no Distribution release and never skip an invalid prerequisite.
 // The matrix's front supplies a dummy token and explicit transport faults only;
@@ -41,6 +44,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/pins"
 )
 
 type regOptions struct {
@@ -100,36 +105,61 @@ var regDigits = regexp.MustCompile(`^[0-9]+$`)
 var regVersion = regexp.MustCompile(`(?m)^(?:\S+[ \t]+)+v?3\.0\.0[ \t]*$`)
 var regQuery = regexp.MustCompile(`(https?://[^\s?"']+)\?[^\s"']*`)
 
-// regDistribution is one machine's Distribution v3.0.0 release as MODULE.bazel's http_archive
-// declares it: the release archive's URL and SHA-256, and the SHA-256 of the registry
-// executable the archive holds.
+// regDistribution is one machine's Distribution v3.0.0 release: the release archive's URL and
+// SHA-256, as that machine's pins row of .github/ci-tools.yaml gives them, and the SHA-256 of
+// the registry executable the archive holds.
 type regDistribution struct {
 	ReleaseURL       string `json:"release_url"`
 	ArchiveSHA256    string `json:"archive_sha256"`
 	ExecutableSHA256 string `json:"executable_sha256"`
 }
 
-func regDistributionPin() (regDistribution, error) {
-	if runtime.GOOS == "linux" {
-		switch runtime.GOARCH {
-		case "amd64":
-			return regDistribution{
-				ReleaseURL:       "https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_amd64.tar.gz",
-				ArchiveSHA256:    "61c9a2c0d5981a78482025b6b69728521fbc78506d68b223d4a2eb825de5ca3d",
-				ExecutableSHA256: "7e293ee23c59f5f0e5ba162e483af1ce1bca074891d769302bd2cffefbe4363b",
-			}, nil
-		case "arm64":
-			return regDistribution{
-				ReleaseURL:       "https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_arm64.tar.gz",
-				ArchiveSHA256:    "6c2ee1d135626fa42e0d6fb66a0e0f42e22439e5050087d04f4c5ff53655892e",
-				ExecutableSHA256: "8d39d27666a181c4bd6078e0c2eb0d496af54186e72719dd10b622710f6c09ef",
-			}, nil
-		}
-	}
-	return regDistribution{}, fmt.Errorf("no pinned Distribution executable for %s/%s", runtime.GOOS, runtime.GOARCH)
+// regDistributionPin is one Linux machine's pin of Distribution v3.0.0: the pins row of
+// .github/ci-tools.yaml that gives its release archive's URL and SHA-256, and the SHA-256 of the
+// registry executable that archive holds, which no row carries.
+type regDistributionPin struct {
+	row              string
+	executableSHA256 string
 }
 
-func regRegistryPrerequisites(ctx context.Context, args []string, getenv func(string) string) (regOptions, error) {
+// regDistributionPins holds each Linux machine's pin, by GOARCH.
+var regDistributionPins = map[string]regDistributionPin{
+	"amd64": {row: "distribution", executableSHA256: "7e293ee23c59f5f0e5ba162e483af1ce1bca074891d769302bd2cffefbe4363b"},
+	"arm64": {row: "distribution-aarch64", executableSHA256: "8d39d27666a181c4bd6078e0c2eb0d496af54186e72719dd10b622710f6c09ef"},
+}
+
+// regMachinePin is this machine's pin: Distribution is pinned for Linux on amd64 and arm64 alone.
+func regMachinePin() (regDistributionPin, error) {
+	if pin, ok := regDistributionPins[runtime.GOARCH]; ok && runtime.GOOS == "linux" {
+		return pin, nil
+	}
+	return regDistributionPin{}, fmt.Errorf("no pinned Distribution executable for %s/%s", runtime.GOOS, runtime.GOARCH)
+}
+
+// regReadDistribution is pin's release: the url and the digest of pin's row of manifest, the
+// canonical .github/ci-tools.yaml, read as tools/bazelci/pins reads a row, and pin's executable
+// SHA-256. It refuses a manifest with no such row, and a row with no url or whose digest is no
+// SHA-256.
+func regReadDistribution(manifest string, pin regDistributionPin) (regDistribution, error) {
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		return regDistribution{}, err
+	}
+	row, ok := pins.RowNamed(pins.ParseRows(string(data)), pin.row)
+	if !ok {
+		return regDistribution{}, fmt.Errorf("%s: no %s row, which pins a Distribution v3.0.0 release archive", manifest, pin.row)
+	}
+	release := regDistribution{ReleaseURL: row.Fields["url"], ArchiveSHA256: row.Fields["digest"], ExecutableSHA256: pin.executableSHA256}
+	if release.ReleaseURL == "" || !pins.ValidSHA256(release.ArchiveSHA256) {
+		return regDistribution{}, fmt.Errorf("%s: the %s row needs a url and a digest of 64 lower-case hex characters", manifest, pin.row)
+	}
+	return release, nil
+}
+
+// regRegistryPrerequisites reads the registry matrix's arguments and holds its Distribution to
+// this machine's pin: the executable to its SHA-256, and the release archive to the digest of
+// its row of root's .github/ci-tools.yaml, where root is the checkout the test runs from.
+func regRegistryPrerequisites(ctx context.Context, root string, args []string, getenv func(string) string) (regOptions, error) {
 	options, err := regParseArgs("registry", args)
 	if err != nil {
 		return options, err
@@ -140,7 +170,11 @@ func regRegistryPrerequisites(ctx context.Context, args []string, getenv func(st
 	if err := CheckDistribution(ctx, options.regBinary); err != nil {
 		return options, err
 	}
-	if options.regDistribution, err = regDistributionPin(); err != nil {
+	pin, err := regMachinePin()
+	if err != nil {
+		return options, err
+	}
+	if options.regDistribution, err = regReadDistribution(filepath.Join(root, ".github/ci-tools.yaml"), pin); err != nil {
 		return options, err
 	}
 	if err := regCheckArchive(getenv("CI_TOOLS_PROOF_REGISTRY_ARCHIVE"), options.regDistribution.ArchiveSHA256); err != nil {
@@ -182,11 +216,11 @@ func regCheckArchive(archive, expected string) error {
 // CheckDistribution holds binary to this machine's pinned Distribution v3.0.0 executable and
 // runs its version: the check before any process of it serves a test.
 func CheckDistribution(ctx context.Context, binary string) error {
-	pin, err := regDistributionPin()
+	pin, err := regMachinePin()
 	if err != nil {
 		return err
 	}
-	return regValidateBinary(ctx, binary, pin.ExecutableSHA256)
+	return regValidateBinary(ctx, binary, pin.executableSHA256)
 }
 
 // regListening is the line Distribution v3.0.0 logs once its listener is bound.

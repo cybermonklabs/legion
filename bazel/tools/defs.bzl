@@ -67,11 +67,12 @@ TOOLS = {
     "conftest": struct(path = ["@conftest//:conftest"], resolution = "@conftest//:resolution.v1.json"),
     "crane": struct(path = ["@crane//:crane"]),
     # Distribution v3.0.0 of the host's machine, the registry the copier proofs serve
-    # (tools/citoolsproof/BUILD.bazel's distribution_binary, from its http_archive in MODULE.bazel).
+    # (tools/citoolsproof/BUILD.bazel's distribution_binary, the `distribution` ci_tool of
+    # MODULE.bazel, from the host's distribution pins row).
     "distribution": struct(files = {"CI_TOOLS_PROOF_REGISTRY_BINARY": "//tools/citoolsproof:distribution_binary"}),
     # The verified release archive that executable is extracted from, which the registry matrix
-    # holds to its pinned SHA-256 and records apart (tools/citoolsproof/BUILD.bazel's
-    # distribution_archive).
+    # holds to its row's SHA-256 and records apart (tools/citoolsproof/BUILD.bazel's
+    # distribution_archive, the `distribution_archive` ci_tool of MODULE.bazel, from that row).
     "distribution_archive": struct(files = {"CI_TOOLS_PROOF_REGISTRY_ARCHIVE": "//tools/citoolsproof:distribution_archive"}),
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "flock": struct(path = ["@util_linux//:flock"]),
