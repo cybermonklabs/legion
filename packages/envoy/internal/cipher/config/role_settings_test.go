@@ -126,6 +126,10 @@ var settingRoles = map[string]settingRole{
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the first account",
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the second account",
 	),
+	"BROKER_SESSION_HANDOVERS": givesARole(
+		"a BROKER_SESSION_HANDOVERS entry hands a session name to it",
+		"a BROKER_SESSION_HANDOVERS entry takes a session name from it",
+	),
 	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
 	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),
 	"BROKER_DIRECTORY_ACCOUNT":        givesNone("a Google account the group read mints for"),

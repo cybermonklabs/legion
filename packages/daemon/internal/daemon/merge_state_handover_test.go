@@ -187,11 +187,9 @@ func TestAClimbWhoseFirstReadFailsLeavesTheHeadWithItsBase(t *testing.T) {
 	applyFact(t, rig.pool, "github", "checks-on-code-again", later, rig.w.handlers...)
 
 	const climbRead = "read GitHub's merge state for an issue whose read was asked for"
-	// The base's read commits GitHub's answer (applyMergeability) before it logs its follow line
-	// (readChunk), so the wait holds out for that line as well as for the record.
-	testwait.Eventually(t, "the base's reads to record GitHub's CONFLICTING and log their read, and the climb's read to be refused", func() bool {
+	testwait.Eventually(t, "the base's reads to record GitHub's CONFLICTING, and the climb's read to be refused", func() bool {
 		_, pr := capturePhase(t, rig.pool)
-		return pr.ConflictRead != nil && len(rig.follows(t)) > 0 && len(loggedLines(t, rig.logs.String(), climbRead)) > 0
+		return pr.ConflictRead != nil && len(loggedLines(t, rig.logs.String(), climbRead)) > 0 && len(rig.follows(t)) >= 1
 	})
 	refused := loggedLines(t, rig.logs.String(), climbRead)
 	if len(refused) != 1 || refused[0]["read"] != float64(1) || refused[0]["handedToBase"] != false {

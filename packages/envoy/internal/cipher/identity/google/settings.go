@@ -452,6 +452,17 @@ func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, er
 	return built, nil
 }
 
+// ExchangeListings is this configuration's exchange listing, validated and spelled by the same
+// constructor Open uses, without reading issuer keys. The settings loader reads its fixed
+// names before opening providers so a declared handover cannot name an entry's fixed session.
+func (c Config) ExchangeListings() ([]exchange.Listing, error) {
+	provider, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return provider.Listings(), nil
+}
+
 // EntryIssuers refuses an issuer name on an entry that names a Google account
 // (identity.IssuerNamingConfig): Google issues that account's token, and a name names an issuer of
 // another provider's. An entry that names none takes no issuer.
