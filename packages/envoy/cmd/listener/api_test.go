@@ -2541,13 +2541,16 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 // (listenerDeps.clock), and the registration answers 200 with a warning that the wiring could not
 // be verified. The route runs on a fake clock: the lookup is issued with a deadline nats.go reads,
 // the bound is armed at exactly unwiredRepositoryWarningTimeout past the fake's start, and the
-// route answers once the fake moves past it, and not before. The lookup itself ends with the
-// check: once the route has answered, the context the lookup was issued on has ended, so no bound
-// other than the check's keeps the lookup running (a context of the lookup's own, detached from
-// the check's, would). The route has ended that context before it answers, so the read waits on no
-// clock. The deadline the lookup's context reports is, on the fake, the one
-// clock.WithShownDeadline shows, which bounds nothing (a fake keeps its own deadlines to itself),
-// so the row reads the lookup's end rather than how far off its deadline is.
+// route answers once the fake moves past it, and not before. The deps carry a repository warning
+// cache, so the lookup is the cache's shared one (repositoryWarningCache): it runs on a context of
+// its own, detached from the check's so that a registration ending first leaves it running for the
+// others, and bounded on the same route clock at the same bound, unwiredRepositoryWarningTimeout.
+// The one move of the fake past that bound ends both the check's context and the lookup's, and the
+// move returns only once it has ended each, so the lookup's context has ended before the test reads
+// the route's answer: no bound other than unwiredRepositoryWarningTimeout on the route's clock keeps
+// the lookup running, and the read waits on no clock. The deadline the lookup's context reports is,
+// on the fake, the one clock.WithShownDeadline shows, which bounds nothing (a fake keeps its own
+// deadlines to itself), so the row reads the lookup's end rather than how far off its deadline is.
 func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
