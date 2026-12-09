@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -129,6 +130,9 @@ type Bot struct {
 	Results    func(ctx context.Context, issueKey, head string) (IssueResults, error)
 	Log        *slog.Logger
 	Now        func() time.Time
+	// TimeoutClock controls only GitHub read deadlines, not logical ages or
+	// polling. Nil uses the real clock and OutcomeReadTimeout.
+	TimeoutClock clock.Timeouts
 
 	once sync.Once
 	wake chan struct{}

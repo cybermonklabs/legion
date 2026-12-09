@@ -22,6 +22,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/mergewindow",
         "@com_github_google_uuid//:uuid",
     ],
@@ -78,6 +79,7 @@ go_test(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",

@@ -122,7 +122,7 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 		state.failures = map[runKey]RunFailures{}
 		state.changes = map[headKey]cachedMemberChange{}
 	}
-	state.budget = outcomeReadBudget{left: OutcomeReadsPerStep}
+	state.budget = outcomeReadBudget{left: OutcomeReadsPerStep, timeouts: b.TimeoutClock}
 	for key, cached := range state.changes {
 		if now.Sub(cached.usedAt) > OutcomeReach {
 			delete(state.changes, key)
