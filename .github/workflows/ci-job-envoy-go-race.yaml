@@ -372,21 +372,38 @@ jobs:
           job-status: ${{ job.status }}
 
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
-  # forced-order.sh's own refusal harness. Needs no Postgres service. Each forced-order run compiles
-  # a hooked nats-server and the packages above it under the detector and runs under
-  # forced-order.sh's -timeout of 10 minutes, and Bazel ends each of the four targets at its
-  # --test_timeout of 900 s, its compile included. Bazel runs three of them side by side on the
-  # runner's four CPUs, and then forced_order_v2_10_29_test alone, which its `exclusive` tag asks
-  # (packages/envoy/scripts/BUILD.bazel says why): the step ends 30 minutes past its own start and
-  # analysis at the latest, and with the setup's minute that is under 45, the most a new job may
-  # hold. Cold (no Bazel cache), with the four side by side: every other step 24 s, the step 124 s.
+  # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's two
+  # stream.signal regressions against Postgres. Each target's 900 s includes the host Go
+  # compilation and the package runs, each with GO_TEST_TIMEOUT=10m. The three non-exclusive
+  # targets can overlap; forced_order_v2_10_29_test runs alone after them. Keep the 45-minute job
+  # ceiling for those actions, service startup, setup and Bazel analysis, without extending any
+  # test's deadline.
+  # why: .github/ci-notes/ci-job-envoy-go-race.md#the-forced-order-execution-and-time-budget
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go-race/forced-order
       BAZEL_TARGETS: >-
         //packages/envoy/scripts:forced_order_test
@@ -413,6 +430,14 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Ensure patch and jq are installed
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
       - name: Set up Bazel
@@ -426,7 +451,7 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
+          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m --test_env=DISPATCH_TEST_DATABASE_URL
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
