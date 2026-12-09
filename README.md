@@ -161,7 +161,7 @@ bazel test --config=ci --repo_env=LEGION_LINT_INPUTS_DIR=<dir> <labels>  # those
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome steps print them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
-bun test scripts/<file or directory>                         # scripts/ is no workspace
+bun test scripts/<file or directory>                         # the scripts workspace
 bun run --cwd packages/contracts gen:api && bunx tsc --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
 go -C packages/daemon test ./...                             # the Legion daemon
 go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
@@ -180,9 +180,8 @@ The lint job's native checks read the files committed at `--head` and the compar
 facts fails. `<dir>` is an absolute path that is absent or that an earlier `collect` wrote:
 `collect` refuses to replace any other directory. `<labels>` are any of the eight targets that
 `CONTRIBUTING.md` lists, such as `//.github/scripts:biome_tree_check`. With `--event local`,
-ShellCheck reads the shell files the change adds or edits since `--base`, and the boundary runs
-`check`. The check before a push, `bazel/prepush.sh`, belongs to INFRA-6606 and is not in this
-tree until its reviewed cutover is adopted.
+ShellCheck reads the shell files the change adds or edits since `--base`, and the boundary runs `check`.
+The change-selected pre-push command is not provided by this checkout. It requires a separate reviewed cutover.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role

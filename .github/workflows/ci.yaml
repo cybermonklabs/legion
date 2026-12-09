@@ -561,7 +561,6 @@ jobs:
           path: ${{ runner.temp }}/shard-plan
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - *git_history
-      # why: .github/ci-notes/ci.md#what-the-lint-job-runs
       - name: Collect the committed lint facts before the native actions run
         env:
           SHELLCHECK_BASE: ${{ github.event.pull_request.base.sha }}

@@ -2,8 +2,8 @@ package main
 
 import rego.v1
 
-# fixtures.json was generated with real git ls-files/check-attr -z and the exact jq constructor
-# extracted from census-input.sh. Each test passes a document as input directly, as
+# fixtures.json contains census documents built from raw git ls-files/check-attr -z outputs.
+# Each test passes a document as input directly, as
 # `conftest test --parser json` does without --combine.
 fixture := data.census_fixture
 

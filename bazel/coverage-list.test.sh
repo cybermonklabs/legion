@@ -41,7 +41,7 @@
 #                           test case and so no report names;
 #         envoy-e2e-local.log.txt, envoy-go-checks.log.txt  steps that run a harness by its path,
 #                           and one that only names one, as a harness pool's arguments.
-#   bep/  query.jsonl, `bazel query --output=streamed_jsonproto` of the seven test targets the two
+#   bep/  query.jsonl, `bazel query --output=streamed_jsonproto` of the test targets the two
 #         legs of text-checks ran in a pull-request run, 47158748266, at its head, each rule cut to
 #         its name, rule class, srcs, data and args.
 # The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml,

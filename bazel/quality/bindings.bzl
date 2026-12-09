@@ -33,10 +33,11 @@ remain refusals until their real configured targets exist.
 
 load(":defs.bzl", "QualityCheckInfo", "quality_binding", "quality_configuration")
 
-_ConfiguredConsumerBindingInfo = provider(fields = ["record", "inputs", "nodes"])
+_ConfiguredConsumerBindingInfo = provider(fields = ["record", "tool_files", "nodes"])
 
 # Follow executable/helper/runtime attributes, not unrelated product source deps.
-# Their DefaultInfo runfiles and the provider's inputs retain the complete Files.
+# The record keeps each payload's complete input closure as paths; tool_files holds
+# only each role's executable, resolution and runtime Files.
 _TRAVERSED_ATTRIBUTES = ["tool", "tools", "resolution", "resolutions", "runtime", "runner", "helpers", "go_root", "bun", "bun_install", "markdown_reader", "biome_native", "js_runtime_bin", "js_runtime_lib", "js_runtime_files", "_go", "_shell", "_posix_files"]
 
 # Bazel documents an action's content for file writes and template expansions.
@@ -90,9 +91,13 @@ def _configured_consumer_impl(target, ctx):
         "label": str(target.label),
         "files": sorted([file.path for file in target[DefaultInfo].files.to_list()]),
     })
+    roles = info.tools.values() if native else []
     return [_ConfiguredConsumerBindingInfo(
         record = record,
-        inputs = info.inputs if native else depset(),
+        tool_files = depset(
+            [tool.file for tool in roles] + [tool.resolution for tool in roles if tool.resolution],
+            transitive = [tool.runtime for tool in roles],
+        ),
         nodes = depset([node] + file_nodes, transitive = [dep[_ConfiguredConsumerBindingInfo].nodes for dep in dependencies]),
     )]
 
@@ -106,7 +111,7 @@ def _consumer_bindings_impl(ctx):
     output = ctx.actions.declare_file("consumer-bindings.v1.json")
     bindings = [target[_ConfiguredConsumerBindingInfo] for target in ctx.attr.consumers]
     nodes = depset(transitive = [binding.nodes for binding in bindings])
-    inputs = depset(transitive = [binding.inputs for binding in bindings])
+    tool_files = depset(transitive = [binding.tool_files for binding in bindings])
     ctx.actions.write(output, json.encode_indent({
         "schema": "legion.consumer-bindings.v1",
         "schema_version": 1,
@@ -114,7 +119,9 @@ def _consumer_bindings_impl(ctx):
         "targets": [binding.record for binding in bindings],
         "graph": [json.decode(node) for node in sorted(nodes.to_list())],
     }, indent = "  ") + "\n")
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output], transitive_files = inputs))]
+    # The pin action reads only this document. Its runfiles add each role's tool Files, never a
+    # payload's projections or sources, so a tool change still re-runs that action.
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output], transitive_files = tool_files))]
 
 consumer_bindings = rule(
     implementation = _consumer_bindings_impl,

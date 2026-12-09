@@ -135,10 +135,6 @@ def quality_binding(label, info, configuration, attrs):
         "inputs": sorted([file.path for file in info.inputs.to_list()]),
     }
 
-def _runfile(file):
-    path = file.short_path
-    return path[3:] if path.startswith("../") else "_main/" + path
-
 def _input_path(file):
     path = file.short_path
     return path.split("/", 2)[2] if path.startswith("../") else path
@@ -432,7 +428,7 @@ export LD_LIBRARY_PATH="$PWD/%s"
         "policy": [file.path for file in ctx.files.policy],
     }, indent = "  ") + "\n")
     command = [
-        conftest.path, "test", "--combine",
+        conftest.path, "test", "--combine", "--no-color", "--output", "json",
         "--namespace", "native_tool_pins",
         "--policy", ctx.file.policy.path,
         contract.path,

@@ -2,8 +2,8 @@
 # Standard-first committed-Git fact producer and thin standard-tool launcher.
 # Collect uses private-index Git plumbing, conftest parse --parser yaml, jq --rawfile,
 # and the existing dispatch-modules-mode.sh helper.
-# Check/shellcheck launch declared standard tools and forward their status without
-# digest validation, full-projection materialization or custom worker scheduling.
+# Check launches declared standard tools and forwards their status without digest validation,
+# full-projection materialization or custom worker scheduling.
 set -euo pipefail
 
 SCHEMA=1
@@ -460,10 +460,10 @@ cmd_collect() {
   stage=$(mktemp -d "$(dirname "$out")/.lint-inputs-stage.XXXXXX")
   mkdir -p "$stage/sources/blobs"
 
-  # Write every unique H blob once into sources/blobs/<oid>.
+  # Write and verify every unique H blob once into sources/blobs/<oid>. The projections link
+  # the blobs they name from here; no check reads this store, so inputs.json does not list it.
   "$jq_bin" -r '[.[].blob] | unique[]' "$scratch/head_entries_raw.json" > "$scratch/head_blobs"
   write_blobs "$scratch/head_blobs" "$stage/sources/blobs"
-  awk '{ printf "sources/blobs/%s\tsources\n", $0 }' "$scratch/head_blobs" >> "$scratch/manifest_rows.tsv"
 
   # Attach committed symlink targets (mode 120000).
   local oid link_map="$scratch/symlinks.json"
@@ -596,8 +596,13 @@ cmd_collect() {
   local pin_changed=0
 
   if [ -n "$shell_base" ]; then
-    git_priv ls-tree -r -z --full-tree "$shell_base" > "$scratch/shell_base.lstree"
-    parse_lstree_to_json "$shell_base" "$scratch/shell_base.lstree" "$scratch/shell_base_entries.json"
+    if [ "$shell_base" = "$fallback" ] && [ "$fallback" != "$head" ]; then
+      # The census listing above read the same commit with the same command.
+      cp "$scratch/base_entries.json" "$scratch/shell_base_entries.json"
+    else
+      git_priv ls-tree -r -z --full-tree "$shell_base" > "$scratch/shell_base.lstree"
+      parse_lstree_to_json "$shell_base" "$scratch/shell_base.lstree" "$scratch/shell_base_entries.json"
+    fi
 
     # Read all .gitattributes files at S.
     while IFS=$'\t' read -r ga_path ga_blob; do
@@ -652,14 +657,12 @@ cmd_collect() {
       end;
     def fixed_defs: [
       ".gitattributes",
-      ".github/scripts/check-shellcheck.sh",
       ".github/scripts/BUILD.bazel",
       "bazel/quality/defs.bzl",
       "bazel/quality/repositories.bzl",
       "bazel/tools/defs.bzl",
       "bazel/tools/repositories.bzl",
       ".github/workflows/ci.yaml",
-      ".github/workflows/ci-job-lint.yaml",
       ".github/ci/configurations.json"
     ];
     def is_def($p):
@@ -875,7 +878,8 @@ cmd_collect() {
   cp "$git_dir/config" "$stage/git-config"
   printf 'tree.tar\ttree\ngit-index\ttree\ngit-head\ttree\ngit-config\ttree\n' >> "$scratch/manifest_rows.tsv"
 
-  # Write sources.json.
+  # Write sources.json and, below, provenance.json: records of the collection that no check
+  # reads, so inputs.json lists neither.
   "$jq_bin" -n \
     --argjson schema "$SCHEMA" \
     --arg head "$head" \
@@ -888,7 +892,6 @@ cmd_collect() {
       files: $files[0]
     }
   ' > "$stage/sources.json"
-  printf 'sources.json\tsources\n' >> "$scratch/manifest_rows.tsv"
 
   # Write provenance.json.
   local git_sha
@@ -913,7 +916,6 @@ cmd_collect() {
       git: {version: $git_version, sha256: $git_sha}
     }
   ' > "$stage/provenance.json"
-  printf 'provenance.json\tprovenance\n' >> "$scratch/manifest_rows.tsv"
 
   # Write inputs.json (sorted, deduplicated by path with merged purposes).
   "$jq_bin" -Rn --argjson schema "$SCHEMA" '
@@ -932,11 +934,11 @@ cmd_collect() {
 run_shellcheck_launcher() {
   local projection=$1 inputs_root=$2 tool=$3
   local jq_bin
-  jq_bin=$(find_jq)
+  jq_bin=$(find_jq) || die "preparation error: cannot resolve jq. No checker ran"
   [ -r "$projection" ] || die "preparation error: cannot read projection $projection"
 
   local tool_abs
-  tool_abs=$(abs_existing "$tool")
+  tool_abs=$(abs_existing "$tool") || die "preparation error: cannot resolve ShellCheck $tool. No checker ran"
 
   local check_meta
   if ! check_meta=$("$jq_bin" -r '
@@ -999,65 +1001,58 @@ run_shellcheck_launcher() {
 
   local scope=$check_meta
   local work
-  work=$(mktemp -d "${TMPDIR:-/tmp}/shellcheck-files.XXXXXX")
+  work=$(mktemp -d "${TMPDIR:-/tmp}/shellcheck-files.XXXXXX") || die "preparation error: cannot create the ShellCheck work directory. No checker ran"
   trap 'rm -rf "$work"' EXIT
+  local tree="$work/tree" listing="$work/selected"
+  mkdir "$tree" || die "preparation error: cannot create $tree. No checker ran"
+
+  # The selection is listed whole into a file, and jq's status is read before any path is used:
+  # a failed or signalled listing stops here, never read as an empty or a shortened selection.
+  local list_status=0
+  "$jq_bin" -j '
+    .selected[]
+    | .path, "\u0000", (if has("symlink") and .symlink != null then .content_file else .file end), "\u0000"
+  ' "$projection" > "$listing" || list_status=$?
+  [ "$list_status" -eq 0 ] || die "preparation error: jq exited $list_status listing the selected shell files of $projection. No checker ran"
 
   local -a relpaths=()
   local rel content src_abs
   while IFS= read -r -d '' rel && IFS= read -r -d '' content; do
     src_abs="$inputs_root/$content"
     [ -r "$src_abs" ] || die "unreadable selected file \"$rel\": $src_abs"
-    src_abs=$(abs_existing "$src_abs")
-    mkdir -p "$work/$(dirname "$rel")"
-    ln -s "$src_abs" "$work/$rel"
+    src_abs=$(abs_existing "$src_abs") || die "preparation error: cannot resolve selected shell file $rel. No checker ran"
+    mkdir -p "$tree/$(dirname "$rel")" || die "preparation error: cannot prepare selected shell file $rel. No checker ran"
+    ln -s "$src_abs" "$tree/$rel" || die "preparation error: cannot prepare selected shell file $rel. No checker ran"
     relpaths+=("$rel")
-  done < <("$jq_bin" -j '
-    .selected[]
-    | .path, "\u0000", (if has("symlink") and .symlink != null then .content_file else .file end), "\u0000"
-  ' "$projection")
+  done < "$listing"
 
   printf 'ShellCheck reads %d shell-class file(s), scope=%s\n' "${#relpaths[@]}" "$scope"
 
   local highest=0 rc=0 p
-  for p in "${relpaths[@]}"; do
-    rc=0
-    (
-      cd "$work"
-      env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" LANG=C LC_ALL=C "$tool_abs" --norc --severity=error --format=gcc -- "$p"
-    ) || rc=$?
-    if [ "$rc" -gt 128 ]; then
-      printf '%s: no process status was recorded: signal %d\n' "$tool_abs" "$((rc - 128))" >&2
-      rc=2
-    fi
-    if [ "$rc" -gt 1 ]; then
-      printf 'ShellCheck exited %d on %s\n' "$rc" "$p" >&2
-    fi
-    if [ "$rc" -gt "$highest" ]; then
-      highest=$rc
-    fi
-  done
+  # Bash before 4.4, macOS's /bin/bash 3.2 among them, calls "${relpaths[@]}" of an empty array an
+  # unbound variable under set -u, though it counts that array as 0, so an empty selection runs no loop.
+  if [ "${#relpaths[@]}" -gt 0 ]; then
+    for p in "${relpaths[@]}"; do
+      rc=0
+      (
+        cd "$tree" || exit 2
+        env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" LANG=C LC_ALL=C "$tool_abs" --norc --severity=error --format=gcc -- "$p"
+      ) || rc=$?
+      if [ "$rc" -gt 128 ]; then
+        printf '%s: no process status was recorded: signal %d\n' "$tool_abs" "$((rc - 128))" >&2
+        rc=2
+      fi
+      if [ "$rc" -gt 1 ]; then
+        printf 'ShellCheck exited %d on %s\n' "$rc" "$p" >&2
+      fi
+      if [ "$rc" -gt "$highest" ]; then
+        highest=$rc
+      fi
+    done
+  fi
 
   printf 'check-shellcheck: ShellCheck read %d file(s), and the highest status it exited with is %d\n' "${#relpaths[@]}" "$highest"
   exit "$highest"
-}
-
-cmd_shellcheck() {
-  local projection='' inputs='' tool=''
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --projection) [ "$#" -ge 2 ] || die "--projection requires a value"; projection=$2; shift 2 ;;
-      --projection=*) projection=${1#*=}; shift ;;
-      --inputs) [ "$#" -ge 2 ] || die "--inputs requires a value"; inputs=$2; shift 2 ;;
-      --inputs=*) inputs=${1#*=}; shift ;;
-      --tool) [ "$#" -ge 2 ] || die "--tool requires a value"; tool=$2; shift 2 ;;
-      --tool=*) tool=${1#*=}; shift ;;
-      *) die "unknown or unexpected argument: $1" ;;
-    esac
-  done
-  if [ -z "$projection" ] || [ -z "$inputs" ] || [ -z "$tool" ]; then
-    die "shellcheck requires --projection, --inputs and --tool"
-  fi
-  run_shellcheck_launcher "$projection" "$inputs" "$tool"
 }
 
 cmd_check() {
@@ -1350,13 +1345,12 @@ cmd_payload() {
   esac
 }
 
-[ "$#" -gt 0 ] || die "usage: lint-inputs collect|check|shellcheck|payload [flags]"
+[ "$#" -gt 0 ] || die "usage: lint-inputs collect|check|payload [flags]"
 subcmd=$1
 shift
 case "$subcmd" in
   collect) cmd_collect "$@" ;;
   check) cmd_check "$@" ;;
-  shellcheck) cmd_shellcheck "$@" ;;
   payload) cmd_payload "$@" ;;
   *) die "unknown command \"$subcmd\"" ;;
 esac

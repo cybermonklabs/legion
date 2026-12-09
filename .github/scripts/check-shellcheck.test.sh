@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Small per-case repositories test committed selection and exact checker statuses.
-# This harness runs a recording executable, never whole-repository ShellCheck.
+# Each case runs lint-inputs check --spec, the entry of the native shellcheck_check, with a
+# recording executable as the declared tool, never whole-repository ShellCheck.
 # Usage: LINT_INPUTS_BIN=<built lint-inputs> bash check-shellcheck.test.sh
 set -euo pipefail
 while read -r name; do unset "$name"; done < <(compgen -e GIT_)
@@ -27,6 +28,16 @@ esac
 exit 0
 STANDIN
 chmod +x "$work/bin/shellcheck"
+printf '{}\n' > "$work/bin/shellcheck.resolution.v1.json"
+# A jq that writes the launcher's one jq -j output, its list of the selection, and is then killed:
+# the listing's status, not the output it left, decides whether the selection is read.
+real_jq=$(command -v jq)
+cat > "$work/bin/jq" << STANDIN
+#!/bin/sh
+if [ "\$1" = -j ]; then "$real_jq" "\$@"; kill -KILL \$\$; fi
+exec "$real_jq" "\$@"
+STANDIN
+chmod +x "$work/bin/jq"
 git_fixture() { git -c user.name='CI test' -c user.email=ci-test@example.com "$@"; }
 fixture() {
   local root="$work/$1"
@@ -34,7 +45,7 @@ fixture() {
   git_fixture init -q -b main "$root"
   printf '* quality-class=config\n*.sh quality-class=shell\n*.txt quality-class=text\n' > "$root/.gitattributes"
   printf 'pins:\n  - name: shellcheck\n    version: 0.11.0\n    url: https://example.com/shellcheck-0.11.0.tar.xz\n    digest: %064d\n  - name: unrelated\n    version: 1\n' 0 > "$root/.github/ci-tools.yaml"
-  printf 'name: lint\n' > "$root/.github/workflows/ci-job-lint.yaml"
+  printf 'name: ci\n' > "$root/.github/workflows/ci.yaml"
   printf '# native rule\n' > "$root/bazel/quality/defs.bzl"
   printf 'echo a\n' > "$root/a.sh"
   printf 'echo b\n' > "$root/lib/b.sh"
@@ -54,10 +65,26 @@ prepare() {
   status=$?
   set -e
 }
+# execute_check: the native check's own entry, check --spec --result, over the spec that
+# bazel/quality/defs.bzl writes for check = "shellcheck". The recording stand-in is the declared
+# tool, and files maps each path of the shellcheck purpose in the collected inputs.json to its
+# collected file. The launcher reads neither resolution nor platform; they name the stand-in's own.
 execute_check() {
   : > "$work/calls"
+  spec="$work/spec-$runs.json"
+  jq -n --arg tool "$work/bin/shellcheck" --arg facts "$facts" --slurpfile inputs "$facts/inputs.json" '{
+    schema: 1,
+    check: "shellcheck",
+    projection: "shellcheck.json",
+    tool: $tool,
+    resolution: ($tool + ".resolution.v1.json"),
+    platform: "recording",
+    files: ([$inputs[0].files[] | select(any(.purposes[]; . == "shellcheck")) | {(.path): ($facts + "/" + .path)}] | add),
+    policy: [],
+    fixtures: ""
+  }' > "$spec"
   set +e
-  out=$(LINT_INPUTS_BIN="$LINT_INPUTS_BIN" SHELLCHECK_OPTS='--severity=style -x' bash "$script_dir/check-shellcheck.sh" "$facts" "$work/bin/shellcheck" 2>&1)
+  out=$(SHELLCHECK_OPTS='--severity=style -x' "$LINT_INPUTS_BIN" check --spec "$spec" --result "$work/result-$runs.json" 2>&1)
   status=$?
   set -e
   given=$(cut -d ' ' -f 5- "$work/calls" | sort)
@@ -103,7 +130,7 @@ run_check "$root" --event local --base "$base"
 check 'no shell change passes' "$(is "$status" 0)"
 check 'invokes no checker' "$(is "$given" '')"
 check 'retains complete class membership' "$(jq -e '.membership == ["a.sh","lib/b.sh"] and .selected == []' "$facts/shellcheck.json" > /dev/null && echo true || echo false)"
-for trigger in .gitattributes bazel/quality/defs.bzl .github/workflows/ci-job-lint.yaml; do
+for trigger in .gitattributes bazel/quality/defs.bzl .github/workflows/ci.yaml; do
   echo "case: $trigger sweeps the class"
   root=$(fixture "sweep-$(basename "$trigger")")
   base=$(git -C "$root" rev-parse HEAD)
@@ -177,4 +204,21 @@ printf '{}\n' > "$facts/shellcheck.json"
 execute_check
 check 'malformed projection exits 2' "$(is "$status" 2)"
 check 'malformed is not missing-base incomplete' "$(is "$(contains "$out" 'missing-base incomplete')" false)"
+echo 'case: a failed listing of the selection is a preparation failure, not a clean pass'
+root=$(fixture listing)
+prepare "$root" --event schedule --no-base
+JQ_BIN="$work/bin/jq" execute_check
+check 'failed listing exits 2' "$(is "$status" 2)"
+check 'failed listing starts no checker' "$(is "$given" '')"
+check 'names the failed listing' "$(contains "$out" 'listing the selected shell files')"
+echo 'case: failed file preparation starts no checker'
+root=$(fixture link-failure)
+prepare "$root" --event schedule --no-base
+mkdir "$work/fail-ln"
+printf '#!/bin/sh\nexit 1\n' > "$work/fail-ln/ln"
+chmod +x "$work/fail-ln/ln"
+PATH="$work/fail-ln:$PATH" execute_check
+check 'failed symlink exits 2' "$(is "$status" 2)"
+check 'failed symlink starts no checker' "$(is "$given" '')"
+check 'names failed file preparation' "$(contains "$out" 'cannot prepare selected shell file')"
 summary 'committed ShellCheck projections and process statuses'

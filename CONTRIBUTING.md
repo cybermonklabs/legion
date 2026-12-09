@@ -22,7 +22,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
   - `//.github/scripts:biome_tree_check` refuses a Biome error and a file too large for Biome to read.
 
-  - `//.github/scripts:gofmt_check` refuses a Go file that gofmt would rewrite, in `packages/daemon`, in `tools` or among the three loose Go files `.github/ci-notes/ci.md` names.
+  - `//.github/scripts:gofmt_check` refuses a Go file that gofmt would rewrite, in `packages/daemon`, in `tools` or among the three loose Go files `packages/pi-legion/scripts/skill-scenarios/daemon-pane.go`, `packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go` and `.github/scripts/ci_citations_code.go`.
 
   - `//.github/scripts:actionlint` refuses an actionlint finding in a workflow file, a ShellCheck warning in a `run:` script among them.
 
@@ -38,7 +38,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The `lint-base` configuration requests the last two, which read the base: on a pull request ShellCheck reads only the shell files the change adds or edits, and the boundary chooses its mode from the first parent of the checked-out commit.
   The tools' pins are rows of `.github/ci-tools.yaml`, which `ci_tool` (`bazel/tools/repositories.bzl`) reads, the JavaScript tools are in `package.json` with the frozen `bun.lock`, and Go is the SDK that `go.work` and `MODULE.bazel.lock` select.
   Before Bazel runs, the job's step `.github/scripts/ci-lint-inputs.sh` runs `lint-inputs collect`, which writes the committed files and the comparison facts that the targets read.
-  `.github/ci-notes/ci.md`, "What the lint job runs", says how each check works, and `README.md`, "Development", how to run them.
+  `README.md`, "Development", says how to run them.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
   When it names one, wait for that pull request to merge, then merge `main` and resolve the conflict.
