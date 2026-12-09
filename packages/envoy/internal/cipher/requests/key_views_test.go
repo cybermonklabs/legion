@@ -661,3 +661,30 @@ func TestAPerKeyGrantSignedForAnotherBrokerLeavesTheGrantListReadable(t *testing
 		}
 	}
 }
+
+// TestAPendingListWhoseKeyReadFailsAnswersTheFailure: a store that fails the read of a per-key
+// request's key rows fails the pending list, as a failed read of the list's own rows does (GET
+// /v1/pending answers it 500 and Dispatch's Inbox shows the failure). It never answers a list
+// without the handed-over request, which the Inbox reads as nothing waiting for the person. Only
+// a record that does not verify for this broker is left out. The fault is a column only
+// ReadKeyRequest selects, renamed in this test's own database.
+func TestAPendingListWhoseKeyReadFailsAnswersTheFailure(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	enr, key := newEnrollment(t, m.Store, "session", "unread-"+t.Name(), new(outsider), nil)
+	r := scopedPending(t, m, enr, key, "DEEL_API_KEY")
+	if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{Pending: true})
+	if err != nil || len(rows) != 1 || rows[0].RecordID != *r.RecordID {
+		t.Fatalf("handed-over owner's list = %+v, %v; want the request: the test is blind", rows, err)
+	}
+	if _, err := m.Store.Pool.Exec(t.Context(), `alter table request_secrets rename column judge_reason to judge_reason_unread`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{Pending: true})
+	if err == nil {
+		t.Fatalf("pending list whose key read failed = %+v, nil; want the read's failure, not a list that leaves out the handed-over request %s", rows, *r.RecordID)
+	}
+}
