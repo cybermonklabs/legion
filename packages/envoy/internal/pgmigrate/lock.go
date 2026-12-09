@@ -82,10 +82,10 @@ const FirstLockTimeout = 2 * time.Second
 // that holds readers (cancelWaitQuery), so a concurrent build's wait for older snapshots is not
 // cancelled once its attempt would take the run past the budget: the build still makes each of its
 // remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
-// IndexBuildLockTimeout (which the census already judges a build's holders against). Nothing
-// stops a build or drop at the Deployment's 600 s progress deadline: the deploy's apply reports a
-// roll whose build or drop runs past it as failed, and the build or drop goes on, up to the app
-// container's startup probe of 30 minutes (packages/envoy/infra/gcp/dispatch_kube.go).
+// IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
+// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and the
+// build or drop goes on, up to the app container's startup probe of 30 minutes
+// (packages/envoy/infra/gcp/dispatch_kube.go).
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // IndexBuildMaintenanceWorkMem is the maintenance_work_mem a non-transactional migration's
@@ -134,6 +134,12 @@ const diagnosisCleanupTimeout = 1 * time.Second
 // lockNotAvailable is the SQLSTATE Postgres cancels a statement with when its lock_timeout runs
 // out.
 const lockNotAvailable = "55P03"
+
+// queryCanceled is the SQLSTATE Postgres cancels a statement with on a statement_timeout or a
+// cancel signal. The lock watch's own cancel of a wait past its attempt's cut (budgetCut) ends the
+// statement with it, as a statement_timeout does, and watchExec tells the two apart
+// (isStatementTimeout). The census in this package reads it too.
+const queryCanceled = "57014"
 
 // Locking is the lock discipline a runner applies its migrations under and a census reads them
 // under: Timeout, the lock_timeout each lock wait of a transactional migration and of the runner's
@@ -1359,13 +1365,12 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // EXCLUSIVE on a committed relation — keeps its own bound (lock_timeout, or
 // IndexBuildLockTimeout): past the cut a build that the cut does not cancel still makes each of
 // its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
-// IndexBuildLockTimeout (which the census already judges a build's holders against). That is only
-// the build running at the cut: where it then times out, it has spent the budget, so its step
-// gives up and the run begins no later step, and no later build adds waits of its own; where it
-// succeeds, it spent none, and the run goes on. The read and the cancel are one statement, so the
-// cancel goes only to a backend that pg_locks shows in one of those two states as the statement
-// reads it, never to one whose wait has already ended, and only to the runner's own backend,
-// never to another session.
+// IndexBuildLockTimeout. That is only the build running at the cut: where it then times out, it
+// has spent the budget, so its step gives up and the run begins no later step, and no later build
+// adds waits of its own; where it succeeds, it spent none, and the run goes on. The read and the
+// cancel are one statement, so the cancel goes only to a backend that pg_locks shows in one of
+// those two states as the statement reads it, never to one whose wait has already ended, and only
+// to the runner's own backend, never to another session.
 // The watch signs in as the migration's connection does, so its role may signal that backend.
 //
 // The second arm joins the held lock to pg_class. Postgres takes ACCESS EXCLUSIVE on a relation

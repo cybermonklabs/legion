@@ -29,14 +29,14 @@ body: |-
   for a concurrent build, whose wait for older snapshots is not cancelled): past its cut an
   attempt whose waits hold no reader still makes each of its remaining waits up to its own bound
   (a build's for writers, for older snapshots, and the drop of a leftover, each up to
-  `IndexBuildLockTimeout`, five minutes, which the census already judges a build's holders
-  against), and the diagnosis after it follows (`LockTimeout` plus `diagnosisCleanupTimeout`,
-  6 s), then the rollback (and, in Dispatch, the advisory key's release). So the budget bounds a
-  start's timed-out attempts and pauses, not the start: a start also takes its migrations'
-  successful attempts, however long they run, and the attempt running when the budget runs out
-  overruns it as above. The runner does not enforce the Deployment's 600 s progress deadline,
-  which a release whose migrations run long must fit. A cancel whose answer the watch could not
-  read still comes back as the cut's `LockTimeoutError`, naming the last wait the watch read.
+  `IndexBuildLockTimeout`, five minutes), and the diagnosis after it follows (`LockTimeout` plus
+  `diagnosisCleanupTimeout`, 6 s), then the rollback (and, in Dispatch, the advisory key's
+  release). So the budget bounds a start's timed-out attempts and pauses, not the start: a start
+  also takes its migrations' successful attempts, however long they run, and the attempt running
+  when the budget runs out overruns it as above. The runner does not enforce the Deployment's
+  600 s progress deadline, which a release whose migrations run long must fit. A cancel whose
+  answer the watch could not read still comes back as the cut's `LockTimeoutError`, naming the
+  last wait the watch read.
   Lock-holder diagnosis now runs after the failed attempt's transaction has rolled back and its
   session lock has been released (`pgmigrate.DiagnoseLockTimeout`), so diagnosing a timeout holds
   neither the aborted transaction nor Dispatch's migration advisory lock, and, in Dispatch, no
