@@ -1343,12 +1343,15 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 }
 
 // post makes one POST of body, encoded as JSON, to route: the one shape both delivery routes take
-// (Send, PublishToRole), each with its listenerwire request. It is made through do on Dispatch's
-// identity alone (identityAlone): each carries the source dispatch, and a send's role mark or a
-// role publish's post, which the listener takes from that identity alone, so no caller of post can
-// make one on the shared token; each caller refuses a delivery before post when the client
-// presents no identity. A request that reached no answer is sendTransportError's. Both name the
-// key-taken answer as one Dispatch reads (listenerwire.ReadsHeader).
+// (Send, PublishToRole), each with its listenerwire request. It calls do with identityAlone set:
+// each carries the source dispatch, and a send's role mark or a role publish's post, which the
+// listener takes from Dispatch's identity alone, so a client that presents that identity makes the
+// call on it and never again on the shared token. post itself does not refuse a client that
+// presents no identity (neither WithAccountTokenFile nor WithGoogleIdentity): do then makes the
+// call on the shared token where the client holds one (authorize). Send and PublishToRole each
+// refuse such a client before they call post (presentsIdentity, ErrNoListenerIdentity, logged at
+// Error). A request that reached no answer is sendTransportError's. Both name the key-taken answer
+// as one Dispatch reads (listenerwire.ReadsHeader).
 func (c *Client) post(ctx context.Context, route string, body any) (*http.Response, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {

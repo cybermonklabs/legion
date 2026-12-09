@@ -6,8 +6,9 @@ body: |-
   `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`): a Dispatch with neither refuses it, and the attempt fails
   naming those settings, and an identity the listener refuses on two tries fails it naming the
   role, never retried on the shared token. The Dispatch Envoy client makes a send and a publish
-  for a role through one post (`Client.post`), which makes each on that identity alone, so no
-  caller can send either on the shared token.
+  for a role through one post (`Client.post`): `Send` and `PublishToRole` each refuse before it
+  when this Dispatch presents no identity, and with an identity neither is retried on the shared
+  token.
   The attempt records `queued` while the listener keeps the copy. When the listener's expiry
   notice of that copy arrives - its hour ended with no session taking it, or the role's live
   holder does not take its delivery mode - the outbox settles every attempt of that post to that

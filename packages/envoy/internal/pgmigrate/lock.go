@@ -803,13 +803,16 @@ type LockWait struct {
 // another role instead; a holder of the census's own role it sees, unless it is a WAL sender.
 //
 // XactAgeAtMost is the census's upper bound of an idle session's transaction age where it cannot
-// read that age, and nil for every other session. An idle session that shows an xact_start runs a
-// transaction of its own between its client's statements, which Postgres dates from the start of
-// the client's last statement (setShownAge), so the census gives it no XactAge and the age that
-// xact_start shows as XactAgeAtMost, which it judges the session by (holderRefusal). A session
-// carries XactAge, XactAgeAtMost or neither, never both, so a reader of xact_age never takes an
-// upper bound for an age. Autovacuum is an autovacuum worker, which the census tells apart however
-// much Postgres hides (lockHolders).
+// read that age, and nil for every other session the census reads (sessions, lockHolders). An idle
+// session that shows an xact_start runs a transaction of its own between its client's statements,
+// which Postgres dates from the start of the client's last statement (setShownAge), so the census
+// gives it no XactAge and the age that xact_start shows as XactAgeAtMost, which it judges the
+// session by (holderRefusal). A session the census reads carries XactAge, XactAgeAtMost or
+// neither, never both, so a reader of its xact_age never takes an upper bound for an age. The
+// runner's lock watch sets no XactAgeAtMost (lockWaitQuery): a LockWait holder carries the age
+// Postgres shows as XactAge, as on main, which for an idle holder is only an upper bound.
+// Autovacuum is an autovacuum worker, which the census tells apart however much Postgres hides
+// (lockHolders).
 type Session struct {
 	PID           uint32         `json:"pid"`
 	User          string         `json:"user"`
