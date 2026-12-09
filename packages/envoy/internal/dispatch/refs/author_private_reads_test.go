@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -212,7 +213,7 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	reserveForAuthor(t, tx, "artifact", privateTarget)
 	reserveForAuthor(t, tx, "artifact", privateSourceKey)
 
-	targets := func(read func(context.Context, Queryer, model.Actor, string) ([]model.OutgoingReference, error), who model.Actor, document string) []string {
+	targets := func(read func(context.Context, store.Queryer, model.Actor, string) ([]model.OutgoingReference, error), who model.Actor, document string) []string {
 		t.Helper()
 		outgoing, err := read(ctx, tx, who, document)
 		if err != nil {
@@ -228,7 +229,7 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	slices.Sort(both)
 	for _, reader := range []struct {
 		name string
-		fn   func(context.Context, Queryer, model.Actor, string) ([]model.OutgoingReference, error)
+		fn   func(context.Context, store.Queryer, model.Actor, string) ([]model.OutgoingReference, error)
 	}{
 		{"Outgoing", Outgoing},
 		{"OutgoingRows", OutgoingRows},
