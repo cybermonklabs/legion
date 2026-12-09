@@ -165,6 +165,7 @@ jobs:
       - name: Two-process and two-build tests of the listener
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: listener-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: listener-multiprocess

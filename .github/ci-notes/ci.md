@@ -3914,9 +3914,9 @@ queue's refs needs no token at all.
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
-the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
-it needs.
+ci-ok-hold.sh, ci-ok-reconcile.sh, ci-ok-refuse.sh (the bodies of its two refusal steps), ci.yaml
+(whose jobs' `if:`s the classes are read off), and the gh-read.sh and runner-shutdown.sh they
+source, so the .github cone is the whole checkout it needs.
 
 ## Why a draft pull request is refused in a step
 
