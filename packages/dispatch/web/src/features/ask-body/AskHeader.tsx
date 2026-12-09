@@ -557,10 +557,6 @@ const NARROW_ASKED = "col-span-full row-start-2 w-full max-w-none";
 const NARROW_END = "relative grid basis-full grid-cols-[minmax(0,1fr)_auto]";
 const NARROW_LABEL = "col-start-2 row-start-1 min-h-(--copy-box)";
 
-/** The left wrapper's clip (`CLIPPED_START`) only while it has a box on the wide line, never
- *  while the narrow rows draw its contents directly in the grid. */
-const WIDE_CLIPPED_START = "@min-[32rem]/ask-body:[clip-path:inset(-64px_-64px_-64px_-2px)]";
-
 /** A header led by the kind: kind and label/copy on the first narrow row, provenance on the
  *  second. From 32rem, where the measured line fits, kind and label/copy room float beside
  *  provenance. Only this layout draws the kind, its room and provenance's leading dot. */
@@ -581,7 +577,12 @@ const LED = {
     NARROW_LABEL,
     "@min-[32rem]/ask-body:absolute @min-[32rem]/ask-body:top-0 @min-[32rem]/ask-body:right-0 @min-[32rem]/ask-body:min-h-0"
   ),
-  left: linePart("contents", `${WIDE_CLIPPED_START} @min-[32rem]/ask-body:flow-root`),
+  // Clipped only on the wide line: below 32rem the wrapper is `contents`, with no box of its
+  // own, so it takes no clip (the header reader applies a clip to the element's own box).
+  left: linePart(
+    "contents",
+    `${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none] @min-[32rem]/ask-body:flow-root`
+  ),
   room: linePart("hidden", "@min-[32rem]/ask-body:flex"),
 } as const satisfies Record<string, LinePart>;
 
@@ -595,9 +596,10 @@ const UNLED = {
   end: linePart(`${NARROW_END} items-start gap-x-1`, "@min-[32rem]/ask-body:flex"),
   label: linePart(`ml-auto ${NARROW_LABEL}`, "@min-[32rem]/ask-body:min-h-0"),
   labelDot: linePart("hidden", "@min-[32rem]/ask-body:contents"),
+  // Clipped only on the wide line, as `LED.left` says.
   left: linePart(
     LED.left[0],
-    `${WIDE_CLIPPED_START} @min-[32rem]/ask-body:flex @min-[32rem]/ask-body:min-w-0 @min-[32rem]/ask-body:flex-wrap @min-[32rem]/ask-body:items-start @min-[32rem]/ask-body:gap-x-3`
+    `${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none] @min-[32rem]/ask-body:flex @min-[32rem]/ask-body:min-w-0 @min-[32rem]/ask-body:flex-wrap @min-[32rem]/ask-body:items-start @min-[32rem]/ask-body:gap-x-3`
   ),
 } as const satisfies Record<string, LinePart>;
 
