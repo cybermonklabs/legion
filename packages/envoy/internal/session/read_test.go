@@ -582,16 +582,16 @@ func (c *clock) advance(d time.Duration) {
 
 // While a read of the bucket is under way the copy drops no row for age: a row that read live when
 // the read began still reads live, however long the read takes, in the default listing, in the
-// one-session reads (Lookup, Get, LastSeen) and in the live count, since the copy cannot see the
-// heartbeats that renewed its session meanwhile. A row that already read unresponsive then still
-// reads unresponsive: the read moves no row's state either way. Once the read completes, every row
-// is judged by its own registration's age again, and the sweep removes what has lapsed. Here
-// ses_old registers once and ses_stalled registered 90 s before the read on a 1 m window; the read
-// is held after it has delivered every record, and the registry's clock moves past the live
-// window and both rows' deadlines, inside the stale bound: the copy is still servable, so
-// GET /v1/sessions answers this List. Once the watcher's clock passes the stale bound, half the
-// 1 m TTL, with the read still held, the copy is refused and its rows are judged at the
-// registry's clock again: none reads live.
+// listing by ids, in the one-session reads (Lookup, Get, LastSeen) and in the live count, since the
+// copy cannot see the heartbeats that renewed its session meanwhile. A row that already read
+// unresponsive then still reads unresponsive: the read moves no row's state either way. Once the
+// read completes, every row is judged by its own registration's age again, and the sweep removes
+// what has lapsed. Here ses_old registers once and ses_stalled registered 90 s before the read on
+// a 1 m window; the read is held after it has delivered every record, and the registry's clock
+// moves past the live window and both rows' deadlines, inside the stale bound: the copy is still
+// servable, so GET /v1/sessions answers this List. Once the watcher's clock passes the stale
+// bound, half the 1 m TTL, with the read still held, the copy is refused and its rows are judged
+// at the registry's clock again: none reads live.
 //
 // The registry and watcher clocks start together and stay held until the test moves them, so
 // setup time ages neither the registry's row view nor the watcher's stale episode.
@@ -661,6 +661,10 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	}
 	if err != nil || len(all) != 2 || states["ses_old"] != Live || states["ses_stalled"] != Unresponsive {
 		t.Fatalf("listed with the unresponsive rows during the read = %+v, %v; want ses_old live and ses_stalled unresponsive", all, err)
+	}
+	byID, err := r.ListByIDs([]string{"ses_old", "ses_stalled"}, IncludeUnresponsive())
+	if err != nil || len(byID) != 2 || byID[0].SessionID != "ses_old" || byID[0].State != Live || byID[1].State != Unresponsive {
+		t.Fatalf("listed by ids with the unresponsive rows during the read = %+v, %v; want ses_old live and ses_stalled unresponsive", byID, err)
 	}
 	if entry, state := r.Lookup("ses_old"); state != Live || entry.UpdatedAt != heartbeat.UpdatedAt {
 		t.Fatalf("Lookup(ses_old) during the read = %+v, %s; want its record and %s", entry, state, Live)

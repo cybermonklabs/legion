@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
@@ -18,9 +18,12 @@ _GO_READS = [
 # of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
 # without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
 # modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
+# Four tests of src/ import schemas/dispatch-openapi.json, which the install's postinstall
+# assembles from the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
+    before = GEN_API,
     data = glob(
         ["**"],
         exclude = [
@@ -68,14 +71,17 @@ bun_script_test(
     script = "check:go",
 )
 
-# The documents and the script every typecheck that runs gen-api.ts reads: it renders the
-# Dispatch API's types (src/dispatch-api*.generated.ts, which git ignores) in the copy.
+# The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
+# Dispatch API's documents (schemas/dispatch-openapi*.json) from the committed entries and renders
+# their types (src/dispatch-api*.generated.ts), all of which git ignores, in the copy.
 filegroup(
     name = "api_documents",
-    srcs = [
-        "schemas/dispatch-openapi.json",
-        "schemas/dispatch-openapi-v2.json",
+    srcs = glob([
+        "schemas/dispatch-openapi/**",
+        "schemas/dispatch-openapi-v2/**",
+    ]) + [
         "scripts/gen-api.ts",
+        "scripts/openapi-files.ts",
     ],
     visibility = ["//visibility:public"],
 )
@@ -106,7 +112,9 @@ filegroup(
     srcs = glob(["fixtures/live/**"]) + [
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
+        ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -137,7 +145,9 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # test/route-answers.ts reads.
+        ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -149,7 +159,9 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        "schemas/dispatch-openapi.json",
+        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
+        # @legion/envoy-client/test/route-answers reads.
+        ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
@@ -359,20 +371,15 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# target of //.github/ci/jobs whose job's openapi --check step reads the two documents
-# (envoy-go-build_steps).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "fixtures/ask-reply-recipients.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
-        "schemas/dispatch-openapi-v2.json",
-        "schemas/dispatch-openapi.json",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
@@ -556,12 +563,15 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the step
+# target of //.github/ci/jobs whose job's openapi --check step reads the committed entries of both
+# documents (envoy-go-build_steps).
 # keep
 filegroup(
-    name = "files_schemas_dispatch_openapiany_json",
-    srcs = glob(["schemas/dispatch-openapi*.json"]),
+    name = "files_schemas_dispatch_openapiany_all",
+    srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
