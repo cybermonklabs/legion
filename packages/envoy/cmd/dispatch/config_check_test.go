@@ -374,7 +374,7 @@ func TestConfigCheckWeighsGroupCeilingsOnlyWithKnownRules(t *testing.T) {
 	for _, row := range []struct {
 		name, value, want string
 	}{
-		{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS", "not-a-quota", "DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid\nDISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: invalid\n"},
+		{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS", "not-a-quota", "DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid\n" + rewriteDefineModel + "TOKENS_PER_MINUTE: invalid\n"},
 		{"DISPATCH_REVIEWER_RULES", "not-a-rule", "DISPATCH_REVIEWER_RULES: invalid\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -395,7 +395,9 @@ func TestConfigCheckWeighsGroupCeilingsOnlyWithKnownRules(t *testing.T) {
 // A refused setting withholds only the checks its fix could change. The answerer's quota stands
 // in for a group only on a deployment read whole, its endpoint's host included, so it is never
 // weighed beside a refused endpoint, not even where both refused endpoints leave the two
-// deployments reading alike.
+// deployments reading alike, nor beside a refused stand-in URL, which once fixed takes the place
+// of the group's endpoint. A setting outside the table withholds nothing of a group, and beside a
+// kind refused or missing, an endpoint every kind refuses is named.
 func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing.T) {
 	t.Parallel()
 	// A quota of 100 is not more than the least a call of the answerer or of the group is charged,
@@ -412,6 +414,9 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 	database := "postgres://" + host + "/dispatch"
 	// refused is the peer over plain HTTP, which an azure answerer and an azure group each refuse.
 	refused := "http://" + host
+	// outside is plain HTTP to a host outside the cluster, which a group of either kind refuses.
+	const outside = "http://outside.example"
+	const azureTestModels = "DISPATCH_TEST_MODELS_AZURE_"
 	answerer := func(overrides map[string]string) map[string]string {
 		return withOverrides(withOverrides(azureFederated, map[string]string{
 			"DATABASE_URL":                          database,
@@ -447,6 +452,20 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 		{"an unknown kind beside the group's ceiling", group(map[string]string{
 			rewriteDefineModel + "KIND": "openai", rewriteDefineModel + "ENDPOINT": peer.URL, rewriteDefineModel + "TOKENS_PER_MINUTE": "100",
 		}), []string{rewriteDefineModel + "KIND: invalid", rewriteDefineModel + "TOKENS_PER_MINUTE: invalid"}},
+		{"an unknown kind beside an endpoint every kind refuses", group(map[string]string{
+			rewriteDefineModel + "KIND": "openai", rewriteDefineModel + "ENDPOINT": outside,
+		}), []string{rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "KIND: invalid"}},
+		{"a missing kind beside an endpoint every kind refuses",
+			groupWithout(group(map[string]string{rewriteDefineModel + "ENDPOINT": outside}), rewriteDefineModel+"KIND"),
+			[]string{rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "KIND: required"}},
+		{"a refused test model group beside a setting outside the table", withOverrides(azureFederated, map[string]string{
+			"DATABASE_URL":                        database,
+			"DISPATCH_TEST_HOOKS":                 "1",
+			"DISPATCH_TEST_MODELS":                "grok-4.7=azure",
+			azureTestModels + "ENDPOINT":          outside,
+			azureTestModels + "KIND":              "azure",
+			azureTestModels + "TOKENS_PER_MINUTE": "100",
+		}), []string{azureTestModels + "ENDPOINT: invalid", azureTestModels + "KIND: unknown", azureTestModels + "TOKENS_PER_MINUTE: invalid"}},
 		{"a group on the answerer's deployment", onAnswerer(peer.URL + "/openai/v1"),
 			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
 		{"a group whose refused endpoint is at the answerer's host", onAnswerer(refused + "/openai/v1"),
@@ -454,6 +473,9 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 		{"a group whose refused endpoint is beside the answerer's refused endpoint",
 			withOverrides(onAnswerer(refused+"/openai/v1"), map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": refused}),
 			[]string{"DISPATCH_AZURE_CHAT_ENDPOINT: invalid", rewriteDefineModel + "ENDPOINT: invalid"}},
+		{"a group on the answerer's deployment beside a refused stand-in URL",
+			withOverrides(onAnswerer(peer.URL+"/openai/v1"), map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "ftp://" + host}),
+			[]string{"DISPATCH_TEST_MODEL_URL: invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
@@ -479,14 +501,7 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456",
 			}
 			env[name] = configCheckCases[name].value
-			for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
-				t.Run(strings.Join(args, " "), func(t *testing.T) {
-					code, out, errOut := runReleaseCommand(t, env, args...)
-					if code != 1 || out != "" || errOut != name+": invalid\n" {
-						t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1 and only %s: invalid", strings.Join(args, " "), code, out, errOut, name)
-					}
-				})
-			}
+			requireReleaseCommandRefusal(t, env, name+": invalid\n")
 		})
 	}
 	if n := calls.Load(); n != 0 {
@@ -536,14 +551,7 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 			for _, name := range row.want {
 				want += name + ": invalid\n"
 			}
-			for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
-				t.Run(strings.Join(args, " "), func(t *testing.T) {
-					code, out, errOut := runReleaseCommand(t, env, args...)
-					if code != 1 || out != "" || errOut != want {
-						t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
-					}
-				})
-			}
+			requireReleaseCommandRefusal(t, env, want)
 		})
 	}
 	if n := calls.Load(); n != 0 {

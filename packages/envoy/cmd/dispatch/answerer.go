@@ -249,8 +249,8 @@ func (cfg answererConfig) deploymentSetting() string {
 	return "DISPATCH_AZURE_CHAT_DEPLOYMENT"
 }
 
-// endpointSetting is the setting that names the answerer's endpoint under its place: the azure
-// form's DISPATCH_AZURE_CHAT_ENDPOINT, the endpoint form's DISPATCH_CHAT_ENDPOINT.
+// endpointSetting is the setting whose host the pacer keys the answerer's deployment by
+// (pacedDeployment).
 func (cfg answererConfig) endpointSetting() string {
 	if cfg.Place == placeAnswererEndpoint {
 		return "DISPATCH_CHAT_ENDPOINT"
