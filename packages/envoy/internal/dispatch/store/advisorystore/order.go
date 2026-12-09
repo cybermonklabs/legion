@@ -474,11 +474,12 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 //
-// The dependency gate is only tried by request writes. Beside protocol 0, project
-// locks in hash order and then the deployment lock precede all root reads and tree
-// rounds. Each round waits for tree IDs in increasing order before any rank or
-// owner lock, and only tries newly discovered IDs; rollback releases a missed
-// round before its next wait. Those dependency locks cannot form a ring of waits.
+// A dependency write takes its locks in this order: it tries the dependency gate, which only
+// request writes try and only an earlier build's arrival takes exclusively; beside protocol 0 it
+// then takes the earlier project locks in hash order and then the deployment lock, before any root
+// read; then it takes the tree locks in rounds, all before any owner or rank lock. Each round waits
+// for tree IDs in increasing order and only tries newly discovered IDs, and a rollback releases a
+// missed round before its next wait, so those dependency locks cannot form a ring of waits.
 var Order = []string{
 	LensKind.Name,
 	DependencyLockGate.Name,

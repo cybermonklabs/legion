@@ -44,10 +44,12 @@ const (
 
 // PriorityMembersFill is the fill of the membership: it writes the rows of every issue and
 // relation stored before migrations 20261203101732 and 20261203101733 installed their triggers,
-// through priority_members_recompute, the table's one writer of rows, recording its progress in the
-// row 20261203101734 creates, strictly after both trigger migrations committed. Each batch
+// through priority_members_recompute, the one writer that inserts rows, recording its progress in
+// the row 20261203101734 creates, strictly after both trigger migrations committed. Each batch
 // recomputes its issues' own rows (no descendants), which leaves each issue's membership as the walk
-// holds it and each row with its issue's values.
+// holds it and each row with its issue's values. The other writers of the table insert no row: the
+// field, pair and delete triggers of 20261206010101 update and delete rows in place, and so does
+// PriorityMembersFieldsFill below.
 var PriorityMembersFill = CursorFill{
 	name: "priority_members", table: "priority_members_fill", article: "a",
 	gone:          ErrPriorityMembersProgressGone,

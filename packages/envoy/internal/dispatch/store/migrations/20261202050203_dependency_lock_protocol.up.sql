@@ -9,7 +9,7 @@
 -- and on a heartbeat that writes back a lapsed registration.
 --
 -- An arrival takes the dependency lock gate exclusively (two keys, 0x44455047 "DEPG" and 0,
--- store.DependencyLockGateNamespace and store.DependencyLockGateKey), and stamps the mark. When
+-- advisorystore.DependencyLockGateNamespace and advisorystore.DependencyLockGateKey), and stamps the mark. When
 -- the fleet read finds no earlier build, a dependency write tries that gate shared, without
 -- waiting. A failed try means an arrival holds the gate or is queued for it. After a grant, a
 -- second fleet read sees any arrival that committed between the first read and the try. The gate
