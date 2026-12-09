@@ -35,8 +35,10 @@ import {
   projectNaming,
   readerBrowser,
   readThroughBoth,
+  resetProxyRequests,
   type Source,
   seedSources,
+  snippetUpstreams,
   tenToTwelve,
   withReads,
 } from "./github-snippet-sources";
@@ -787,8 +789,19 @@ test("warm and in-flight source never grants another reader", async ({ page }) =
           { process: "a", version }
         );
         await expect.poll(() => proof.arrived(), "alice's proof in flight at GitHub").toBe(1);
-        await expectReads(bob, source, version, "none", "bob while alice's proof is in flight");
+        // Her proof rides in her cold read of the file, and every process's read of a cold file
+        // waits on the one durable read claim of it, so Bob's reads, sent while her proof is held,
+        // are answered once it returns: each reaches its process before the proof is released.
+        await resetProxyRequests();
+        const bobReads = bothLines(bob, source, version);
+        await expect
+          .poll(async () => (await snippetUpstreams()).sort(), "bob's reads at both processes")
+          .toEqual(["a", "b"]);
         await proof.release();
+        expect(await bobReads, `bob while alice's proof is in flight, /api/v${version}`).toEqual([
+          null,
+          null,
+        ]);
         expect((await aliceRead).lines, "alice's read once her proof returned").toEqual(
           tenToTwelve
         );
@@ -968,8 +981,8 @@ test("public outside installation uses only available public authority", async (
     throw new Error("five sources");
   }
   for (const source of sources) await projectNaming(source.repo, "everyone");
-  // Alice's token may read the private repository too: still no grant, since the App, which
-  // reads private bytes, is not installed there.
+  // Alice's GitHub user may read the private repository too: still no grant, since her token is
+  // the App's, which GitHub lets read a private repository only where the App is installed.
   await seedGithubLinking([withReads(githubUsers.alice, [privateOutside.repo])]);
   await linkThroughSettings(page, githubUsers.alice);
   const unlinked = await readerBrowser(page, verifiedPeople.bob);

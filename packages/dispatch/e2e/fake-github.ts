@@ -152,8 +152,9 @@ interface FakeRepo {
    *  answers 200 for beside the commits the fields above imply. A fixture that wants a commit
    *  refused simply leaves it out of every one of them. */
   readonly commits?: readonly string[];
-  /** A repository Dispatch's App is not installed on: every read of it answers, but the
-   *  installation lookup is GitHub's 404, so the server can reach no token for it. */
+  /** A repository Dispatch's App is not installed on: the installation lookup is GitHub's 404, so
+   *  the server can reach no installation token for it, and a user's token, which GitHub limits to
+   *  the App's installations beside public repositories, reads it only where it is PUBLIC. */
   readonly installation_missing?: boolean;
   /** The webhook events the App's installation on the repository subscribes to, as GitHub's
    *  installation object lists them (`events`): `["repository"]` unless a row names another list,
@@ -477,12 +478,15 @@ function repositoryAnswerFor(
       : repo === undefined
         ? {}
         : installationRateHeaders(repo.installation_id);
-  // Any user token reads a PUBLIC repository, as on GitHub; the App reads only where it is installed.
+  // Any user token reads a PUBLIC repository, as on GitHub. The App reads only where it is
+  // installed, and so does a user's token of it beyond PUBLIC ones: GitHub limits a GitHub App's
+  // user access token to the repositories both its user and the App's installations reach.
   const readable =
     repo !== undefined &&
     (user === undefined
       ? repo.installation_missing !== true
-      : repo.visibility === "PUBLIC" || userMayRead(user.state, fullName));
+      : repo.visibility === "PUBLIC" ||
+        (repo.installation_missing !== true && userMayRead(user.state, fullName)));
   if (!readable) {
     arrival.outcome = "not_visible";
     return notVisibleAnswer(fullName, rate);
@@ -521,9 +525,8 @@ function restRepositoryAnswer(
   const readable =
     repo !== undefined &&
     (repo.visibility === "PUBLIC" ||
-      (reader === undefined
-        ? repo.installation_missing !== true
-        : userMayRead(reader.state, fullName)));
+      (repo.installation_missing !== true &&
+        (reader === undefined || userMayRead(reader.state, fullName))));
   if (!readable) {
     arrival.outcome = "not_visible";
     return Response.json({ message: "Not Found" }, { headers: rate, status: 404 });
@@ -983,10 +986,10 @@ const server = Bun.serve({
     // The repository read: the minted installation token's proof for an architecture source, and
     // a visibility or reader-proof read when Dispatch makes one over REST. It is recorded as it
     // arrives, before its credential or quota is checked, as every GraphQL repository read is. A
-    // user token reads only what its user may read or a PUBLIC repository, charged to that user's
-    // REST bucket; the App reads only where it is installed, or a PUBLIC repository; GitHub
-    // answers both an absent repository and one the token cannot see 404. A `repository` hold
-    // holds it as it holds the GraphQL read, with its answer as of its arrival.
+    // user token reads a PUBLIC repository, or one the App is installed on that its user may read,
+    // charged to that user's REST bucket; the App reads only where it is installed, or a PUBLIC
+    // repository; GitHub answers both an absent repository and one the token cannot see 404. A
+    // `repository` hold holds it as it holds the GraphQL read, with its answer as of its arrival.
     const repository = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/);
     if (request.method === "GET" && repository !== null) {
       const fullName = `${repository[1]}/${repository[2]}`;

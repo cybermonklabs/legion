@@ -740,11 +740,18 @@ test("browser gets only remaining lifetime", async ({ page }) => {
   const drawn = await drawLinks(page, projects[3] ?? "", [href]);
   expect(asked.length, "the page's first read").toBe(1);
   const conversation = `/issues/${drawn.issue}/conversation`;
+  // A redraw leaves the conversation for Settings and comes back, so the comment's card mounts
+  // again, collapsed, and its expanded body asks for the snippet anew: the page's kept answer or a
+  // new read. Until Settings itself is drawn, the conversation can stay in the page, hidden under a
+  // loading page with the figure it drew before.
   const redraw = async () => {
     await navigateInApp(page, "/settings");
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await expect(page.locator("figure[data-github-snippet]")).toHaveCount(0);
     await navigateInApp(page, conversation);
+    const card = await expandedComment(page, drawn.comment);
     await expect(
-      page.locator(`figure[data-github-snippet] figcaption a[href="${href}"]`)
+      card.locator(`figure[data-github-snippet] figcaption a[href="${href}"]`)
     ).toHaveCount(1);
   };
   await page.clock.fastForward(minutes(58));
@@ -936,9 +943,12 @@ test("denied and null answers recover after one minute", async ({ page }) => {
     throw new Error("four sources");
   }
   for (const source of sources) await projectNaming(source.repo, "alice");
-  await seedGithubLinking([withReads(alice, [])]);
+  // Alice's GitHub user reads both null sources, so GitHub's answer to her token names each
+  // repository with its null visibility, a denial of the repository itself; it denies her token
+  // each PRIVATE source until the loop grants it, a denial of her alone.
+  let readable = [nullV1.repo, nullV2.repo];
+  await seedGithubLinking([withReads(alice, readable)]);
   await linkThroughSettings(page, alice);
-  let readable: string[] = [];
 
   for (const [source, version, kind] of [
     [nullV1, 1, "null"],

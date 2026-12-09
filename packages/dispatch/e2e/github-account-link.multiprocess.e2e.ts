@@ -201,6 +201,13 @@ async function holdCallback(page: Page): Promise<string> {
   return held.href;
 }
 
+/** The address at `origin` whose request carries the link's flow cookie: the completion's. The
+ *  start sets that cookie below /auth/github (routes/github_link.go, `githubLinkCookiePath`), so a
+ *  read of the cookies at `origin` alone, the path /, leaves it out. */
+function flowCookieAddress(origin: string): string {
+  return `${origin}/auth/github/complete`;
+}
+
 /** Starts a link of `login` at `origin` and holds its callback. Answers the callback's address and
  *  the cookies the start set or changed at `origin`, the pending flow's: they are told apart by
  *  what changed, not by name, so a cookie an earlier flow left on the host cannot hide them. The
@@ -211,10 +218,10 @@ async function startHeldFlow(
   origin: string
 ): Promise<{ held: string; flow: Cookie[] }> {
   await signInToFakeGithub(page.context(), login);
-  const before = await page.context().cookies(origin);
+  const before = await page.context().cookies(flowCookieAddress(origin));
   await startLink(page, login, { origin });
   const held = await holdCallback(page);
-  const flow = (await page.context().cookies(origin)).filter(
+  const flow = (await page.context().cookies(flowCookieAddress(origin))).filter(
     (cookie) => !before.some((each) => each.name === cookie.name && each.value === cookie.value)
   );
   expect(flow.length, `the pending flow's cookies the start set at ${origin}`).toBeGreaterThan(0);
@@ -242,7 +249,7 @@ async function expectFlowKept(
   origin: string,
   flow: readonly Cookie[]
 ): Promise<void> {
-  const kept = await context.cookies(origin);
+  const kept = await context.cookies(flowCookieAddress(origin));
   for (const cookie of flow) {
     expect(
       kept.find((each) => each.name === cookie.name)?.value,
@@ -961,6 +968,9 @@ test("one callback completes from either Dispatch hostname", async ({ page }) =>
       ((await canonical.json()) as { login: string }).login,
       "the canonical hostname's person"
     ).toBe(verifiedPeople.alice.email);
+    // Bob linked his own account in the second step; Alice's flow must leave it as it was.
+    const bobsLink = await githubAccount(page.context(), { origin: second });
+    expect(bobsLink.github_login, "Bob's own link before Alice's flow completes").toBe(bob.login);
     const result = await settleCallback(page, () => page.goto(held));
     expect(result.relay?.url ?? "", "the relay the callback sent the browser to").toContain(second);
     await expectRefusedCallback(
@@ -968,7 +978,10 @@ test("one callback completes from either Dispatch hostname", async ({ page }) =>
       "Alice's flow completed by Bob at the hostname it started at"
     );
     await expectUnlinked(page.context());
-    await expectUnlinked(page.context(), { origin: second });
+    expect(
+      await githubAccount(page.context(), { origin: second }),
+      "Bob's own link after Alice's flow was refused"
+    ).toEqual(bobsLink);
   });
 });
 
