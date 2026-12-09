@@ -131,6 +131,40 @@
 #                                    a hyphen. The default names this issue.
 #   --dry-run                        render the manifest, validate it with kubectl, create nothing,
 #                                    and exit. This is what proves the manifest without an image.
+#   --prepush-source <40 hex>        optional: the commit the image to prove was built from, by its
+#                                    full id, which selects prepush mode (below).
+#   --no-step <ref>@sha256:<64 hex>  optional, prepush mode alone: main's image of the base the
+#                                    change that adds the push step merges onto, by digest, found as
+#                                    --control's image is: an image whose hook clears a push that
+#                                    can only write to a local path, and that holds no push step.
+#                                    It is driven as the arm `no-step`, after the head's.
+#   --artifacts gs://<bucket>/<prefix>  required in prepush mode: where each arm's probe keeps the
+#                                    native evidence of every run, under
+#                                    <prefix>/<run label>/<arm>/. The bucket is the deployment's,
+#                                    so it is an input and never a literal here; the Job's own
+#                                    Google identity must be able to write there.
+#   --prepush-rows '<pred>:<version> …'  optional, prepush mode alone: the diagnostic rows, each a
+#                                    predecessor and a version by their full ids, fetchable from
+#                                    the repository; the head arm pushes each predecessor and then
+#                                    its version. They are inputs of the timing harness that made
+#                                    them, which this harness neither selects nor builds.
+#
+# Prepush mode. With --prepush-source, the head arm and the no-step arm drive the push step's
+# cases after the leak guard's (leak-guard-image-probe.sh, "The push step"): pushes through `git
+# push` and `jj git push` of commits the probe builds on the source commit, whose history it
+# fetches without file contents from prepush_repository, to one bare repository, Q, that the Job's
+# trusted list names. The harness then renders, on those two arms alone and never on the control
+# arm, the list as a downward-API volume at /var/run/legion/gh, the fixed path every pod's push step
+# reads, projected read-only from two annotations of the pod template (prepush-repositories.txt,
+# naming Q at prepush_list, and an empty renames.txt, as a pod's gh directory holds one), mode 0440;
+# the runtime's git settings, which it builds from this checkout with `go run
+# ./internal/runtime/sandbox/rolegitconfig` in packages/daemon, under names of the probe's own
+# (LEAK_GUARD_ROLE_GIT_CONFIG_*); and the Job's and the wait's deadlines of prepush_deadline. A
+# prepush arm whose probe reached no verdict for a case, or kept a run's native evidence nowhere
+# outside the Job, ends with `JOB-RESULT incomplete`, which this harness reads as nothing proved
+# either way, exit 2. The Job's time and memory readings are the benchmark's only at the
+# benchmark's 2 processors and 8 GiB; at any other shape they are diagnostics, and none of them
+# is a timing pass.
 #
 # Exit statuses:
 #
@@ -191,11 +225,23 @@ node_selector=${LEAK_GUARD_NODE_SELECTOR:-}
 prefix=infra-1527-leak-guard-
 dry_run=0
 positional=0
+# Prepush mode's inputs; prepush_repository is where the source commit is fetched from, a public
+# repository; prepush_list is the trusted list the Job projects, Q's URL alone, at the fixed port
+# and path at which leak-guard-image-probe.sh serves Q (its ps_q_url, to which it holds the list).
+prepush_source=""
+no_step=""
+artifacts=""
+prepush_rows=""
+prepush_repository=https://github.com/cybermonklabs/legion.git
+prepush_list='git://127.0.0.1:9418/prepush/q.git'
+prepush_deadline=14400   # on the Job, its pod template and the wait, in prepush mode
 
 usage() {
   cat <<'USAGE'
 usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
                                            [--control <ref>@sha256:<64 hex>]
+                                           [--prepush-source <40 hex> --artifacts gs://<bucket>/<prefix>
+                                            [--no-step <ref>@sha256:<64 hex>] [--prepush-rows '<pred>:<version> …']]
                                            [--node-selector <key=value>[,<key=value>…]]
                                            [--namespace <namespace>] [--prefix <name->]
                                            [--dry-run]
@@ -211,6 +257,14 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
                   clears and the control's rules refuse; the second positional argument too. A run
                   without it proves only the head: it says nothing about whether local-path would
                   have gone otherwise without the change.
+  --prepush-source the commit the image was built from, by its full id: it selects prepush mode,
+                  in which the head arm and the no-step arm also drive the push step's cases on
+                  commits built on it, and the Job holds the trusted list.
+  --no-step       prepush mode: main's image of the base the push step's change merges onto, by
+                  digest, found as --control's is, driven as the arm no-step after the head's.
+  --artifacts     prepush mode, required: gs://<bucket>/<prefix>, where each prepush arm keeps the
+                  native evidence of every run, under <prefix>/<run label>/<arm>/.
+  --prepush-rows  prepush mode: diagnostic rows, '<predecessor>:<version> …' by full ids.
   --node-selector the deployment's compute class, which the namespace's admission requires. Read
                   it from the deployment's own declaration; this public repository carries no
                   value of it. LEAK_GUARD_NODE_SELECTOR sets it too.
@@ -243,6 +297,14 @@ while [ $# -gt 0 ]; do
     --node-selector=*) node_selector=${1#--node-selector=}; shift ;;
     --prefix) [ $# -ge 2 ] || refuse "--prefix takes a value"; prefix=$2; shift 2 ;;
     --prefix=*) prefix=${1#--prefix=}; shift ;;
+    --prepush-source) [ $# -ge 2 ] || refuse "--prepush-source takes a value"; prepush_source=$2; shift 2 ;;
+    --prepush-source=*) prepush_source=${1#--prepush-source=}; shift ;;
+    --no-step) [ $# -ge 2 ] || refuse "--no-step takes a value"; no_step=$2; shift 2 ;;
+    --no-step=*) no_step=${1#--no-step=}; shift ;;
+    --artifacts) [ $# -ge 2 ] || refuse "--artifacts takes a value"; artifacts=$2; shift 2 ;;
+    --artifacts=*) artifacts=${1#--artifacts=}; shift ;;
+    --prepush-rows) [ $# -ge 2 ] || refuse "--prepush-rows takes a value"; prepush_rows=$2; shift 2 ;;
+    --prepush-rows=*) prepush_rows=${1#--prepush-rows=}; shift ;;
     --dry-run) dry_run=1; shift ;;
     -h | --help) usage; exit 0 ;;
     -*) refuse "unknown option $1" ;;
@@ -266,6 +328,27 @@ digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 if [ -n "$control" ]; then
   [[ $control =~ $digest_shape ]] || refuse "the control $control is not a digest reference <ref>@sha256:<64 hex>"
   [ "$control" != "$image" ] || refuse "the control is the image under test; the control is main's image of the base the change merges onto"
+fi
+# Prepush mode's inputs, each refused where the probe could not use it: an arm that ran with one
+# would reach no verdict of its own after hours of the Job's time.
+if [ -n "$prepush_source" ]; then
+  [[ $prepush_source =~ ^[0-9a-f]{40}$ ]] || refuse "the source commit $prepush_source is not a full commit id"
+  [[ $artifacts =~ ^gs://[a-z0-9][a-z0-9._-]*/[^[:space:]]+$ ]] ||
+    refuse "no --artifacts gs://<bucket>/<prefix>: a prepush case whose native evidence is kept nowhere outside the Job proves nothing"
+  if [ -n "$no_step" ]; then
+    [[ $no_step =~ $digest_shape ]] || refuse "the no-step image $no_step is not a digest reference <ref>@sha256:<64 hex>"
+    [ "$no_step" != "$image" ] || refuse "the no-step image is the image under test; it is main's image of the base the push step's change merges onto"
+    [ "$no_step" != "$control" ] || refuse "the no-step image is the control; the control is the image before the local-path change, the no-step image the one before the push step"
+  fi
+  for pair in $prepush_rows; do
+    [[ $pair =~ ^[0-9a-f]{40}:[0-9a-f]{40}$ ]] || refuse "the diagnostic row $pair is not <predecessor>:<version>, two full commit ids"
+  done
+  job_deadline=$prepush_deadline
+  verdict_wait=$prepush_deadline
+else
+  [ -z "$no_step" ] || refuse "--no-step drives the push step's cases, which run in prepush mode alone: name --prepush-source"
+  [ -z "$artifacts" ] || refuse "--artifacts keeps the push step's evidence, which only prepush mode makes: name --prepush-source"
+  [ -z "$prepush_rows" ] || refuse "--prepush-rows are pushed in prepush mode alone: name --prepush-source"
 fi
 [ -n "$node_selector" ] || refuse "no --node-selector: the namespace's admission requires the deployment's compute class, which is in the deployment's own declaration"
 case "$prefix" in
@@ -350,12 +433,14 @@ trap 'exit 129' HUP
 
 # ---------------------------------------------------------------------------------------------
 # The probe. It runs inside the image, as the Job's one container, and decides its own verdict:
-# every check prints `CHECK <name>: got [x] want [y]`, and the last line is `JOB-RESULT pass` or
-# `JOB-RESULT fail`. Its one argument is the arm, `head` for the image under test and `control` for
-# main's image at the base, which render_manifest writes as the last argument of the Job's
-# command: both images run the rule file the Job names, and the arm tells the probe whether
-# `local-path` must land (head) or be refused (control), so one probe serves both and the
-# expectations are stated once.
+# every check prints `CHECK <name>: got [x] want [y]`, and the last line is `JOB-RESULT pass`,
+# `JOB-RESULT fail` or, in prepush mode, `JOB-RESULT incomplete`. Its one argument is the arm,
+# `head` for the image under test, `control` for main's image at the base and `no-step` for the
+# image before the push step, which render_manifest writes as the last argument of the Job's
+# command: every image runs the rule file the Job names, and the arm tells the probe whether
+# `local-path` must land (head, no-step) or be refused (control), and whether the push step must
+# run, so one probe serves them all and the expectations are stated once. The probe's text is one
+# argument of that command, which Linux holds to 128 KiB.
 #
 # Read the probe's own verdict and never the Job's phase: a Job reports `Succeeded` when its
 # container exited 0 and nothing more (skills/legion-worker/references/tools.md).
@@ -366,12 +451,89 @@ trap 'exit 129' HUP
 # starts and reaches no verdict.
 # ---------------------------------------------------------------------------------------------
 bash -n "$probe" || refuse "the probe beside this script, $probe, is not valid bash"
+probe_bytes=$(wc -c < "$probe")
+[ "$probe_bytes" -lt 131072 ] ||
+  refuse "the probe is $probe_bytes bytes: the Job's command holds it as one argument, which Linux refuses at 131072 bytes"
+
+# yaml_single <value>: value as a YAML single-quoted scalar, which takes every character but a
+# line break as itself, and a quote doubled.
+yaml_single() { local q="'"; printf "'%s'" "${1//$q/$q$q}"; }
+
+# Prepush mode's container environment beside the probe's arm: the source commit, the repository
+# it is fetched from, and the runtime's git settings, which every push of a pod carries
+# (sandbox.GitConfigEnv), built from this checkout as pack-memory-job.sh builds them, under names
+# of the probe's own so that no git of the leak guard's cases reads them. render_manifest adds the
+# arm's artifacts prefix and the rows.
+prepush_env_yaml=""
+if [ -n "$prepush_source" ]; then
+  command -v go > /dev/null 2>&1 || refuse "no go on PATH: prepush mode builds the runtime's git settings from this checkout with go run"
+  repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+  block=$(cd "$repo_root/packages/daemon" && go run ./internal/runtime/sandbox/rolegitconfig) ||
+    refuse "go run ./internal/runtime/sandbox/rolegitconfig failed in $repo_root/packages/daemon"
+  prepush_env_yaml+="            - name: LEAK_GUARD_PREPUSH_SOURCE"$'\n'"              value: $(yaml_single "$prepush_source")"$'\n'
+  prepush_env_yaml+="            - name: LEAK_GUARD_PREPUSH_REPOSITORY"$'\n'"              value: $(yaml_single "$prepush_repository")"$'\n'
+  line_number=0
+  count=""
+  while IFS= read -r line; do
+    [[ $line == *=* ]] || refuse "rolegitconfig printed [$line], which is no NAME=value line"
+    variable=${line%%=*}
+    value=${line#*=}
+    if [ "$line_number" -eq 0 ]; then
+      if [ "$variable" != GIT_CONFIG_COUNT ] || ! [[ $value =~ ^[0-9]+$ ]]; then
+        refuse "rolegitconfig's first line is [$line], not GIT_CONFIG_COUNT=<n>"
+      fi
+      count=$value
+    else
+      pair=$(((line_number - 1) / 2))
+      if [ $(((line_number - 1) % 2)) -eq 0 ]; then want=GIT_CONFIG_KEY_$pair; else want=GIT_CONFIG_VALUE_$pair; fi
+      [ "$variable" = "$want" ] || refuse "rolegitconfig's line $((line_number + 1)) names $variable, not $want"
+    fi
+    prepush_env_yaml+="            - name: LEAK_GUARD_ROLE_$variable"$'\n'"              value: $(yaml_single "$value")"$'\n'
+    line_number=$((line_number + 1))
+  done <<< "$block"
+  if [ -z "$count" ] || [ "$line_number" -ne $((1 + 2 * count)) ]; then
+    refuse "rolegitconfig printed $line_number lines for GIT_CONFIG_COUNT=$count"
+  fi
+fi
 
 # ---------------------------------------------------------------------------------------------
 # The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
 # in the cluster from a role"; the comments say which.
 # ---------------------------------------------------------------------------------------------
 render_manifest() { # render_manifest <arm> <image> <run label> <file>
+  # Prepush mode's fixtures, on the head and no-step arms alone: the trusted list, projected from
+  # the pod template's annotations as the read-only downward-API volume gh at the fixed path every
+  # pod's push step reads, and the probe's environment, with the arm's own artifacts prefix.
+  local template_metadata="" env_yaml="" gh_mount="" gh_volume=""
+  if [ -n "$prepush_source" ] && [ "$1" != control ]; then
+    template_metadata="    metadata:
+      annotations:
+        # The trusted list of the push step, Q alone, which the volume gh projects.
+        leak-guard-probe/prepush-repositories: \"${prepush_list}\\n\"
+        leak-guard-probe/renames: \"\"
+"
+    env_yaml="          env:
+${prepush_env_yaml}            - name: LEAK_GUARD_ARTIFACTS
+              value: $(yaml_single "${artifacts%/}/${3}/${1}")
+            - name: LEAK_GUARD_PREPUSH_ROWS
+              value: $(yaml_single "$prepush_rows")
+"
+    gh_mount="            - name: gh
+              mountPath: /var/run/legion/gh
+              readOnly: true
+"
+    gh_volume="        - name: gh
+          downwardAPI:
+            defaultMode: 288                     # 0440, a pod's own gh files' mode
+            items:
+              - path: prepush-repositories.txt
+                fieldRef:
+                  fieldPath: metadata.annotations['leak-guard-probe/prepush-repositories']
+              - path: renames.txt
+                fieldRef:
+                  fieldPath: metadata.annotations['leak-guard-probe/renames']
+"
+  fi
   {
     cat <<YAML
 apiVersion: batch/v1
@@ -389,7 +551,7 @@ spec:
   ttlSecondsAfterFinished: ${job_ttl}      # at most 86400
   backoffLimit: 0                          # one attempt: a second run would prove the same thing twice
   template:
-    spec:
+${template_metadata}    spec:
       restartPolicy: Never
       activeDeadlineSeconds: ${job_deadline} # on the pod template too; a manifest with one alone is refused
       automountServiceAccountToken: false    # it carries no identity, and needs none
@@ -416,10 +578,10 @@ ${selector_yaml}      securityContext:
             requests:
               cpu: "4"                           # the largest container asks at least four processors
               memory: 4Gi
-          volumeMounts:
+${env_yaml}          volumeMounts:
             - name: scratch
               mountPath: /scratch
-          # The image's ENTRYPOINT is \`legion\`; this Job runs the probe instead.
+${gh_mount}          # The image's ENTRYPOINT is \`legion\`; this Job runs the probe instead.
           command: ["/bin/bash"]
           args:
             - "-c"
@@ -431,7 +593,8 @@ YAML
             - "${1}"
       volumes:
         - name: scratch
-          emptyDir: {}                           # the only volume: no disk outlives the workload
+          emptyDir: {}                           # no disk outlives the workload
+${gh_volume}
 YAML
   } > "$4"
 }
@@ -442,6 +605,11 @@ echo "== leak-guard-image-job"
 echo "namespace: $namespace"
 echo "image:     $image"
 echo "control:   ${control:-none — the head arm runs its own negative control, the push outside the guard}"
+if [ -n "$prepush_source" ]; then
+  echo "prepush:   source $prepush_source from $prepush_repository; trusted list $prepush_list; evidence under ${artifacts%/}/<run label>/<arm>/; deadline ${prepush_deadline}s"
+  echo "no-step:   ${no_step:-none — no arm shows what the image without the push step does with the same pushes}"
+  echo "rows:      ${prepush_rows:-none}"
+fi
 echo "selector:"
 printf '%s' "$selector_yaml"
 
@@ -584,6 +752,8 @@ run_arm() { # run_arm <arm> <image>
     arm_verdict=pass
   elif grep -q '^JOB-RESULT fail$' "$log"; then
     arm_verdict=fail
+  elif grep -q '^JOB-RESULT incomplete$' "$log"; then
+    arm_verdict=incomplete
   else
     echo
     echo "the Job's log carries no JOB-RESULT line, so it decided nothing"
@@ -614,16 +784,30 @@ delete_arm() {
 
 head_verdict=""
 control_verdict=""
+no_step_verdict=""
 
 run_arm head "$image"
 head_verdict=$arm_verdict
 delete_arm
 
+# The no-step arm, in prepush mode, runs once the head arm reached a verdict of its own, as the
+# control does below.
+if [ -n "$no_step" ]; then
+  case "$head_verdict" in
+    pass | fail | incomplete)
+      run_arm no-step "$no_step"
+      no_step_verdict=$arm_verdict
+      delete_arm
+      ;;
+    *) no_step_verdict="not run: the head arm reached no verdict" ;;
+  esac
+fi
+
 # The control runs only once the head arm reached a verdict of its own. A head arm that never ran
 # is a broken harness, and a second Job would spend four more processors proving nothing.
 if [ -n "$control" ]; then
   case "$head_verdict" in
-    pass | fail)
+    pass | fail | incomplete)
       run_arm control "$control"
       control_verdict=$arm_verdict
       delete_arm
@@ -635,6 +819,9 @@ fi
 echo
 echo "======== the verdict"
 echo "head ($image): $head_verdict"
+if [ -n "$no_step" ]; then
+  echo "no-step ($no_step): $no_step_verdict"
+fi
 if [ -n "$control" ]; then
   echo "control ($control): $control_verdict"
 else
@@ -654,5 +841,9 @@ status=$(verdict_status "$head_verdict")
 if [ -n "$control" ]; then
   control_status=$(verdict_status "$control_verdict")
   [ "$control_status" -eq 0 ] || status=$control_status
+fi
+if [ -n "$no_step" ]; then
+  no_step_status=$(verdict_status "$no_step_verdict")
+  [ "$no_step_status" -eq 0 ] || status=$no_step_status
 fi
 exit "$status"
