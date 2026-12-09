@@ -1,19 +1,9 @@
 //go:build e2e
 
-// The shared-review live proof's pod driver (scripts/e2e/shared-review-kind.sh, which builds it
-// with `-tags e2e`, owns the throwaway kind cluster, and makes every read of the reviewer in the
-// issue pod with kubectl). Its legion.yaml is read by the daemon's own loader, and the Agent
-// Sandbox runtime the daemon's own sandboxOptions builds launches one issue's root architect, its
-// implementer and its reviewer, all in the issue's one pod, through Agent Sandbox's controller and
-// the gvisor runtime class, as the shared clone proof launches its roots (startLiveRoots;
-// burstable_kind_test.go builds the runtime). The commits the reviewer is launched at are the
-// script's, made as the implementer in the pod's issue workspace, so they are in the shared object
-// store with no push and no credential: the driver and the script hand each other what each made
-// through files, as the issue-pod start proof's do (TestTwoIssuePodsStartLive). What the proof
-// stands in for lies outside the review read, as the shared clone proof's does: each agent is a
-// sleep stub, the store answers as the daemon's does for an issue's first launch, and the roles'
-// gh files hold a placeholder token.
-
+// The shared-review pod driver owns the worker stream until the script's final done handshake.
+// The script runs the shared writable fixture as the actual reviewer in the issue pod. Agent
+// Sandbox, gVisor, role-init, the image's tools, and Spawn/Resume are real. Only the model agent,
+// store's initial-launch answers and credentials are stand-ins; no external write is made.
 package daemon
 
 import (
@@ -33,31 +23,49 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// sharedReviewLiveIssue is the issue the proof launches its three roles of, in its one pod.
 const sharedReviewLiveIssue = "REVIEW-1"
-
-// sharedReviewLiveWait bounds each of the driver's waits on the script: for the commits it makes as
-// the implementer, for the moved head it makes once its reads at the first head are done, and for
-// the end of its reads at the moved head.
 const sharedReviewLiveWait = 30 * time.Minute
 
-// TestSharedReviewerInKindLive writes the proof's legion.yaml and launches the root architect of
-// sharedReviewLiveIssue on burstableLiveRepository, which makes the issue's pod, then its
-// implementer in that pod, and writes `<namespace>/<pod>` to LEGION_E2E_POD. It waits for the
-// script to write `<base> <head>` to LEGION_E2E_COMMITS, launches the reviewer in the same pod at
-// that head over that base, as the daemon gives a reviewer the recorded pull request's
-// (runtime.SpawnSpec's ReviewHead and ReviewBase), and writes `<namespace>/<pod> <base> <head>` to
-// LEGION_E2E_RESULT. It then waits for the script to write the moved head to LEGION_E2E_MOVED,
-// launches the reviewer's next generation at it, which stops the first, and writes
-// `<namespace>/<pod> <base> <moved head>` to LEGION_E2E_RELAUNCHED. Last it waits for the script to
-// write LEGION_E2E_DONE once its reads at the moved head are done: a role's shim starts its agent
-// only once this process's worker stream acknowledges its hello, and the stream ends with this
-// test, so the driver serves it through every read the script makes in the pod. Each file is
-// written whole and renamed into place.
+// The stand-in retains its session in the test-owned issue checkout and records the actual
+// runtime argv. On ResumeByAgent it resolves the given id itself, as that runtime path requires,
+// refusing an absent/different session. It never opens the placeholder session DB. This proves
+// runtime session routing, not a real Oh My Pi conversation or a model's reasoning.
+const sharedReviewLiveAgent = `
+set -eu
+[ "${LEGION_ROLE:-}" = reviewer ] || exec sleep infinity
+record="$LEGION_WORKSPACE/.c53-reviewer-agent"
+printf '%s\n' "$@" >"$record.argv"
+mode=fresh
+session=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --session-id) shift; session=$1 ;;
+    --resume) shift; session=$1; mode=resumed ;;
+    --resume=*) session=${1#*=}; mode=resumed ;;
+  esac
+  shift
+done
+if [ "$mode" = resumed ]; then
+  [ -n "$session" ] && [ -f "$record" ] && grep -qx "session=$session" "$record" || {
+    echo 'review fixture agent: recorded session is missing or different' >&2
+    exit 1
+  }
+fi
+printf 'session=%s\nmode=%s\nhead=%s\nbase=%s\n' "$session" "$mode" "${LEGION_REVIEW_HEAD:-}" "${LEGION_REVIEW_BASE:-}" >"$record.part"
+mv "$record.part" "$record"
+exec sleep infinity
+`
+
+// TestSharedReviewerInKindLive hands the script the actual pod and fresh/relaunched launch
+// records. The script commits A normally, observes the reviewer, then commits B normally so the
+// checkout really moves. The second launch is Resume on the recorded stand-in session, generation
+// 2 in the same issue pod. The driver's final wait is essential: a shim cannot start its agent
+// without the still-live worker stream acknowledging its hello.
 func TestSharedReviewerInKindLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
+	// Not parallel: fixtureenv.Live restores the operator's explicit live-proof inputs.
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",
@@ -67,55 +75,50 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 		}
 	}
 	if !strings.HasPrefix(env["LEGION_E2E_KUBE_CONTEXT"], "kind-") {
-		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>); the proof runs only on the cluster its script creates", env["LEGION_E2E_KUBE_CONTEXT"])
+		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is not the proof's throwaway kind context", env["LEGION_E2E_KUBE_CONTEXT"])
 	}
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Minute)
 	defer cancel()
-
 	path := writeBurstableLiveConfig(t, filepath.Join(env["LEGION_E2E_WORK"], "shared-review"), "REVIEW", env["LEGION_E2E_STREAM_HOST"],
 		env["LEGION_E2E_IMAGE"], env["LEGION_E2E_KUBECONFIG"], env["LEGION_E2E_KUBE_CONTEXT"], sharedCloneLiveResources)
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatalf("load %s: %v", path, err)
 	}
-	roots := startLiveRoots(ctx, t, cfg, log, burstableLiveRepository, "master")
-	started := time.Now()
+	roots := startLiveRoots(ctx, t, cfg, log, burstableLiveRepository, "master", func(opts *sandbox.Options) {
+		opts.Agent = []string{"/bin/sh", "-c", sharedReviewLiveAgent, "shared-review-agent"}
+	})
 	pod := roots.launch(sharedReviewLiveIssue)
-	fmt.Printf("ok launched %s/%s for %s's architect on %s in %s: runtimeClassName %s, node %s\n", pod.Namespace, pod.Name, sharedReviewLiveIssue,
-		burstableLiveRepository, time.Since(started).Round(time.Second), liveString(pod.Spec.RuntimeClassName), pod.Spec.NodeName)
 	if liveString(pod.Spec.RuntimeClassName) != "gvisor" {
 		t.Fatalf("pod %s runs under %q, want gvisor", pod.Name, liveString(pod.Spec.RuntimeClassName))
 	}
 	where := pod.Namespace + "/" + pod.Name
-	roots.launchInPod(pod, claim.RoleImplementer, 1, "", "")
+	roots.launchInPod(pod, claim.RoleImplementer, 1, "", "", nil, "")
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_POD"], where)
 
-	commits := strings.Fields(awaitLiveFile(ctx, t, env["LEGION_E2E_COMMITS"], sharedReviewLiveWait, "the base and the recorded head the script commits as the implementer"))
+	commits := strings.Fields(awaitLiveFile(ctx, t, env["LEGION_E2E_COMMITS"], sharedReviewLiveWait, "fixture base and A"))
 	if len(commits) != 2 || !reviewround.IsHead(commits[0]) || !reviewround.IsHead(commits[1]) {
 		t.Fatalf("%s holds %q, want `<base> <head>`, two full commit IDs", env["LEGION_E2E_COMMITS"], commits)
 	}
 	base, head := commits[0], commits[1]
-	roots.launchInPod(pod, claim.RoleReviewer, 1, head, base)
-	writeSharedReviewLiveFile(t, env["LEGION_E2E_RESULT"], where+" "+base+" "+head)
+	first := roots.launchInPod(pod, claim.RoleReviewer, 1, head, base, nil, "")
+	writeSharedReviewLiveFile(t, env["LEGION_E2E_RESULT"], where+" "+base+" "+head+" Spawn generation=1")
 
-	moved := awaitLiveFile(ctx, t, env["LEGION_E2E_MOVED"], sharedReviewLiveWait, "the moved head the script commits once its reads at "+head+" are done")
-	if !reviewround.IsHead(moved) || moved == head {
-		t.Fatalf("%s holds %q, want a full commit ID other than %s", env["LEGION_E2E_MOVED"], moved, head)
+	moved := strings.Fields(awaitLiveFile(ctx, t, env["LEGION_E2E_MOVED"], sharedReviewLiveWait, "fixture B and the observed reviewer session"))
+	if len(moved) != 2 || !reviewround.IsHead(moved[0]) || moved[0] == head || moved[1] == "" {
+		t.Fatalf("%s holds %q, want `<B> <recorded session>` with B other than A", env["LEGION_E2E_MOVED"], moved)
 	}
-	roots.launchInPod(pod, claim.RoleReviewer, 2, moved, base)
-	writeSharedReviewLiveFile(t, env["LEGION_E2E_RELAUNCHED"], where+" "+base+" "+moved)
-	awaitLiveFile(ctx, t, env["LEGION_E2E_DONE"], sharedReviewLiveWait, "the end of its reads as the reviewer at "+moved)
+	roots.launchInPod(pod, claim.RoleReviewer, 2, moved[0], base, &first, moved[1])
+	writeSharedReviewLiveFile(t, env["LEGION_E2E_RELAUNCHED"], where+" "+base+" "+moved[0]+" Resume generation=2 session="+moved[1])
+	awaitLiveFile(ctx, t, env["LEGION_E2E_DONE"], sharedReviewLiveWait, "the final reviewer observation at B")
 }
 
-// launchInPod launches generation of role for the issue whose root made pod, through the runtime's
-// Spawn, at head over base where head is set, as the daemon gives a reviewer the recorded pull
-// request's commits, and fails unless the launch ran in pod. A generation after the first stops the
-// role's earlier one before it starts (the sandbox runtime's relaunch).
-func (l *liveRoots) launchInPod(pod *corev1.Pod, role claim.Role, generation uint64, head, base string) {
+// launchInPod uses the runtime's normal launch/resume path and independent identity checks. A
+// resumed generation replaces only its role in the same pod. No service/credential gate changes.
+func (l *liveRoots) launchInPod(pod *corev1.Pod, role claim.Role, generation uint64, head, base string, prev *runtime.Locator, session string) runtime.Locator {
 	l.t.Helper()
-	issue := sharedReviewLiveIssue
-	token, err := claim.NewToken(l.project, issue, role)
+	token, err := claim.NewToken(l.project, sharedReviewLiveIssue, role)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -123,28 +126,35 @@ func (l *liveRoots) launchInPod(pod *corev1.Pod, role claim.Role, generation uin
 	l.mu.Lock()
 	l.boots[bootToken] = token
 	l.mu.Unlock()
-	spec := liveRootSpec(l.project, issue, token, bootToken, l.prompt, l.repo, l.defaultBranch)
+	spec := liveRootSpec(l.project, sharedReviewLiveIssue, token, bootToken, l.prompt, l.repo, l.defaultBranch)
 	spec.Role, spec.Generation, spec.ReviewHead, spec.ReviewBase = role, generation, head, base
+	if session != "" {
+		spec.ResumeSession, spec.ResumeByAgent = session, true
+	}
 	if err := runtime.ValidateSpawnSpec(spec, nil); err != nil {
 		l.t.Fatalf("the %s's launch: %v", role, err)
 	}
 	started := time.Now()
-	loc, err := l.rt.Spawn(l.ctx, spec)
+	action := "Spawn"
+	var loc runtime.Locator
+	if session == "" {
+		loc, err = l.rt.Spawn(l.ctx, spec)
+	} else {
+		action = "Resume"
+		loc, err = l.rt.Resume(l.ctx, prev, spec)
+	}
 	if err != nil {
-		l.t.Fatalf("Spawn %s generation %d: %v", token, generation, err)
+		l.t.Fatalf("%s %s generation %d: %v", action, token, generation, err)
 	}
 	if loc.Sandbox == nil || loc.Sandbox.PodUID != string(pod.UID) {
-		l.t.Fatalf("Spawn %s generation %d ran in %+v, want pod %s (uid %s)", token, generation, loc.Sandbox, pod.Name, pod.UID)
+		l.t.Fatalf("%s %s generation %d ran in %+v, want pod %s uid %s", action, token, generation, loc.Sandbox, pod.Name, pod.UID)
 	}
-	at := ""
-	if head != "" {
-		at = " at " + head + " over " + base
-	}
-	fmt.Printf("ok launched %s generation %d in %s/%s%s in %s\n", role, generation, pod.Namespace, pod.Name, at, time.Since(started).Round(time.Second))
+	fmt.Printf("ok %s %s generation %d in %s/%s head=%s base=%s session=%s in %s\n", action, role, generation,
+		pod.Namespace, pod.Name, head, base, session, time.Since(started).Round(time.Second))
+	return loc
 }
 
-// writeSharedReviewLiveFile writes line to path whole, through a file beside it renamed into
-// place, so the script never reads part of it.
+// Write whole and rename, so a script never reads a partially written handshake.
 func writeSharedReviewLiveFile(t *testing.T, path, line string) {
 	t.Helper()
 	if err := os.WriteFile(path+".part", []byte(line+"\n"), 0o600); err != nil {

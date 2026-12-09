@@ -1,61 +1,115 @@
 # shared-review-kind.sh
 
-- `shared-review-kind.sh`
-
-  run as a GitHub-hosted proof at a branch's head alone, a Legion reviewer launched through the runtime's own `Spawn` at a recorded pull request head, as a real pane on a private tmux server and in an issue pod on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, reads that commit through `legion review-read file|diff` from the issue workspace's shared object store while the implementer's checkout holds a later edit;
-  its reads keep their bytes under a display setting ordinary Git honours, run nothing but legion and the reader's Git and open no workspace configuration under strace, refuse a recorded head the store lacks, make no second clone, and read a moved head once the reviewer is started again at it, the implementer's checkout unchanged (check `c53-review-workspace`)
+Proves `c53-review-workspace`: a real reviewer starts in the ordinary writable issue workspace, uses normal development tools, and distinguishes recorded-commit evidence from local edits.
+The earlier restricted-reader proof does not satisfy this check.
+This proof changes no App, credential, repository rule, service authorization or verdict-publication rule.
 
 ```sh
-bash scripts/e2e/shared-review-kind.sh     # → "shared review kind e2e: PASS in <n>s (evidence: <dir>)", exit 0
-gh workflow run e2e.yaml --ref <branch> -f script=shared-review-kind     # the same, on a GitHub-hosted runner, at the branch's head
+gh workflow run e2e.yaml --ref <branch> -f script=shared-review-kind
+gh workflow run e2e.yaml --ref <branch> -f script=review-head-relaunch
 ```
 
-Check `c53-review-workspace` on the build under proof: a reviewer reads the recorded pull request commit from the issue workspace's shared object store, never the implementer's working copy, a Git configuration the workspace supplies or a program the repository supplies, in tmux and in an issue pod.
-Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd`, a tar that supports `--zstd`, `dpkg-deb`, `tmux` and `strace`;
-it installs kind and takes its node image as `shared-clone-kind.sh` does, and `.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`, for that script's reason:
-the pods run the worker image of the checkout's own commit, whose `legion review-read` is the reader under proof (`LEGION_E2E_IMAGE`, by digest, or `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which e2e.yaml's `head-worker-image` job builds before the proof starts).
-Its cluster is [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s, `legion-shared-review-<pid>`, deleted on any exit.
+Run both at the same pushed head.
+The second script retains the whole-daemon stale-head delivery and relaunch proof; the first exercises the actual runtime tools.
+A local invocation on an eligible amd64 Linux host is `bash scripts/e2e/shared-review-kind.sh`.
+It needs Docker, Go, Git, Python 3, kubectl, curl, jq, zstd, tar with `--zstd`, and tmux.
+The existing `e2e.yaml` surface installs tmux and builds the branch head's worker image.
+No strace packages, native-debugger capability, new workflow or privilege exception are needed.
 
-Two arms run in turn, each a real reviewer launched through the runtime's own `Spawn` with the recorded head and base the daemon gives a reviewer (`runtime.SpawnSpec`'s `ReviewHead` and `ReviewBase`).
-The tmux arm is `TestSharedReviewerInTmuxLive` (`internal/runtime/tmux/shared_review_live_test.go`, `-tags e2e`):
-a reviewer pane on a private tmux server of the host (`newRig`), told the commits as the daemon tells a tmux reviewer (`specs.reviewerEnvironment`), over a shared clone and an implementer's checkout, a worktree of it at the recorded head, where the daemon's workspace layout puts them.
-It makes every read under the pane agent's own environment and in its own working directory, and moves the head by starting the reviewer again on its session (`Resume`).
-The pod arm's driver, `TestSharedReviewerInKindLive` (`internal/daemon/shared_review_live_test.go`, `-tags e2e`), launches the root architect of `REVIEW-1` on `octocat/Hello-World`, its implementer and its reviewer, all in the issue's one pod, and moves the head by launching the reviewer's next generation, which stops the first.
-The script makes the commits there as the implementer, through the image's git wrapper, and every read as the reviewer, with `kubectl exec` in the `roles` container, inside the role's namespaces ([`lib/role-namespaces.sh`](../lib/role-namespaces.sh)'s `role_enter_sh`) and under its agent's own environment, read from `/proc/<agent>/environ`;
-the driver and the script hand each other the pod, the commits, the moved head and the end of the script's reads through files, as `issue-pod-start-kind.sh`'s do.
-A role's shim starts its agent only once the driver's worker stream acknowledges its hello, so the driver serves that stream until the script's last read in the pod, and a wait for the reviewer's agent fails at once, naming the driver's log, when the driver has ended.
-The worker image has no strace, so the pod arm takes Debian trixie's, the release the image is built on: `strace` 6.13+ds-1 and `libunwind8` 1.8.1-0.1 from snapshot.debian.org, each package and each file pinned by sha256, copied into the reviewer's own `/tmp`, checked there, and run by the image's own loader with that directory as its library path, so no variable reaches a traced read.
+The script creates and deletes its own kind cluster through `lib/kind-sandbox.sh`, with Agent Sandbox and gVisor.
+Every kubectl call names that cluster's kubeconfig and context.
+`LEGION_E2E_IMAGE`, when supplied, must be a worker image by digest whose `org.opencontainers.image.revision` label equals the checkout's full source commit.
+Otherwise the script resolves the worker image tag for that commit.
+It records the image inspection, the roles container's actual imageID, pod JSON/YAML, and `legion version` separately from the tmux runner-host evidence.
+The proof remains `dispatch_only`: a merge checkout does not have a corresponding head worker image.
 
-Each observation is one file of the arm's evidence directory (`tmux/`, `pod/`), and one check that judges it the same way for both arms, named `<arm>-<observation>`;
-a missing file, a missing or empty trace, or a byte other than the one expected fails it.
-The fixture is `review-proof.txt`: `same-before`, `base`, `same-after` at the base, `recorded-one` in the middle at the recorded head and `recorded-two` at the moved head.
+## The two runtime arms
 
-|check|what it holds|
-|:---|:---|
-|`binaries`, `strace-files`|a static test binary of the pod driver; the pinned strace and its libraries, each at its sha256|
-|`tmux-driver`|`TestSharedReviewerInTmuxLive` passes and prints its own `--- PASS` line ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh)), having written the tmux arm's observations|
-|`cluster`, `agent-sandbox`, `gvisor`, `images`|as `shared-clone-kind.sh`'s, through the lib|
-|`pod-driver`, `pod-contracts`, `pod-commits`, `pod-strace`|the driver launched the architect and the implementer in one gVisor pod; the image's `legion version --contracts` names `review-shared-workspace` and its `legion review-read --help` answers; the implementer committed the base and the recorded head in its checkout; the pinned strace is in the reviewer's `/tmp`|
-|`<arm>-launch`|the reviewer's agent was told the recorded head and base (`refs-1`), the workspace and the reader's Git (`launch-1`), and works in a directory outside the workspace and the shared clone|
-|`pod-first-reads`|the script makes the pod arm's edits and reads at the recorded head, as the implementer and as the reviewer, and keeps each as the observation the checks after it judge, with the same functions as the tmux arm's|
-|`<arm>-implementer-before`|after the review started, the implementer's checkout is at the recorded head and holds its edit `working-copy-edit`|
-|`<arm>-recorded-file`|`legion review-read file review-proof.txt` prints the recorded head's bytes|
-|`<arm>-baseline-diff`|`legion review-read diff` prints the full pull request diff from the base, three lines of context, and says on stderr why it is the full one|
-|`<arm>-ordinary-diff`|with `diff.context=0` set in the shared clone's `.git/config`, ordinary `git diff`, run as the reviewer in the workspace, shows the change with no context, unlike the reviewer's diff|
-|`<arm>-ordinary-trace`|under `strace -f -y -e trace=%file,%process`, ordinary `git diff` opens the shared clone's `.git/config`: the trace sees a configuration read|
-|`<arm>-helper-trace`|the trace of `/bin/true`, run as the reviewer, shows its `execve`: the trace sees a program run|
-|`<arm>-file-trace`, `<arm>-diff-trace`|under the setting, each read's bytes are those before it (`setting-file`, `setting-diff`), and its trace runs nothing but the legion the reviewer's `PATH` resolves, the legion that one runs and the reader's Git, runs that Git, reads the shared clone's `.git/objects`, and names nothing else of the clone or of the implementer's checkout, the two themselves only by a `stat`, nor resolves a relative path inside either|
-|`<arm>-full-diff-without-prior`|`legion review-read diff <a previous head the store lacks>` prints the full diff and says the previous head is not in the store|
-|`<arm>-missing-commit`|with `LEGION_REVIEW_HEAD` set to a commit the store lacks, `legion review-read file` exits non-zero, naming it, and prints no byte|
-|`<arm>-implementer-after`|the implementer's checkout is still at the recorded head with its edit|
-|`<arm>-moved-launch`|a commit onto the recorded head, made with Git's plumbing so no checkout moves, and the reviewer started again at it, told the moved head over the same base|
-|`pod-moved-reads`|the script makes the pod arm's second edit and its reads at the moved head and keeps each as the observation the checks after it judge, with the same functions as the tmux arm's|
-|`<arm>-moved-file`, `<arm>-moved-diff`, `<arm>-moved-local`|after a second edit of the implementer's checkout, the reads print the moved head's file and diff, and the checkout keeps the recorded head and holds `second-local-edit`|
-|`<arm>-no-clone`|the state directory holds no `reviews/` (an issue pod's role-init makes it empty, to cover it) and one Git object store, the shared clone's|
-|`pod-driver-end`|the script tells the driver its reads in the pod are done; the driver, whose worker stream served every one of them, exits 0 and prints its own `--- PASS` line ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh))|
+`TestSharedReviewerInTmuxLive` runs on a private real tmux server, with the real worker-shim and the runtime's `Spawn` and `Resume`.
+It reads the pane agent's cwd and environment from `/proc`, then runs every tool observation through `sharedReviewCommand` with those captured values.
+It retains the agent's session registration, actual argv and resume report.
 
-The moved head is the driver's relaunch through the runtime, not the daemon's own: [`review-head-relaunch.sh`](./review-head-relaunch.md#review-head-relaunchsh) proves that a booted daemon sends a moved pull request to a review launched at the new commit.
-What the pod arm stands in for lies outside the review read, as `shared-clone-kind.sh`'s does:
-each agent is a sleep stub, the store answers for an issue's first launch, the repository is public, and the roles' gh files hold a placeholder token.
-The runtimes, the loader, Agent Sandbox's pod, role-init's preparation of the review's objects, the image's `legion` and git, and gVisor are the real ones.
-`SHARED_REVIEW_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, each arm's observations, each driver's log, the `legion.yaml` and the issue pod's manifest, and on a failure what the cluster held.
+`TestSharedReviewerInKindLive` launches the architect, implementer and reviewer of one issue in a real gVisor issue pod.
+The script makes fixture commits as the implementer and runs reviewer commands through `as_role`/`as_role_reading` in `lib/role-namespaces.sh`'s role namespaces.
+Those commands inherit only the actual agent's captured environment and cwd, not the script's ambient environment.
+Generation 2 uses the runtime's `Resume` with the session the first agent recorded.
+The test-owned agent resolves that session id itself through the normal `ResumeByAgent` route and refuses a different or absent record.
+The driver keeps its worker stream alive until the script's final `done` handshake, after every reviewer observation.
+Ending it earlier would prevent the resumed shim from starting its agent.
+
+The agents are stand-ins, not model sessions.
+The pod stand-in records the real launch arguments and retains a test-owned session record before sleeping; it never connects to the placeholder session database.
+Initial-launch store answers and credentials are also stand-ins.
+The runtimes, role-init, workspace, worker image, Git wrapper, shell, Python, pdb and namespace boundaries are real.
+No native ptrace-debugger or real-model conversation proof is claimed.
+
+## Shared fixture and verifier
+
+Both arms execute `scripts/e2e/testdata/shared-review/proof.sh` and compare their observations with the same `verify.py`.
+There are no independent tmux/pod acceptance implementations.
+The ordinary Python fixture `review_program.py` defines `advance(value)` and the named unittest `review_program.ReviewProof.test_local_edit`.
+The base adds zero, recorded A adds one, B adds two, and the reviewer edits the working source to add three.
+The local test expects `advance(7) == 10`.
+
+Each fresh/resumed evidence directory holds these observations:
+
+| Evidence | Required comparison |
+| :--- | :--- |
+| `task`, `environment`, `cwd`, `head.*` | Explicit workspace, recorded head/base, source, image, arm, stage and session; actual starting cwd equals `LEGION_WORKSPACE`; ordinary `git rev-parse HEAD` equals the task's recorded commit. |
+| `python.*`, `pdb-availability.*` | Python and standard-library pdb availability observed separately in the actual reviewer environment. |
+| `tracked.*`, `edited.py`, `untracked.*`, `status.*`, `local-diff.*` | Ordinary tracked/untracked writes and reads; Git exposes both edits and the source change. |
+| `configure-diff.*`, `diff-config.*`, `external-diff.*`, `external-marker` | Normal test-owned global Git configuration selects the external diff, ordinary `git diff --ext-diff` executes it and produces its marker and output, and reviewer-only global/system configuration suppression fails. |
+| `recorded-file.*`, `committed-diff.*`, `recorded-run.*` | Ordinary `git show` reads the recorded original and base-to-head `git diff` identifies the committed change, separately from local edits and output. |
+| `build.*`, `named-test.*`, `local-run.*` | `python3 -m py_compile review_program.py`, the named unittest and execution all use the same edited program, and source hashes before and after each command bind their outputs to those edited bytes. |
+| `pdb-input.txt`, `debugger.*` | Real `python3 -m pdb review_program.py` stops at a function breakpoint on its first statement, evaluates local `value` as 7, steps over the addition, evaluates it as 10 and continues to the program's output, and the verifier requires pdb's ordered breakpoint/frame reports and evaluations, not exit status or fixture logging. |
+| `provenance` | Build, named-test, debugger and output claims name the local source hash and actual checkout base while `reviewed` names recorded A or B, and attributing those results to the untouched recorded source fails. |
+| `worktree-*`, `worktrees.*` | Ordinary `git worktree add --detach` under the reviewer's `TMPDIR`, HEAD at the recorded commit, a successful scratch write, unchanged issue-workspace edit, and ordinary Git removal of that test-owned worktree. |
+
+Every observed command retains its exact command, stdout, stderr and status.
+A missing observation or unexpected command failure is an infrastructure diagnostic, not negative-control proof.
+The debugger input is `break advance`, `continue`, `p ('before', value)`, `next`, `p ('after', value)`, `continue`, `quit`.
+Its transcript must contain the real breakpoint and the 7-to-10 local transition in that order.
+
+Only after the verifier proves that the issue edit survived the scratch worktree does the test-owned workflow replace and commit its own program as B with normal `git add`/`git commit`.
+It never uses a private index or `commit-tree` to leave the checkout behind, nor resets or cleans unrelated files.
+The next reviewer launch must have actual HEAD B, the same base/workspace, and the same recorded session.
+Both stages retain their task, launch, session and verifier evidence.
+
+## Four isolated failure controls
+
+The tmux driver runs each control in a separate real runtime fixture; the pod arm needs no extra worker image for them.
+Each executes the same observation program and verifier as the positive runs.
+The verifier's control mode requires exactly the intended diagnostic code and no other failed invariant.
+A setup, compile, missing-agent, command or debugger failure cannot substitute for it.
+
+| Named tmux subtest | Injected behavior | Required diagnostic |
+| :--- | :--- | :--- |
+| `neutral-cwd` | A test-owned launcher prefix restores the neutral-directory diversion; `/proc` captures the actual agent's wrong cwd before any normal shell navigation. | `C53_CWD` |
+| `reviewer-git-filter` | A test-owned Git wrapper restores the reviewer-only `--ext-diff` refusal and delegates every other command to ordinary Git; the verifier accepts only its exact refusal/status with the configured-command marker missing, and any other command failure stays an infrastructure error. | `C53_EXTERNAL_DIFF` |
+| `actual-B-recorded-A` | The normal fixture workflow commits B before launching a real reviewer whose task and launch record still say A. | `C53_HEAD` |
+| `edited-output-attributed-to-A` | The reviewer really edits, builds, tests, debugs and runs the program, but its report claims those outputs came from untouched recorded A, which the verifier compares with the observed source hashes and output. | `C53_PROVENANCE` |
+
+These controls alter only test-owned launch/tool/report behavior.
+They do not disable credentials, shared service authorization, sandbox controls or leak checks.
+
+## Launcher namespace regression
+
+The script compiles the launcher test binary on the hosted runner and runs these existing tests in the throwaway issue pod's namespace-capable roles container:
+
+- `TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace`
+
+- `TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace`
+
+- `TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch`
+
+Each must print its own `--- PASS` line, checked with `lib/go-tests-passed.sh`.
+A namespace skip does not count.
+No new job, namespace exception or privilege is added, and these tests must not run in a Legion development pod or a builds Job.
+
+## Durable result
+
+`SHARED_REVIEW_EVIDENCE_DIR` defaults to a fresh directory under `TMPDIR` and is retained and printed.
+It holds the transcript, `source-revision`, worker image metadata, tmux positive/control observations and agent reports, pod fresh/resumed observations and session arguments, both driver logs, the launcher namespace log, `legion.yaml`, and the pod manifests.
+On failure the cluster helper also retains cluster diagnostics.
+The final success line is `shared review kind e2e: PASS in <n>s (evidence: <dir>)`, exit 0, only after the final handshake and actual driver PASS lines.
+The separate `review-head-relaunch` result remains required at the same source revision.
