@@ -21,6 +21,16 @@ once per push. The unique partial index permits one active staging per repositor
 Completed staging refs remain for six hours before deletion. Off and print modes
 return before the staging step's external calls.
 
+Recovery admits only the newest sent push's numbered ref for that staging.
+Cancelled jobs and failed jobs with no failed step restart the same commit on
+the next ref immediately, even while other jobs run. Without an explained test
+failure, failed consumers join the cancelled work; the aggregate `ci-ok` failure
+does not. An explained test failure leaves attribution to the cause rules.
+Each work's third cancellation ends the staging with the sorted work names on
+every departure, without excluding those heads. A push with no run after ten
+minutes counts as cancelled `start` work. The merge-group cancel worker admits
+only `refs/heads/gh-readonly-queue/` refs, disjoint from staging push refs.
+
 Only graph-reached failures name departing members. Unknown causes split groups;
 stacked chains stay whole at the split boundary nearest half the member count,
 with the earlier boundary on a tie. Stored exclusions apply to a number and head,
