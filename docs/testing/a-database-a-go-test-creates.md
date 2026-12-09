@@ -4,7 +4,7 @@ A Go test that creates a Postgres database writes `create database … strategy 
 Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
 A file copy writes a few hundred bytes.
-`storetest`'s own test fails when a clone writes more than a hundredth of its template's size, and each module's `internal/textcheck` test `TestEveryCreatedDatabaseIsAFileCopy` fails on any line of the module's Go files that opens a database's creation in a string without `strategy file_copy` on the same line.
+`storetest`'s own test fails when a clone writes more than a hundredth of its template's size.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
 jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off, as production's database does:

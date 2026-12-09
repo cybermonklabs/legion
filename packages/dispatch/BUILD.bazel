@@ -563,3 +563,14 @@ exports_files(
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
+
+# File the Dispatch census script's test imports (//scripts/dispatch):
+# scripts/dispatch/__tests__/ask-census-window.test.ts imports shellQuote from
+# scripts/shell-quote.ts.
+# keep
+exports_files(
+    [
+        "scripts/shell-quote.ts",
+    ],
+    visibility = ["//scripts/dispatch:__pkg__"],
+)
