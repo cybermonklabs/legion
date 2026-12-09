@@ -1604,6 +1604,43 @@
       ]
     },
     {
+      "name": "inline-drawing-later-checked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "inline-drawing-later-unchecked",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.2.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "inline-drawing-plain-item",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.id",
+          "before": "",
+          "after": "heading-charlie"
+        }
+      ]
+    },
+    {
+      "name": "inline-drawing-plain-paragraph",
+      "differences": []
+    },
+    {
       "name": "inline-escaped-box",
       "differences": [
         {

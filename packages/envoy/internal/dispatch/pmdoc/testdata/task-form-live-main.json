@@ -7902,6 +7902,235 @@
       }
     },
     {
+      "name": "inline-drawing-later-checked",
+      "set": "near",
+      "markdown_sha256": "7a2242d152a731dbe2b112d576b2419bb41651ed09d7822d68346ed75561768a",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": true,
+                  "checked": true,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "WORDS"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "",
+                      "level": 1,
+                      "blockId": "b-000005"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Heading CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "inline-drawing-later-unchecked",
+      "set": "near",
+      "markdown_sha256": "63926c757871828392dd467b297140f695c433c253bcf726659f818667d961f6",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": true,
+                  "checked": false,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "WORDS"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "",
+                      "level": 1,
+                      "blockId": "b-000005"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Heading CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "inline-drawing-plain-item",
+      "set": "near",
+      "markdown_sha256": "fc7b85044acb85219d9679eb06e7632c189d326f0d0e748e7e90c7c11a6242e1",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "",
+                      "level": 1,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Heading CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "inline-drawing-plain-paragraph",
+      "set": "near",
+      "markdown_sha256": "9dde59d9c47fc78c80afd4b58987de221e15a6bcbe6dea86146bcc1d0eb24eef",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<!-- -->",
+                  "blockId": null
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "inline-escaped-box",
       "set": "near",
       "markdown_sha256": "61ce92f80fa04758e99c69b0882026da6611fec72fd7e901f7889cbae2c86317",

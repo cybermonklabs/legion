@@ -7,32 +7,10 @@
  */
 
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import type { DocumentJSON } from "../src/document-json";
-import { createHeadlessProof } from "../src/lib-headless.js";
-import { serverBlockSchema } from "./block-schema-fixture";
+import { fixtures, parseFixture } from "./task-form-fixtures";
 
-/** One corpus file and the tree the generator recorded for it. */
-interface Fixture {
-  readonly name: string;
-  readonly markdown: string;
-  readonly pm_json: DocumentJSON;
-}
-
-const fixtures: Fixture[] = JSON.parse(
-  readFileSync(
-    new URL("../../envoy/internal/dispatch/pmdoc/testdata/fixtures.json", import.meta.url),
-    "utf8"
-  )
-);
 const forms = fixtures.filter(({ name }) => name.startsWith("task-form-"));
-
-/** The block ids the generator gives each file's blocks, counted afresh for each parse. */
-let blocks = 0;
-const engine = await createHeadlessProof({
-  blockId: () => `b-${String(++blocks).padStart(6, "0")}`,
-  blockSchema: serverBlockSchema,
-});
 
 /** Whether `node` is an HTML comment, which a body draws as nothing. */
 function isComment(node: DocumentJSON): boolean {
@@ -72,8 +50,7 @@ function byBlockId(tree: DocumentJSON, id: unknown): DocumentJSON | undefined {
 
 for (const { name, markdown, pm_json } of forms) {
   test(`${name}: a body reads its tasks with their state, an empty first paragraph and the blocks`, () => {
-    blocks = 0;
-    const body = engine.parseMarkdown(markdown, "space", "text").toJSON() as DocumentJSON;
+    const body = parseFixture(markdown, "space", "text").toJSON() as DocumentJSON;
     expect(body).toEqual(withoutComments(pm_json));
     for (const item of formItems(pm_json)) {
       const read = byBlockId(body, item.attrs?.blockId);

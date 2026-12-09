@@ -7,10 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { api } from "../../api/client";
 import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { FORMS, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import type { CreateEditor, EditorHandle } from "./editor";
 import { embedHighlight } from "./highlight";
@@ -535,3 +537,51 @@ test("VersionView draws the version's tree and parses nothing, on either engine"
     view.unmount();
   }
 });
+
+// A past version of a document is drawn by a read-only editor (`createEditor({access: "read"})`),
+// whose own plugin draws the task form's comment as nothing (`@legion/proof-editor`'s
+// `task-form-comment-plugin.ts`, held by its `tests/task-form-comment.test.ts`). So the view
+// hands that editor the version's tree whole: the comment, the task's box and its block stay in
+// the tree, never a copy with the comment cut out of it, and a version with no reading hands the
+// editor its markdown byte for byte.
+for (const { checked, name } of FORMS) {
+  test(`VersionView hands its read-only editor the version's tree of ${name} whole, the comment, the ${checked ? "ticked" : "unticked"} box and the block kept`, async () => {
+    const tree = formTree(name);
+    const before = structuredClone(tree);
+    const { editors, view } = renderVersionView({
+      highlight: undefined,
+      markdown: fixture(name).markdown,
+      markdownTree: tree,
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+      expect(editors[0]).toMatchObject({ access: "read" });
+      expect(editors[0]?.markdown).toBeUndefined();
+      expect(editors[0]?.documentJSON).toEqual(before as DocumentJSON);
+      expect(editors[0]?.documentJSON, "not the reference with the comment cut out").not.toEqual(
+        withoutFormComments(before) as DocumentJSON
+      );
+      expect(JSON.stringify(editors[0]?.documentJSON)).toContain(`"checked":${checked}`);
+      expect(tree, "the version's tree reads as it did before").toEqual(before);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`VersionView hands a version of ${name} with no reading its markdown, comment and all`, async () => {
+    const { markdown } = fixture(name);
+    const { editors, view } = renderVersionView({
+      highlight: undefined,
+      markdown,
+      markdownTree: null,
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.markdown).toBe(markdown));
+      expect(editors[0]).toMatchObject({ access: "read" });
+      expect(editors[0]?.markdown).toContain("<!-- -->");
+      expect(editors[0]?.documentJSON).toBeUndefined();
+    } finally {
+      view.unmount();
+    }
+  });
+}

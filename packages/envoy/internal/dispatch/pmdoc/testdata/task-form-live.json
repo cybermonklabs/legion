@@ -7902,6 +7902,235 @@
       }
     },
     {
+      "name": "inline-drawing-later-checked",
+      "set": "near",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": true,
+                  "checked": true,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "WORDS"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "",
+                      "level": 1,
+                      "blockId": "b-000005"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Heading CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "inline-drawing-later-unchecked",
+      "set": "near",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": true,
+                  "checked": false,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "WORDS"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "",
+                      "level": 1,
+                      "blockId": "b-000005"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Heading CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "inline-drawing-plain-item",
+      "set": "near",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": null,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!-- -->",
+                          "blockId": null
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "heading",
+                    "attrs": {
+                      "id": "",
+                      "level": 1,
+                      "blockId": "b-000004"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Heading CHARLIE"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "inline-drawing-plain-paragraph",
+      "set": "near",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<!-- -->",
+                  "blockId": null
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "inline-escaped-box",
       "set": "near",
       "parser": "main",

@@ -12,6 +12,7 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
+  DisplayTree,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
 } from "../../api/types";
@@ -26,6 +27,15 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { cutScope, EMPTY_CUT, type TaskCommentScope } from "./task-comments";
+import {
+  COMMENT,
+  DRAWING_CASES,
+  FORMS,
+  formTree,
+  htmlValues,
+  withoutFormComments,
+} from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -2988,5 +2998,150 @@ describe("A long body parsed in the worker", () => {
     } finally {
       later.unmount();
     }
+  });
+});
+
+/**
+ * The task form's comment (`task-comments.ts`): a stored text's tree holds `<!-- -->` alone in a
+ * task's first paragraph where the task's content is a block, and the body draws that comment as
+ * nothing while the tree keeps it. Each row draws a tree pmdoc's generator recorded for one of
+ * its files (`task-form-drawing-fixture.ts`) beside its reference, the same tree with only that
+ * comment taken out of its JSON, which the body draws as it always has; the two drawings must be
+ * the same markup, and the tree handed over must read as it did before.
+ */
+describe("the task form's comment", () => {
+  /** A body of `tree` as `MarkdownBody` draws it once its paint has landed: its markup, its text,
+   *  and whether the tree reads as it did before. */
+  async function drawnBody(
+    tree: DisplayTree,
+    {
+      preservePaintedNodes,
+      taskComments,
+      variant,
+    }: {
+      preservePaintedNodes?: boolean;
+      taskComments?: TaskCommentScope;
+      variant?: "block" | "inline";
+    } = {}
+  ): Promise<{ html: string; kept: boolean; text: string }> {
+    const before = structuredClone(tree);
+    const view = render(
+      <MarkdownBody
+        markdown=""
+        preservePaintedNodes={preservePaintedNodes}
+        taskComments={taskComments}
+        tree={tree}
+        variant={variant}
+      />
+    );
+    try {
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(fallbackMark(view.container)).toBeNull();
+      const element = markdownElement(view.container);
+      return {
+        html: element.innerHTML,
+        kept: Bun.deepEquals(tree, before, true),
+        text: element.textContent ?? "",
+      };
+    } finally {
+      view.unmount();
+    }
+  }
+
+  for (const variant of ["block", "inline"] as const) {
+    for (const { hidden, name, shown, tree } of DRAWING_CASES) {
+      test(`a ${variant} body of ${name} draws as the same tree with only the form's comment taken out, and keeps the tree`, async () => {
+        const input = tree();
+        const drawn = await drawnBody(input, { variant });
+        const reference = await drawnBody(withoutFormComments(tree()), { variant });
+        expect(drawn.html).toBe(reference.html);
+        expect(drawn.kept, "the tree reads as it did before").toBe(true);
+        expect(htmlValues(input), "the tree holds every comment").toHaveLength(
+          hidden + shown.length
+        );
+        for (const value of shown) expect(drawn.text).toContain(value);
+        if (hidden > 0) expect(drawn.text).not.toContain("<!--");
+      });
+    }
+  }
+
+  for (const { checked, name } of FORMS) {
+    test(`a block body of ${name} draws the task's box ${checked ? "ticked" : "unticked"}, its empty first paragraph and the block after it`, async () => {
+      const view = render(<MarkdownBody markdown="" tree={formTree(name)} />);
+      try {
+        const item = await waitFor(() => {
+          const found = view.container.querySelector<HTMLLIElement>('li[data-item-type="task"]');
+          expect(found).not.toBeNull();
+          return found as HTMLLIElement;
+        });
+        const [paragraph, block] = Array.from(item.children);
+        expect(paragraph?.tagName).toBe("P");
+        expect(Array.from(paragraph?.childNodes ?? [], (node) => node.nodeName)).toEqual(["INPUT"]);
+        const box = paragraph?.firstChild as HTMLInputElement;
+        expect(box.type).toBe("checkbox");
+        expect(box.disabled).toBe(true);
+        expect(box.checked).toBe(checked);
+        expect(block?.tagName).toBe(name.endsWith("heading") ? "H1" : "BLOCKQUOTE");
+        expect(block?.textContent).toContain("CHARLIE");
+        expect(view.container.querySelector('[data-type="html"]')).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+
+  /** A tree of `copies` of the form's list, one after another: more nodes than one task puts
+   *  into the page (`ATTACH_BATCH`), so the body is built and attached in slices. */
+  function manyForms(name: string, copies: number): DisplayTree {
+    const doc = formTree(name);
+    const [list] = doc.content as DisplayTree[];
+    return { ...doc, content: Array.from({ length: copies }, () => structuredClone(list)) };
+  }
+
+  for (const preservePaintedNodes of [false, true]) {
+    for (const { checked, name } of FORMS.slice(0, 2)) {
+      test(`a body of more than 500 nodes built in slices${preservePaintedNodes ? ", keeping painted nodes," : ""} draws every ${checked ? "ticked" : "unticked"} task of the form with its comment hidden`, async () => {
+        const copies = 120;
+        const input = manyForms(name, copies);
+        const drawn = await drawnBody(input, { preservePaintedNodes });
+        const reference = await drawnBody(withoutFormComments(manyForms(name, copies)), {
+          preservePaintedNodes,
+        });
+        expect(drawn.html).toBe(reference.html);
+        expect(drawn.kept, "the tree reads as it did before").toBe(true);
+        expect(drawn.text).not.toContain("<!--");
+        expect(drawn.html.split('type="checkbox"')).toHaveLength(copies + 1);
+      });
+    }
+  }
+
+  test("a body drawn with the empty cut draws the form's comment as it always has", async () => {
+    const input = formTree("task-form-checked-heading");
+    const drawn = await drawnBody(input, { taskComments: EMPTY_CUT });
+    const whole = await drawnBody(formTree("task-form-checked-heading"));
+    expect(drawn.text).toContain(COMMENT);
+    expect(drawn.html).not.toBe(whole.html);
+    expect(drawn.kept).toBe(true);
+  });
+
+  test("a cut hides exactly the comments it names, whatever the shape of the task around them", async () => {
+    // The paragraph holding the comment alone, with no task around it, then the form's task: a
+    // cut naming the first hides it and draws the task's comment, and one naming the second hides
+    // that alone.
+    const tree = (): DisplayTree => {
+      const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
+      const form = formTree("task-form-checked-heading");
+      return { ...form, content: [paragraph, ...(form.content as DisplayTree[])] };
+    };
+    const commentsShown = (html: string) => html.split('data-type="html"').length - 1;
+    const first = await drawnBody(tree(), { taskComments: cutScope([0]) });
+    const second = await drawnBody(tree(), { taskComments: cutScope([1]) });
+    const both = await drawnBody(tree(), { taskComments: cutScope([0, 1]) });
+    const none = await drawnBody(tree(), { taskComments: EMPTY_CUT });
+    expect([first, second, both, none].map(({ html }) => commentsShown(html))).toEqual([
+      1, 1, 0, 2,
+    ]);
+    expect(first.html).not.toBe(second.html);
+    for (const drawn of [first, second, both, none]) expect(drawn.kept).toBe(true);
   });
 });

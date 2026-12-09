@@ -246,6 +246,10 @@ func taskFormBodyOracle(doc *Node, blockComments bool) *Node {
 			drop(child)
 			kept = append(kept, child)
 		}
+		// As Go's conversion fills a container (emptyParagraphFirst, parse.go): a list item opening with no paragraph, a document holding nothing.
+		if node.Type == "list_item" && (len(kept) == 0 || kept[0].Type != "paragraph") || node.Type == "doc" && len(kept) == 0 {
+			kept = append([]*Node{{Type: "paragraph"}}, kept...)
+		}
 		node.Children = kept
 	}
 	drop(out)
@@ -669,6 +673,8 @@ var taskBoxQuoteMisses = []struct {
 	path    []int
 	quotes  []string
 }{
+	{"corpus/inline-drawing-after-checked", []int{0, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
+	{"corpus/inline-drawing-after-unchecked", []int{0, 0}, []string{"- [ ]  AFTER"}},
 	{"corpus/task-form-noblank-empty-ordered-first-item-checked", []int{0, 0}, []string{
 		"- [x]  1. 2. nested CHARLIE", "- [X]  1. 2. nested CHARLIE",
 		"- [x] <!-- --> 1. 2. nested CHARLIE", "- [X] <!-- --> 1. 2. nested CHARLIE",

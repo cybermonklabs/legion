@@ -194,6 +194,7 @@ import {
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
@@ -879,6 +880,8 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
+    // A task's comment alone in its first paragraph draws as nothing
+    .use(taskFormCommentPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(markdownLinkClickPlugin)

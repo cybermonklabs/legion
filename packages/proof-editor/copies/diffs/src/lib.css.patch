@@ -92,7 +92,23 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -645,6 +720,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -103,6 +178,15 @@
+   margin-top: 0.5em;
+ }
+ 
++/*
++ * The task form's comment, `<!-- -->` alone in a task's first paragraph
++ * (./task-form-comment-plugin.ts): hidden as a reference's stored text is, and kept in the
++ * document and in its element.
++ */
++.dispatch-task-form-comment {
++  display: none;
++}
++
+ span[data-proof="suggestion"][data-kind="insert"] {
+   background-color: rgba(34, 197, 94, 0.25);
+   border-bottom: 2px solid #22c55e;
+@@ -645,6 +729,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
    padding: 0;
    color: inherit;
  }
@@ -102,7 +118,7 @@
  .proof-code-block {
    margin-bottom: 1em;
  }
-@@ -671,12 +749,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -671,12 +758,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -115,7 +131,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +790,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +799,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -125,7 +141,7 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -816,68 +885,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -816,68 +894,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    margin: 2em 0;
  }
  
@@ -194,7 +210,7 @@
  /*
   * @sjawhar/proof-editor additions.
   * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
-@@ -948,3 +955,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +964,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }

@@ -15,6 +15,8 @@ import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { loadedEngine, useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceHostIs } from "./reference-host";
+import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
+import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 import { Unfurl } from "./Unfurl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -263,13 +265,15 @@ test("search hits mark the runs the server matched, and a reference it matched i
 function Headline({
   markdown,
   max,
+  taskComments,
   tree,
 }: {
   markdown?: string;
   max: number;
+  taskComments?: TaskCommentScope;
   tree?: DisplayTree;
 }): ReactNode {
-  const headline = useMarkdownHeadline(tree, max, markdown);
+  const headline = useMarkdownHeadline(tree, max, markdown, undefined, false, taskComments);
   return headline === undefined ? null : (
     <output data-cut={String(headline.cut)}>{headline.text}</output>
   );
@@ -393,4 +397,44 @@ test("a long ask's unfurl card shows the whole question under its cut title, for
     view.unmount();
     getAsk.mockRestore();
   }
+});
+
+/** The headline `useMarkdownHeadline` reads of `tree` under `taskComments`, and whether the tree
+ *  reads as it did before. */
+async function headlineOf(
+  tree: DisplayTree,
+  taskComments?: TaskCommentScope
+): Promise<{ kept: boolean; text: string | null }> {
+  const before = structuredClone(tree);
+  const view = render(<Headline max={200} taskComments={taskComments} tree={tree} />);
+  try {
+    const output = await waitFor(() => {
+      const found = view.container.querySelector("output");
+      expect(found).not.toBeNull();
+      return found as HTMLOutputElement;
+    });
+    return { kept: Bun.deepEquals(tree, before, true), text: output.textContent };
+  } finally {
+    view.unmount();
+  }
+}
+
+// The task form's comment (`task-comments.ts`) reads as nothing in a headline: the words of each
+// case's tree (`task-form-drawing-fixture.ts`) are the words of the same tree with only the form's
+// comment taken out of its JSON, and every other comment reads as written.
+for (const { hidden, name, shown, tree } of DRAWING_CASES) {
+  test(`a headline of ${name} reads as the same tree with only the form's comment taken out`, async () => {
+    const drawn = await headlineOf(tree());
+    const reference = await headlineOf(withoutFormComments(tree()));
+    expect(drawn.text).toBe(reference.text);
+    expect(drawn.kept, "the tree reads as it did before").toBe(true);
+    for (const value of shown) expect(drawn.text).toContain(value);
+    if (hidden > 0) expect(drawn.text).not.toContain("<!--");
+  });
+}
+
+test("a headline under the empty cut reads the form's comment as written", async () => {
+  const read = await headlineOf(formTree("task-form-unchecked-quote"), EMPTY_CUT);
+  expect(read.text).toBe(`${COMMENT} quoted CHARLIE`);
+  expect((await headlineOf(formTree("task-form-unchecked-quote"))).text).toBe("quoted CHARLIE");
 });

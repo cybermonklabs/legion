@@ -36,6 +36,7 @@ import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { appKeymap } from "../shell/keymap";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads, secretRequest } from "./inbox-fixture";
@@ -68,6 +69,51 @@ function orphanAsk(id: string, key: string, question: string): InboxRow {
     { id, issue: { assignee: null, key, title: "Nobody's issue" }, issue_key: key, question },
     null
   );
+}
+
+// An ask's question is a whole text, so its short row draws the question's tree with the task
+// form's comment hidden (`task-comments.ts`): the line, its title and the name of the row's
+// checkbox read as the same question whose tree has only that comment taken out of its JSON, the
+// row beside it, and the question's own tree reads as it did.
+for (const name of ["task-form-checked-heading", "task-form-unchecked-quote"]) {
+  test(`below 1280 px a short row of a question of ${name} draws its task with the comment hidden`, async () => {
+    const tree = formTree(name);
+    const before = structuredClone(tree);
+    const question = "Which way?";
+    const reference = withoutFormComments(formTree(name));
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", question, { question_tree: tree }),
+      inboxIssue("ask-b", "CORE-2", question, { question_tree: reference }),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { unmount } = renderInbox();
+
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      const preview = (id: string): HTMLElement => {
+        const found = shortRow(id).querySelector<HTMLElement>("[data-markdown-preview]");
+        if (found === null) throw new Error(`${id} draws no preview`);
+        return found;
+      };
+      await waitFor(() => expect(preview("ask-a")).toHaveAttribute("title"));
+      await waitFor(() => expect(preview("ask-b")).toHaveAttribute("title"));
+      expect(preview("ask-a").innerHTML).toBe(preview("ask-b").innerHTML);
+      expect(preview("ask-a").getAttribute("title")).toBe(preview("ask-b").getAttribute("title"));
+      expect(preview("ask-a").textContent).toContain("CHARLIE");
+      expect(preview("ask-a").textContent).not.toContain("<!--");
+      const box = within(shortRow("ask-a")).getByRole("checkbox");
+      await waitFor(() => expect(box.getAttribute("aria-label")).toContain("CHARLIE"));
+      expect(box.getAttribute("aria-label")).not.toContain("<!--");
+      expect(tree, "the question's tree reads as it did before").toEqual(before);
+    } finally {
+      unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
+  });
 }
 
 test("below 1280 px the page lists short rows, and a row the reader opens is read in place of the list until Inbox takes them back to it", async () => {

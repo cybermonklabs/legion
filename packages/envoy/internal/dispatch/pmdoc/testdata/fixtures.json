@@ -36721,6 +36721,454 @@
     }
   },
   {
+    "name": "inline-drawing-after-checked",
+    "markdown": "- [x] <!-- --> AFTER\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": " AFTER"
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARUBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcIPCEtLSAtLT6HAQMGBAABBQYgQUZURVIoAAECB2Jsb2NrSWQBdwhiLTAwMDAwM4cBAgMHaGVhZGluZwcAAQ0GBAABDg9IZWFkaW5nIENIQVJMSUUoAAENAmlkAXcAKAABDQVsZXZlbAF9ASgAAQ0HYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF5KAABAQdjaGVja2VkAXgoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMigAAQAGc3ByZWFkAXkoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "* [x] <!-- --> AFTER\n  # Heading CHARLIE\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> AFTER"
+        }
+      ]
+    }
+  },
+  {
+    "name": "inline-drawing-after-unchecked",
+    "markdown": "- [ ] <!-- --> AFTER\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": " AFTER"
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARUBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcIPCEtLSAtLT6HAQMGBAABBQYgQUZURVIoAAECB2Jsb2NrSWQBdwhiLTAwMDAwM4cBAgMHaGVhZGluZwcAAQ0GBAABDg9IZWFkaW5nIENIQVJMSUUoAAENAmlkAXcAKAABDQVsZXZlbAF9ASgAAQ0HYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF5KAABAQdjaGVja2VkAXkoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMigAAQAGc3ByZWFkAXkoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "* [ ] <!-- --> AFTER\n  # Heading CHARLIE\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> AFTER"
+        }
+      ]
+    }
+  },
+  {
+    "name": "inline-drawing-before-checked",
+    "markdown": "- [x] BEFORE <!-- -->\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "BEFORE "
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARUBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwdCRUZPUkUghwEDAwRodG1sKAABCwV2YWx1ZQF3CDwhLS0gLS0+KAABAgdibG9ja0lkAXcIYi0wMDAwMDOHAQIDB2hlYWRpbmcHAAEOBgQAAQ8PSGVhZGluZyBDSEFSTElFKAABDgJpZAF3ACgAAQ4FbGV2ZWwBfQEoAAEOB2Jsb2NrSWQBdwhiLTAwMDAwNCgAAQEFbGFiZWwBdwPigKIoAAEBCGxpc3RUeXBlAXcGYnVsbGV0KAABAQZzcHJlYWQBeSgAAQEHY2hlY2tlZAF4KAABAQdibG9ja0lkAXcIYi0wMDAwMDIoAAEABnNwcmVhZAF5KAABAAdibG9ja0lkAXcIYi0wMDAwMDEA",
+    "rendered_by_milkdown": "* [x] BEFORE <!-- -->\n  # Heading CHARLIE\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BEFORE <!-- -->"
+        }
+      ]
+    }
+  },
+  {
+    "name": "inline-drawing-before-unchecked",
+    "markdown": "- [ ] BEFORE <!-- -->\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "BEFORE "
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARUBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwdCRUZPUkUghwEDAwRodG1sKAABCwV2YWx1ZQF3CDwhLS0gLS0+KAABAgdibG9ja0lkAXcIYi0wMDAwMDOHAQIDB2hlYWRpbmcHAAEOBgQAAQ8PSGVhZGluZyBDSEFSTElFKAABDgJpZAF3ACgAAQ4FbGV2ZWwBfQEoAAEOB2Jsb2NrSWQBdwhiLTAwMDAwNCgAAQEFbGFiZWwBdwPigKIoAAEBCGxpc3RUeXBlAXcGYnVsbGV0KAABAQZzcHJlYWQBeSgAAQEHY2hlY2tlZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDIoAAEABnNwcmVhZAF5KAABAAdibG9ja0lkAXcIYi0wMDAwMDEA",
+    "rendered_by_milkdown": "* [ ] BEFORE <!-- -->\n  # Heading CHARLIE\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "BEFORE <!-- -->"
+        }
+      ]
+    }
+  },
+  {
+    "name": "inline-drawing-other-checked",
+    "markdown": "- [x] <!-- c -->\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- c -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARMBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcKPCEtLSBjIC0tPigAAQIHYmxvY2tJZAF3CGItMDAwMDAzhwECAwdoZWFkaW5nBwABBgYEAAEHD0hlYWRpbmcgQ0hBUkxJRSgAAQYCaWQBdwAoAAEGBWxldmVsAX0BKAABBgdibG9ja0lkAXcIYi0wMDAwMDQoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2NoZWNrZWQBeCgAAQEHYmxvY2tJZAF3CGItMDAwMDAyKAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "* [x] <!-- c -->\n  # Heading CHARLIE\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- c -->"
+        }
+      ]
+    }
+  },
+  {
+    "name": "inline-drawing-other-unchecked",
+    "markdown": "- [ ] <!-- c -->\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- c -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARMBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcKPCEtLSBjIC0tPigAAQIHYmxvY2tJZAF3CGItMDAwMDAzhwECAwdoZWFkaW5nBwABBgYEAAEHD0hlYWRpbmcgQ0hBUkxJRSgAAQYCaWQBdwAoAAEGBWxldmVsAX0BKAABBgdibG9ja0lkAXcIYi0wMDAwMDQoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2NoZWNrZWQBeSgAAQEHYmxvY2tJZAF3CGItMDAwMDAyKAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "* [ ] <!-- c -->\n  # Heading CHARLIE\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- c -->"
+        }
+      ]
+    }
+  },
+  {
     "name": "item-callout-code-ending-in-a-short-whitespace-line",
     "markdown": "- a\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n      code\n     \n  :::\n",
     "pm_json": {

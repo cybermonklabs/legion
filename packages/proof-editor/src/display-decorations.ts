@@ -19,6 +19,7 @@ import {
 } from "@milkdown/kit/prose/model";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { BLOCK_ID_DOM_ATTR } from "./editor/schema/block-ids";
+import { isTaskFormCommentParagraph } from "./task-form-comment";
 
 /** One run of a document's text drawn with a class. */
 export interface TextDecoration {
@@ -323,8 +324,13 @@ function addClasses(element: Element, className: string): void {
   }
 }
 
+/** Draws `fragment`, the content of `parent`, into `target`. A paragraph that holds the task
+ *  form's comment alone (`isTaskFormCommentParagraph`, judged at the place it stands in `parent`)
+ *  is drawn as its own empty element, so the task draws its box, its state and the blocks after
+ *  it, and the comment draws as nothing while it stays in the tree. */
 function drawFragment(
   fragment: Fragment,
+  parent: ProseMirrorNode,
   basePos: number,
   serializer: DOMSerializer,
   doc: Document,
@@ -334,7 +340,7 @@ function drawFragment(
 ): void {
   let top: Node = target;
   const active: [Mark, Node][] = [];
-  fragment.forEach((node, offset) => {
+  fragment.forEach((node, offset, index) => {
     const nodePos = basePos + offset;
     if (active.length > 0 || node.marks.length > 0) {
       let keep = 0;
@@ -375,7 +381,9 @@ function drawFragment(
       const { dom, contentDOM } = renderSpecWithAttrs(doc, toDOM(node), null, node.attrs);
       if (contentDOM) {
         if (node.isLeaf) throw new RangeError("Content hole not allowed in a leaf node spec");
-        drawFragment(node.content, nodePos + 1, serializer, doc, contentDOM, textNodes);
+        if (!isTaskFormCommentParagraph(node, parent, index)) {
+          drawFragment(node.content, node, nodePos + 1, serializer, doc, contentDOM, textNodes);
+        }
       }
       drawnNode = dom;
     }
@@ -571,7 +579,9 @@ function applyChangeDecorations(
  * with no editor and no collaboration modules: decodes JSON with `documentFromJSON`, serializes
  * via `serializer` (or `DOMSerializer.fromSchema(schema)`), stamps missing top-level
  * `data-block-id` attributes from `options.blockIds`, applies `options.blockMarks`,
- * `options.activeMarks`, `options.activeBlocks`, and `options.changeDecorations`.
+ * `options.activeMarks`, `options.activeBlocks`, and `options.changeDecorations`. A task whose
+ * first paragraph holds the task form's comment alone draws that paragraph empty, with the
+ * comment left in the tree it was handed (`drawFragment`).
  */
 export function drawDisplayTree(
   docOrTree: ProseMirrorNode | DocumentJSON,
@@ -585,7 +595,7 @@ export function drawDisplayTree(
   const textNodes = options.changeDecorations === undefined ? undefined : new Map<number, Text>();
   const topLevelHosts: Node[] = [];
 
-  drawFragment(pmDoc.content, 0, serializer, domDoc, fragment, textNodes, topLevelHosts);
+  drawFragment(pmDoc.content, pmDoc, 0, serializer, domDoc, fragment, textNodes, topLevelHosts);
 
   if (options.blockIds !== undefined) {
     for (let i = 0; i < topLevelHosts.length && i < options.blockIds.length; i += 1) {

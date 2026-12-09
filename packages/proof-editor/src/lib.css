@@ -178,6 +178,15 @@
   margin-top: 0.5em;
 }
 
+/*
+ * The task form's comment, `<!-- -->` alone in a task's first paragraph
+ * (./task-form-comment-plugin.ts): hidden as a reference's stored text is, and kept in the
+ * document and in its element.
+ */
+.dispatch-task-form-comment {
+  display: none;
+}
+
 span[data-proof="suggestion"][data-kind="insert"] {
   background-color: rgba(34, 197, 94, 0.25);
   border-bottom: 2px solid #22c55e;

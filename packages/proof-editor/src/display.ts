@@ -53,3 +53,4 @@ export type {
   ReferenceCandidate,
   ReferenceTarget,
 } from "./reference-decorations";
+export { isTaskFormCommentParagraph } from "./task-form-comment";

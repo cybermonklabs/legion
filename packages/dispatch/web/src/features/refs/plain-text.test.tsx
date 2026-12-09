@@ -7,12 +7,14 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { AskRead, IssueReferenceSummary } from "../../api/types";
+import type { AskRead, DisplayTree, IssueReferenceSummary } from "../../api/types";
 import { Publisher } from "../issue-page/projection-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { type PublishedReferences, ReferenceNamesProvider } from "./reference-names";
+import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
+import { COMMENT, FORMS, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -293,3 +295,49 @@ test("an ordered item that opens a list of its own reads its number before its f
     view.unmount();
   }
 });
+
+/** The line `PlainText` draws of `tree` under `taskComments`, once the projection answers, and
+ *  whether the tree reads as it did before. */
+async function plainLineOf(
+  tree: DisplayTree,
+  taskComments?: TaskCommentScope
+): Promise<{ kept: boolean; line: string | null }> {
+  const before = structuredClone(tree);
+  const view = render(
+    page(
+      client(),
+      publication({}),
+      <PlainText markdown="" taskComments={taskComments} tree={tree}>
+        {(line) => (line === undefined ? null : <output>{line}</output>)}
+      </PlainText>
+    )
+  );
+  try {
+    const output = await waitFor(() => {
+      const found = view.container.querySelector("output");
+      expect(found).not.toBeNull();
+      return found as HTMLOutputElement;
+    });
+    return { kept: Bun.deepEquals(tree, before, true), line: output.textContent };
+  } finally {
+    view.unmount();
+  }
+}
+
+// The task form's comment (`task-comments.ts`) reads as nothing in a plain line of the whole
+// text, which reads as the same tree with only that comment taken out of its JSON; a line drawn
+// with a cut's scope that names no comment reads it as written, as every line did before.
+for (const { checked, name } of FORMS) {
+  test(`a plain line of ${name}, its task ${checked ? "checked" : "unchecked"}, reads the block after the comment and no comment`, async () => {
+    const drawn = await plainLineOf(formTree(name));
+    const reference = await plainLineOf(withoutFormComments(formTree(name)));
+    expect(drawn.line).toBe(reference.line);
+    expect(drawn.line).not.toContain("<!--");
+    expect(drawn.line).toContain("CHARLIE");
+    expect(drawn.kept, "the tree reads as it did before").toBe(true);
+
+    const cut = await plainLineOf(formTree(name), EMPTY_CUT);
+    expect(cut.line).toBe(`${COMMENT} ${reference.line}`);
+    expect(cut.kept).toBe(true);
+  });
+}

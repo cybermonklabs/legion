@@ -42,6 +42,7 @@ import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { COMMENT, formTree } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
@@ -2792,6 +2793,45 @@ test("an answer with no search id reports no opened hit", async () => {
   } finally {
     search.mockRestore();
     opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A hit's snippet tree is a cut of its text, which can drop the task around a `<!-- -->` or the
+// words after it, so the palette draws it with a cut's scope, and the server names no comment of
+// a cut to hide (`EMPTY_CUT`): a snippet that looks like the task form draws its comment as the
+// palette always has, from a tree it leaves as it was.
+test("a hit whose snippet tree looks like the task form draws its comment as it always has", async () => {
+  const user = userOnFakeClock();
+  const tree = formTree("task-form-checked-heading");
+  const before = structuredClone(tree);
+  const hit: SearchResult = {
+    artifact: { name: "spec.md", slug: "spec" },
+    href: "/issues/LEGION-2/spec?q=charlie",
+    id: "document-2",
+    kind: "document",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 1,
+    snippet: "- [x] <!-- -->\n  # Heading <mark>CHARLIE</mark>",
+    snippet_tree: tree,
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "charlie");
+    const preview = await waitFor(() => {
+      const found = document
+        .getElementById(optionId(hit))
+        ?.querySelector<HTMLElement>("[data-markdown-preview]");
+      expect(found?.textContent).toContain("Heading CHARLIE");
+      return found as HTMLElement;
+    });
+    expect(preview.textContent).toContain(COMMENT);
+    expect(tree, "the hit's tree reads as it did before").toEqual(before);
+  } finally {
+    search.mockRestore();
     view.unmount();
     view.queryClient.clear();
   }

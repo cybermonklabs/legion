@@ -1,0 +1,58 @@
+/**
+ * The live editor's drawing of the task form's comment (`./task-form-comment.ts`): where a task's
+ * first paragraph holds the comment `<!-- -->` alone, the comment's element takes a class that
+ * hides it, so the task shows its box, its state and the blocks after it, and no `<!-- -->`.
+ *
+ * The class is view state, as a reference's hidden text is (`./reference-decorations.ts`): the
+ * comment stays an `html` node of the document and of its Yjs fragment, its element keeps its
+ * value, and the plugin writes no transaction, so typing, Enter, Backspace, the selection and the
+ * Markdown the editor writes are what they are without it. The set is built again from each new
+ * document, because whether a paragraph holds the comment alone can change without the comment's
+ * own position moving: words typed before or after it, or a task turned into a plain item. A
+ * transaction that changes no document keeps the set it has.
+ */
+
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
+import { $prose } from "@milkdown/kit/utils";
+import { isTaskFormCommentParagraph } from "./task-form-comment";
+
+/** The class that hides the comment; `./lib.css` holds its rule. */
+export const TASK_FORM_COMMENT_CLASS = "dispatch-task-form-comment";
+
+/** The plugin's state, the set of hidden comments, for a test that reads it. */
+export const taskFormCommentKey = new PluginKey<DecorationSet>("dispatch-task-form-comment");
+
+/** The comment of each paragraph of `doc` that holds the task form's comment alone, hidden. A
+ *  paragraph is judged at the place it stands, and the walk enters no text block, since a list
+ *  item never stands inside one. */
+function hiddenComments(doc: ProseMirrorNode): DecorationSet {
+  const hidden: Decoration[] = [];
+  doc.descendants((node, position, parent, index) => {
+    if (!node.isTextblock) return true;
+    if (isTaskFormCommentParagraph(node, parent, index)) {
+      // The paragraph's one child, the comment, starts right inside the paragraph.
+      hidden.push(
+        Decoration.node(position + 1, position + 1 + node.child(0).nodeSize, {
+          class: TASK_FORM_COMMENT_CLASS,
+        })
+      );
+    }
+    return false;
+  });
+  return hidden.length === 0 ? DecorationSet.empty : DecorationSet.create(doc, hidden);
+}
+
+export const taskFormCommentPlugin = $prose(
+  () =>
+    new Plugin<DecorationSet>({
+      key: taskFormCommentKey,
+      state: {
+        init: (_config, state) => hiddenComments(state.doc),
+        apply: (transaction, previous) =>
+          transaction.docChanged ? hiddenComments(transaction.doc) : previous,
+      },
+      props: { decorations: (state) => taskFormCommentKey.getState(state) },
+    })
+);

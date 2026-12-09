@@ -35,6 +35,7 @@ import {
 } from "./ref-picker";
 import { pickerTestKind, settleRefPickerSearch, refPickerTest as test } from "./ref-picker-fixture";
 import { buildDispatchReference, nodeRouteFromHref } from "./routes";
+import { COMMENT, formTree } from "./task-form-drawing-fixture";
 import { useRefPicker } from "./useRefPicker";
 
 const now = Date.now();
@@ -1583,4 +1584,45 @@ test("a comment hit's label is the words of its body-mode tree: no comment the b
       )
     ).toEqual(Object.fromEntries(BODY_LABELS))
   );
+});
+
+// A hit's snippet and a block's excerpt are cuts of their record's text, which can drop the task
+// around a `<!-- -->` or the words after it, so the row draws each with a cut's scope, and no
+// comment of either is named to hide (`EMPTY_CUT`): a tree that looks like the task form reads its
+// comment as the picker always has, from a tree the row leaves as it was.
+test("a hit's row whose snippet tree looks like the task form reads its comment as written", async () => {
+  const user = userEvent.setup();
+  const tree = formTree("task-form-checked-heading");
+  const before = structuredClone(tree);
+  renderHost({
+    searchAnswer: async () =>
+      searchResponse([commentHit(1, "- [x] <!-- -->\n  # Heading CHARLIE relay", tree)]),
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}relay`);
+  await waitFor(() => expect(drawnRows()).toContain(`Comments: ${COMMENT} Heading CHARLIE`));
+  expect(tree, "the hit's tree reads as it did before").toEqual(before);
+});
+
+test("a block's row whose excerpt tree looks like the task form reads its comment as written", async () => {
+  const user = userEvent.setup();
+  const page = renderHost();
+  const tree = formTree("task-form-unchecked-quote");
+  const before = structuredClone(tree);
+  const [edge] = blocks.edges ?? [];
+  if (edge === undefined) throw new Error("the fixture holds no block");
+  page.getReferences.mockResolvedValue({
+    ...blocks,
+    edges: [{ ...edge, excerpt: { text: "- [ ] <!-- -->\n  > quoted CHARLIE", text_tree: tree } }],
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}relay`);
+  await waitFor(() => expect(drawnRows()).toContain("Comments: I saw the relay drop one"));
+  await user.click(screen.getByRole("button", { name: "Blocks" }));
+  await waitFor(() => expect(drawnRows()).toContain(`Comment blocks: ${COMMENT} quoted CHARLIE`));
+  expect(tree, "the excerpt's tree reads as it did before").toEqual(before);
 });
