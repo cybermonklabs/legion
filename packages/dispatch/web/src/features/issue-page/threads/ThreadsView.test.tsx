@@ -15,8 +15,8 @@ import { DispatchQueryClient } from "../../../api/query-client";
 import {
   openPageLoadScope,
   READ_SCOPE_QUIET_MS,
-  readInBackground,
   readerOf,
+  readInBackground,
   watchReadGestures,
 } from "../../../api/read-purpose";
 import { threadQuery } from "../../dashboard/ThreadItem";
@@ -294,22 +294,21 @@ function heldBudget() {
       return promise;
     },
   };
-  const client = signedInAsReader(
-    new DispatchQueryClient({
-      api: createApiClient(
-        (input, init) => {
-          const answer = fetch(input, init);
-          sent.push(answer);
-          return answer;
-        },
-        undefined,
-        undefined,
-        "initial",
-        admission
-      ),
-      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-    })
-  );
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      (input, init) => {
+        const answer = fetch(input, init);
+        sent.push(answer);
+        return answer;
+      },
+      undefined,
+      undefined,
+      "initial",
+      admission
+    ),
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  signedInAsReader(client);
   return {
     client,
     grant: (count: number) => {

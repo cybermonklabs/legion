@@ -1184,7 +1184,12 @@ for (const entry of ["cold pointer entry", "joining a queued projects read"] as 
       });
       const view = render(
         <QueryClientProvider client={client}>
-          <RepoControl issueKey={issue.key} project="CORE" repo={null} resolvedRepo="acme/widgets" />
+          <RepoControl
+            issueKey={issue.key}
+            project="CORE"
+            repo={null}
+            resolvedRepo="acme/widgets"
+          />
         </QueryClientProvider>
       );
       const user = userOnFakeClock();

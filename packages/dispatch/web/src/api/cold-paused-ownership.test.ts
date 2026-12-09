@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { act } from "@testing-library/react";
 import { onlineManager, QueryObserver } from "@tanstack/react-query";
+import { act } from "@testing-library/react";
 
 import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { createApiClient, type ReadAdmission } from "./client";

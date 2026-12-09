@@ -1073,9 +1073,10 @@ for (const cause of [
             () => named.length > reads,
             "the pending read started when the document was shown"
           );
-          expect(named, "showing the document did not resume exactly one pending read").toHaveLength(
-            reads + 1
-          );
+          expect(
+            named,
+            "showing the document did not resume exactly one pending read"
+          ).toHaveLength(reads + 1);
           expect(named.at(-1), "the resumed read is the person's, as a visible one is").toBe(
             "interactive"
           );

@@ -685,7 +685,9 @@ for (const [history, pausedMutation] of [
           staleTime: 0,
         });
         return (
-          <p>{read.data === undefined ? "Projects missing" : `Cached projects: ${read.data.length}`}</p>
+          <p>
+            {read.data === undefined ? "Projects missing" : `Cached projects: ${read.data.length}`}
+          </p>
         );
       }
       function Follower() {
@@ -729,7 +731,8 @@ for (const [history, pausedMutation] of [
           exact: true,
           queryKey: unrequestedKey,
         });
-        if (pausedAutomatic === undefined) throw new Error("the unrequested paused query is missing");
+        if (pausedAutomatic === undefined)
+          throw new Error("the unrequested paused query is missing");
         const automaticOut = pausedAutomatic.promise;
         expect(automaticOut).toBeDefined();
         expect(pausedAutomatic.state.fetchStatus).toBe("paused");
@@ -793,7 +796,7 @@ for (const [history, pausedMutation] of [
           });
           await tick(0);
           expect(sent).toEqual([{ path: "/api/v1/whoami", read: "interactive" }]);
-          expect(client.getQueryData(interactiveKey)).toEqual([]);
+          expect(client.getQueryData<string[]>(interactiveKey)).toEqual([]);
           expect(claims()).toBe(claimed);
           expect(query.state.fetchStatus).toBe("paused");
           expect(automatic?.state.fetchStatus).toBe("idle");
@@ -866,9 +869,10 @@ for (const [history, pausedMutation] of [
           </QueryClientProvider>
         );
         await tick(0);
-        expect(claims(), "a read mounted after the reconnect scope settled sent as the person's").toBe(
-          waiting + 1
-        );
+        expect(
+          claims(),
+          "a read mounted after the reconnect scope settled sent as the person's"
+        ).toBe(waiting + 1);
         expect(sent).toHaveLength(settled);
         expect(unrequestedReads).toEqual(["background"]);
         expect(reconnects).toBe(1);
@@ -931,7 +935,11 @@ test("read ownership: browser visibility return preserves an owned Retry gate wi
         refetchOnWindowFocus: true,
         staleTime: 0,
       });
-      return <p>{read.data === undefined ? "Projects missing" : `Cached projects: ${read.data.length}`}</p>;
+      return (
+        <p>
+          {read.data === undefined ? "Projects missing" : `Cached projects: ${read.data.length}`}
+        </p>
+      );
     }
     function Follower() {
       useQuery({
@@ -987,7 +995,10 @@ test("read ownership: browser visibility return preserves an owned Retry gate wi
       expect(sent).toEqual([{ path: "/auth/whoami", read: "interactive" }]);
 
       act(() => {
-        Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "visible",
+        });
         document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
       });
       await tick(0);
@@ -1032,9 +1043,10 @@ test("read ownership: browser visibility return preserves an owned Retry gate wi
         </QueryClientProvider>
       );
       await tick(0);
-      expect(claims(), "a read mounted after the visibility scope settled sent as the person's").toBe(
-        waiting + 1
-      );
+      expect(
+        claims(),
+        "a read mounted after the visibility scope settled sent as the person's"
+      ).toBe(waiting + 1);
       expect(sent).toHaveLength(settled);
       expect(focuses).toBe(1);
     } finally {
@@ -1115,7 +1127,10 @@ test("read ownership: browser reconnect and visibility return preserve a hold-on
       await tick(0);
       expect(focusManager.isFocused()).toBe(false);
       act(() => {
-        Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "visible",
+        });
         document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
       });
       await tick(READ_SCOPE_QUIET_MS * 2 + 1);
@@ -1268,9 +1283,10 @@ for (const declaration of ["explicit fetch metadata", "readingAs(INTERACTIVE_REA
             </QueryClientProvider>
           );
           await tick(0);
-          expect(claims(), "a read mounted after the declared scope settled sent as the person's").toBe(
-            waiting + 1
-          );
+          expect(
+            claims(),
+            "a read mounted after the declared scope settled sent as the person's"
+          ).toBe(waiting + 1);
           expect(sent).toHaveLength(settled);
         } finally {
           await act(async () => {
