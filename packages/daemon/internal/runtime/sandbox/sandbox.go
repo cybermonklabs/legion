@@ -1335,25 +1335,26 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // agent's claim on its step (record.WorkerClaim), so the caller names the claim (the outbox reads it from
 // record.IssueWorkspaceCheck.Claim).
 //
-// The reviewer's shim runs no jj in the issue workspace: jj there reads the workspace's own
-// configuration and runs what it names, and the reviewer's process runs no program the
-// repository supplies. A read through a claim that holds the reviewer's role — the idle release's
-// and a left pod's close in reviewing, whose phase worker it is, and a pod round's through its
-// process — is made by the launcher of the pod its process runs in, in a namespace of its own
-// (launcherWorkspaceWork), with the same heads, and the answer names that pod.
+// An already-running reviewer generation from an earlier own-clone deployment can still hold
+// LEGION_WORKSPACE pointed at its retired private clone, where a clean reply would hide uncommitted
+// work in the ordinary issue workspace. A known-current reviewer (PluginContract equal to this
+// daemon's contract) uses the ordinary one-read shim path; for a legacy or unrecorded-contract
+// reviewer whose shim reports no work, the pod's launcher reads the ordinary issue workspace in the
+// same recorded pod with the same merged heads before clean is answered. Any work-bearing or failed
+// shim read returns as-is without fabricating counts across stores.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	if held.Role == claim.RoleReviewer {
-		return r.launcherWorkspaceWork(ctx, issue, held.Locator.Sandbox.PodUID, false, mergedHeads)
-	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	if err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
-	return work, nil
+	if held.Role != claim.RoleReviewer || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
+		return work, nil
+	}
+	return r.launcherWorkspaceWork(ctx, issue, held.Locator.Sandbox.PodUID, false, mergedHeads)
 }
 
 // runningClaimConn finds the process of the claim token names for the workspace read its shim

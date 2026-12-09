@@ -311,9 +311,8 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 	budget, _ := ProbeBudget(cfg)
 	return sandbox.ImageProbe{
 		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
-		RoleReferences:     references,
-		RequireResumeInCWD: cfg.BackendFor(claim.RoleReviewer) == runtime.BackendOmp,
-		Resources:          resources,
+		RoleReferences: references,
+		Resources:      resources,
 	}, nil
 }
 

@@ -850,49 +850,45 @@ FLAGS
 Plugin Options:
   --plugin-dir <path>        Load plugin from directory (repeatable)`
 
-// The one help read recognizes each session flag only when its own flag-table entry defines it:
-// an optional short form, an `=<value>` suffix and a bare flag are accepted; descriptions and
-// longer flags are not.
-func TestReadOmpSessionFlagsRecognizesTheDefinedFlags(t *testing.T) {
+// The help read recognizes --session-id only when its own flag-table entry defines it: an optional
+// short form, an `=<value>` suffix and a bare flag are accepted; descriptions and longer flags
+// are not.
+func TestReadOmpSessionIDFlagRecognizesTheDefinedFlag(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
 		help string
-		want OmpSessionFlags
+		want bootprobe.OmpFlagState
 	}{
-		"both flags": {
-			withoutSessionID + "\n      --session-id=<value> Start a session\n      --resume-in-cwd Resume in the current working directory",
-			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagTaken},
+		"with a value": {
+			withoutSessionID + "\n      --session-id=<value> Start a session",
+			bootprobe.OmpFlagTaken,
 		},
-		"both after short flags": {
-			withoutSessionID + "\n  -s, --session-id=<value> Start a session\n  -C, --resume-in-cwd Resume in the current working directory",
-			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagTaken},
+		"after a short flag": {
+			withoutSessionID + "\n  -s, --session-id=<value> Start a session",
+			bootprobe.OmpFlagTaken,
 		},
-		"only session ID": {
+		"bare": {
 			withoutSessionID + "\n      --session-id",
-			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagAbsent},
+			bootprobe.OmpFlagTaken,
 		},
-		"only resume in cwd": {
-			withoutSessionID + "\n      --resume-in-cwd",
-			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagTaken},
-		},
-		"neither on an older release": {
+		"absent on an older release": {
 			withoutSessionID,
-			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+			bootprobe.OmpFlagAbsent,
 		},
-		"descriptions mentioning both": {
-			withoutSessionID + "\n      --fork=<value> Start a session as --session-id does\n      --continue Resume as --resume-in-cwd does",
-			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		"a description mentioning it": {
+			withoutSessionID + "\n      --fork=<value> Start a session as --session-id does",
+			bootprobe.OmpFlagAbsent,
 		},
-		"longer flags": {
-			withoutSessionID + "\n      --session-id-file=<value> Read a session ID\n      --resume-in-cwd-file=<value> Read a launch directory",
-			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		"a longer flag": {
+			withoutSessionID + "\n      --session-id-file=<value> Read a session ID",
+			bootprobe.OmpFlagAbsent,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = scriptedOmp(t, "omp/18.18.6", testCase.help, 0)
-			if got, err := ReadOmpSessionFlags(context.Background(), img); err != nil || got != testCase.want {
-				t.Errorf("ReadOmpSessionFlags = %+v, %v, want %+v", got, err, testCase.want)
+			if got, err := ReadOmpSessionIDFlag(context.Background(), img); err != nil || got != testCase.want {
+				t.Errorf("ReadOmpSessionIDFlag = %q, %v, want %q", got, err, testCase.want)
 			}
 		})
 	}
@@ -900,7 +896,7 @@ func TestReadOmpSessionFlagsRecognizesTheDefinedFlags(t *testing.T) {
 
 // A help Oh My Pi did not give — a run that fails, prints nothing, or cannot start — is an error
 // naming the command and what it printed, never a state: the probe writes it as unread.
-func TestReadOmpSessionFlagsIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
+func TestReadOmpSessionIDFlagIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
 		launch func(t *testing.T) string
@@ -922,9 +918,9 @@ func TestReadOmpSessionFlagsIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = testCase.launch(t)
-			got, err := ReadOmpSessionFlags(context.Background(), img)
-			if want := testCase.want(img.Launch); err == nil || got != (OmpSessionFlags{}) || !strings.HasPrefix(err.Error(), want) {
-				t.Errorf("ReadOmpSessionFlags = %+v, %v, want no state and an error beginning %q", got, err, want)
+			got, err := ReadOmpSessionIDFlag(context.Background(), img)
+			if want := testCase.want(img.Launch); err == nil || got != "" || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("ReadOmpSessionIDFlag = %q, %v, want no state and an error beginning %q", got, err, want)
 			}
 		})
 	}
@@ -1010,7 +1006,7 @@ func TestACheckQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 	}
 }
 
-// ReadModelFallback's, ReadOmpVersion's, ReadOmpSessionFlags' and CheckOverlays' refusals, which
+// ReadModelFallback's, ReadOmpVersion's, ReadOmpSessionIDFlag's and CheckOverlays' refusals, which
 // run the daemon's own launch under tmux, name it as Image.Shown and quote a failing launch
 // prefix's output without its words: a wrapper handed a made-up token as `--token=<token>` that
 // echoes its argument and exits 3, as a refusing proxy would, and one that echoes it and exits 0
@@ -1032,9 +1028,9 @@ func TestTheLaunchChecksQuoteNoWordOfTheLaunchPrefix(t *testing.T) {
 			Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 		_, fallbackErr := ReadModelFallback(context.Background(), img)
 		_, versionErr := ReadOmpVersion(context.Background(), img)
-		_, flagErr := ReadOmpSessionFlags(context.Background(), img)
+		_, flagErr := ReadOmpSessionIDFlag(context.Background(), img)
 		printed := map[string]string{"ReadModelFallback": fmt.Sprint(fallbackErr), "ReadOmpVersion": fmt.Sprint(versionErr),
-			"ReadOmpSessionFlags": fmt.Sprint(flagErr)}
+			"ReadOmpSessionIDFlag": fmt.Sprint(flagErr)}
 		if exit != 0 {
 			refused, overlaysErr := CheckOverlays(context.Background(), img, []string{overlay}, []string{overlay})
 			printed["CheckOverlays"] = refused + fmt.Sprint(overlaysErr)

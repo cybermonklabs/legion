@@ -23,10 +23,10 @@ import (
 // The launcher's workspace read: the daemon releases a pod no claim owns, or closes
 // a left pod with no live claim, only after a read of the issue workspace found nothing that
 // origin does not hold, and it reads the issue workspace through the pod's launcher wherever no
-// role's shim reads it: where no role process runs, and through the reviewer, whose shim runs no jj
-// in the issue workspace, since jj there reads the workspace's configuration and runs what it
-// names (internal/runtime/sandbox's WorkspaceWork). The launcher runs there for the
-// pod's whole life, and its working directory is the issue's workspace (internal/runtime/sandbox's
+// role's shim reads it because no role process runs, or to verify the ordinary issue workspace when
+// a legacy or unrecorded-contract reviewer's shim answers clean (internal/runtime/sandbox's
+// WorkspaceWork). The launcher runs there for the pod's whole
+// life, and its working directory is the issue's workspace (internal/runtime/sandbox's
 // rolesDirLauncher, WorkingDir). It makes the read a shim makes, the working copy of each task of
 // the issue recorded first (workspace.SnapshotTaskWorkingCopies) and then workspace.ReadWork, so
 // the two count the same work, or, where the request asks for AllHeads, the read of a disk a

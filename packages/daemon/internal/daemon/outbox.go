@@ -38,9 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -7187,10 +7185,9 @@ func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
 			wrote, refusal.Kind, strconv.Quote(refusal.Reason), start)}
 }
 
-// removeWorkspace removes the workspace of the row's issue once its tree's linger expired, with the
-// review clone an earlier build kept for the issue's reviewer and the directory a tmux reviewer's
-// pane starts in (tmux.ReviewerStartDir), so no reviewed issue leaves either on the host. The
-// removal belongs to the tree whose linger queued it and to that linger's root generation: an issue
+// removeWorkspace removes the workspace of the row's issue once its tree's linger expired, with
+// the review clone an earlier build kept for the issue's reviewer. The removal belongs to the tree
+// whose linger queued it and to that linger's root generation: an issue
 // adopted into another tree since (workflow.Engine.Adopt) works in its new tree, and a tree
 // re-admitted since runs in the workspace again, so either row finishes without acting. A row
 // queued by an earlier release names no tree and is fenced by its linger alone, against the
@@ -7263,16 +7260,6 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	}
 	if err := workspace.RemoveReviewClone(review); err != nil {
 		return fmt.Errorf("remove the review clone of %s: %w", row.Issue, err)
-	}
-	// Remove the directory a tmux reviewer's pane starts in, with what its agent wrote there,
-	// under the same issue turn: the path is the tmux runtime's own (tmux.ReviewerStartDir), and
-	// under a runtime whose reviewer starts elsewhere nothing is there to remove.
-	start, err := tmux.ReviewerStartDir(r.stateDir, row.Issue)
-	if err != nil {
-		return fmt.Errorf("locate the reviewer's start directory of %s: %w", row.Issue, err)
-	}
-	if err := rolefile.RemoveTree(start); err != nil {
-		return fmt.Errorf("remove the reviewer's start directory of %s: %w", row.Issue, err)
 	}
 	return nil
 }

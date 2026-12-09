@@ -181,38 +181,28 @@ func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	return first, nil
 }
 
-// These patterns match definitions in Oh My Pi's help table, not mentions or longer flags.
+// This pattern matches a definition in Oh My Pi's help table, not mentions or longer flags.
 const ompFlagLine = `(?m)^[ \t]*(?:-\w,[ \t]+)?--`
 const ompFlagEnd = `(?:[=\s]|$)`
 
 var ompSessionIDFlag = regexp.MustCompile(ompFlagLine + "session-id" + ompFlagEnd)
-var ompResumeInCWDFlag = regexp.MustCompile(ompFlagLine + "resume-in-cwd" + ompFlagEnd)
 
-// OmpSessionFlags holds the presence of both session flags in one help response.
-type OmpSessionFlags struct {
-	SessionID, ResumeInCWD bootprobe.OmpFlagState
-}
-
-// ReadOmpSessionFlags reads both session flags from one help invocation. Oh My Pi prints the same
+// ReadOmpSessionIDFlag reads --session-id from one help invocation. Oh My Pi prints the same
 // version across fork revisions that support different flags. An error names the command and its
 // output. Callers distinguish an unread help response from a flag absent in valid help.
-func ReadOmpSessionFlags(ctx context.Context, img Image) (OmpSessionFlags, error) {
+func ReadOmpSessionIDFlag(ctx context.Context, img Image) (bootprobe.OmpFlagState, error) {
 	const args = "--help"
 	r, err := img.answer(ctx, args)
 	if err != nil {
-		return OmpSessionFlags{}, err
+		return "", err
 	}
 	if strings.TrimSpace(r.stdout) == "" {
-		return OmpSessionFlags{}, fmt.Errorf("%s %s printed no help: %s", img.shown(), args, r.output())
+		return "", fmt.Errorf("%s %s printed no help: %s", img.shown(), args, r.output())
 	}
-	flags := OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent}
 	if ompSessionIDFlag.MatchString(r.stdout) {
-		flags.SessionID = bootprobe.OmpFlagTaken
+		return bootprobe.OmpFlagTaken, nil
 	}
-	if ompResumeInCWDFlag.MatchString(r.stdout) {
-		flags.ResumeInCWD = bootprobe.OmpFlagTaken
-	}
-	return flags, nil
+	return bootprobe.OmpFlagAbsent, nil
 }
 
 // evalJS: Oh My Pi is its JavaScript runtime, and the launch probes ran it.

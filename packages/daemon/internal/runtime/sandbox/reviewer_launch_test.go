@@ -12,26 +12,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A reviewer starts only in an issue pod at or above the contract floor that runs the configured
-// worker image: a pod a daemon below the floor made waits for its update round, and the refusal
-// gives the floor's reason, also where the pod runs another image. A pod at the floor on another
-// image waits too, and its refusal gives the image's reason. A tester still starts in either old
-// pod. A reviewer starts in a pod at the floor on the configured image. A refusal must name the
-// kept pod and change nothing in it.
-func TestAReviewersLaunchIntoAPodBelowTheFloorOrOnAnotherImageWaitsForItsRound(t *testing.T) {
+// A reviewer starts only in an issue pod at or above the contract floor. A pod made below the
+// floor waits for its update round, also where it runs another image. A reviewer starts in a pod
+// at the floor even on another image, and a tester still starts in a pod below the floor. A
+// refusal must name the kept pod and change nothing in it.
+func TestAReviewersLaunchWaitsOnlyForTheContractFloor(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 240, Floor: 230, FirstFloor: 219}
-	const floorReason, imageReason = "contract 225, below the floor 230", "reviewer needs configured image " + nextImage + "; pod runs " + testImage
+	const floorReason = "contract 225, below the floor 230"
 	for _, tc := range []struct {
-		recorded       string
-		oldImage       bool
-		refused        bool
-		reason, notSay string
+		recorded string
+		oldImage bool
+		refused  bool
+		reason   string
 	}{
-		{"225", false, true, floorReason, "reviewer needs configured image"},
-		{"225", true, true, floorReason, "reviewer needs configured image"},
-		{"230", false, false, "", ""},
-		{"230", true, true, imageReason, "below the floor"},
+		{"225", false, true, floorReason},
+		{"225", true, true, floorReason},
+		{"230", false, false, ""},
+		{"230", true, false, ""},
 	} {
 		t.Run(fmt.Sprintf("contract %s, old image %t", tc.recorded, tc.oldImage), func(t *testing.T) {
 			t.Parallel()
@@ -53,8 +51,8 @@ func TestAReviewersLaunchIntoAPodBelowTheFloorOrOnAnotherImageWaitsForItsRound(t
 			if !errors.As(err, &refusal) || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Claim != otherToken {
 				t.Fatalf("the reviewer's launch into a pod recorded at %s = %v, want a runtime.AwaitingPodRound naming the reviewer in pod %s", tc.recorded, err, loc.Sandbox.PodUID)
 			}
-			if !strings.Contains(refusal.Reason, "needs replacement before review: "+tc.reason+"; its update round replaces it") || strings.Contains(refusal.Reason, tc.notSay) {
-				t.Errorf("the refusal's reason is %q, want it to give %q and not %q", refusal.Reason, tc.reason, tc.notSay)
+			if !strings.Contains(refusal.Reason, "needs replacement before review: "+tc.reason+"; its update round replaces it") {
+				t.Errorf("the refusal's reason is %q, want it to give %q", refusal.Reason, tc.reason)
 			}
 			if writes := g.writes(); len(writes) > 0 {
 				t.Errorf("the refused launch wrote %+v, want nothing of the pod touched", writes)

@@ -92,12 +92,11 @@ var (
 )
 
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
-// (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid, whether
-// its image holds the verified review reader (reviewerImageDrift), and whether a live pod is there
-// to read: the daemon reads it before it hands a reviewer a task, and at each sweep, against its
-// own floor (Contracts.Below), since a reviewer works only in a pod at or above the floor on the
-// configured image (internal/daemon's reviewerPods), PodLacksTaskBranch reads it against the first
-// contract whose shim adopts a task's own branch (Contracts.BelowTaskBranch), and
+// (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid and
+// whether a live pod is there to read: the daemon reads it before it hands a reviewer a task, and
+// at each sweep, against its own floor (Contracts.Below), since a reviewer works only in a pod at
+// or above the floor (internal/daemon's reviewerPods). PodLacksTaskBranch reads it against the
+// first contract whose shim adopts a task's own branch (Contracts.BelowTaskBranch), and
 // PodLacksMergedHeads against the first whose shim and launcher leave a workspace read's merged
 // heads out (Contracts.BelowMergedHeads). live is false where the Sandbox holds no pod a launch
 // would keep, by the one reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
@@ -120,22 +119,7 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 		return PodContract{}, false
 	}
 	recorded, present, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
-	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present, ReviewImage: r.reviewerImageDrift(pod)}, true
-}
-
-// reviewerImageDrift is the reviewer's reason to wait for pod's replacement where a container of
-// pod runs an image other than the configured one (imageDrift), and none where every container
-// runs it. The configured image is the one image known to carry the verified review reader: the
-// paired worker-image pin is what proves it. Only the reviewer waits on this drift: a reviewer's
-// launch into a kept pod is refused with it (reviewerAwaitsReplacement), and the daemon reads it
-// (IssuePodContract) as drift of the pod only while a review waits on it (internal/daemon's
-// waitingReviewDrift), which PodDrift's read never gives.
-func (r *Runtime) reviewerImageDrift(pod *corev1.Pod) runtime.DriftReason {
-	image, other := imageDrift(pod, r.image)
-	if !other {
-		return runtime.DriftReason{}
-	}
-	return runtime.DriftReason{Kind: runtime.DriftReviewerImage, Text: "reviewer needs configured image " + r.image + "; pod runs " + image}
+	return PodContract{Pod: string(pod.UID), Recorded: recorded, Present: present}, true
 }
 
 // podLiveness is how a launch reads the pod a Sandbox holds, by the Sandbox's uid, whether it is

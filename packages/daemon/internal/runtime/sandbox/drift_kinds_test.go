@@ -6,7 +6,6 @@ package sandbox
 // (dispatch://INFRA-4754 R1, R3, R4, R5).
 
 import (
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -265,10 +264,7 @@ func ageBy(t *testing.T, g *rig, r *Runtime, name string, age time.Duration) {
 
 // For each kind that drains, a role started in a live issue pod 30 days old, drifted on that kind
 // alone, while another role of that pod runs, starts in that pod (the same uid), and the role
-// running there is not displaced: neither the pod's age nor drift that drains replaces it. A
-// reviewer is intentionally held on an old image because only the configured image carries the
-// verified review reader; that case first proves the no-write hold, then starts an architect in
-// the same old pod to preserve the ordinary-role outcome.
+// running there is not displaced: neither the pod's age nor drift that drains replaces it.
 func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 	t.Parallel()
 	for name, tc := range facetCases() {
@@ -282,21 +278,6 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 				t.Fatalf("PodDrift names kinds %v, want %q among them, or this case proves nothing", kinds, tc.kind)
 			}
 			spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-			if tc.kind == runtime.DriftImage {
-				g.clearActions()
-				g.launcher(spec.Claim)
-				_, err := r2.Spawn(g.ctx, spec)
-				var waiting *runtime.AwaitingPodRound
-				if !errors.Is(err, runtime.ErrAwaitingPodRound) || !errors.As(err, &waiting) ||
-					waiting.Pod.Claim != spec.Claim || waiting.Pod.Sandbox == nil ||
-					waiting.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
-					t.Fatalf("the reviewer's launch into old-image pod %s = %v, want runtime.ErrAwaitingPodRound naming that pod", loc.Sandbox.PodUID, err)
-				}
-				if writes := g.writes(); len(writes) != 0 {
-					t.Fatalf("the held reviewer's launch wrote %+v, want the live pod untouched", writes)
-				}
-				spec = rootSpec(t)
-			}
 			started := g.spawn(spec)
 			if started.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Fatalf("the %s started in pod %s, want the tester's pod %s kept", spec.Role, started.Sandbox.PodUID, loc.Sandbox.PodUID)

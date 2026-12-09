@@ -106,7 +106,7 @@ func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 	}
 }
 
-func TestAResumedReviewerKeepsItsLaunchDirectory(t *testing.T) {
+func TestAResumedReviewerUsesTheOrdinarySessionDirectory(t *testing.T) {
 	omp := testbin.OMP(t)
 	dir := t.TempDir()
 	home, recorded, launch := filepath.Join(dir, "home"), filepath.Join(dir, "recorded"), filepath.Join(dir, "launch")
@@ -128,7 +128,7 @@ func TestAResumedReviewerKeepsItsLaunchDirectory(t *testing.T) {
 		role claim.Role
 		want string
 	}{
-		{claim.RoleReviewer, launch},
+		{claim.RoleReviewer, recorded},
 		{claim.RoleTester, recorded},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {

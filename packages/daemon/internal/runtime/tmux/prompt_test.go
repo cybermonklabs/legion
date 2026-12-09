@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -38,7 +39,7 @@ func TestInnerCommand(t *testing.T) {
 		"/opt/oh-my-pi/18.0.3/omp --model @default --mode rpc --append-system-prompt "+promptFile; got != want {
 		t.Errorf("fresh: got %q, want %q", got, want)
 	}
-	resuming := runtime.SpawnSpec{ResumeSessionFile: "/state/trees/x/.omp/s 1.jsonl"}
+	resuming := runtime.SpawnSpec{Role: claim.RoleReviewer, ResumeSessionFile: "/state/trees/x/.omp/s 1.jsonl"}
 	if got, want := innerCommand([]string{"env", "K=v", "--"}, "/opt/oh-my-pi/18.0.3/omp", resuming, "/state dir/secrets/p-system-prompt.md"),
 		"env 'K=v' -- /opt/oh-my-pi/18.0.3/omp --model @default --resume='/state/trees/x/.omp/s 1.jsonl' --mode rpc --append-system-prompt '/state dir/secrets/p-system-prompt.md'"; got != want {
 		t.Errorf("resumed: got %q, want %q", got, want)

@@ -1,15 +1,14 @@
 package tmux
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // innerCommand is the Oh My Pi command the shim runs for spec. It names the model and enters
-// RPC mode with the prompt file. A resume names the recorded session file. The reviewer keeps
-// the pane's launch directory on resume. The model is quoted when necessary, and @default is bare.
+// RPC mode with the prompt file. A resume names the recorded session file.
+// The model is quoted when necessary, and @default is bare.
 func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {
 	model := spec.OhMyPiModel()
 	if model != runtime.OhMyPiDefaultModel {
@@ -18,15 +17,12 @@ func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, pr
 	resume := ""
 	if spec.ResumeSessionFile != "" {
 		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile)
-		if spec.Role == claim.RoleReviewer {
-			resume += " --resume-in-cwd"
-		}
 	}
 	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }
 
 // shimShellCommand is the pane's shell command: PATH exported first, then a `cd` into start, the
-// directory the pane starts its agent in (Runtime.startDir), then
+// workspace the pane starts its agent in (Runtime.workspaceDir), then
 // `legion worker-shim` dialing the daemon's stream listener with the pane's boot token file, around
 // the inner command (runtime-tmux.ts:589-601). With provider keys, the shim is also pointed at the
 // daemon-held directory whose files it exports into OMP's environment alone

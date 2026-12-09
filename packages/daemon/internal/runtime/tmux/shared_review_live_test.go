@@ -103,10 +103,7 @@ func TestSharedReviewerInTmuxLive(t *testing.T) {
 		}
 		return f.Run(ws.Dir, git, "rev-parse", "HEAD") + "\n" + string(data)
 	}
-	startDir, err := ReviewerStartDir(r.stateDir, issue)
-	if err != nil {
-		t.Fatal(err)
-	}
+	startDir := ws.Dir
 
 	spec := r.sharedReviewSpec(t, issue, repo, git, head, base)
 	// The daemon writes the panes' launcher directory at its boot; the pane's `legion` is its
@@ -351,7 +348,7 @@ func (p *sharedReviewProof) launch(n int, loc runtime.Locator, git, dir, startDi
 		}
 	}
 	if cwd != startDir {
-		p.t.Fatalf("launch %d's agent works in %s, want the reviewer's own directory %s, outside the workspace %s", n, cwd, startDir, dir)
+		p.t.Fatalf("launch %d's agent works in %s, want the issue workspace %s", n, cwd, startDir)
 	}
 	return l
 }

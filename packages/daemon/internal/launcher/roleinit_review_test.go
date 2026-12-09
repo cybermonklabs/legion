@@ -34,15 +34,11 @@ const (
 // and the PATH whose git role-init and the agents run.
 type reviewStagePlan struct{ Self, Mount, Path string }
 
-// A reviewer is told the issue workspace (LEGION_WORKSPACE), as every role of the pod is, and its
-// shim starts in the reviewer's own start directory (reviewerStartDir) rather than in that
-// workspace, so nothing the workspace holds is in the directories its agent discovers project
-// configuration in. The workspace holds a benign project setting (.omp/config.yml): the reviewer's
-// start directory and its ancestors hold none, and the control is the tester and the implementer,
-// which start in the workspace and do see it. The reviewer starts though it is the first role on
-// the volume and no shim has yet made the TMPDIR on the volume that every role is told. The
-// reviewer reads each recorded head through the workspace it is told, even after another role
-// moves the local branch; a missing commit stops role initialization before its shim starts.
+// A reviewer starts in the issue workspace (LEGION_WORKSPACE), as every role of the pod does, and
+// sees its benign project setting (.omp/config.yml). It starts though it is the first role on the
+// volume and no shim has yet made the TMPDIR on the volume that every role is told. The reviewer
+// reads each recorded head through the workspace it is told, even after another role moves the
+// local branch; a missing commit stops role initialization before its shim starts.
 // Successful preparation logs the verified head and base, while a refused preparation logs no
 // success. A retired review clone an earlier build kept on the volume stays there, and no role,
 // the reviewer included, sees it or writes through its cover to the volume. The implementer's
@@ -84,15 +80,15 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	for _, want := range []struct{ key, value, why string }{
 		{"stage tmpdir-before", "absent", "nothing made the roles' TMPDIR on the volume before the reviewer, the first role, started"},
 		{"stage reviewer status", "0", "the reviewer starts"},
-		{"agent-reviewer pwd", reviewerStartDir(), "the reviewer starts in its own start directory"},
+		{"agent-reviewer pwd", report["stage workspace"], "the reviewer starts in the issue workspace"},
 		{"agent-reviewer workspace", report["stage workspace"], "the reviewer is told the issue workspace"},
-		{"agent-reviewer project-config", "none", "no directory the reviewer's agent discovers project configuration in holds the workspace's"},
+		{"agent-reviewer project-config", filepath.Join(report["stage workspace"], ".omp"), "the reviewer sees the workspace's project setting"},
 		{"agent-reviewer reviews", "0", "the reviewer sees no retired review clone"},
 		{"agent-reviewer planted", "written", "what the reviewer writes there lands on its own cover"},
 		{"stage reviewer-planted", "absent", "what the reviewer writes there never reaches the volume"},
 		{"agent-reviewer file", `"base\nfirst\n"`, "the first reviewer reads the pinned file"},
 		{"stage reviewer2 status", "0", "the next reviewer starts"},
-		{"agent-reviewer2 pwd", reviewerStartDir(), "the next reviewer starts in the same start directory"},
+		{"agent-reviewer2 pwd", report["stage workspace"], "the next reviewer starts in the issue workspace"},
 		{"agent-reviewer2 file", `"base\nfirst\nsecond\n"`, "the next reviewer reads the newer pinned file"},
 		{"agent-reviewer2 reviews", "0", "the next reviewer sees no retired review clone"},
 		{"stage reviewer3 status", "none", "a missing review commit stops the launch"},

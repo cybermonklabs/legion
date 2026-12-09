@@ -50,9 +50,9 @@ import (
 // $LEGION_TEST_FALLBACK_ON, or fails with a message on stderr and exit 1 under
 // $LEGION_TEST_FALLBACK_FAIL. `--version` prints omp/18.18.6 on its first line, or fails under
 // $LEGION_TEST_VERSION_FAIL, or sleeps (`exec sleep 30`) under $LEGION_TEST_VERSION_SLOW, so only
-// a stop ends it; `--help` prints a flags table that lists --session-id and --resume-in-cwd, or,
-// under $LEGION_TEST_NO_SESSION_ID or $LEGION_TEST_NO_RESUME_IN_CWD, one that lists neither
-// respective flag but mentions it in a description, or fails under $LEGION_TEST_HELP_FAIL, or
+// a stop ends it; `--help` prints a flags table that lists --session-id, or, under
+// $LEGION_TEST_NO_SESSION_ID, one that mentions it only in a description, or fails under
+// $LEGION_TEST_HELP_FAIL, or
 // sleeps the same way under $LEGION_TEST_HELP_SLOW. With $LEGION_TEST_WAITING set, each run that
 // waits appends there what it is once it waits, after its trap is set where it has one: `config get
 // <overlay>` for a read under a `slow` or `refuses-late` overlay, `omp --version` and `omp --help`
@@ -117,11 +117,6 @@ case "$*" in
     printf '      --fork=<value>        Start a session under a new id, as --session-id does\n'
   else
     printf '      --session-id=<value>  Start a new session under this id (a lowercase UUID)\n'
-  fi
-  if [ -n "${LEGION_TEST_NO_RESUME_IN_CWD:-}" ]; then
-    printf '      --fork=<value>        Resume in the current working directory, as --resume-in-cwd does\n'
-  else
-    printf '      --resume-in-cwd        Resume in the current working directory\n'
   fi ;;
 "--mode rpc --no-session --no-extensions --no-skills --no-rules --no-lsp --no-tools")
   if [ -n "${LEGION_TEST_SESSION_ACCEPTS:-}" ]; then exit 0; fi
@@ -212,9 +207,9 @@ func inImage(t *testing.T, contract, omp string) image {
 	return roots
 }
 
-// ompMarks are the OK line's omp-version, omp-session-id, and omp-resume-in-cwd marks under a
-// stubbed image whose omp prints omp/18.18.6 for --version and lists both flags in its help.
-const ompMarks = " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken"
+// ompMarks are the OK line's omp-version and omp-session-id marks under a stubbed image whose omp
+// prints omp/18.18.6 for --version and lists --session-id in its help.
+const ompMarks = " omp-version=omp/18.18.6 omp-session-id=taken"
 
 // capabilityMarks are the OK line's marks after agent-models under a stubbed image whose omp
 // says model fallback is off, with ompMarks after them.
@@ -567,11 +562,11 @@ func TestProbeImageMarksTheOKLineWithTheModelFallbackItRead(t *testing.T) {
 	})
 }
 
-// The OK line's omp-session-id and omp-resume-in-cwd marks say whether the image's Oh My Pi's own
-// help lists each flag. A description alone does not count. A help read that fails makes each mark
-// unread; the probe still prints its OK line and the daemon that selects an OMP reviewer decides.
-// A version it cannot read is unread the same way.
-func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T) {
+// The OK line's omp-session-id mark says whether the image's Oh My Pi's own help lists the flag.
+// A description alone does not count. A help read that fails makes the mark unread; the probe
+// still prints its OK line and the daemon that sets an exchange audience decides. A version it
+// cannot read is unread the same way.
+func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionID(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
@@ -581,15 +576,13 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T
 		marks    string
 		warnings []string
 	}{
-		{"both taken", nil, " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken", nil},
-		{"session ID absent", []string{"LEGION_TEST_NO_SESSION_ID"}, " omp-version=omp/18.18.6 omp-session-id=absent omp-resume-in-cwd=taken", nil},
-		{"resume in cwd absent", []string{"LEGION_TEST_NO_RESUME_IN_CWD"}, " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=absent", nil},
-		{"help unread", []string{"LEGION_TEST_HELP_FAIL"}, " omp-version=omp/18.18.6 omp-session-id=unread omp-resume-in-cwd=unread",
+		{"session ID taken", nil, " omp-version=omp/18.18.6 omp-session-id=taken", nil},
+		{"session ID absent", []string{"LEGION_TEST_NO_SESSION_ID"}, " omp-version=omp/18.18.6 omp-session-id=absent", nil},
+		{"help unread", []string{"LEGION_TEST_HELP_FAIL"}, " omp-version=omp/18.18.6 omp-session-id=unread",
 			[]string{
 				"legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=unread, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: " + omp + " --help exited 1: fake omp: --help failed\n",
-				"legion probe-image: whether Oh My Pi takes --resume-in-cwd not read; the OK line says omp-resume-in-cwd=unread, which a daemon whose worker_backends.reviewer is omp refuses: " + omp + " --help exited 1: fake omp: --help failed\n",
 			}},
-		{"version unread", []string{"LEGION_TEST_VERSION_FAIL"}, " omp-version=unread omp-session-id=taken omp-resume-in-cwd=taken",
+		{"version unread", []string{"LEGION_TEST_VERSION_FAIL"}, " omp-version=unread omp-session-id=taken",
 			[]string{"legion probe-image: Oh My Pi's version not read; the OK line says omp-version=unread: " + omp + " --version exited 1: fake omp: --version failed\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1006,14 +999,14 @@ func TestProbeImageJudgesEachStepByTheDeadlineAsItReturns(t *testing.T) {
 	}
 }
 
-// A read of the OK line's omp-version, omp-session-id, or omp-resume-in-cwd mark that the probe's
+// A read of the OK line's omp-version or omp-session-id mark that the probe's
 // deadline cuts has no verdict, like every other check: the deadline stops the read's process
 // group, so its failure may be the deadline's own doing, and an unread mark would be refused for
 // good by a daemon that needs it. The probe exits 75 naming the read, prints no OK line, and warns
 // of no unread mark. A read is cut once it waits; the help read that follows a cut version read is
 // kept from starting once the context has ended. In each row the deadline passes once the read it
 // cuts has logged that it waits (probeImageCutOnceLogged). A read that fails before the deadline
-// is still unread on the OK line, exit 0 (TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags).
+// is still unread on the OK line, exit 0 (TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionID).
 func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
@@ -1023,8 +1016,8 @@ func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 		// noVerdict are what the no-verdict line holds.
 		noVerdict []string
 	}{
-		{"a help read the deadline cuts", "LEGION_TEST_HELP_SLOW", "omp --help", []string{"omp-session-id: " + omp + " --help", "omp-resume-in-cwd: "}},
-		{"a version read the deadline cuts", "LEGION_TEST_VERSION_SLOW", "omp --version", []string{"omp-version: " + omp + " --version", "omp-session-id: ", "omp-resume-in-cwd: "}},
+		{"a help read the deadline cuts", "LEGION_TEST_HELP_SLOW", "omp --help", []string{"omp-session-id: " + omp + " --help"}},
+		{"a version read the deadline cuts", "LEGION_TEST_VERSION_SLOW", "omp --version", []string{"omp-version: " + omp + " --version", "omp-session-id: "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(tc.env, "1")
@@ -1048,7 +1041,6 @@ func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 			for _, warning := range []string{
 				"legion probe-image: Oh My Pi's version not read;",
 				"legion probe-image: whether Oh My Pi takes --session-id not read;",
-				"legion probe-image: whether Oh My Pi takes --resume-in-cwd not read;",
 			} {
 				if strings.Contains(stderr, warning) {
 					t.Errorf("stderr = %q, want no warning %q of a mark the deadline cut", stderr, warning)
@@ -1474,7 +1466,7 @@ func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing
 		{name: "the help read", setup: func(t *testing.T, img image) []string {
 			t.Setenv("LEGION_TEST_HELP_FAIL", "1")
 			return img.flags()
-		}, unset: exits(0, "omp-session-id=unread", "omp-resume-in-cwd=unread"), same: true},
+		}, unset: exits(0, "omp-session-id=unread"), same: true},
 		{name: "a role's overlays", setup: func(t *testing.T, img image) []string {
 			// No PI_CONFIG_FILES of the caller's ahead of the merger's own file.
 			t.Setenv("PI_CONFIG_FILES", "")

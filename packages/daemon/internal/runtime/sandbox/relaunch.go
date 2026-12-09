@@ -464,7 +464,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			l.kept = &kept
 		}
 	}
-	// A reviewer needs a pod at the contract floor or above and the configured image.
+	// A reviewer needs a pod at the contract floor or above.
 	// Other roles can work in an older pod until its update round replaces it.
 	if !replace {
 		if err := r.reviewerAwaitsReplacement(l, s, pod); err != nil {
@@ -1022,20 +1022,15 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
 }
 
-// reviewerAwaitsReplacement refuses a reviewer's launch into a kept pod that cannot serve the
-// verified reviewer: a pod below the contract floor, with the floor's reason, or else a pod on
-// another worker image than the configured one, with the image's reason (reviewerImageDrift). The
-// issue's update round replaces the pod.
+// reviewerAwaitsReplacement refuses a reviewer's launch into a kept pod below the contract floor.
+// The issue's update round replaces the pod.
 func (r *Runtime) reviewerAwaitsReplacement(l launch, s *sandbox, pod *corev1.Pod) error {
 	if l.spec.Role != claim.RoleReviewer {
 		return nil
 	}
 	reason, below := r.floorDrift(s.Spec.PodTemplate.Metadata.Annotations)
 	if !below {
-		reason = r.reviewerImageDrift(pod)
-		if reason.Kind == "" {
-			return nil
-		}
+		return nil
 	}
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
 		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),

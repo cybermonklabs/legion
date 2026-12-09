@@ -117,13 +117,9 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	return runRoleShim(stop, cfg, exits)
 }
 
-// roleWorkspace readies the directory each issue role starts in, in the role's own namespace once
-// it is built. Every role but the reviewer starts in the issue workspace that LEGION_WORKSPACE
-// names. The reviewer starts in reviewerStartDir instead, a directory of its own temporary
-// filesystem that holds no repository, so its agent loads no project configuration, extension,
-// hook, command or MCP server from the workspace; its LEGION_WORKSPACE still names the issue
-// workspace, which its verified reader and its tools read by that path. Before a reviewer with a
-// recorded head starts, its read credential fills any launch commit the shared object store lacks
+// roleWorkspace readies the issue workspace that LEGION_WORKSPACE names and starts each role
+// there, in the role's own namespace once it is built. Before a reviewer with a recorded head
+// starts, its read credential fills any launch commit the shared object store lacks
 // (prepareReviewObjects), each git of that fetch in the role's own unprivileged user namespace, as
 // the role's shim runs (enterRoleUserNamespace), where the covers role-init made are locked. This
 // runs as the reviewer's role-init, after the launcher has answered the start, so the wait counts
@@ -143,18 +139,13 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 			return err
 		}
 	}
-	start := dir
 	if cfg.Role == string(claim.RoleReviewer) {
 		if err := prepareReviewObjects(ctx, dir); err != nil {
 			return err
 		}
-		start = reviewerStartDir()
-		if err := workspace.MakeReviewerStartDir(start); err != nil {
-			return err
-		}
 	}
-	if err := os.Chdir(start); err != nil {
-		return fmt.Errorf("start the role in %s: %w", start, err)
+	if err := os.Chdir(dir); err != nil {
+		return fmt.Errorf("start the role in %s: %w", dir, err)
 	}
 	return nil
 }

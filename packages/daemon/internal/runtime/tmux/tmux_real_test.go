@@ -983,7 +983,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
-	reviewerDir, err := ReviewerStartDir(r.stateDir, spec.Issue)
+	reviewerDir, err := WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1200,30 +1200,6 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	for _, argv := range r.recorded()[before:] {
 		if v := verb(argv); v == "new-window" || v == "split-window" {
 			t.Errorf("a resume of a missing session opened a pane: %q", argv)
-		}
-	}
-}
-
-// A reviewer resume checks the configured invocation before it opens a pane. The configured
-// command below cannot answer --help, so the refusal is observed from Runtime.Resume; a pane
-// opening would be an externally visible partial launch.
-func TestRealTmuxReviewerResumeRefusesAnUnreadInvocationBeforeOpeningAPane(t *testing.T) {
-	r := newRig(t)
-	ctx := testwait.Context(t)
-	rt := r.newRuntime(func(o *Options) {
-		o.Launchers = ompOnly("/bin/false")
-	})
-	spec := r.spec("LEGION-2", "LEGION-2", claim.RoleReviewer)
-	spec.ResumeSessionFile = filepath.Join(r.dir, "recorded", "2026-12-03T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
-	writeSession(t, spec.ResumeSessionFile, time.Now())
-
-	before := len(r.recorded())
-	if _, err := rt.Resume(ctx, nil, spec); err == nil || !strings.Contains(err.Error(), "could not be checked for --resume-in-cwd") {
-		t.Fatalf("Resume = %v, want a refusal from the configured invocation", err)
-	}
-	for _, argv := range r.recorded()[before:] {
-		if v := verb(argv); v == "new-window" || v == "split-window" {
-			t.Errorf("a reviewer resume whose invocation could not be checked opened a pane: %q", argv)
 		}
 	}
 }

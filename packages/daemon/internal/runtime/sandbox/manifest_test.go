@@ -3720,7 +3720,7 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerFresh.spec.Generation))},
 		{"a reviewer that resumes", reviewerResumed, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
-			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerResumed.spec.Generation))},
+			"--resume="+resumeSession, "--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerResumed.spec.Generation))},
 		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "checker-model",
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},

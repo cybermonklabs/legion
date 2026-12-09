@@ -58,10 +58,10 @@ func withPromptFile(t *testing.T, argv []string, text string) []string {
 	return argv
 }
 
-// Reviewer resumes keep the launch directory. The same recorded session resumed as another role
-// follows its saved directory, and a fresh reviewer starts in its launch directory. Each outcome
-// is observed from the pinned Oh My Pi process rather than its assembled argv.
-func TestOnlyAResumedSandboxReviewerKeepsItsLaunchDirectory(t *testing.T) {
+// Reviewer resumes follow the session's saved directory, as another role's do, and a fresh reviewer
+// starts in its launch directory. Each outcome is observed from the pinned Oh My Pi process rather
+// than its assembled argv.
+func TestASandboxReviewerUsesTheOrdinarySessionDirectory(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)
 	dir := t.TempDir()
@@ -129,8 +129,8 @@ func TestOnlyAResumedSandboxReviewerKeepsItsLaunchDirectory(t *testing.T) {
 	if got := run(t, claim.RoleTester, true); got != recorded {
 		t.Fatalf("resumed tester cwd = %q, want the saved directory %s", got, recorded)
 	}
-	if got := run(t, claim.RoleReviewer, true); got != launchDir {
-		t.Errorf("resumed reviewer cwd = %q, want the launch directory %s", got, launchDir)
+	if got := run(t, claim.RoleReviewer, true); got != recorded {
+		t.Errorf("resumed reviewer cwd = %q, want the saved directory %s", got, recorded)
 	}
 	if got := run(t, claim.RoleReviewer, false); got != launchDir {
 		t.Errorf("fresh reviewer cwd = %q, want the launch directory %s", got, launchDir)
