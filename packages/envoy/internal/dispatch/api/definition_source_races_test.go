@@ -32,7 +32,8 @@ func (f *definitionSourceVisibilityFlip) TraceQueryStart(ctx context.Context, _ 
 	return ctx
 }
 
-func (f *definitionSourceVisibilityFlip) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (f *definitionSourceVisibilityFlip) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
 
 func TestDefinitionReplyWhoseSourceBecomesHiddenAfterPreflightAnswersAsMissing(t *testing.T) {
 	t.Parallel()

@@ -820,18 +820,18 @@ func (r *intakeRig) holdRunner(key string) (release func()) {
 // hand-backs and their count; armed deadlines; deferred and made calls; wakes sent, handled and
 // waiting; and the log's length. stored remains the newest sequence across both forms.
 type rigState struct {
-	pending                               uint64
-	ackPending                            int
-	delivered, acknowledged               uint64
-	deliveredStream, acknowledgedStream   uint64
-	stored                                uint64
-	storedPublic, storedPrivate            uint64
+	pending                                           uint64
+	ackPending                                        int
+	delivered, acknowledged                           uint64
+	deliveredStream, acknowledgedStream               uint64
+	stored                                            uint64
+	storedPublic, storedPrivate                       uint64
 	privateDeliveredStream, privateAcknowledgedStream uint64
-	busy                                  bool
-	parked, handBacks, armed              int
-	deferred, made                        int
-	wakesSent, wakesHandled, wakesWaiting int
-	logged                                int
+	busy                                              bool
+	parked, handBacks, armed                          int
+	deferred, made                                    int
+	wakesSent, wakesHandled, wakesWaiting             int
+	logged                                            int
 }
 
 // idle reports whether s is a state quiet answers true for, once it holds across the barriers:
