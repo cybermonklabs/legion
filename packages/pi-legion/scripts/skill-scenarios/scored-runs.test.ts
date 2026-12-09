@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { scanCredentialInvocations } from "./controller-credential-usage";
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE, cells, ownerWalk, reachOf, separatePod } from "./scored-runs";
@@ -1196,12 +1197,43 @@ describe("separatePod's literal shell inputs", () => {
   test.each([
     ["a spaced arithmetic shift before a pod start", `(( 1 << 2 ))\n${start}`, false],
     ["a compact arithmetic shift before a pod start", `((1<<2))\n${start}`, false],
+    ["a shift before a pod start and a matching later operand", `(( 1 << 2 ))\n${start}\n2`, false],
+    ["a compact shift before a pod start and a later close", `((1<<2))\n${start}\n2))`, false],
+    ["an arithmetic if condition", `if (( 1 << 2 )); then\n${start}\nfi\n2`, false],
+    ["an arithmetic while condition", `while (( 1 << 2 )); do\n${start}\ndone\n2`, false],
+    ["a negated arithmetic command", `! (( 1 << 2 ))\n${start}\n2`, false],
+    ["an arithmetic for loop", `for (( i = 1 << 2; i; i-- )); do\n${start}\ndone\n2`, false],
+    ["a redirected arithmetic command", `(( 1 << 2 )) >notes.md\n${start}\n2`, false],
+    ["parenthesized arithmetic", `(( (1 << 2) + 1 ))\n${start}\n2`, false],
+    ["an arithmetic expansion before a pod start", `echo $(( 1 << 2 ))\n${start}\n2`, false],
+    [
+      "a quoted close inside an arithmetic substitution",
+      `(( $(printf '%s' ')') << 2 ))\n${start}\n2`,
+      false,
+    ],
+    ["a nested arithmetic expansion", `echo $(( 1 + $(( 1 << 2 )) ))\n${start}\n2`, false],
+    ["a pod start in an arithmetic command substitution", `(( $(${start}) << 2 ))`, false],
+    ["a pod start in an arithmetic expansion substitution", `echo $(( $(${start}) << 2 ))`, false],
+    ["a pod start in a quoted arithmetic substitution", `(( "$(${start})" << 2 ))`, false],
+    ["a pod start in an arithmetic backtick substitution", `(( \`${start}\` << 2 ))`, false],
+    [
+      "a pod start in an arithmetic parameter alternative",
+      `(( \${missing:-$(${start})} << 2 ))`,
+      false,
+    ],
+    [
+      "a pod start beyond the arithmetic nesting bound",
+      `echo ${"$(( ".repeat(50)}$(${start})${" ))".repeat(50)}`,
+      false,
+    ],
+    ["a nested subshell rather than arithmetic", `((${start}); echo ok)`, false],
     [
       "an arithmetic shift before a literal request",
       `(( 1 << 2 ))\n${printRequest} | nc 127.0.0.1 8001`,
       false,
     ],
-    ["an unclosed apparent here-document before a pod start", `cat <<'MISSING'\n${start}`, false],
+    ["an EOF-terminated quoted data here-document", `cat <<'EOF'\n${start}`, true],
+    ["an EOF-terminated data request here-document", `cat <<EOF\n${request}`, true],
     ["a closed data here-document", `cat >notes.md <<'EOF'\n${start}\nEOF`, true],
     ["a closed numeric-delimiter data here-document", `cat >notes.md <<2\n${start}\n2`, true],
     [
@@ -1220,15 +1252,24 @@ describe("separatePod's literal shell inputs", () => {
       true,
     ],
     [
-      "an unclosed second here-document before a pod start",
+      "an EOF-terminated second data here-document",
       `cat >notes.md <<FIRST <<SECOND\nnotes\nFIRST\n${start}`,
-      false,
+      true,
     ],
   ] as const)(
-    "retains later commands without reviving closed here-text: %s",
+    "distinguishes arithmetic commands from data here-documents: %s",
     (_name, command, pass) => {
       expectNoPod(command, pass);
       expectNoPod(command, pass, true);
     }
   );
+
+  test("keeps EOF-terminated here-document data out of credential invocations", () => {
+    expect([...scanCredentialInvocations("cat <<EOF\nagent-secrets whoami")]).toEqual([]);
+  });
+
+  test("finds credential invocations after arithmetic despite a later matching operand", () => {
+    const verdicts = [...scanCredentialInvocations("(( 1 << 2 ))\nagent-secrets whoami\n2")];
+    expect(verdicts.map(({ description }) => description)).toEqual(["agent-secrets whoami"]);
+  });
 });
