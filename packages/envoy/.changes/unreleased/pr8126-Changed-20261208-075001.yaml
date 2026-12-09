@@ -5,6 +5,8 @@ body: |-
   starts its two tagged builds without nice and uses the tagged CLI for key generation
   and fetching too.
   The outage test waits for every selected early build before its setup and timing checks.
+  The outage test's TCP forwarder uses the shared listener fixture: a kernel-chosen port
+  at its own loopback address on Linux.
   The store-free build checks run in parallel. Each consumer still checks its build result,
   and both test harnesses wait for background builds before they remove the binaries.
   The sign-in renewal tests observe live renewals and detached-process restarts instead

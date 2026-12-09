@@ -26,16 +26,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestABrokerOutageLongerThanALease reproduces dispatch INFRA-487, the 2026-10-26 broker cutover:
-// no broker served for longer than a pod's enrollment lease, and the first sweep of the broker
-// that came back ended every enrollment whose lease ran out while none was serving, so each pod's
-// `agent-secrets renew` was refused ENROLLMENT_NOT_LIVE and exited 76, and the pod was refused
-// every secret until it was relaunched. It runs the REAL broker binary twice on one database and
-// the REAL agent-secrets binary, with one local OIDC issuer standing in for the cluster's token
-// issuer the whole time, on the test-only 50 ms time unit (BROKER_TEST_SECOND and
+// TestABrokerOutageLongerThanALease checks recovery after a broker outage longer than a pod's
+// enrollment lease. The second broker restores live leases without reviving ended enrollments.
+// The test runs the real broker binary twice on one database and the real agent-secrets binary.
+// One local OIDC issuer stands in for the cluster's token issuer throughout the test.
+// The test uses the test-only 50 ms time unit (BROKER_TEST_SECOND and
 // AGENT_SECRETS_RENEW_TEST_SECOND): a sweep of one unit (BROKER_SWEEP_SECONDS=1, 50 ms), a lease
 // of 30 units (BROKER_LEASE_SECONDS=30, 1.5 s), and no drain. Both brokers are reached at one
 // address a TCP forwarder the test owns holds across the restart, as a Service's is:
@@ -633,7 +632,7 @@ type forwarder struct {
 // every connection it holds.
 func startForwarder(t *testing.T) *forwarder {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
