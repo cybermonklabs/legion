@@ -95,12 +95,16 @@ def status_field(text: str, field: str) -> str | None:
     "a\x1eTgid:\t1" must not pass for a `Tgid:` line.
 
     Linux escapes "\n" and "\\" in names; gVisor does not. Name is the first field and the only
-    free-text one, so read it from the front and every other field from the back to skip any
-    lines forged inside Name.
+    free-text one, so read it from the front. For every other field, start at the last Tgid:
+    line: the real Tgid follows Name, including any forged Tgid lines. This skips every line
+    forged inside Name even when the requested field, such as VmHWM on gVisor, is absent.
     """
     head = field + ":"
     lines = text.split("\n")
-    for line in lines if field == "Name" else reversed(lines):
+    if field != "Name":
+        last = max((i for i, line in enumerate(lines) if line.startswith("Tgid:")), default=0)
+        lines = lines[last:]
+    for line in lines:
         if line.startswith(head):
             return line[len(head) :].strip()
     return None
@@ -188,7 +192,7 @@ def tree_statuses(
     OSErrors.
 
     A process's name is whatever bytes it gave itself (prctl(PR_SET_NAME), /proc/self/comm, its
-    executable's file name). Linux escapes "\n" and "\\" in it; gVisor leaves them unescaped.
+    executable's file name).
     Decode invalid UTF-8 bytes as U+FFFD so a process's name cannot stop the walk.
     """
     found: list[str] = []
@@ -234,7 +238,7 @@ class Sample:
 
 
 def printable(name: str) -> str:
-    """Escape nonprintable name characters for the log, including newlines gVisor leaves raw."""
+    """Escape nonprintable name characters for the log."""
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in name)
 
 
