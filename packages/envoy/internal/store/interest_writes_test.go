@@ -31,7 +31,7 @@ func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testin
 	if err != nil {
 		t.Fatalf("plan the initial registration: %v", err)
 	}
-	seeded, err := reg.UpsertPlanned(live, Interest{SessionID: sessionID, MachineID: "m1", Dir: "/work/seed"}, seedPlan)
+	seeded, _, err := reg.UpsertPlanned(live, Interest{SessionID: sessionID, MachineID: "m1", Dir: "/work/seed"}, seedPlan, nil)
 	if err != nil {
 		t.Fatalf("seed the stored interest: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testin
 	canceled, cancel := context.WithCancel(live)
 	cancel()
 
-	_, err = reg.UpsertPlanned(canceled, Interest{SessionID: sessionID, MachineID: "m2", Dir: "/work/updated"}, plan)
+	_, _, err = reg.UpsertPlanned(canceled, Interest{SessionID: sessionID, MachineID: "m2", Dir: "/work/updated"}, plan, nil)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrInterestPlanConflict) {
 		t.Fatalf("UpsertPlanned answered %v after its preliminary read failed, want context.Canceled and not ErrInterestPlanConflict", err)
 	}

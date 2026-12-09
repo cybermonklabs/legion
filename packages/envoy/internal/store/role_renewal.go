@@ -45,6 +45,16 @@ type RoleRenewal struct {
 	// compare-and-swap, and one whose read or write failed, which the error RenewRoleClaims
 	// returns beside it names.
 	Renewed []string
+	// Dropped is each renewal of Set a claim landed under, which renewRoleClaim drops rather
+	// than retries. renewRoleClaim logs each such drop itself at INFO and records none here.
+	Dropped []DroppedRenewal
+}
+
+// DroppedRenewal is one renewal of a role's claim that a claim landed under between the renewal's
+// read and its write (renewRoleClaim): Role, and ReadRevision, the revision of the claim it read.
+type DroppedRenewal struct {
+	Role         string
+	ReadRevision uint64
 }
 
 // RenewRoleClaims stamps the moment clientInstanceID's process last answered on every claim
@@ -162,9 +172,13 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 // registration rather than serve a session that still holds another project's role. A claim of
 // another session and a role no record claims are none of its business, and neither is an error.
 // Each bucket call waits no longer than ctx (bus.BoundedOn; bus.Bounded for the fallback scan).
-func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds func(role string) bool) ([]string, error) {
+//
+// Its answer is the roles it freed (RefusedRoleRelease.Released); the scan of the role bucket is
+// logged at INFO by releaseRefusedRoleClaimsByScan and recorded in no field of it
+// (RefusedRoleRelease.ScanCause).
+func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds func(role string) bool) (RefusedRoleRelease, error) {
 	if holds == nil {
-		return nil, nil
+		return RefusedRoleRelease{}, nil
 	}
 	var topics []string
 	if row, ok := r.Cached(sessionID); ok {
@@ -196,7 +210,16 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 		slices.Sort(released)
 		released = slices.Compact(released)
 	}
-	return released, errors.Join(failures...)
+	return RefusedRoleRelease{Released: released}, errors.Join(failures...)
+}
+
+// RefusedRoleRelease is what ReleaseRefusedRoleClaims did. Released is the roles it freed,
+// sorted. ScanCause is the role claim copy's refusal that sends the release to a scan of the role
+// bucket (releaseRefusedRoleClaimsByScan), nil where it made none; the scan logs it at INFO and
+// sets no field here.
+type RefusedRoleRelease struct {
+	Released  []string
+	ScanCause error
 }
 
 // releaseRefusedRoleClaimsByScan is ReleaseRefusedRoleClaims' fallback while the role claim copy

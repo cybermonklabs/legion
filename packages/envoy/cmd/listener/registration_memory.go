@@ -1,0 +1,144 @@
+package main
+
+// registrationCause is one cause that sends a session's registration to the full path: a change
+// of what the session asks, or a repair a full registration makes, which the registration this
+// listener keeps of the session no longer holds. Each is a member of registrationCauses.
+type registrationCause int
+
+const (
+	causeFieldChanged registrationCause = iota + 1
+	causePrincipalChanged
+	causeAdmissionMoved
+	causeNothingKept
+	causeEntryWrittenByAnother
+	causeInterestRowMoved
+	causeKnownRecordNotStored
+	causePlanDiffers
+	causeReturnFromUnresponsive
+	causeGrantRefused
+	causeWarningsDiffer
+	causeFilterUnconfirmed
+	causeConsumerMissing
+	causeConsumerMissingOffRelay
+	causeConsumerRecreated
+	causeConsumerDeletedAndCreated
+	causeConsumerUnconfirmed
+	causeDeleteRepairUnanswered
+	causeDeleteRepairReadFailed
+	causeFormerHolderUnnarrowed
+	causeLeftOutTopic
+)
+
+// causeReach is how a cause reaches the listener that answers the session's registrations, one
+// bit for each way: by a revision that listener compares at each registration (the entry's by its
+// compare-and-swap, the interest row's in its cache, the known record's by the fence), in the task
+// that holds the machine's durable binding and relays the session (local), or by the decision's own
+// read at each registration.
+type causeReach uint8
+
+const (
+	reachRevision causeReach = 1 << iota
+	reachLocal
+	reachDecision
+)
+
+// registrationCauseEntry is one member of registrationCauses: the cause, what it is, where it
+// arises, and how it reaches the answering listener.
+type registrationCauseEntry struct {
+	cause   registrationCause
+	what    string
+	arises  string
+	reaches causeReach
+}
+
+// registrationCauses is every cause of a full registration, one entry for each.
+var registrationCauses = []registrationCauseEntry{
+	{cause: causeFieldChanged, what: "a request field of the full-path class changed, or plugin or plugin_version changed while delivery.consumer is false",
+		arises: "the request (subscribeFieldClasses)", reaches: reachDecision},
+	{cause: causePrincipalChanged, what: "the principal or the token's projects changed",
+		arises: "requestPrincipal, registeringProjects", reaches: reachDecision},
+	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
+		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
+	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, a mark, a 503 after registrationPlanAttempts, any answer but 200",
+		arises: "the listener's own memory of the session", reaches: reachLocal},
+	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's PutClearingGap, an edge renewal, a gap mark set or cleared, a delete or a reap on any listener, a lapse",
+		arises: "session.SessionRegistry's other writes and deletes", reaches: reachRevision},
+	{cause: causeInterestRowMoved, what: "the interest row moved: an unsubscribe, an admin delete, a claim's or a takeover's SetRoleWithPrevious, an edge prune, another listener's registration, the interest reaper's stop",
+		arises: "those writers of the interest bucket", reaches: reachRevision},
+	{cause: causeKnownRecordNotStored, what: "the known record not stored: ErrRecordStands or ErrKnownSessionsUnavailable at the last full registration, or a principal an earlier build left unrecorded",
+		arises: "answerRegistration, handoverRefusal", reaches: reachLocal | reachDecision | reachRevision},
+	{cause: causePlanDiffers, what: "the plan from the cache differs: a controller lane lost by a freed claim, a private-subject topic, a left-out topic, the edge's hold",
+		arises: "store.Registry's planning (controllerLaneRoles, mergeForUpsert), planWithoutLeftOut, edgeTopicHold.holdPlan", reaches: reachDecision},
+	{cause: causeReturnFromUnresponsive, what: "a return from unresponsive",
+		arises: "the session copy's Lookup", reaches: reachDecision},
+	{cause: causeGrantRefused, what: "the delivery grant refused",
+		arises: "sessionDelivery.grantRefused", reaches: reachDecision},
+	{cause: causeWarningsDiffer, what: "the uncaptured warnings the held subjects give differ from the kept answer's, either way",
+		arises: "bus.Client.DeployedStreamCaptures", reaches: reachDecision},
+	{cause: causeFilterUnconfirmed, what: "a consumer filter write whose fence ends unconfirmed: left unjudged, on an older interest row, the session's lock not free, or a step that did not answer, an unsubscribe's or the admin route's refollow and the unsubscribe route's retry among them",
+		arises: "any listener's settle, refollow, takeover narrowing, repair or relay settle (fenceFilterWrite, storedFilterWrite)", reaches: reachRevision | reachLocal},
+	{cause: causeConsumerMissing, what: "the consumer missing at the relay: paused with no consumer, a grant refused at a restart, an edge run ended with no admission, a run that ended",
+		arises: "the relay, which runs only in the task that holds the durable binding (sessionRelays.restartFailed, relayRun.ended)", reaches: reachLocal},
+	{cause: causeConsumerMissingOffRelay, what: "the consumer missing, met outside the relay: a filter step that finds no consumer, or a delete's repair whose Ensure was answered with an error",
+		arises: "any listener (storedFilterStep; repairRegistered after deleteConsumer)", reaches: reachRevision},
+	{cause: causeConsumerRecreated, what: "the consumer created again at a new start: RestartAtFloor in the relay, or a repair's create after a registration",
+		arises: "the relay in the binding task; the registering listener, whose entry write moves the revision", reaches: reachLocal | reachRevision},
+	{cause: causeConsumerDeletedAndCreated, what: "the consumer deleted and created again by another listener's session reaper, clean stop or consumer sweep",
+		arises: "the repairing listener (deleteConsumer, repairRegistered)", reaches: reachLocal | reachRevision},
+	{cause: causeConsumerUnconfirmed, what: "the consumer unconfirmed by the registration's own repair: its read failed, its Ensure failed or did not answer, or its read found no record or a row below the one written",
+		arises: "the registering listener, in its own full registration (confirmRegistered)", reaches: reachLocal | reachRevision},
+	{cause: causeDeleteRepairUnanswered, what: "a repair after a delete whose Ensure did not answer",
+		arises: "any listener's session reaper, clean stop or consumer sweep (deleteConsumer)", reaches: reachRevision},
+	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed, or found no record on a replica that lags",
+		arises: "any listener's session reaper, clean stop or consumer sweep (registeredTarget)", reaches: reachRevision},
+	{cause: causeFormerHolderUnnarrowed, what: "a former holder's consumer filter left unnarrowed by a takeover",
+		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},
+	{cause: causeLeftOutTopic, what: "a left-out topic in the stored row or record, which an earlier build stored",
+		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
+}
+
+// subscribeFieldClass is what a field of POST /v1/interests/subscribe's body
+// (listenerwire.SubscribeRequest, SubscribeDelivery and SubscribeResume) does to the path the
+// registration takes. Each field has one class (subscribeFieldClasses).
+type subscribeFieldClass int
+
+const (
+	// fieldFullPathCause is a field whose change sends the registration to the full path.
+	fieldFullPathCause subscribeFieldClass = iota + 1
+	// fieldRidesEntryWrite is a field only the session entry holds, which the one write of an
+	// unchanged registration carries.
+	fieldRidesEntryWrite
+	// fieldRidesEntryWriteWhileConsumer rides the one write while delivery.consumer is true, and is
+	// a full-path cause while it is false.
+	fieldRidesEntryWriteWhileConsumer
+	// fieldNoChange is a field whose change is no change of the registration: the session's key,
+	// and the resume point.
+	fieldNoChange
+	// fieldHolder holds fields of their own, each classed one by one.
+	fieldHolder
+	// fieldRefusedBeforeEitherPath is a field the route refuses before either path runs.
+	fieldRefusedBeforeEitherPath
+)
+
+// subscribeFieldClasses is the class of each field of the subscribe body, by its JSON path from
+// listenerwire.SubscribeRequest.
+var subscribeFieldClasses = map[string]subscribeFieldClass{
+	"session_id":                fieldNoChange,
+	"dir":                       fieldFullPathCause,
+	"topics":                    fieldFullPathCause,
+	"port":                      fieldRefusedBeforeEitherPath,
+	"title":                     fieldFullPathCause,
+	"capabilities":              fieldFullPathCause,
+	"self_subscribed":           fieldRidesEntryWrite,
+	"host":                      fieldRidesEntryWrite,
+	"tmux_place":                fieldRidesEntryWrite,
+	"plugin":                    fieldRidesEntryWriteWhileConsumer,
+	"plugin_version":            fieldRidesEntryWriteWhileConsumer,
+	"client_instance_id":        fieldFullPathCause,
+	"delivery":                  fieldHolder,
+	"delivery.consumer":         fieldFullPathCause,
+	"delivery.epoch":            fieldFullPathCause,
+	"delivery.resume":           fieldNoChange,
+	"delivery.resume.stream_id": fieldNoChange,
+	"delivery.resume.seq":       fieldNoChange,
+}

@@ -548,7 +548,8 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 	if h == nil {
 		return nil, nil
 	}
-	released, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	released := release.Released
 	for _, role := range released {
 		h.logger.Warn("edge listener released a role claim of a project the session's token does not list",
 			slog.String("session_id", h.sessionID), slog.String("role", role), slog.Any("projects", h.projects))
@@ -792,7 +793,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 	owns := func(entry session.SessionEntry) bool {
 		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
 	}
-	if err := sessions.RenewWithin(ctx, h.sessionID, owns); err != nil {
+	if err := sessions.RenewWithin(ctx, h.sessionID, owns, nil); err != nil {
 		h.logger.Warn("edge listener could not renew the session's entry through the repository outage",
 			slog.String("session_id", h.sessionID), slog.String("error", err.Error()))
 	}
@@ -1088,7 +1089,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			continue
 		}
 		removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
-		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{})
+		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{}, nil)
 		if err != nil {
 			cancel()
 			unremoved[item.SessionID] = true
@@ -1098,7 +1099,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			}
 			continue
 		}
-		recordFollowedTopics(removeCtx, d, item.SessionID, logger)
+		recordFollowedTopics(removeCtx, d, item.SessionID, nil, logger)
 		cancel()
 		d.consumers.refollow(ctx, d, item.SessionID)
 		logger.Info("edge listener removed the interests of a repository that left the session's projects",

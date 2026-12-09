@@ -407,7 +407,11 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
 	}
-	if err := m.consumers.UpdateFilter(ctx, sessionID, filter); err != nil {
+	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	if m.afterFilterUpdate != nil {
+		m.afterFilterUpdate()
+	}
+	if err != nil {
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return 0, filterWriteSettled, nil
 		}

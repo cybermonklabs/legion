@@ -386,7 +386,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if _, recorded := known.Get("ses_sender"); recorded {
 		t.Error("a store whose bucket is not open answered a record")
 	}
-	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}, nil); err != nil {
 		t.Errorf("a write to a store whose bucket is not open answered %v, want nil: it writes nothing and fails nothing", err)
 	}
 }

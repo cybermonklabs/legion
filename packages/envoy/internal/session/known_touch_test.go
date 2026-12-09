@@ -124,7 +124,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	client := setupNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
+	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -185,7 +185,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
+	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()

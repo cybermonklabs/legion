@@ -74,7 +74,7 @@ func TestAReleaseSetFreesAClaimTheCopyLostWithOneReadPerRole(t *testing.T) {
 	assertInterestTopicsForSession(t, rig.reg, holder, contracts.RoleTopicPrefix+kept, contracts.RoleTopicPrefix+lost)
 	counting := countRoleBucketCalls(t, rig.reg, &sweepRoleKeyValue{})
 
-	if _, err := rig.reg.Remove(context.Background(), holder, nil, releasedByItsProcess); err != nil {
+	if _, err := rig.reg.Remove(context.Background(), holder, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("deregister %s: %v", holder, err)
 	}
 	gets, deletes := counting.totals()
@@ -136,7 +136,7 @@ func TestAReleaseUnderARefusingViewFreesEveryClaim(t *testing.T) {
 		}
 		counting := countRoleBucketCalls(t, reg, &sweepRoleKeyValue{})
 
-		if _, err := reg.Remove(ctx, holder, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(ctx, holder, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("deregister %s: %v", holder, err)
 		}
 		scans := counting.scans()

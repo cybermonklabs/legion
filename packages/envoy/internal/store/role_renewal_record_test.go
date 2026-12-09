@@ -150,7 +150,7 @@ func beat(rig *repairRig) time.Time {
 // route's own write returns it, which is the row it hands RenewRoleClaims.
 func registered(t *testing.T, reg *Registry, sessionID string, topics ...string) Interest {
 	t.Helper()
-	row, err := reg.UpsertWithin(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, topics)
+	row, err := reg.UpsertWithin(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, topics, nil)
 	if err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
@@ -169,7 +169,7 @@ func controllerRegistration(t *testing.T, rig *repairRig, sessionID string, topi
 	if err != nil {
 		t.Fatalf("plan %s's registration of %v: %v", sessionID, topics, err)
 	}
-	row, err := rig.reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := rig.reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if err != nil {
 		t.Fatalf("write %s's registration of %v: %v", sessionID, topics, err)
 	}
@@ -320,13 +320,13 @@ func TestTheSetReadFromTheStoreRenewsARoleAStaleInterestCacheHides(t *testing.T)
 	if slices.Contains(plan.Topics, roleTopic) {
 		t.Fatalf("the first plan holds %v, want it made from the cache, which lacks %s", plan.Topics, roleTopic)
 	}
-	if _, err := rig.reg.UpsertPlanned(ctx, item, plan); !errors.Is(err, ErrInterestPlanConflict) {
+	if _, _, err := rig.reg.UpsertPlanned(ctx, item, plan, nil); !errors.Is(err, ErrInterestPlanConflict) {
 		t.Fatalf("the write of the plan made from the cache answered %v, want ErrInterestPlanConflict", err)
 	}
 	if plan, err = rig.reg.PlanInterestAfterConflict(ctx, holder, []string{own}); err != nil {
 		t.Fatalf("plan the registration again: %v", err)
 	}
-	row, err := rig.reg.UpsertPlanned(ctx, item, plan)
+	row, _, err := rig.reg.UpsertPlanned(ctx, item, plan, nil)
 	if err != nil {
 		t.Fatalf("write the registration's second plan: %v", err)
 	}
@@ -380,11 +380,11 @@ func TestTheMergeReadsTheRecordAndKeepsARoleTopicAStaleCacheLacks(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			_, err = rig.reg.UpsertPlanned(ctx, item, plan)
+			_, _, err = rig.reg.UpsertPlanned(ctx, item, plan, nil)
 			return err
 		}},
 		{name: "UpsertWithin", topic: "notifications.team.merge-within", write: func(topic string) error {
-			_, err := rig.reg.UpsertWithin(ctx, item, []string{topic})
+			_, err := rig.reg.UpsertWithin(ctx, item, []string{topic}, nil)
 			return err
 		}},
 	}
@@ -637,7 +637,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					registered(t, rig.reg, holder, own)
 					claims := countRoleReads(t, rig.reg)
 
-					if _, err := rig.reg.Remove(context.Background(), holder, nil, releasedByItsProcess); err != nil {
+					if _, err := rig.reg.Remove(context.Background(), holder, nil, releasedByItsProcess, nil); err != nil {
 						t.Fatalf("deregister %s: %v", holder, err)
 					}
 					if reads := claims.reads(); reads != 1 {
@@ -672,7 +672,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 						}
 					}
 
-					if _, err := rig.reg.Remove(context.Background(), holder, nil, releasedByItsProcess); err != nil {
+					if _, err := rig.reg.Remove(context.Background(), holder, nil, releasedByItsProcess, nil); err != nil {
 						t.Fatalf("deregister %s: %v", holder, err)
 					}
 					if stored := storedRoleClaim(t, rig.reg, role); stored.Revision != 0 {
@@ -814,7 +814,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 				claims := countRoleReads(t, rig.reg)
 				claims.failGets.Store(fails)
 
-				_, err := rig.reg.Remove(context.Background(), holder, nil, releasedByItsProcess)
+				_, err := rig.reg.Remove(context.Background(), holder, nil, releasedByItsProcess, nil)
 				claims.failGets.Store(false)
 				stored := storedRoleClaim(t, rig.reg, role)
 				if !fails {
@@ -881,7 +881,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 						return err
 					},
 					"UpsertWithin": func() error {
-						_, err := rig.reg.UpsertWithin(ctx, Interest{SessionID: holder, MachineID: "m1"}, requested)
+						_, err := rig.reg.UpsertWithin(ctx, Interest{SessionID: holder, MachineID: "m1"}, requested, nil)
 						return err
 					},
 				} {

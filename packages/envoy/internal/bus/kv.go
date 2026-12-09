@@ -936,6 +936,14 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 	return kv.GetFromLeader(ctx, key)
 }
 
+// Sent counts a bucket write when its caller's path sends it: one Inc for each write sent, which
+// adds no label of its own, so the series the caller passes carries the labels it counts under. A
+// nil Sent counts nothing. internal/kvchunk names this type as its own Sent, so one value counts
+// the writes of both packages.
+type Sent interface {
+	Inc(labels ...[2]string)
+}
+
 // DeleteAtRead deletes key at the revision the stream's leader reports for it (ReadFromLeader), so
 // a write that lands in between is kept, and answers what it deleted as the leader classified it
 // (LeaderEntry): a writer's put (LeaderPut) with the revision the delete was fenced on and the value,
@@ -967,7 +975,10 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 // that key is deleted at no revision, answered as the zero LeaderEntry, which removes a key an
 // earlier build stored past the write bound, and a key outside the alphabet is refused by the delete
 // too.
-func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, error) {
+//
+// sent is the series the caller counts this call's deletes on, nil for none; this build counts
+// none of them on it.
+func (kv KeyValue) DeleteAtRead(ctx context.Context, key string, sent Sent) (LeaderEntry, error) {
 	leader, err := kv.ReadFromLeader(ctx, key)
 	switch {
 	case errors.Is(err, ErrRefused):
@@ -977,7 +988,7 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, e
 	case leader.Kind == LeaderAbsent || leader.Kind == LeaderMarker:
 		return LeaderEntry{}, nil
 	}
-	revision, err := kv.DeleteAt(ctx, key, leader.Revision)
+	revision, err := kv.DeleteAt(ctx, key, leader.Revision, sent)
 	if revision != leader.Revision {
 		// DeleteAt's fallback took a record the server wrote since the read, at its own sequence:
 		// the record read is gone, and what was deleted names nothing a caller removes.
@@ -994,8 +1005,9 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, e
 // stream's sequence however its value reads, is deleted at the sequence it is stored at and that
 // sequence returned; any other compare-and-swap refusal is returned as its error with revision, a
 // write that landed between the read and the delete being kept. A delete refused for any other
-// reason is that error.
-func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (uint64, error) {
+// reason is that error. sent is the series the caller counts this call's deletes on, nil for none;
+// this build counts none of them on it.
+func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64, sent Sent) (uint64, error) {
 	err := kv.Delete(key, nats.LastRevision(revision))
 	if err == nil || !IsCASConflict(err) {
 		return revision, err

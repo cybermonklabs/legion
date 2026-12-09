@@ -76,7 +76,7 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 			t.Fatalf("register %s: %v", victim, err)
 		}
 		stored := forge(t, victim)
-		if _, err := reg.Remove(ctx, victim, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(ctx, victim, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("deregister %s over the record republished at %d: %v", victim, stored, err)
 		}
 		if _, err := kv.Get(victim); !errors.Is(err, natsgo.ErrKeyNotFound) {

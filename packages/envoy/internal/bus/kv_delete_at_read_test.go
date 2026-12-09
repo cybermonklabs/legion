@@ -68,7 +68,7 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 		t.Fatalf("put ses_replaced: %v", err)
 	}
 	copying := &copyingOnDelete{KeyValue: kv.Legacy(), t: t, conn: conn, bucket: bucket, source: "ses_source"}
-	deleted, err := NewKeyValue(copying, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), "ses_replaced")
+	deleted, err := NewKeyValue(copying, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), "ses_replaced", nil)
 	if err != nil {
 		t.Fatalf("DeleteAtRead(ses_replaced) under a server copy: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 	if err != nil {
 		t.Fatalf("put ses_read: %v", err)
 	}
-	deleted, err = kv.DeleteAtRead(t.Context(), "ses_read")
+	deleted, err = kv.DeleteAtRead(t.Context(), "ses_read", nil)
 	if err != nil || deleted.Kind != LeaderPut || deleted.Revision != kept || string(deleted.Value) != "registered" {
 		t.Fatalf("DeleteAtRead(ses_read) = %+v, %v; want the writer's put at %d with its value", deleted, err, kept)
 	}
@@ -119,7 +119,7 @@ func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 
 	const key = "ses_raced"
 	racing := &writingOnDelete{KeyValue: kv.Legacy(), value: []byte("registered")}
-	deleted, err := NewKeyValue(racing, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), key)
+	deleted, err := NewKeyValue(racing, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), key, nil)
 	revision := deleted.Revision
 	if err != nil {
 		t.Fatalf("delete %s at the revision its read answered: %v", key, err)
@@ -190,7 +190,7 @@ func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
 			if _, err := NewKeyValue(behind, kv.WatchHandle(), kv.Streams()).Get(key); !errors.Is(err, nats.ErrKeyNotFound) || behind.reads != 1 {
 				t.Fatalf("a direct get of %s through the copy behind = %v after %d reads, want %v: the copy answers nothing to correct", key, err, behind.reads, nats.ErrKeyNotFound)
 			}
-			deleted, err := NewKeyValue(behind, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), key)
+			deleted, err := NewKeyValue(behind, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), key, nil)
 			if err != nil || deleted.Revision != stored {
 				t.Fatalf("DeleteAtRead(%s) = revision %d, %v; want revision %d", key, deleted.Revision, err, stored)
 			}
@@ -243,7 +243,7 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 		if key != "ses_copy" {
 			copied = testnats.ServerCopiesKey(t, conn, bucket, key, bucket, "ses_source")
 		}
-		deleted, err := kv.DeleteAtRead(t.Context(), key)
+		deleted, err := kv.DeleteAtRead(t.Context(), key, nil)
 		if err != nil || deleted.Revision != copied {
 			t.Fatalf("DeleteAtRead(%s) = revision %d, %v; want the copy deleted at %d, the sequence it is stored at", key, deleted.Revision, err, copied)
 		}
@@ -264,7 +264,7 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 		t.Fatalf("put ses_raced_live: %v", err)
 	}
 	racing := &writingOnDelete{KeyValue: kv.Legacy(), value: []byte("registered since")}
-	if _, err := NewKeyValue(racing, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), "ses_raced_live"); !IsCASConflict(err) || racing.err != nil {
+	if _, err := NewKeyValue(racing, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), "ses_raced_live", nil); !IsCASConflict(err) || racing.err != nil {
 		t.Fatalf("DeleteAtRead(ses_raced_live) under a write = %v (the write: %v), want the refusal of a fence a writer moved", err, racing.err)
 	}
 	if entry, err := kv.Get("ses_raced_live"); err != nil || string(entry.Value()) != "registered since" {

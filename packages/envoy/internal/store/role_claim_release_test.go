@@ -79,7 +79,7 @@ func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("the role's own topic", func(t *testing.T) {
 				reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
-				if _, err := reg.Remove(context.Background(), holder, []string{roleTopic}, release.authority); err != nil {
+				if _, err := reg.Remove(context.Background(), holder, []string{roleTopic}, release.authority, nil); err != nil {
 					t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 				}
 				wantHolder, wantTopics := holder, []string{releaseKeptTopic, roleTopic}
@@ -91,7 +91,7 @@ func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 			})
 			t.Run("every topic the session has", func(t *testing.T) {
 				reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
-				if _, err := reg.Remove(context.Background(), holder, nil, release.authority); err != nil {
+				if _, err := reg.Remove(context.Background(), holder, nil, release.authority, nil); err != nil {
 					t.Fatalf("release every interest of %s: %v", holder, err)
 				}
 				wantHolder := holder
@@ -119,7 +119,7 @@ func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
 		t.Fatalf("register %s's interests: %v", leaving, err)
 	}
 
-	if _, err := reg.Remove(context.Background(), leaving, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), leaving, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("release every interest of %s: %v", leaving, err)
 	}
 
@@ -154,7 +154,7 @@ func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
 				t.Fatalf("the seeded claim names the process %q, want none", seeded.ClientInstanceID)
 			}
 
-			if _, err := reg.Remove(context.Background(), holder, nil, tc.authority); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, nil, tc.authority, nil); err != nil {
 				t.Fatalf("release every interest of %s: %v", holder, err)
 			}
 
@@ -215,7 +215,7 @@ func TestARefusedReleaseLeavesTheStoredClaimAtItsOwnRevision(t *testing.T) {
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 	before := storedRoleClaim(t, reg, role)
 
-	if _, err := reg.Remove(context.Background(), holder, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 		t.Fatalf("release every interest of %s: %v", holder, err)
 	}
 
@@ -290,7 +290,7 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 				}
 			})
 
-			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, authority); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, authority, nil); err != nil {
 				t.Fatalf("hand %s's role back under its own renewal: %v", holder, err)
 			}
 
@@ -329,7 +329,7 @@ func TestAReleaseThatRacesAnotherClaimantFreesNothing(t *testing.T) {
 				claimRoleAs(t, reg, winner.session, "example-host", role, winner.instance)
 			})
 
-			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess, nil); err != nil {
 				t.Fatalf("hand %s's role back under another claim: %v", holder, err)
 			}
 
@@ -469,7 +469,8 @@ func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *test
 				granted = storedRoleClaim(t, reg, role)
 			})
 
-			released, err := reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery)
+			release, err := reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery)
+			released := release.Released
 			if err != nil || len(released) != 0 {
 				t.Fatalf("the release under a new grant answered %q, %v; want no role released and no error", released, err)
 			}
@@ -483,7 +484,8 @@ func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *test
 				t.Fatalf("the claim after the release is %+v, want the new grant %+v untouched", stood, granted)
 			}
 
-			released, err = reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery)
+			release, err = reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery)
+			released = release.Released
 			if err != nil || len(released) != 1 || released[0] != role {
 				t.Fatalf("the next release answered %q, %v; want %s released and no error", released, err, role)
 			}
@@ -530,7 +532,7 @@ func TestADeregistrationLeavesAGrantMadeSinceTheRowsReadStanding(t *testing.T) {
 				granted = storedRoleClaim(t, reg, role)
 			})
 
-			if _, err := reg.Remove(context.Background(), holder, nil, by.authority); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, nil, by.authority, nil); err != nil {
 				t.Fatalf("the deregistration under a new grant: %v, want no error", err)
 			}
 
@@ -564,7 +566,7 @@ func TestAReleaseLeavesAClaimRenewedUnderEveryDeleteStanding(t *testing.T) {
 		}
 	})
 
-	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess)
+	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess, nil)
 
 	if err == nil {
 		t.Fatalf("the release of a claim renewed under every delete answered success, want the failure that says the claim is still held")
@@ -613,7 +615,7 @@ func TestOnlyAHandBackStatingNoProcessMarksAClaimItCannotFree(t *testing.T) {
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 			stood := storedRoleClaim(t, reg, role)
 
-			if _, err := reg.Remove(context.Background(), holder, tc.topics, tc.authority); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, tc.topics, tc.authority, nil); err != nil {
 				t.Fatalf("release %s's interests %v: %v", holder, tc.topics, err)
 			}
 
@@ -659,7 +661,7 @@ func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.
 	}
 	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand %s's role back under its own renewal: %v", role, err)
 	}
 
@@ -688,7 +690,7 @@ func TestAMarkThatRacesAnotherProcessMarksNothing(t *testing.T) {
 	}
 	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand %s's role back under another process's claim: %v", role, err)
 	}
 
@@ -736,7 +738,7 @@ func TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing(t *testing.T) {
 			}
 			reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
-			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
 				t.Fatalf("hand %s's role back under its own process's fresh grant: %v", role, err)
 			}
 
@@ -801,7 +803,7 @@ func TestAHandBackLeavesAClaimRenewedUnderEveryWriteUnmarked(t *testing.T) {
 	}
 	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
-	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{})
+	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil)
 
 	if err == nil {
 		t.Fatalf("the hand-back of a claim renewed under every write answered success, want the failure that says the claim is unmarked")
@@ -843,7 +845,7 @@ func TestAForcedReleaseThatRacesTheAdoptionOfAClaimNamingNoProcessFreesIt(t *tes
 		}
 	})
 
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("force %s's claim of %s free under its adoption: %v", holder, role, err)
 	}
 

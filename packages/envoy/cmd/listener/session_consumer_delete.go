@@ -180,6 +180,9 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 			slog.String("session_id", sessionID))
 		return false
 	}
+	if m.beforeConsumerDelete != nil {
+		m.beforeConsumerDelete(sessionID)
+	}
 	floor, err := m.consumers.Delete(ctx, sessionID, listed)
 	if err != nil {
 		if !m.grantRefusal("delete a session consumer", sessionID, err) {
@@ -193,6 +196,12 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 	// registration was answered 200 with consumer delivery, so the consumer comes back on the
 	// filter and the start the record and the bucket's newest row ask for (registeredTarget),
 	// at the floor the delete recorded.
+	if m.beforeDeleteRepair != nil {
+		m.beforeDeleteRepair(sessionID)
+	}
 	m.repairRegistered(ctx, d, sessionID, floor, repairAfterDelete)
+	if m.afterDeleteRepairFence != nil {
+		m.afterDeleteRepairFence(sessionID)
+	}
 	return true
 }

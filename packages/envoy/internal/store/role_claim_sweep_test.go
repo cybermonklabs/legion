@@ -389,7 +389,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 		ctx, cancel := context.WithTimeout(context.Background(), sweepDeadline)
 		defer cancel()
 		started := time.Now()
-		_, err := reg.Remove(ctx, session, nil, releasedByItsProcess)
+		_, err := reg.Remove(ctx, session, nil, releasedByItsProcess, nil)
 		t.Logf("Remove(%s) over %d stored claims answered in %s", session, otherRoleClaims+len(roles), time.Since(started).Round(time.Millisecond))
 		return err, counting
 	}
@@ -453,7 +453,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 		ctx, cancel := context.WithTimeout(context.Background(), sweepDeadline)
 		defer cancel()
 		started := time.Now()
-		_, err := cold.Remove(ctx, session, nil, releasedByItsProcess)
+		_, err := cold.Remove(ctx, session, nil, releasedByItsProcess, nil)
 		elapsed := time.Since(started)
 		gets, deletes := counting.totals()
 		scans := counting.scans()
@@ -605,7 +605,7 @@ func TestTheDeregistrationSweepsFallbackGoesPastAClaimItCannotReadAndFailsOnOneI
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, err := reg.Remove(ctx, session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(ctx, session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s) over a bucket with one unreadable claim of another session's: %v, want it released and no error", session, err)
 		}
 		for _, role := range held {
@@ -654,7 +654,7 @@ func TestTheDeregistrationSweepsFallbackGoesPastAClaimItCannotReadAndFailsOnOneI
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, err := reg.Remove(ctx, session, nil, releasedByItsProcess)
+		_, err := reg.Remove(ctx, session, nil, releasedByItsProcess, nil)
 		if !errors.Is(err, refusal) {
 			t.Fatalf("Remove(%s) answered %v, want the refused delete of the claim it still holds", session, err)
 		}

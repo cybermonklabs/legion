@@ -248,6 +248,22 @@ type sessionDelivery struct {
 	// corrects it (fenceFilterWrite). It runs for every such read, so a test that moves the row
 	// once moves it under the first write alone.
 	afterStoredRowRead func()
+	// afterFilterUpdate runs in each pass of a write of the stored row's filter once the consumer
+	// call that writes it has returned, whatever it answered, and before the pass reads that
+	// answer (storedFilterStep); nil unless a test sets it. A test that makes the bucket
+	// unreachable there makes the fence's read of the row fail after a write that landed.
+	afterFilterUpdate func()
+	// beforeConsumerDelete runs in a delete of a session's consumer once the session's record was
+	// read and found gone and before the delete is sent, beforeDeleteRepair once the delete was
+	// answered and before its repair (repairRegistered), and afterDeleteRepairFence once that
+	// repair's fence has ended (deleteConsumer); each is given the session's id and is nil unless
+	// a test sets it. They run under the session's lock, which the delete holds throughout, so
+	// none may take that lock on this listener: the delete would wait for it, and it for the
+	// delete. A registration another listener makes in the first is one that lands between the
+	// delete's read and its delete, which the repair gives the consumer back to.
+	beforeConsumerDelete   func(sessionID string)
+	beforeDeleteRepair     func(sessionID string)
+	afterDeleteRepairFence func(sessionID string)
 	// registrationCallBudget bounds a registration's own consumer call (consumerFor), timed from
 	// before it waits for the session's lock, inside the registration's budget
 	// (listenerDeps.registrationBudget), which alone bounds the repair its confirm makes
@@ -1236,8 +1252,9 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 // (session.KnownSessions.RecordWithin). A session the registry holds no entry for writes nothing:
 // it is stopped or gone, and a stop keeps the record it had (deleteSessionHandler). A listener
 // whose known-session bucket is not open writes nothing either. A failed write is this WARN and
-// nothing else: the route answers whatever the write did.
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, logger *logging.Logger) {
+// nothing else: the route answers whatever the write did. sent is the caller's series, which the
+// record's write is passed (session.KnownSessions.RecordWithin), nil for none.
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil {
 		return
@@ -1253,7 +1270,7 @@ func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string
 		Title:        entry.Title,
 		Capabilities: entry.Capabilities,
 		Topics:       topics,
-	}); err != nil {
+	}, sent); err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}

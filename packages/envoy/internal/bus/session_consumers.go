@@ -192,7 +192,7 @@ type SessionConsumers struct {
 	// their lines.
 	logger *slog.Logger
 	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
-	// flushEnded and drainBegun.
+	// flushEnded, drainBegun and beforeNextPull.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -217,6 +217,10 @@ type SessionConsumers struct {
 	// (SetFlushObserver, SetDrainObserver).
 	flushEnded func(SessionPullFlushEnd)
 	drainBegun func()
+	// beforeNextPull, when not nil, is called by each pull started after it was set before each
+	// pull request it sends after its first, once the request before it has ended, so no request
+	// of that pull waits at the server while it runs. It is nil outside tests (SetBeforeNextPull).
+	beforeNextPull func(sessionID string)
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -368,6 +372,16 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.drainBegun = observe
+}
+
+// SetBeforeNextPull has every pull started after it call hold(sessionID) before each pull request
+// it sends after its first, once the request before it has ended (SessionPull.Next), so a test
+// holds a relay with no pull request of it waiting at the server; nil removes it. It is a seam for
+// tests, and nothing else sets it.
+func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.beforeNextPull = hold
 }
 
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its

@@ -94,7 +94,7 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 	}
 	reg.watcher = kvwatch.New("interest registry", handle, interestCache{reg})
 
-	row, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if late.writes == 0 {
 		t.Fatal("the planned write never reached the bucket, so nothing overtook it")
 	}
@@ -113,7 +113,7 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 	if replan.Revision == 0 {
 		t.Fatalf("the plan made again over the delete read revision 0; its write would be refused over the delete marker for good")
 	}
-	if _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, replan); err != nil {
+	if _, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, replan, nil); err != nil {
 		t.Fatalf("the write planned over the delete at revision %d: %v", replan.Revision, err)
 	}
 	if _, err := kv.Get(sessionID); err != nil {

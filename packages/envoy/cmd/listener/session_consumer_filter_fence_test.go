@@ -783,7 +783,7 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 		once.Do(func() {
 			// The delete DELETE /v1/interests/<session_id> makes of the whole row
 			// (store.RoleReleaseAuthority.Force), landing under the refollow's write.
-			if _, err := rig.harness.registry.Remove(context.Background(), sessionID, nil, store.RoleReleaseAuthority{Force: true}); err != nil {
+			if _, err := rig.harness.registry.Remove(context.Background(), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Errorf("delete %s's interest row under the refollow's write: %v", sessionID, err)
 			}
 		})

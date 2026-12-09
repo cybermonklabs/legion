@@ -247,11 +247,11 @@ func (r *productionCounterRig) seedInterest(t *testing.T, chunked bool) {
 func (r *productionCounterRig) seedKnown(t *testing.T, chunked bool) {
 	t.Helper()
 	record := session.KnownSession{SessionID: "ses_counter", Title: "known counter", Topics: counterTopics(chunked), Principal: "counter@example.com"}
-	admission, err := r.known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal)
+	admission, err := r.known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.known.RecordRegistrationWithin(testwait.Context(t), admission, record); err != nil {
+	if err := r.known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	requireCounterLayout(t, r.knownRows, record.SessionID, chunked)

@@ -475,7 +475,7 @@ func TestAnUnsubscribeKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
 	reg.StopWatch()
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, dropped, kept}})
 
-	if _, err := reg.Remove(context.Background(), sessionID, []string{dropped}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, []string{dropped}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe from %s: %v", dropped, err)
 	}
 	row, _, err := reg.RefreshAt(context.Background(), sessionID)
@@ -552,7 +552,7 @@ func TestAPlannedWriteThatWouldStoreNothingIsRefusedWhenTheRowMoved(t *testing.T
 	reg.StopWatch()
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, kept}, UpdatedAt: time.Now().UnixMilli()})
 
-	row, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if !errors.Is(err, ErrInterestPlanConflict) {
 		t.Fatalf("the planned write answered %+v (%v), want %v: the row it would have answered from is not the one the bucket holds", row, err, ErrInterestPlanConflict)
 	}

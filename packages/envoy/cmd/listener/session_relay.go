@@ -1670,7 +1670,7 @@ func (m *sessionRelays) noteRepositoryGap(ctx context.Context, sessionID string)
 	mark := id.New()
 	writeCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, repositoryGapWriteTimeout)
 	defer cancel()
-	if err := m.sessions.SetRepositoryGap(writeCtx, sessionID, mark); err != nil {
+	if err := m.sessions.SetRepositoryGap(writeCtx, sessionID, mark, nil); err != nil {
 		return "", err
 	}
 	m.repositoryGapsMu.Lock()
@@ -1727,7 +1727,7 @@ func (m *sessionRelays) repositoryGapSent(ctx context.Context, sessionID, mark s
 	}
 	writeCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, repositoryGapWriteTimeout)
 	defer cancel()
-	if err := m.sessions.ClearRepositoryGap(writeCtx, sessionID, mark); err != nil {
+	if err := m.sessions.ClearRepositoryGap(writeCtx, sessionID, mark, nil); err != nil {
 		m.logger.Warn("edge listener could not clear the session's repository gap on its entry; its next relay run sends the mark again",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}

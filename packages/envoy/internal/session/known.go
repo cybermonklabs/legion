@@ -175,6 +175,9 @@ type knownSessionsOpts struct {
 	// bucketWrap wraps the bucket's legacy handle (WithKnownSessionBucketWrap), nil unless a test
 	// sets it.
 	bucketWrap func(nats.KeyValue) nats.KeyValue
+	// beforeClear runs before an admission clears another principal from a record
+	// (WithKnownSessionBeforeClear), nil unless the listener or a test sets it.
+	beforeClear func()
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -255,6 +258,14 @@ func WithKnownSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) KnownSes
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
 }
 
+// WithKnownSessionBeforeClear sets a function an admission calls when it begins to clear another
+// principal from a session's record, before the clear sends its first bucket write
+// (AdmitRegistration, clearPrincipal), whether or not that write lands, so what it counts is the
+// clear's attempt. A store opened without it calls nothing.
+func WithKnownSessionBeforeClear(before func()) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.beforeClear = before }
+}
+
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
 // (openKnownBucket), knownBucketOpenWait unless a test or a test build sets another: a test whose
 // user may not open the bucket shortens it to read the store that did not open without waiting out
@@ -331,11 +342,13 @@ type KnownSessions struct {
 	// touches are the sessions whose records the sweep touches (touchDue), none unless the
 	// listener passed them (WithKnownSessionTouches).
 	touches KnownSessionTouches
-	// counters count the sweep's bucket writes (WithKnownSessionCounters), and bucketWrap wraps
-	// the handle each attempt opens (WithKnownSessionBucketWrap); neither is set unless the
-	// listener or a test passed it.
-	counters   KnownSessionCounters
-	bucketWrap func(nats.KeyValue) nats.KeyValue
+	// counters count the sweep's bucket writes (WithKnownSessionCounters), bucketWrap wraps the
+	// handle each attempt opens (WithKnownSessionBucketWrap), and beforeClear runs before an
+	// admission's clear (WithKnownSessionBeforeClear); none is set unless the listener or a test
+	// passed it.
+	counters    KnownSessionCounters
+	bucketWrap  func(nats.KeyValue) nats.KeyValue
+	beforeClear func()
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -432,6 +445,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
+		beforeClear:  opts.beforeClear,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -984,7 +998,10 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 //
 // A store whose bucket is not open writes nothing and answers nil, as a nil store does: its
 // reads answer no record either, so nothing it could write would be read.
-func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) error {
+//
+// sent is the series the caller counts this call's bucket writes on, nil for none; this build
+// counts none of them on it.
+func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, sent kvchunk.Sent) error {
 	return s.writeWithin(ctx, record, true, nil)
 }
 
@@ -1153,8 +1170,10 @@ const knownKeepAttempts = 3
 // record at least once per KnownSessionRefreshAge, so at a clean stop the stored record is almost
 // always younger than that and an unchanged-content write would be skipped, leaving last_seen up
 // to a refresh age before the stop - which a send to the stopped session answers and both tools
-// print. A stop is one write per session lifetime, so the throttle buys nothing here.
-func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string) error {
+// print. A stop is one write per session lifetime, so the throttle buys nothing here. sent is the
+// series the caller counts this call's bucket writes on, nil for none; this build counts none of
+// them on it.
+func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
 	if s == nil {
 		return nil
 	}

@@ -105,7 +105,7 @@ func claimForRelease(t *testing.T, path claimReleasePath, role, holder, instance
 // releaseClaimOn sends path's release of holder's claim of role with authority.
 func releaseClaimOn(t *testing.T, reg *Registry, path claimReleasePath, holder, role string, authority RoleReleaseAuthority) {
 	t.Helper()
-	if _, err := reg.Remove(context.Background(), holder, path.topics(role), authority); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, path.topics(role), authority, nil); err != nil {
 		t.Fatalf("%s of %s's claim of %s by %+v: %v", path.name, holder, role, authority, err)
 	}
 }
@@ -428,7 +428,7 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 					}
 				}
 
-				if _, err := first.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
+				if _, err := first.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}, nil); err != nil {
 					t.Fatalf("the holder's own hand-back stating no process: %v", err)
 				}
 				marked := storedRoleClaim(t, first, role)
@@ -467,11 +467,11 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 					t.Fatalf("the adopting process's next registration renewed %+v, %v; want %s's claim renewed", renewal, err, role)
 				}
 
-				if _, err := first.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
+				if _, err := first.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 					t.Fatalf("a second process's hand-back: %v", err)
 				}
 				assertRoleHolder(t, first, role, holder)
-				if _, err := first.Remove(context.Background(), holder, []string{lane}, releasedByItsProcess); err != nil {
+				if _, err := first.Remove(context.Background(), holder, []string{lane}, releasedByItsProcess, nil); err != nil {
 					t.Fatalf("the adopting process's own hand-back: %v", err)
 				}
 				assertClaimFreed(t, first, role)

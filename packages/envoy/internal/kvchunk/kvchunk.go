@@ -389,10 +389,9 @@ type Written struct {
 // preflight, bus.KeyValue.RefusesWrite for a create or an update and bus.KeyValue.RefusesDelete
 // for a delete - sends nothing and takes no count; the call is still made, and answers that
 // refusal. A nil Sent counts nothing and asks no preflight, and a nil *metrics.Counter counts
-// nothing.
-type Sent interface {
-	Inc(labels ...[2]string)
-}
+// nothing. It is bus.Sent, so one value counts the writes of this package and of bus's own
+// deletes (bus.KeyValue.DeleteAtRead).
+type Sent = bus.Sent
 
 // sentWrite counts on sent the create or update of key that is about to go out through kv, unless
 // kv refuses the key before sending anything (bus.KeyValue.RefusesWrite).

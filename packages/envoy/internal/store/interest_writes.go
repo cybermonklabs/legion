@@ -35,7 +35,7 @@ func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
 	revision := r.cache.FenceFor(epoch, sessionID)
 	held, _ := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
+	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID, nil) })
 	if !answered {
 		return fmt.Errorf("delete %s's interest record: %w", sessionID, err)
 	}
@@ -154,9 +154,10 @@ func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch 
 	}
 }
 
-// Upsert is UpsertWithin with no deadline of its own, for a caller that answers no request.
+// Upsert is UpsertWithin with no deadline of its own, for a caller that answers no request, and
+// no series to count its writes on.
 func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
-	return r.UpsertWithin(context.Background(), item, topics)
+	return r.UpsertWithin(context.Background(), item, topics, nil)
 }
 
 // UpsertWithin merges topics into item.SessionID's interest record (mergeForUpsert) and writes it,
@@ -194,7 +195,10 @@ func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
 // read that did not answer refuses the write. A caller that already read those claims to decide
 // the same topics elsewhere, the listener's registration route filtering a session consumer,
 // plans once and writes that plan instead (PlanInterest, UpsertPlanned).
-func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []string) (Interest, error) {
+//
+// sent is the series the caller counts this call's bucket writes on, nil for none; this build
+// counts none of them on it.
+func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []string, sent kvchunk.Sent) (Interest, error) {
 	for attempt := range interestWriteAttempts {
 		// A retry follows a write the bucket refused at the revision the last read reported, so it
 		// reads the row from the stream's leader (readLeader): a record the server wrote, which a
@@ -209,7 +213,7 @@ func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []str
 		if err != nil {
 			return Interest{}, err
 		}
-		row, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, InterestPlan{Roles: roles, Topics: topics})
+		row, _, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, InterestPlan{Roles: roles, Topics: topics})
 		if err != nil {
 			return Interest{}, err
 		}
@@ -314,34 +318,40 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 // A preliminary read that did not answer is returned as it is, as PlanInterest returns it, and
 // is never judged as a revision, while a missing row (nats.ErrKeyNotFound) and an undecodable
 // row (ErrMalformedInterest) are compared at their revisions.
-func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan InterestPlan) (Interest, error) {
+//
+// It answers the row the session's record now holds and the revision the bucket holds it at: the
+// one the write landed at, or, for a row the heartbeat skip left alone, the one the read found it
+// at. sent is the series the caller counts this call's bucket writes on, nil for none; this build
+// counts none of them on it.
+func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan InterestPlan, sent kvchunk.Sent) (Interest, uint64, error) {
 	read := readBucket
 	if plan.read == readLeader {
 		read = readLeader
 	}
 	cur, revision, getErr := r.getLatest(ctx, item.SessionID, read)
 	if getErr != nil && !errors.Is(getErr, nats.ErrKeyNotFound) && !errors.Is(getErr, ErrMalformedInterest) {
-		return Interest{}, getErr
+		return Interest{}, 0, getErr
 	}
 	if revision != plan.Revision {
-		return Interest{}, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
+		return Interest{}, 0, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
 	}
-	row, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, plan)
+	row, stands, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, plan)
 	if err != nil {
-		return Interest{}, err
+		return Interest{}, 0, err
 	}
 	if !stored {
 		// Another writer stored the row between the read above and the write, which is the
 		// caller's to plan again over (PlanInterestAfterConflict), since the filter of the
 		// session's consumer was set for this plan.
-		return Interest{}, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
+		return Interest{}, 0, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
 	}
-	return row, nil
+	return row, stands, nil
 }
 
 // writeRowAt stores the row a write of item under plan over cur makes (interestRow), under the
-// revision cur was read at, and reports the row the session's record now holds with whether the
-// bucket took the write. getErr is what that read answered with. The row is written under
+// revision cur was read at, and reports the row the session's record now holds, the revision it
+// stands at - the write's, or revision itself for a row left alone - and whether the bucket took
+// the write. getErr is what that read answered with. The row is written under
 // item.SessionID, the session the write is for, and names it (mergeForUpsert): never under a key a
 // stored row names, so a row the server copied under this key from another session's cannot
 // carry the write into that session's row (ErrInterestUnbound).
@@ -354,23 +364,23 @@ func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan Intere
 // builds the row again over the row that won, and a planned write is refused
 // (ErrInterestPlanConflict), because the session's consumer is already filtered on the plan this
 // row came from.
-func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint64, getErr error, item Interest, plan InterestPlan) (Interest, bool, error) {
+func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint64, getErr error, item Interest, plan InterestPlan) (Interest, uint64, bool, error) {
 	merged, buf, unchanged, err := r.interestRow(cur.Interest, getErr, item, plan)
 	if err != nil {
-		return Interest{}, false, err
+		return Interest{}, 0, false, err
 	}
 	if unchanged {
-		return cur.Interest, true, nil
+		return cur.Interest, revision, true, nil
 	}
 	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout, nil)
 	if err != nil {
-		return Interest{}, false, err
+		return Interest{}, 0, false, err
 	}
 	if !written.Stored {
-		return Interest{}, false, nil
+		return Interest{}, 0, false, nil
 	}
 	r.recordInterest(storedRow{Interest: merged, layout: written.Layout}, written.Revision, epoch, getErr)
-	return merged, true, nil
+	return merged, written.Revision, true, nil
 }
 
 // interestRow is the row a write of item under plan over the row cur that getErr reports the read
@@ -710,8 +720,10 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 //
 // A session id under the chunk keys' prefix (kvchunk.Prefix) names no session, and a delete of it
 // would delete a chunk a stored manifest names, so its removal is refused (kvchunk.ReservedKey, a
-// bus.ErrRefused the routes answer 400) before anything is read or released.
-func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
+// bus.ErrRefused the routes answer 400) before anything is read or released. sent is the series
+// the caller counts this call's interest-bucket writes on, nil for none; this build counts none of
+// them on it.
+func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, sent kvchunk.Sent) ([]string, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return nil, kvchunk.ReservedKey(sessionID)
 	}

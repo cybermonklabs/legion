@@ -110,7 +110,7 @@ func TestEveryGrantWritesAnIDOfItsOwnThatRenewalsTheAdoptionAndTheMarkKeep(t *te
 		t.Fatalf("the adopting process's renewal renewed %+v, %v; want %s's claim", renewal, err, role)
 	}
 	keeps("the holder's renewal")
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("the hand-back stating no process: %v", err)
 	}
 	if marked := keeps("the hand-back"); !marked.HandedBack {
@@ -178,7 +178,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			t.Fatalf("the claim after the holder's renewal is %+v, want the claim of %d renewed at %d, naming %q and still no grant id", renewed, stored.ClaimedAt, want, roleClaimInstance)
 		}
 
-		if _, err := reg.Remove(context.Background(), holder, []string{lane}, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(context.Background(), holder, []string{lane}, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("the holder's own release: %v", err)
 		}
 		assertClaimFreed(t, reg, role)
@@ -188,7 +188,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 		t.Run("a hand-back that states no process marks it", func(t *testing.T) {
 			reg, _, stored := storeEarlierClaim(t, "")
 
-			if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}, nil); err != nil {
 				t.Fatalf("the hand-back: %v", err)
 			}
 			marked := storedRoleClaim(t, reg, role)
@@ -208,7 +208,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 				}
 			})
 
-			if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}, nil); err != nil {
 				t.Fatalf("the hand-back: %v", err)
 			}
 
@@ -230,7 +230,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 				}
 			})
 
-			if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}, nil); err != nil {
 				t.Fatalf("the hand-back: %v", err)
 			}
 
@@ -263,7 +263,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 					granted = storedRoleClaim(t, reg, role)
 				})
 
-				if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
+				if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}, nil); err != nil {
 					t.Fatalf("the hand-back: %v", err)
 				}
 
@@ -303,7 +303,7 @@ func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 			})
 		})
 
-		if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
+		if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}, nil); err != nil {
 			t.Fatalf("the hand-back: %v", err)
 		}
 
@@ -329,7 +329,7 @@ func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 			granted = storedRoleClaim(t, reg, role)
 		})
 
-		if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
+		if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}, nil); err != nil {
 			t.Fatalf("the hand-back: %v", err)
 		}
 
@@ -374,7 +374,7 @@ func TestAReleaseFreesAClaimTheEarlierReleaseRenewedUnderItsDelete(t *testing.T)
 					renewed = storedRoleClaim(t, reg, role)
 				})
 
-				if _, err := reg.Remove(context.Background(), holder, []string{lane}, authority); err != nil {
+				if _, err := reg.Remove(context.Background(), holder, []string{lane}, authority, nil); err != nil {
 					t.Fatalf("the release: %v", err)
 				}
 
@@ -400,7 +400,7 @@ func TestAReleaseFreesAClaimTheEarlierReleaseRenewedUnderItsDelete(t *testing.T)
 					granted = storedRoleClaim(t, reg, role)
 				})
 
-				if _, err := reg.Remove(context.Background(), holder, []string{lane}, authority); err != nil {
+				if _, err := reg.Remove(context.Background(), holder, []string{lane}, authority, nil); err != nil {
 					t.Fatalf("the release: %v", err)
 				}
 

@@ -175,7 +175,7 @@ func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes in
 		t.Fatalf("seed %s's unrenewed claim: %v", role, err)
 	}
 	ctx := testwait.Context(t)
-	if _, err := deps.registry.UpsertWithin(ctx, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
+	if _, err := deps.registry.UpsertWithin(ctx, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 		t.Fatalf("register %s's interest in %s's lane: %v", sessionID, role, err)
 	}
 	testwait.Until(t, role+" to reach the role claim view", func() ([]string, bool) {

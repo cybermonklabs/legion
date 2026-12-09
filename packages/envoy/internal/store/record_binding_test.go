@@ -54,7 +54,7 @@ func registerPlanned(ctx context.Context, r *Registry, item Interest, topics []s
 			return Interest{}, err
 		}
 		var row Interest
-		row, err = r.UpsertPlanned(ctx, item, plan)
+		row, _, err = r.UpsertPlanned(ctx, item, plan, nil)
 		if errors.Is(err, ErrInterestPlanConflict) {
 			continue
 		}
@@ -71,7 +71,7 @@ var rowWrites = []struct {
 }{
 	{"the registration's planned write", "planned", registerPlanned},
 	{"the merging write", "merged", func(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error) {
-		return r.UpsertWithin(ctx, item, topics)
+		return r.UpsertWithin(ctx, item, topics, nil)
 	}},
 }
 
@@ -145,7 +145,7 @@ func TestADeregistrationDeletesAnInterestRowNamingAnotherKey(t *testing.T) {
 	}
 	testnats.ServerCopiesKey(t, conn, bus.InterestBucket, "ses_priv", bus.InterestBucket, "ses_pub")
 
-	if _, err := reg.Remove(ctx, "ses_priv", nil, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(ctx, "ses_priv", nil, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("deregister ses_priv over the copy: %v", err)
 	}
 	if row, revision, err := reg.RefreshAt(ctx, "ses_priv"); !errors.Is(err, natsgo.ErrKeyNotFound) {

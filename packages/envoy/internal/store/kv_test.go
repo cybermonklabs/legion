@@ -597,7 +597,7 @@ func TestWatch_PropagatesDelete(t *testing.T) {
 	pollMatch(t, reg, "m1", "notifications.test", 1, 5*time.Second)
 
 	// Delete via KV Delete operation (empty topics = delete all)
-	if _, err := reg.Remove(context.Background(), "ses_del", nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_del", nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove failed: %v", err)
 	}
 
@@ -957,7 +957,7 @@ func TestRemoveAllDeletesAnUndecodableInterestRecordAndReleasesItsRoles(t *testi
 	reg, kv := coldRegistry(t, conn)
 	const sessionID = "ses_undecodable_remove_all"
 	storeUndecodableInterest(t, reg, kv, sessionID, "reviewer")
-	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove(%s, nil) over an undecodable record: %v", sessionID, err)
 	}
 	if entry, err := kv.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -979,7 +979,7 @@ func TestRemoveTopicsLeavesAnUndecodableInterestRecordAndReleasesTheirRoles(t *t
 	reg, kv := coldRegistry(t, conn)
 	const sessionID = "ses_undecodable_remove_topics"
 	storeUndecodableInterest(t, reg, kv, sessionID, "reviewer")
-	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.role.reviewer"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.role.reviewer"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove(%s, its role topic) over an undecodable record: %v", sessionID, err)
 	}
 	if holder, err := reg.RoleHolder("reviewer"); err != nil || holder != "" {
@@ -1376,7 +1376,7 @@ func TestRemove_ColdCacheReadsFromKV(t *testing.T) {
 	putInterest(t, kv, Interest{SessionID: "ses_rm", MachineID: "m1", Topics: []string{"topic.a", "topic.b", "topic.c"}})
 
 	// Remove topic B — cache is cold, must read from KV
-	if _, err := reg.Remove(context.Background(), "ses_rm", []string{"topic.b"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_rm", []string{"topic.b"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove failed: %v", err)
 	}
 
@@ -1426,7 +1426,7 @@ func TestPlanInterestKeepsTheControllerLaneAHeartbeatOmits(t *testing.T) {
 	if !slices.Contains(registered.Topics, lane) {
 		t.Fatalf("planned topics %v, want the lane %s the holder registered", registered.Topics, lane)
 	}
-	if _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, registered); err != nil {
+	if _, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, registered, nil); err != nil {
 		t.Fatalf("write the registration: %v", err)
 	}
 
@@ -1437,7 +1437,7 @@ func TestPlanInterestKeepsTheControllerLaneAHeartbeatOmits(t *testing.T) {
 	if !slices.Contains(heartbeat.Topics, lane) {
 		t.Fatalf("planned topics %v after a heartbeat that omits the lane, want it kept: they are the consumer's filter", heartbeat.Topics)
 	}
-	stored, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, heartbeat)
+	stored, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, heartbeat, nil)
 	if err != nil {
 		t.Fatalf("write the heartbeat: %v", err)
 	}
@@ -1498,7 +1498,7 @@ func TestUpsertPlannedKeepsAnUnsubscribeThatOutranItsPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan the registration that follows the issue: %v", err)
 	}
-	first, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, registration)
+	first, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, registration, nil)
 	if err != nil {
 		t.Fatalf("write the registration that follows the issue: %v", err)
 	}
@@ -1515,18 +1515,18 @@ func TestUpsertPlannedKeepsAnUnsubscribeThatOutranItsPlan(t *testing.T) {
 		t.Fatalf("planned topics %v, want the issue topic the row holds", plan.Topics)
 	}
 	// The unsubscribe lands while the route is still giving the session its consumer.
-	if _, err := reg.Remove(ctx, sessionID, []string{followed}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(ctx, sessionID, []string{followed}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe from the issue topic: %v", err)
 	}
 
-	if _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan); !errors.Is(err, ErrInterestPlanConflict) {
+	if _, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil); !errors.Is(err, ErrInterestPlanConflict) {
 		t.Fatalf("the write of a plan the unsubscribe outran answered %v, want %v", err, ErrInterestPlanConflict)
 	}
 	again, err := reg.PlanInterestAfterConflict(ctx, sessionID, []string{own})
 	if err != nil {
 		t.Fatalf("plan the heartbeat again after the refused write: %v", err)
 	}
-	answered, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, again)
+	answered, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, again, nil)
 	if err != nil {
 		t.Fatalf("write the heartbeat the second plan decided: %v", err)
 	}
@@ -1557,7 +1557,7 @@ func TestRemoveAndSetRole_DropStoredTopicsReachingAPrivateStreamSubject(t *testi
 	}
 	for name, write := range map[string]func(*Registry) ([]string, error){
 		"unsubscribe": func(reg *Registry) ([]string, error) {
-			_, err := reg.Remove(context.Background(), "ses_stale", []string{"topic.gone"}, releasedByItsProcess)
+			_, err := reg.Remove(context.Background(), "ses_stale", []string{"topic.gone"}, releasedByItsProcess, nil)
 			return []string{"notifications.agent.ses_stale", "notifications.dispatch.issue.KEY-1.>"}, err
 		},
 		"role set": func(reg *Registry) ([]string, error) {
@@ -1764,7 +1764,7 @@ func TestRemove_ReleasesRoleClaimAfterSameSessionReplacement(t *testing.T) {
 	reg, _ := coldRegistry(t, conn)
 	claimRoleAs(t, reg, "ses_role", "m1", "legion-controller", roleClaimInstance)
 	claimRoleAs(t, reg, "ses_role", "m1", "legion-reviewer", roleClaimInstance)
-	if _, err := reg.Remove(context.Background(), "ses_role", []string{"notifications.role.legion-controller"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_role", []string{"notifications.role.legion-controller"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove controller role: %v", err)
 	}
 
@@ -2426,7 +2426,7 @@ func TestRemoveWritesThroughCache(t *testing.T) {
 	); err != nil {
 		t.Fatalf("subscribe failed: %v", err)
 	}
-	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.b"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.b"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe failed: %v", err)
 	}
 	if _, err := reg.Upsert(
@@ -2458,7 +2458,7 @@ func TestRemoveAllClearsCache(t *testing.T) {
 	); err != nil {
 		t.Fatalf("subscribe failed: %v", err)
 	}
-	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe all failed: %v", err)
 	}
 
@@ -2479,7 +2479,7 @@ func TestRemoveAllReleasesRoleClaims(t *testing.T) {
 		role      = "legion-controller"
 	)
 	claimRoleAs(t, reg, sessionID, "example-host", role, roleClaimInstance)
-	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove all: %v", err)
 	}
 	assertRoleHolder(t, reg, role, "")
@@ -2505,7 +2505,7 @@ func TestRemoveAllReleasesRoleClaimMissingFromInterest(t *testing.T) {
 	if _, err := reg.roleKV.Put(role, []byte(sessionID)); err != nil {
 		t.Fatalf("seed orphaned role claim: %v", err)
 	}
-	if _, err := reg.Remove(context.Background(), sessionID, nil, RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, nil, RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("Remove all: %v", err)
 	}
 	assertRoleHolder(t, reg, role, "")
@@ -3061,7 +3061,7 @@ func TestRemoveDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 			pollMatch(t, reg, machineID, "notifications.remote", 1, 5*time.Second)
 		},
 	})
-	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.b"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.b"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 
