@@ -46,7 +46,8 @@ go_library(
     ],
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
     # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
-    embedsrcs = glob(["migrations/**"]),  # keep
+    # held_exempt.txt: held_tables.go's //go:embed. The glob keeps `# keep`, so Gazelle adds no file here.
+    embedsrcs = glob(["migrations/**"]) + ["held_exempt.txt"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
