@@ -1,5 +1,7 @@
 kind: Added
 body: |-
+  `GET /api/v2/merge-bot/groups?repo=&day=` answers a repository's recorded groups for a UTC day,
+  oldest first, with an empty list when none were recorded.
   The Dispatch spec `dispatch_merge_bot_shadow` (`repo` as owner/name, `day` as a UTC date
   YYYY-MM-DD, `json`), and the `/api/v2` document's answer of `GET /api/v2/merge-bot/shadow`:
   `runs`, `bot_runs` and `failures` beside the day's groups, queue reads and outcomes.

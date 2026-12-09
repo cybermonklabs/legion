@@ -72,3 +72,14 @@ func (t mergeBotTokens) ContentsWriteToken(ctx context.Context, repo string) (st
 	token, _, err := t.client.RepositoryContentsWriteToken(githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name)
 	return token, err
 }
+
+// startMergeBotLoop launches the existing loop only for an enabled repository.
+// Construction and evaluator hooks remain installed even when every repository is off.
+func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
+	for _, repo := range repos {
+		if bot.WantsJudgement(repo) {
+			start()
+			return
+		}
+	}
+}

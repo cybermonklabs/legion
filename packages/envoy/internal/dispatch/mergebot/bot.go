@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -167,6 +168,9 @@ type Bot struct {
 	Teller     Teller
 	Flaky      FlakyRecord
 	Writes     LandWrites
+	// TimeoutClock controls only GitHub read deadlines, not logical ages or
+	// polling. Nil uses the real clock and OutcomeReadTimeout.
+	TimeoutClock clock.Timeouts
 
 	stagingLogs stagingLogState
 

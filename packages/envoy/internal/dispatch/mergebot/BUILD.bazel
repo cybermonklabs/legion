@@ -26,6 +26,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -48,6 +49,7 @@ go_test(
         "cause_retry_test.go",
         "cause_test.go",
         "check_producers_test.go",
+        "database_guard_test.go",
         "departure_attempt_test.go",
         "departure_authority_test.go",
         "departure_cause_retry_test.go",
@@ -67,6 +69,7 @@ go_test(
         "order_test.go",
         "outcome_budget_test.go",
         "outcome_schedule_test.go",
+        "outcome_watch_test.go",
         "partial_queue_end_test.go",
         "pass_heartbeat_test.go",
         "pending_evaluations_test.go",
@@ -96,6 +99,7 @@ go_test(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",

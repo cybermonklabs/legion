@@ -11,6 +11,7 @@ import (
 
 // These cases retain the re-audit's queue-removal probes and its passed-run control.
 func TestReauditManualQueueRemoval(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, groupSHA string
 		hasRun         bool
@@ -49,6 +50,7 @@ func TestReauditManualQueueRemoval(t *testing.T) {
 }
 
 func TestReauditTransientChangeFailureRecovers(t *testing.T) {
+	t.Parallel()
 	for _, unread := range []bool{false, true} {
 		name := "control readable changes"
 		if unread {

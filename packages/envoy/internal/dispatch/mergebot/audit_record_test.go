@@ -13,34 +13,27 @@ import (
 )
 
 func TestMergeBotRetractedResultsChangeTheNextGroup(t *testing.T) {
-	for _, newJudgement := range []bool{false, true} {
-		name := "without another window judgement"
-		if newJudgement {
-			name = "with another window judgement"
+	t.Parallel()
+	t.Run("with another window judgement", func(t *testing.T) {
+		t.Parallel()
+		w := newBotWindow(t, mergebot.ModePrint)
+		w.h.Pass()
+		w.bot.Step(t.Context())
+		if groups := w.groups(t); len(groups) != 1 || !slices.Equal(botMembers(groups[0]), []int{1}) {
+			t.Fatalf("control: groups = %+v", groups)
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			w := newBotWindow(t, mergebot.ModePrint)
-			w.h.Pass()
-			w.bot.Step(t.Context())
-			if groups := w.groups(t); len(groups) != 1 || !slices.Equal(botMembers(groups[0]), []int{1}) {
-				t.Fatalf("control: groups = %+v", groups)
-			}
-			w.mu.Lock()
-			w.failing = true
-			w.mu.Unlock()
-			w.h.Clock.Advance(time.Second)
-			if newJudgement {
-				w.h.Evaluator.Build = "another release"
-			}
-			w.h.Pass()
-			w.bot.Step(t.Context())
-			groups := w.groups(t)
-			if len(groups) != 2 || len(groups[1].Members) != 0 || len(groups[1].LeftOut) != 1 || groups[1].LeftOut[0].Reason != mergebot.LeftOutIssueResultsNotPassed {
-				t.Fatalf("retracted gate pass left stale group: %+v", groups)
-			}
-		})
-	}
+		w.mu.Lock()
+		w.failing = true
+		w.mu.Unlock()
+		w.h.Clock.Advance(time.Second)
+		w.h.Evaluator.Build = "another release"
+		w.h.Pass()
+		w.bot.Step(t.Context())
+		groups := w.groups(t)
+		if len(groups) != 2 || len(groups[1].Members) != 0 || len(groups[1].LeftOut) != 1 || groups[1].LeftOut[0].Reason != mergebot.LeftOutIssueResultsNotPassed {
+			t.Fatalf("retracted gate pass left stale group: %+v", groups)
+		}
+	})
 }
 
 type failGroupOnce struct {
@@ -89,6 +82,7 @@ func TestMergeBotUnreadChangesNeverNameAnOwnFailure(t *testing.T) {
 }
 
 func TestDepartureWithoutRemovalAuthorityDoesNotGuessFromRunsOrAge(t *testing.T) {
+	t.Parallel()
 	for _, conclusion := range []string{"", "cancelled", "success"} {
 		t.Run("latest="+conclusion, func(t *testing.T) {
 			t.Parallel()

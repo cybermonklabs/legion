@@ -58,20 +58,21 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 
 // FailedTargets is what the jobs of run's attempt say of its failure (mergebot.RunFailures): the
 // failed-target file of each failed job, in the jobs' order, and whether a job was cancelled beside
-// them. Each file is the run's artifact named mergebot.FailedTargetsArtifactPrefix and the job's
-// check run id, the `job.check_run_id` the job uploads it under, which GitHub's listing of the
-// attempt's jobs gives in each job's check_run_url (delivery.FetchedJob.CheckRunID). Only success,
-// neutral and skipped count as passed: they carry no failed work to explain. Other conclusions,
-// including missing or unrecognized values, retain an unexplained entry. Only ci-ok's failure
-// conclusion is aggregation, not separate work, since it runs no configuration groups of its own.
+// them. A producer must upload each file as the artifact named
+// mergebot.FailedTargetsArtifactPrefix plus the job's check run id. The attempt's
+// jobs list supplies that id in check_run_url (delivery.FetchedJob.CheckRunID).
+// This reader does not supply the producer step. CI may have none, and missing
+// files leave causes unknown. Only success, neutral and skipped count as passed:
+// they carry no failed work to explain. Other conclusions, including missing or
+// unrecognized values, retain an unexplained entry. Only ci-ok's failure
+// conclusion is aggregation, since it runs no configuration groups of its own.
 //
-// The file covers the targets of the step that runs the job's configuration groups
-// (mergebot.FailedTargetsStep) and nothing else the job runs (.github/ci-notes/ci.md, "Which pull
-// request a failed target names"), so it explains its job only where explains says the job failed
-// there alone. Every other failed job is a nil entry, so the cause is unknown (mergebot.FindCause)
-// and the group splits: one that failed in another step, or in that step and another, one a step
-// of which was cancelled, timed out or did not complete, one whose steps GitHub did not list, and
-// one that uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
+// A file may cover only the configuration-group step (mergebot.FailedTargetsStep),
+// not other work in the job. It explains the job only when explains says the job
+// failed there alone. Every other failed job is a nil entry, so mergebot.FindCause
+// keeps its cause unknown and the group splits. This includes jobs that failed in
+// other or several steps, had cancelled, timed-out or incomplete steps, had no
+// listed steps, or uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
 // it is no entry, and it sets Cancelled, which forbids the group to land. Where no job failed, each
 // cancelled job is a nil entry, an unexplained failure, and Cancelled is set too (the rule is
 // beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry.

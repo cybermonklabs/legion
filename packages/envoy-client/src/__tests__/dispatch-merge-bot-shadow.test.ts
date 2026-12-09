@@ -187,7 +187,7 @@ test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-gr
     "left out: #13 check_not_passed, #14 waits_for_layer #11, #15 fact_not_read reviews",
     "GitHub's merge-group runs: 3",
     "- run 101 at 2026-12-07T01:00:00Z, failure, merge group 111111111111",
-    "members, read at 2026-12-07T00:59:00Z: #11 (left_own_failure), #12 (not ended)",
+    "members, read at 2026-12-07T00:59:00Z: #11 (left_own_failure), #12 (outcome not recorded)",
     "beside the bot's group 0193f0aa-0000-7000-8000-000000000001",
     "cause: leaves; names #11; failed tests: //packages/envoy:api_test",
     "cause: lands; names no member",
@@ -196,6 +196,7 @@ test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-gr
   ])
     expect(result.output).toContain(line);
   expect(result.output).not.toContain("e2e private-name");
+  expect(result.output).not.toContain("not ended");
   const json = await cli(
     ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07", "--json"],
     report
@@ -240,6 +241,7 @@ test("dispatch merge-bot-shadow refuses a day that is no UTC date", async () => 
     report
   );
   expect(result.code).not.toBe(0);
+  expect(result.requests).toEqual([]);
   expect(result.output + result.requests.join("")).not.toContain("/api/v2/merge-bot/shadow");
 });
 
