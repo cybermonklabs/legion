@@ -174,7 +174,8 @@ Before a request, read the head and what already stands there:
    The `_` after the job keeps the entries of `dispatch-browser` apart from those of `dispatch-browser-pr`.
 
 3. Read whether a request of the job at that head still runs, since its entries have no check run until `changes` ends:
-   `gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --commit <sha> --limit 100 --json status,displayTitle --jq '.[] | select(.status != "completed" and (.displayTitle | contains("job=<job> pull-request=")))'`.
+   `(set -o pipefail; gh api --paginate "repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=workflow_dispatch&head_sha=<sha>&per_page=100" --jq '{total_count, workflow_runs: [.workflow_runs[] | {id, status, display_title}]}' | jq -s 'if (map(.total_count) | unique | length) == 1 and .[0].total_count < 1000 and ([.[].workflow_runs[].id] | unique | length) == .[0].total_count then [.[].workflow_runs[] | select(.status != "completed" and (.display_title | contains("job=<job> pull-request=")))] else error("the list is not whole") end')` lists them.
+   GitHub lists at most 1000 runs for one filtered query, while each page's `total_count` counts them all, so the command takes the list only where its pages agree on a count below 1000 and list that many distinct runs, and fails otherwise rather than answer that no request runs.
 
 4. Request the job only where no pass stands at the head and no request of it runs there.
 
@@ -204,6 +205,7 @@ The planner replays the replaced run's plan (`--replaces-plan`): a lost matrix e
 
 The run's name is `CI replacement: run <replaces-run>, work <job>, attempt <attempt>, head <sha>`, with `, reconcile` after it where `reconcile` is true, and the work can hold a colon (`shard:x86-64-1`).
 In a replacement of every unit but `changes`, `browser-report` reads each entry from the newest complete source among the replaced run and its validated replacements (Decision 36, dispatch://INFRA-7845/comment/e856363b-252f-47ea-8de3-47cea0b87b3c): `.github/scripts/ci-replacement-family.sh` finds those runs by that name and takes one as a source only after it validates the run's own record and head.
+It reads the runs list whole through `.github/scripts/gh-runs-list.sh`, which splits a query GitHub's cap of 1000 runs would cut by creation time, and fails the step where the list cannot be read whole, so no older replacement is left out unseen.
 A run that has not ended is still a source, and its unfinished invocation is incomplete evidence, never a pass.
 A replacement takes the concurrency group of its own run id, as a request does.
 
@@ -858,6 +860,13 @@ failure off the job's conclusion, so the step's own conclusion is the one to rea
 minutes hold its ten-second wait, its two lists in five statuses, the completed list, three reads
 and the cancels, each through gh-read.sh's ladder.
 
+Each of those lists goes through `.github/scripts/gh-runs-list.sh`, which reads it whole or refuses
+it: GitHub lists at most 1000 runs for one filtered query, while each page's `total_count` counts
+them all, so a list is taken only where its pages agree on a count below 1000 and list that many
+distinct runs. A larger list is read again in windows of its runs' creation time, and one that no
+window lists whole (1000 runs or more in one second) is refused. A list refused so is a refused
+read here: an older head's run past the cap is never read as no run at all.
+
 ## The same-head read and the skip run
 
 On a pull_request run, the changes job's step "Read whether another run at this head does or did
@@ -888,12 +897,15 @@ the run `same_head_run` names (#a-skip-runs-verdict). ci-ok-classes.jq reads the
 planned class, which ci-ok holds to a skip on a skip run, where `changes` plans nothing
 (#ci-oks-classes-are-read-off-each-jobs-if).
 
-A read GitHub refuses at every attempt of gh-read.sh writes no `same_head_run`, fails nothing, and
-warns under the title `same-head read refused`, so the run does its work, as every run did before
-the read: a refused read on a run with no other run at its head, which is most runs, must not turn
-the head red. The step's 3 minutes hold its list and the jobs read of each run it counts, each
-through gh-read.sh's ladder, and the step is `continue-on-error`: a step that fails or runs out of
-time writes no output either, so the run does its work.
+A read GitHub refuses at every attempt of gh-read.sh, and a list of the runs at the head that
+`.github/scripts/gh-runs-list.sh` cannot read whole (#the-cancel-of-a-pull-requests-older-heads
+says when), writes no `same_head_run`, fails nothing, and warns under the title `same-head read
+refused`, so the run does its work, as every run did before the read: a refused read on a run with
+no other run at its head, which is most runs, must not turn the head red, and an earlier run past
+GitHub's cap of 1000 runs a query is never read as no run. The step's 3 minutes hold its list and
+the jobs read of each run it counts, each through gh-read.sh's ladder, and the step is
+`continue-on-error`: a step that fails or runs out of time writes no output either, so the run
+does its work.
 
 ### The pull-request audit
 

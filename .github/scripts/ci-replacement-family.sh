@@ -35,7 +35,10 @@
 # invocation it has not finished as incomplete evidence, never as a pass.
 #
 # Every read goes through gh-read.sh's gh_read, each list an explicit GET of every page, 100 a
-# page. A read refused at every attempt, a list or zip that cannot be read, and a replaced run that
+# page, and the runs list through gh-runs-list.sh's gh_runs_list, which reads it whole: GitHub lists
+# at most 1000 runs for one filtered query, though its total_count counts them all, so a list cut
+# there would hide an older validated replacement. A read refused at every attempt, a list or zip
+# that cannot be read (a runs list that cannot be read whole among them), and a replaced run that
 # is not the group's fail the step (exit 1, an ::error:: line naming it), since a family read in
 # part could pass on evidence it never saw. A usage error exits 2.
 #
@@ -49,6 +52,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/gh-runs-list.sh
+source "$script_dir/gh-runs-list.sh"
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || [ -e "$1" ] || [ ! -f "$2" ]; then
   echo "::error::usage: ci-replacement-family.sh <out, which must not exist> <this run's shard-plan.json> [<artifact names, a jq regular expression>]" >&2
@@ -102,9 +107,8 @@ IFS=$'\x1f' read -r path event run_branch run_head _ _ <<<"$(run_fields "$object
   fail "run $replaced, which this run replaces, is a $event run of $path on $run_branch at $run_head, not the merge_group run of .github/workflows/ci.yaml on $branch at $head"
 sources=("$replaced")
 
-if ! gh_read gh api --paginate -X GET "repos/$repo/actions/workflows/ci.yaml/runs" -f event=workflow_dispatch \
-  -f branch="$branch" -f head_sha="$head" -f per_page=100 --jq '.workflow_runs[] | {id, display_title}' \
-  > "$work/runs.lines"; then
+if ! gh_runs_list --jq '{id, display_title}' "repos/$repo/actions/workflows/ci.yaml/runs" -f event=workflow_dispatch \
+  -f branch="$branch" -f head_sha="$head" -f per_page=100 > "$work/runs.lines"; then
   fail "the read of the workflow_dispatch runs of ci.yaml on $branch at $head failed"
 fi
 name="CI replacement: run $replaced, work "

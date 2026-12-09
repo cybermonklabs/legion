@@ -20,7 +20,11 @@
 # shard job's row comparison reads through the third argument.
 #
 # Each case is one check that holds on the script and fails on its control, a broken copy of the
-# script under $work/controls (or the script behind a gh that drops --paginate).
+# script under $work/controls (or the script behind a gh that drops --paginate). The
+# history-completeness cases, which run first and alone with the argument history-completeness,
+# hide R2 and R3 behind 1000 later dispatches, or serve a list that counts more runs than it lists
+# distinct, or 1000 in one second; the short and exact-second cases' control is the script beside
+# a copy of gh-runs-list.sh that ignores total_count.
 #
 # Run from anywhere: .github/scripts/ci-replacement-family.test.sh [history-completeness]
 set -euo pipefail
@@ -98,9 +102,10 @@ artifact "$X4" 701 shard-plan shard-plan.json "$(plan_of "$B")"
 for id in "$R2" "$R3" "$SELF" "$X1" "$X2" "$X3" "$X4"; do cat "$gh_dir/run-$id.json"; done | jq -s . > "$gh_dir/runs.json"
 plan_of "$B" > "$work/plan.json"
 
-# The controls: copies of the script beside gh-read.sh, each with one test taken out.
+# The controls: copies of the script beside gh-read.sh and gh-runs-list.sh, each with one test
+# taken out.
 mkdir -p "$work/controls"
-cp "$script_dir/gh-read.sh" "$work/controls/"
+cp "$script_dir/gh-read.sh" "$script_dir/gh-runs-list.sh" "$work/controls/"
 # control <name> <sed program>: the copy $work/controls/<name>.sh.
 control() {
   sed "$2" "$script_dir/ci-replacement-family.sh" > "$work/controls/$1.sh"
@@ -190,6 +195,38 @@ row() {
 
 # The count is over the whole filtered population, not just candidate names. Later unrelated
 # dispatches can hide older validated replacements behind GitHub's 1000-row ceiling.
+# history_refused: the family read fails with its existing error for the runs list.
+history_refused() {
+  [ "$status" -eq 1 ] &&
+    [[ $err == *"::error::ci-replacement-family.sh: the read of the workflow_dispatch runs of ci.yaml on "* ]] &&
+    echo true || echo false
+}
+# The short and exact-second cases' control: the script beside gh-read.sh and a copy of
+# gh-runs-list.sh that takes every answer as listed whole, its distinct runs as its count, and so
+# never reads total_count. A text the helper does not hold exactly once, or a copy equal to the
+# helper, leaves no copy of the script, and the control fails.
+ignored=$work/ignore-total-count
+mkdir -p "$ignored"
+cp "$script_dir/gh-read.sh" "$ignored/"
+if exact_copy "$script_dir/gh-runs-list.sh" "$ignored/gh-runs-list.sh" \
+  '        | if $total < $cap then "listed\t\($total)\t\($distinct)"' \
+  '        | if true then "listed\t\($distinct)\t\($distinct)"' 2> "$work/ignore-total-count.why" &&
+  ! cmp -s "$script_dir/gh-runs-list.sh" "$ignored/gh-runs-list.sh"; then
+  cp "$script_dir/ci-replacement-family.sh" "$ignored/"
+else
+  echo "    control ignore-total-count has no copy: $(cat "$work/ignore-total-count.why")" >&2
+fi
+# ignore_total_count_fails: the shape's case fails on that copy.
+ignore_total_count_fails() {
+  local held_result
+  if [ ! -x "$ignored/ci-replacement-family.sh" ]; then
+    check "negative control: the copy of gh-runs-list.sh that ignores total_count fails it (no copy)" false
+    return
+  fi
+  family "$ignored/ci-replacement-family.sh"
+  held_result=$(held "$result" "$(history_refused)")
+  check "negative control: the copy of gh-runs-list.sh that ignores total_count fails it" "$held_result"
+}
 history_completeness() {
   local shape result
   cp "$gh_dir/runs.json" "$work/family-runs.json"
@@ -215,6 +252,7 @@ history_completeness() {
         [[ $err == *"::error::ci-replacement-family.sh: the read of the workflow_dispatch runs of ci.yaml on "* ]] &&
         echo true || echo false)
       check "$shape history fails the family read instead of accepting only the visible sources" "$result"
+      [ "$shape" = duplicate ] || ignore_total_count_fails
     fi
   done
   cp "$work/family-runs.json" "$gh_dir/runs.json"

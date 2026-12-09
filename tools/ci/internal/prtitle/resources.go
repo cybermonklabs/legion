@@ -37,7 +37,8 @@ func (p restPull) pull() pullRequest {
 }
 
 // workflowRun is a workflow run as the Actions API answers it, a run's attempt among them: its
-// run_attempt, status, conclusion and run_started_at are those of its newest attempt.
+// run_attempt, status, conclusion and run_started_at are those of its newest attempt, and its
+// created_at the run's own, which a re-run keeps.
 type workflowRun struct {
 	ID           int64     `json:"id"`
 	RunAttempt   int       `json:"run_attempt"`
@@ -48,6 +49,7 @@ type workflowRun struct {
 	HeadSHA      string    `json:"head_sha"`
 	HeadBranch   string    `json:"head_branch"`
 	CheckSuiteID int64     `json:"check_suite_id"`
+	CreatedAt    time.Time `json:"created_at"`
 	RunStartedAt time.Time `json:"run_started_at"`
 	Repository   struct {
 		FullName string `json:"full_name"`
@@ -85,8 +87,10 @@ func (w workflowRun) of(number int, head string) bool {
 	return false
 }
 
+// runList is one page of a runs list. Its total_count counts every run the query selects, past
+// the 1000 GitHub lists, and a page without one is refused rather than read as none.
 type runList struct {
-	TotalCount   int           `json:"total_count"`
+	TotalCount   *int          `json:"total_count"`
 	WorkflowRuns []workflowRun `json:"workflow_runs"`
 }
 

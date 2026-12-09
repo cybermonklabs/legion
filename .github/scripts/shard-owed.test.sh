@@ -318,7 +318,7 @@ run_step() {
 shard_owed_copy() {
   local dir="$work/$1/.github/scripts"
   mkdir -p "$dir"
-  ln -sf "$script_dir/gh-read.sh" "$script_dir/ci-replacement-family.sh" "$dir/"
+  ln -sf "$script_dir/gh-read.sh" "$script_dir/gh-runs-list.sh" "$script_dir/ci-replacement-family.sh" "$dir/"
   ln -sfn "$repo/.github/actions" "$work/$1/.github/actions"
   mkdir -p "$work/$1/.github/ci"
   ln -sf "$repo/.github/ci/configurations.json" "$work/$1/.github/ci/configurations.json"

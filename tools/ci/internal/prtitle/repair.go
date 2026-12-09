@@ -373,24 +373,162 @@ func (r *Repairer) run(ctx context.Context, id int64) (workflowRun, error) {
 	return run, err
 }
 
-// runs lists the head's pr-title.yaml pull_request runs of this pull request, newest first.
+// runs lists the head's pr-title.yaml pull_request runs of this pull request, newest first, out of
+// the head's whole run history (history), or fails where that cannot be read whole.
 func (r *Repairer) runs(ctx context.Context, number int, head string) ([]workflowRun, error) {
-	var runs []workflowRun
-	err := r.Client.pages(ctx, fmt.Sprintf("repos/%s/actions/workflows/%s/runs?head_sha=%s&per_page=100", r.Repository, workflowFile, head),
-		func(body []byte) error {
-			var page runList
-			if err := decodeBody("runs", body, &page); err != nil {
-				return err
-			}
-			for _, run := range page.WorkflowRuns {
-				if run.legacy(r.Repository) && run.of(number, head) {
-					runs = append(runs, run)
-				}
-			}
-			return nil
-		})
+	history, err := r.history(ctx, head, time.Time{}, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	runs := history[:0]
+	for _, run := range history {
+		if run.legacy(r.Repository) && run.of(number, head) {
+			runs = append(runs, run)
+		}
+	}
 	slices.SortFunc(runs, func(a, b workflowRun) int { return cmp.Compare(b.ID, a.ID) })
-	return runs, err
+	return runs, nil
+}
+
+// listCap is the most runs GitHub lists for one query that filters a workflow's runs by head_sha
+// or created (REST API, "List workflow runs for a workflow"): past it the pages are empty, while
+// each page's total_count still counts every run the query selects.
+const listCap = 1000
+
+// history reads every pr-title.yaml run at the head created in [lower, upper), whole seconds, a
+// zero bound leaving that side open. A list counts as whole only where its pages agree on one
+// total_count, that count is below listCap, and they list that many distinct runs, so a run
+// behind the cap is never read as absent. The first query is the caller's own, so a history below
+// the cap costs the reads it always did. Where a query counts listCap runs or more, the runs it
+// lists are its newest, and their oldest and newest creation times split it: the runs from the
+// oldest of them to the window's end (past the newest of them where the window has none), a window
+// bisected again while it counts listCap or more and spans more than one second; and the runs
+// before the oldest of them, read the same way. One second that counts listCap or more, a query
+// whose listed runs share one second, and a first query whose windows list fewer distinct runs
+// than it counted cannot be read whole, and fail.
+func (r *Repairer) history(ctx context.Context, head string, lower, upper time.Time) ([]workflowRun, error) {
+	path := fmt.Sprintf("repos/%s/actions/workflows/%s/runs?head_sha=%s&per_page=100", r.Repository, workflowFile, head)
+	if created := createdWindow(lower, upper); created != "" {
+		path += "&created=" + url.QueryEscape(created)
+	}
+	incomplete := func(format string, args ...any) error {
+		return &APIError{Request: "GET " + path, Message: fmt.Sprintf(format, args...)}
+	}
+	var total *int
+	seen := map[int64]bool{}
+	var runs []workflowRun
+	err := r.Client.pages(ctx, path, func(body []byte) error {
+		var page runList
+		if err := decodeBody("runs", body, &page); err != nil {
+			return err
+		}
+		switch {
+		case page.TotalCount == nil || *page.TotalCount < 0:
+			return incomplete("a page carries no total_count, so the list is not whole")
+		case total != nil && *total != *page.TotalCount:
+			return incomplete("its pages count %d and %d runs, so the list is not whole", *total, *page.TotalCount)
+		}
+		total = page.TotalCount
+		for _, run := range page.WorkflowRuns {
+			if !seen[run.ID] {
+				seen[run.ID] = true
+				runs = append(runs, run)
+			}
+		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		return nil, err
+	case total == nil:
+		return nil, incomplete("the answer holds no page, so the list is not whole")
+	case *total < listCap:
+		if len(runs) != *total {
+			return nil, incomplete("GitHub counts %d runs, and its pages list %d distinct runs, so the list is not whole", *total, len(runs))
+		}
+		return runs, nil
+	}
+	if len(runs) == 0 {
+		return nil, incomplete("GitHub counts %d runs and lists none, so the list cannot be split by creation time", *total)
+	}
+	oldest, newest := wholeSecond(runs[0].CreatedAt), wholeSecond(runs[0].CreatedAt)
+	for _, run := range runs {
+		created := wholeSecond(run.CreatedAt)
+		if run.CreatedAt.IsZero() {
+			return nil, incomplete("run %d carries no created_at, so the list cannot be split by creation time", run.ID)
+		}
+		if created.Before(oldest) {
+			oldest = created
+		}
+		if created.After(newest) {
+			newest = created
+		}
+	}
+	switch {
+	case (!lower.IsZero() && oldest.Before(lower)) || (!upper.IsZero() && !newest.Before(upper)):
+		return nil, incomplete("GitHub lists a run created outside the window it was asked for, so the list is not whole")
+	case oldest.Equal(newest):
+		return nil, incomplete("GitHub counts %d runs, and the newest it lists were all created at %s: one second holds more runs than one query lists, so the list cannot be read whole",
+			*total, oldest.Format(time.RFC3339))
+	}
+	if !lower.IsZero() && !upper.IsZero() {
+		if upper.Sub(lower) <= time.Second {
+			return nil, incomplete("GitHub counts %d runs created in one second, and lists at most %d for one query, so the list cannot be read whole", *total, listCap)
+		}
+		mid := lower.Add(upper.Sub(lower) / 2).Truncate(time.Second)
+		return r.histories(ctx, head, [][2]time.Time{{mid, upper}, {lower, mid}})
+	}
+	top := upper
+	if top.IsZero() {
+		top = newest.Add(time.Second)
+	}
+	windows := [][2]time.Time{{oldest, top}}
+	if lower.IsZero() || lower.Before(oldest) {
+		windows = append(windows, [2]time.Time{lower, oldest})
+	}
+	all, err := r.histories(ctx, head, windows)
+	if err != nil {
+		return nil, err
+	}
+	if upper.IsZero() && len(all) < *total {
+		return nil, incomplete("GitHub counts %d runs, and its windows up to %s list %d distinct runs, so a run newer than those it listed is missing",
+			*total, newest.Format(time.RFC3339), len(all))
+	}
+	return all, nil
+}
+
+// histories is the history of each window in turn, each run once.
+func (r *Repairer) histories(ctx context.Context, head string, windows [][2]time.Time) ([]workflowRun, error) {
+	seen := map[int64]bool{}
+	var all []workflowRun
+	for _, window := range windows {
+		runs, err := r.history(ctx, head, window[0], window[1])
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range runs {
+			if !seen[run.ID] {
+				seen[run.ID] = true
+				all = append(all, run)
+			}
+		}
+	}
+	return all, nil
+}
+
+// createdWindow is GitHub's created filter of the runs created in [lower, upper), whole seconds,
+// a zero bound leaving that side open: "" where neither is set.
+func createdWindow(lower, upper time.Time) string {
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	switch {
+	case !lower.IsZero() && !upper.IsZero():
+		return stamp(lower) + ".." + stamp(upper.Add(-time.Second))
+	case !lower.IsZero():
+		return ">=" + stamp(lower)
+	case !upper.IsZero():
+		return "<=" + stamp(upper.Add(-time.Second))
+	}
+	return ""
 }
 
 // rows maps each check suite at the head to its newest pr-title check run.

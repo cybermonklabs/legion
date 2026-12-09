@@ -762,6 +762,7 @@ harness_test(
     data = [
         "ci-pull-request-runs.sh",
         "gh-read.sh",
+        "gh-runs-list.sh",
         "test-lib.sh",
         "testdata/ci-pull-request-runs/cancel-202.http",
         "testdata/ci-pull-request-runs/cancel-403.http",
@@ -871,6 +872,7 @@ harness_test(
         "ci-replacement-family.sh",
         "ci-step-test-lib.sh",
         "gh-read.sh",
+        "gh-runs-list.sh",
         "test-lib.sh",
         "testdata/ci-replacement-family/gh",
         "testdata/ci-replacement/run-47251097814.json",
@@ -1065,6 +1067,7 @@ harness_test(
     data = glob(["testdata/shard-owed/**"]) + [
         "ci-replacement-family.sh",
         "gh-read.sh",
+        "gh-runs-list.sh",
         "shard-owed.sh",
         "test-lib.sh",
         "//.github/actions/setup-bazel:collect-invocation.sh",
@@ -2063,6 +2066,7 @@ filegroup(
     srcs = [
         "ci-replacement-family.sh",
         "gh-read.sh",
+        "gh-runs-list.sh",
         "shard-owed.sh",
         "testdata/shard-owed/gh.py",
         "//:.github/workflows/ci.yaml",
@@ -2135,6 +2139,7 @@ exports_files(
         "gh-read.sh",
         # The test job's step runs its real Runner.Worker case on the step's shell.
         "gh-read.test.sh",
+        "gh-runs-list.sh",
         "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",

@@ -64,7 +64,7 @@ They generate rows in their temporary case directories from the captured run tem
 
 Incomplete same-head reads must keep the existing successful, no-skip refusal warning, rather than report known absence.
 Incomplete cancellation lists must keep the existing failing list-error outcome.
-The stage-1 cases assert these consumer results; a physical ignore-`total_count` mutation belongs with the production guard, not with a guard that does not yet exist.
+The script reads each of these lists through `.github/scripts/gh-runs-list.sh`; the short and exact-second cases' negative control is the script beside a copy of that helper that ignores `total_count`, taking its distinct served runs as the count, which accepts both lists.
 
 ## Captured
 

@@ -705,7 +705,7 @@ func TestRepairBudgetFloor(t *testing.T) {
 			t.Errorf("next page %q (%v), want %q", next, err, want)
 		}
 		var page runList
-		if err := json.Unmarshal(response.Body, &page); err != nil || page.TotalCount != 7 || len(page.WorkflowRuns) != 2 {
+		if err := json.Unmarshal(response.Body, &page); err != nil || page.TotalCount == nil || *page.TotalCount != 7 || len(page.WorkflowRuns) != 2 {
 			t.Errorf("page %d of %d runs (%v)", len(page.WorkflowRuns), page.TotalCount, err)
 		}
 		if _, err := client.rest(t.Context(), "GET", "repos/"+testRepo+"/pulls/1"); !isBudget(err) {

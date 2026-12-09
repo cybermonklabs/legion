@@ -6,7 +6,7 @@
 # `same-head`, which the changes job's step "Read whether another run at this head does or did its
 # work" runs on a pull_request run: whether another run of this pull request at this run's head does
 # or did this run's work. It prints the concurrency group this run evaluated, `ci-<number>-<head>`,
-# lists the runs at its head (every page) and counts one, other than this run, that did not end
+# lists the runs at its head (whole, below) and counts one, other than this run, that did not end
 # cancelled, was created before this run, and either has a `changes` job that has not completed or
 # shows, in its latest attempt's jobs, a `changes` that succeeded and a work job that did not end
 # skipped: any job but changes, ci-ok, pr-title and changelog-fragments, the four a skip run starts,
@@ -17,14 +17,15 @@
 # so the run that marking the draft ready starts at its head counts it, whether its ci-ok still
 # runs or has ended.
 # The first that counts is written as `same_head_run=<its id>`, with a notice naming it and why;
-# none writes nothing. A read GitHub refuses at every attempt of gh-read.sh writes no skip, fails
-# nothing, and warns, word for word: `GitHub refused the read of this pull request's runs at
-# <head>, so this run does its work` (title `same-head read refused`).
+# none writes nothing. A read GitHub refuses at every attempt of gh-read.sh, and a list of the runs
+# at the head that cannot be read whole, writes no skip, fails nothing, and warns, word for word:
+# `GitHub refused the read of this pull request's runs at <head>, so this run does its work` (title
+# `same-head read refused`).
 #
 # `cancel`, the step "Cancel the runs of this pull request's older heads" of the changelog-fragments
 # job: force-cancels a waiting or running run of this pull request only when it tests an older
 # head. In this order: the first list of the branch's runs in each live status (in_progress first,
-# then requested, queued, pending and waiting, every page); the first read of the pull request's
+# then requested, queued, pending and waiting, each whole); the first read of the pull request's
 # head; ten seconds; the second read; the later list, and the branch's completed runs created in
 # the 24 hours before the step (those updated in the minute before the step or since); `later list
 # taken at <time>`; the third read. Only when the three reads give this run's own head does it
@@ -35,9 +36,13 @@
 # itself only on attempt 1 when X is a fast-forward descendant of its head (GitHub's compare answers
 # `ahead`) and not the event's `before`. When they disagree, or one is refused, it cancels nothing.
 # A 202 is a cancel; a 409 a notice, `ended before the cancel (409)`; a 403 on a fork's pull
-# request, whose token is read-only, a warning; any other refused cancel, and any refused read, an
-# error that fails the step once every cancel it decided was asked. A cancel is asked up to three
-# times while GitHub answers no 2xx or 4xx.
+# request, whose token is read-only, a warning; any other refused cancel, and any refused read or
+# list that cannot be read whole, an error that fails the step once every cancel it decided was
+# asked. A cancel is asked up to three times while GitHub answers no 2xx or 4xx.
+#
+# Every runs list goes through gh-runs-list.sh's gh_runs_list, which reads it whole or refuses it:
+# GitHub lists at most 1000 runs for one filtered query, though its total_count counts them all, so
+# a list cut at that cap would hide an older run and read as a run that does not exist.
 #
 # A run is of this pull request when it is a pull_request run created at or after the pull
 # request's created_at whose `pull_requests` names this number, or, where that list is empty (a
@@ -66,6 +71,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/gh-runs-list.sh
+source "$script_dir/gh-runs-list.sh"
 
 mode=${1:-}
 case $mode in
@@ -113,8 +120,7 @@ if [ "$mode" = same-head ]; then
     exit 0
   }
   echo "concurrency group: ci-$number-$head"
-  gh_read gh api --paginate "$runs_route?event=pull_request&head_sha=$head&per_page=100" --jq '.workflow_runs[]' \
-    > "$work/at-head" || refused
+  gh_runs_list "$runs_route?event=pull_request&head_sha=$head&per_page=100" > "$work/at-head" || refused
   self=$(this_run "$work/at-head") || refused
   for id in $(jq -r -s --argjson pull "$pull" --argjson self "$self" "$run_tests"'
     sort_by(.created_at, .id) | .[] | select(of_pull($pull) and .id != $self.id and .conclusion != "cancelled"
@@ -148,8 +154,7 @@ list_live() {
   local status refusals=0
   : > "$1"
   for status in in_progress requested queued pending waiting; do
-    if ! gh_read gh api --paginate "$runs_route?event=pull_request&branch=$branch_query&status=$status&per_page=100" \
-      --jq '.workflow_runs[]' >> "$1"; then
+    if ! gh_runs_list "$runs_route?event=pull_request&branch=$branch_query&status=$status&per_page=100" >> "$1"; then
       echo "::error::GitHub refused the list of the branch's $status runs at every attempt"
       refusals=1
     fi
@@ -181,8 +186,8 @@ read_head 2
 list_live "$work/later" || failed=1
 since=$(date -u -d "@$((started - 60))" +%Y-%m-%dT%H:%M:%SZ)
 created=$(date -u -d "@$((started - 86400))" +%Y-%m-%dT%H:%M:%SZ)
-if ! gh_read gh api --paginate "$runs_route?event=pull_request&branch=$branch_query&status=completed&created=%3E%3D$created&per_page=100" \
-  --jq '.workflow_runs[]' > "$work/completed"; then
+if ! gh_runs_list --since "$created" "$runs_route?event=pull_request&branch=$branch_query&status=completed&per_page=100" \
+  > "$work/completed"; then
   echo "::error::GitHub refused the list of the branch's completed runs at every attempt"
   : > "$work/completed"
   failed=1

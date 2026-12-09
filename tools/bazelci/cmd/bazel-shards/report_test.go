@@ -629,6 +629,7 @@ func TestShardOwedInvokesTheRealSkipReport(t *testing.T) {
 	for _, path := range []string{
 		".github/scripts/shard-owed.sh",
 		".github/scripts/gh-read.sh",
+		".github/scripts/gh-runs-list.sh",
 		".github/scripts/ci-replacement-family.sh",
 		".github/actions/setup-bazel/collect-invocation.sh",
 		".github/workflows/ci.yaml",

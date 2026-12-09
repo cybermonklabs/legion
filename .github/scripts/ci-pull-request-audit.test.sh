@@ -10,7 +10,9 @@
 #   - each case's negative control: a copy of the script with the one text the case guards replaced
 #     (mutant, below), on which the self-test fails that case;
 #   - 24 derived-* live-acquisition cases use a serving stand-in `gh` first on PATH that records
-#     every GET, then recount the saved answers to judge refused reads, missing inputs and query coverage.
+#     every GET, then recount the saved answers to judge refused reads, missing inputs and query
+#     coverage; derived-window-total-mismatch and derived-window-exactly-1000 also fail on a copy
+#     of the script whose run reader ignores total_count.
 # The self-test, recount and broken-copy runs put a stand-in `gh` first on PATH that records its
 # call and exits 3, so a recorded call is an API call those modes must not make.
 #
@@ -165,6 +167,10 @@ check "  and neither makes a gh call" "$(is "$calls" "")"
 mkdir -p "$work/mutants"
 mutant() {
   exact_copy "$audit" "$work/mutants/$1.py" "$2" "$3" 2> "$work/mutants/$1.why" || rm -f "$work/mutants/$1.py"
+  if [ -e "$work/mutants/$1.py" ] && cmp -s "$audit" "$work/mutants/$1.py"; then
+    echo "its copy of ci-pull-request-audit.py changes nothing" > "$work/mutants/$1.why"
+    rm -f "$work/mutants/$1.py"
+  fi
 }
 # fails_case <mutant> <case>: the self-test of the mutant fails that case, and exits 1.
 fails_case() {
@@ -603,5 +609,59 @@ for acquisition_case in "${acquisition_cases[@]}"; do
     check "$acquisition_case" false
   fi
 done
+
+# ignore-total-count: Reader.runs asks for no total_count; it lists each window whole and takes the
+# distinct runs it was served as that window's count, complete. Each case below fails on it by the
+# case's own assertion, which the output names.
+counted_window=$(cat <<'PY'
+            counted = self.api(route(1), jq=".total_count")
+            total = counted[0] if counted and len(counted) == 1 else None
+            entry["total_count"] = total
+            if type(total) is not int or total < 0:
+                return []
+            if total >= 1000 and upper - lower > timedelta(seconds=1):
+                middle = lower + timedelta(seconds=int((upper - lower).total_seconds()) // 2)
+                return window(lower, middle, index) + window(middle, upper, index)
+            listed = self.api(route(100), jq=f".workflow_runs[] | {RUN_FIELDS}", paginate=True) if total else []
+            if listed is None:
+                return []
+            unique = {run["id"]: run for run in listed}
+            entry.update(listed_count=len(unique), run_ids=list(unique),
+                         complete=total < 1000 and len(unique) == total)
+PY
+)
+served_window=$(cat <<'PY'
+            listed = self.api(route(100), jq=f".workflow_runs[] | {RUN_FIELDS}", paginate=True)
+            if listed is None:
+                return []
+            unique = {run["id"]: run for run in listed}
+            entry.update(total_count=len(unique), listed_count=len(unique), run_ids=list(unique), complete=True)
+PY
+)
+mutant ignore-total-count "$counted_window" "$served_window"
+# fails_acquisition <mutant> <case> <assertion>: the acquisition case run over the mutant exits 1
+# on its assertion <assertion>, not on a Python error or a missing copy.
+fails_acquisition() {
+  local output status
+  if [ ! -e "$work/mutants/$1.py" ]; then
+    echo "    control $1 has no copy: $(cat "$work/mutants/$1.why")" >&2
+    echo false
+    return 0
+  fi
+  if output=$(PYTHONDONTWRITEBYTECODE=1 python3 "$work/acquisition.py" "$work/mutants/$1.py" \
+    "$captures/listing/ci-audit-run-list.json" "$work/acquisition-$1" "$2"); then
+    echo false
+    return 0
+  else
+    status=$?
+  fi
+  printf '%s\n' "$output" >&2
+  all_true "$(is "$status" 1)" "$(has_text "$output" "    $3")"
+}
+echo "case: the window acquisition cases fail on a copy of the reader that ignores total_count"
+check "ignore-total-count fails: derived-window-total-mismatch" \
+  "$(fails_acquisition ignore-total-count derived-window-total-mismatch 'a refused, incomplete or capped acquisition produced a passing live audit')"
+check "ignore-total-count fails: derived-window-exactly-1000" \
+  "$(fails_acquisition ignore-total-count derived-window-exactly-1000 'exactly 1,000 rows were accepted without trying the refused child window')"
 
 summary "ci-pull-request-audit.py judges every pair, attempt and head-history rule with no API call in --recount and --self-test"

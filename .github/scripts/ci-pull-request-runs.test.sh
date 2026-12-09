@@ -85,6 +85,14 @@
 # candidates, the configured graph's matrix names, an earlier changes that failed, and the
 # candidate-read row.
 #
+# The history-completeness cases, which run first and alone with the argument history-completeness,
+# read each runs list the script makes (the runs at the head, each live list of both snapshots, the
+# completed list) where GitHub would cut it at 1000 runs a query: an older run behind 1000 newer
+# ones, which the list must still find; and a list that counts more runs than it lists distinct
+# (short, and short beside a repeated run) or 1000 runs in one second, which it must refuse. The
+# short and exact-second cases' control is gh-runs-list.sh with total_count ignored
+# (helper_mutant, below).
+#
 # Run from anywhere: .github/scripts/ci-pull-request-runs.test.sh [history-completeness]
 set -euo pipefail
 shopt -s inherit_errexit
@@ -437,17 +445,18 @@ against() {
 }
 
 # mutant <name> <text> <replacement> [<text> <replacement>]...: the script with each <text>
-# replaced by its <replacement>, in order, as $work/mutants/<name>/ci-pull-request-runs.sh, beside a
-# link to gh-read.sh, which the copy sources from its own directory. A <text> the script does not
-# hold exactly once (after the pairs before it) leaves no copy, and the reason in
-# $work/mutants/<name>.why, so the control that runs it fails rather than passing over a copy that
-# changed nothing.
+# replaced by its <replacement>, in order, as $work/mutants/<name>/ci-pull-request-runs.sh, beside
+# links to gh-read.sh and gh-runs-list.sh, which the copy sources from its own directory. A <text>
+# the script does not hold exactly once (after the pairs before it) leaves no copy, and the reason
+# in $work/mutants/<name>.why, so the control that runs it fails rather than passing over a copy
+# that changed nothing.
 mkdir -p "$work/mutants"
 mutant() {
   local name=$1 dir=$work/mutants/$1
   shift
   mkdir -p "$dir"
   ln -sf "$script_dir/gh-read.sh" "$dir/gh-read.sh"
+  ln -sf "$script_dir/gh-runs-list.sh" "$dir/gh-runs-list.sh"
   if ! exact_copy "$real" "$dir/ci-pull-request-runs.sh" "$@" 2> "$work/mutants/$name.why"; then
     rm -f "$dir/ci-pull-request-runs.sh"
     return 0
@@ -466,6 +475,28 @@ against_mutant() {
   run_mode "$3" "$work/mutants/$1/ci-pull-request-runs.sh"
   "$2"
 }
+# helper_mutant <name> <text> <replacement>: the script, beside a link to gh-read.sh and a copy of
+# gh-runs-list.sh with the one <text> replaced, as $work/mutants/<name>/, which against_mutant runs.
+# A <text> the helper does not hold exactly once, or a copy equal to the helper, leaves no copy of
+# the script, and the reason in $work/mutants/<name>.why.
+helper_mutant() {
+  local name=$1 dir=$work/mutants/$1
+  mkdir -p "$dir"
+  ln -sf "$script_dir/gh-read.sh" "$dir/gh-read.sh"
+  cp "$real" "$dir/ci-pull-request-runs.sh"
+  if ! exact_copy "$script_dir/gh-runs-list.sh" "$dir/gh-runs-list.sh" "$2" "$3" 2> "$work/mutants/$name.why"; then
+    rm -f "$dir/ci-pull-request-runs.sh"
+  elif cmp -s "$script_dir/gh-runs-list.sh" "$dir/gh-runs-list.sh"; then
+    echo "its copy of gh-runs-list.sh changes nothing" > "$work/mutants/$name.why"
+    rm -f "$dir/ci-pull-request-runs.sh"
+  else
+    chmod +x "$dir/ci-pull-request-runs.sh"
+  fi
+}
+# ignore-total-count: gh-runs-list.sh takes every answer as listed whole, its distinct runs as its
+# count, and so never reads total_count: neither GitHub's cap nor a short list.
+helper_mutant ignore-total-count '        | if $total < $cap then "listed\t\($total)\t\($distinct)"' \
+  '        | if true then "listed\t\($distinct)\t\($distinct)"'
 # The copies, one for each control a case below names; the case says which.
 lists='for status in in_progress requested queued pending waiting; do'
 mutant in-progress-alone "$lists" 'for status in in_progress; do'
@@ -565,6 +596,26 @@ history_fault() {
      history_duplicate_ids: (if $shape == "duplicate" then [$repeated] else [] end)}' > "$c/history-fault.json"
 }
 
+# The incomplete histories' predicates: history_refused_holds, the same-head read's existing
+# refused-read outcome (it succeeds, writes no same_head_run and warns, word for word);
+# history_list_refused_holds, the cancel step's existing failure and list error for $live_status.
+history_refused_holds() {
+  all_true "$(no_skip_holds)" "$(has_line "^::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $H, so this run does its work\$")"
+}
+history_list_refused_holds() {
+  all_true "$(is "$status" 1)" "$(has_line "^::error::GitHub refused the list of the branch's $live_status runs at every attempt\$")"
+}
+# ignore_total_count_fails <predicate> <mode>: the check that the shape's case fails on the copy of
+# gh-runs-list.sh that ignores total_count, for the short and exact-second shapes.
+ignore_total_count_fails() {
+  case $shape in
+    short | exact-second)
+      check "negative control: the copy of gh-runs-list.sh that ignores total_count fails it" \
+        "$(held "$result" "$(against_mutant ignore-total-count "$1" "$2")")"
+      ;;
+  esac
+}
+
 history_completeness() {
   local shape phase live_status result
   for shape in splittable short duplicate exact-second; do
@@ -591,6 +642,7 @@ history_completeness() {
     else
       result=$(all_true "$(no_skip_holds)" "$(has_line "^::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $H, so this run does its work\$")")
       check "$shape history writes no skip and uses the existing refused-read warning, never known absence" "$result"
+      ignore_total_count_fails history_refused_holds same-head
     fi
   done
 
@@ -640,6 +692,7 @@ history_cancel() {
   else
     result=$(all_true "$(is "$status" 1)" "$(has_line "^::error::GitHub refused the list of the branch's $live_status runs at every attempt\$")")
     check "snapshot $phase $live_status $shape fails with the existing list error, never reports a complete cancel" "$result"
+    ignore_total_count_fails history_list_refused_holds cancel
   fi
 }
 
