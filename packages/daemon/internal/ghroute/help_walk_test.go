@@ -1,7 +1,5 @@
 package ghroute
 
-//ci:reads packages/daemon/cmd/legion/testdata/gh-help-walk/** savedGhHelpOf and TestParseGhHelpReadsEveryCommandOfEachSavedGh read each saved gh release's help under ../../cmd/legion/testdata/gh-help-walk (ghHelpWalkDir)
-
 import (
 	"flag"
 	"os"
