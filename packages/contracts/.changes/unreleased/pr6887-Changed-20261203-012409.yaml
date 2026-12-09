@@ -28,8 +28,9 @@ body: |-
 
     The `/api/v2` document no longer declares `ArtifactApproval`: its one user, `ApprovalGateLine`,
     now names `ArtifactApprovalWithTrees`, so the v2 types (`@legion/contracts/dispatch-api-v2`)
-    export `ArtifactApprovalWithTrees` in its place. The `/api/v1` document and its
-    `ArtifactApproval` do not change.
+    export `ArtifactApprovalWithTrees` in its place. The `/api/v1` document still declares
+    `ArtifactApproval`, which `Artifact.approval` uses; its `ApprovalGateLine` also names
+    `ArtifactApprovalWithTrees`.
 time: 2026-12-03T01:24:09Z
 custom:
     Issue: pr6887
