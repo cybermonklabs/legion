@@ -102,10 +102,15 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# Captured event payloads read by api_test's events fixture.
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
-    name = "files_testdata_payloads_any_json",
-    srcs = glob(["testdata/payloads/*.json"]),
+    name = "files_testdata_payloads_any_json_but_all_any_expected_json",
+    srcs = glob(
+        ["testdata/payloads/*.json"],
+        exclude = [
+            "**/*.expected.json",
+        ],
+    ),
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )

@@ -21,13 +21,14 @@ Wherever that prefix runs them, the tools dial the host and port of the URL in `
 Three CI Bazel steps set `DISPATCH_TEST_PG_TOOLS` to `docker exec -i -e PGPASSWORD <the service container>` and pass `--test_env=DISPATCH_TEST_PG_TOOLS`:
 
 - The API race legs in `.github/workflows/ci-job-envoy-go-race-api.yaml`.
+
 - The race packages in `.github/workflows/ci-job-envoy-go-race.yaml`.
+
 - The plain alone targets in `.github/workflows/ci-job-envoy-go.yaml`.
 
 The prefix chooses the service's matching tools regardless of which PostgreSQL clients are installed on the runner.
-The step environment holds the prefix, including its spaces.
-`--test_env` passes that value to each Bazel test without splitting it into flags.
-The API race job keeps its PostgreSQL-client install for the separate restore test in `api_group2_test`, which uses the runner's tools directly.
+Each step sets the prefix in its `env:`, since bazel-test splits its `flags` input on whitespace, and the bare `--test_env` passes the value whole.
+The API race job's PostgreSQL 18 client install serves a separate restore test in `api_group2_test`, which runs the runner's tools directly (`requireR3RestoreTools`).
 The service publishes its port 5432 as the runner's 5432, so the URL's `localhost:5432` reaches the server inside the container too.
 That prefix does not reach the development database: `packages/envoy/scripts/dev-postgres.sh` runs the container `dispatch-pg` with its port 5432 published as the host's `127.0.0.1:55432`, the address of the URL it prints, and inside the container nothing listens at 55432.
 With `dispatch-pg`, install the PostgreSQL 18 client tools on the host and leave `DISPATCH_TEST_PG_TOOLS` unset, or set it to a prefix that runs the tools on the host's network.
