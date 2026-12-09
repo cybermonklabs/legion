@@ -18,6 +18,7 @@ import {
   type AskBlockHost,
   applyAskBlockShell,
   askShellSlots,
+  nameTypedBlock,
   renderAskBlockShell,
   renderTypedBlock,
   type TypedBlockNames,
@@ -290,12 +291,13 @@ export function installTypedBlocks(
 }
 
 /**
- * Draws every typed block but `ask` in the words `names` gives, in place of the schema's tokens:
- * the eyebrow's type and each attribute's label. A host calls it once per editor, from
- * `beforeBuild` and after `installTypedBlocks`, so each block is drawn once in those words. It
- * wraps the node views installed there, so a requirement keeps its slots, and gives a type with
- * none the typed block's own view (`TypedBlockView`); the ask's card, every `data-` name, block
- * id, value and link stay as the schema and the document wrote them.
+ * Draws every typed block but `ask` in the words `names` gives, in place of the schema's tokens,
+ * the eyebrow's type and each attribute's label: the node view of each such block names its
+ * drawing as it makes it (`nameTypedBlock`). A host calls it once per editor, from `beforeBuild`
+ * and after `installTypedBlocks`, so each block is drawn once in those words. It wraps the node
+ * views installed there, so a requirement keeps its slots, and gives a type with none the typed
+ * block's own view (`TypedBlockView`); the ask's card, every `data-` name, block id, value and
+ * link stay as the schema and the document wrote them.
  */
 export function nameTypedBlocks(
   view: EditorView,
@@ -309,15 +311,7 @@ export function nameTypedBlocks(
     nodeViews[type.name] = (...args) => {
       const drawn =
         construct?.(...args) ?? new TypedBlockView(args[0], view.dom.ownerDocument, type);
-      const header = (drawn.dom as HTMLElement).querySelector(
-        ":scope > [data-proof-block-summary]"
-      );
-      const name = header?.querySelector("[data-proof-block-name]");
-      if (name !== null && name !== undefined) name.textContent = names.type(type.name);
-      for (const label of header?.querySelectorAll("dt") ?? []) {
-        const attribute = label.nextElementSibling?.getAttribute("data-proof-block-attribute");
-        if (attribute != null) label.textContent = names.attribute(attribute);
-      }
+      nameTypedBlock(drawn.dom as HTMLElement, type.name, names);
       return drawn;
     };
   }

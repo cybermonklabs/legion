@@ -11,7 +11,7 @@ import type { BlockTypeSchema } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks, nameTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { compiledBlockSchema } from "./schema";
-import { renderTypedBlock, type TypedBlockNames } from "./typed-block-drawing";
+import { nameTypedBlock, renderTypedBlock, type TypedBlockNames } from "./typed-block-drawing";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -215,6 +215,44 @@ test("a requirement draws its words in the content hole, its marks slot last in 
 
   await nextTurn();
   expect(published).toEqual([[{ blockId: "r1", key: expect.any(Number), marks, references }]]);
+});
+
+test("naming a typed block writes its own header's words and none of a typed block in its content", () => {
+  const names: TypedBlockNames = {
+    attribute: (name) => `Label ${name}`,
+    type: (name) => `Block ${name}`,
+  };
+  const decision = schema.node("decision", { blockId: "d1", uncertainty: "low" }, [
+    block("paragraph", "p1", "Decision words."),
+  ]);
+  const check = schema.node("check", { blockId: "c1", run: "bun test" }, [
+    block("paragraph", "p2", "Check words."),
+  ]);
+  const outer = typedBlockDrawing(decision);
+  const inner = typedBlockDrawing(check);
+  const tokens = inner.outerHTML;
+  outer.querySelector(":scope > [data-proof-block-content]")?.append(inner);
+
+  nameTypedBlock(outer, "decision", names);
+  const uncertainty = outer.querySelector('[data-proof-block-attribute="uncertainty"]');
+  expect(outer.querySelector("[data-proof-block-name]")).toHaveTextContent("Block decision");
+  expect(uncertainty?.previousElementSibling).toHaveTextContent("Label uncertainty");
+  expect(uncertainty).toHaveTextContent("low");
+  expect(inner.outerHTML).toBe(tokens);
+
+  nameTypedBlock(inner, "check", names);
+  expect(inner.querySelector("[data-proof-block-name]")).toHaveTextContent("Block check");
+  expect(inner.querySelector("dt")).toHaveTextContent("Label run");
+  expect(inner.querySelector('[data-proof-block-attribute="run"]')).toHaveTextContent("bun test");
+
+  // The editor's library draws a typed block its host draws nothing for with no header, its
+  // content in its root, so a block in it is a child of that root.
+  const bare = document.createElement("section");
+  bare.setAttribute("data-proof-block-type", "decision");
+  const held = typedBlockDrawing(check);
+  bare.append(held);
+  nameTypedBlock(bare, "decision", names);
+  expect(held.outerHTML).toBe(tokens);
 });
 
 test("host labels retain requirement slots, schema attribute names and the ask's own view", async () => {

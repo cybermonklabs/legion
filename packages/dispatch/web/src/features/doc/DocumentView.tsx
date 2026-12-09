@@ -2,7 +2,6 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import {
   blockIdOf,
   type ChangeDecorations,
-  DOMSerializer,
   type DocumentJSON,
   documentFromJSON,
   drawDisplayTree,
@@ -57,9 +56,10 @@ import { compiledBlockSchema } from "./schema";
 import type { ThreadPlacement } from "./thread-place";
 import {
   type AskBlockHost,
-  nameTypedBlockSpec,
+  nameTypedBlock,
   recordsAnswerState,
   type ServedAsk,
+  TYPED_BLOCK_TYPE_ATTRIBUTE,
   type TypedBlockNames,
 } from "./typed-block-drawing";
 
@@ -150,18 +150,6 @@ function DocumentAskCard({ host }: { host: AskBlockHost }): ReactNode {
 }
 
 const documentAsks = { Card: DocumentAskCard };
-
-/** `base` with each typed block but `ask` drawn in `names`' words, over the schema's own drawing
- *  of it (its outer attributes included). */
-function namedSerializer(base: DOMSerializer, names: TypedBlockNames): DOMSerializer {
-  const nodes = { ...base.nodes };
-  for (const { name } of compiledBlockSchema.types) {
-    const drawing = nodes[name];
-    if (name === "ask" || drawing === undefined) continue;
-    nodes[name] = (node) => nameTypedBlockSpec(drawing(node), names);
-  }
-  return new DOMSerializer(nodes, base.marks);
-}
 
 function stripMintedIds(node: DocumentJSON): DocumentJSON {
   node.content?.forEach(stripMintedIds);
@@ -535,22 +523,23 @@ function DrawnDocument({
     const change = changeMarksAgainst({ markdown: baselineMarkdown, tree: baselineTree }, parsed);
     return change.text.length === 0 && change.widgets.length === 0 ? undefined : change;
   }, [baselineMarkdown, baselineTree, parsed]);
-  const serializer = useMemo(
-    () =>
-      typedBlockNames === undefined
-        ? engine.serializer
-        : namedSerializer(engine.serializer, typedBlockNames),
-    [engine, typedBlockNames]
-  );
   const draw = useCallback(
-    (doc: ProseMirrorNode, decorations: ChangeDecorations | undefined) =>
-      drawDisplayTree(doc, {
+    (doc: ProseMirrorNode, decorations: ChangeDecorations | undefined) => {
+      const drawn = drawDisplayTree(doc, {
         schema: engine.displaySchema,
-        serializer,
+        serializer: engine.serializer,
         activeMarks,
         changeDecorations: decorations,
-      }),
-    [activeMarks, engine, serializer]
+      });
+      if (typedBlockNames !== undefined) {
+        for (const block of drawn.querySelectorAll(`[${TYPED_BLOCK_TYPE_ATTRIBUTE}]`)) {
+          const type = block.getAttribute(TYPED_BLOCK_TYPE_ATTRIBUTE);
+          if (type !== null && type !== "ask") nameTypedBlock(block, type, typedBlockNames);
+        }
+      }
+      return drawn;
+    },
+    [activeMarks, engine, typedBlockNames]
   );
   const paint = useCallback(
     (element: HTMLElement, doc: ProseMirrorNode) => {

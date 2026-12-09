@@ -428,6 +428,18 @@ test("a host's typed-block words replace the schema's labels and nothing else a 
           attrs: { blockId: "c1", run: "bun test" },
           content: [words("c1-words", "The tab lists every check.")],
           type: "check",
+        },
+        {
+          attrs: { blockId: "d1", uncertainty: "low" },
+          content: [
+            words("d1-words", "The tab groups its checks by requirement."),
+            {
+              attrs: { blockId: "g1" },
+              content: [words("g1-words", "A flat list hides what a check serves.")],
+              type: "reading",
+            },
+          ],
+          type: "decision",
         }
       ),
     },
@@ -442,7 +454,11 @@ test("a host's typed-block words replace the schema's labels and nothing else a 
     Object.fromEntries(
       element.getAttributeNames().map((name) => [name, element.getAttribute(name)])
     );
-  const tokens = { check: outer(section("check")), requirement: outer(section("requirement")) };
+  const types = ["check", "decision", "reading", "requirement"];
+  const tokens = Object.fromEntries(types.map((type) => [type, outer(section(type))]));
+  // The reading is drawn inside its decision's content, a typed block under another's header.
+  const held = section("decision").querySelector(":scope > [data-proof-block-content]");
+  expect(held).toContainElement(section("reading"));
   expect(section("check").querySelector("[data-proof-block-name]")).toHaveTextContent("check");
   expect(section("check").querySelector("dt")).toHaveTextContent("run");
 
@@ -456,16 +472,22 @@ test("a host's typed-block words replace the schema's labels and nothing else a 
       "Block check"
     )
   );
-  expect(section("requirement").querySelector("[data-proof-block-name]")).toHaveTextContent(
-    "Block requirement"
-  );
+  // Each block's eyebrow is the first in it, its own: a block's header stands before its content.
+  for (const type of types) {
+    expect(section(type).querySelector("[data-proof-block-name]")).toHaveTextContent(
+      `Block ${type}`
+    );
+    expect(outer(section(type))).toEqual(tokens[type]);
+  }
   expect(section("check").querySelector("dt")).toHaveTextContent("Command");
   expect(section("check").querySelector('[data-proof-block-attribute="run"]')).toHaveTextContent(
     "bun test"
   );
-  expect(outer(section("check"))).toEqual(tokens.check);
-  expect(outer(section("requirement"))).toEqual(tokens.requirement);
+  expect(
+    section("decision").querySelector('[data-proof-block-attribute="uncertainty"]')
+  ).toHaveTextContent("low");
   expect(article).toHaveTextContent("The tab lists every check.");
+  expect(article).toHaveTextContent("A flat list hides what a check serves.");
   expect(readDocumentCounts()).toEqual(none);
 });
 

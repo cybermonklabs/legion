@@ -196,26 +196,33 @@ export interface TypedBlockNames {
 }
 
 /**
- * `spec` with the text of its eyebrow (`data-proof-block-name`) and of each `<dt>` given by
- * `names`, at any depth. Every other part - each `data-` name, the block's id, its values, links
- * and content hole - is the drawing's own, so a block a schema draws with its own outer
- * attributes keeps them.
+ * Writes `names`' words over the header `renderTypedBlock` drew in `block`, the root element of a
+ * drawn typed block of the type `typeName`: the eyebrow (`data-proof-block-name`) reads
+ * `names.type(typeName)`, and each `<dt>` label reads `names.attribute` of the attribute its
+ * value, the `<dd>` after it, carries in `data-proof-block-attribute`. Only the text of those
+ * labels changes: every `data-` name, the block's id, its values, links and content hole stay as
+ * drawn, and so does each attribute the schema's `toDOM` stamps on the root.
+ *
+ * It reads only the block's own header, the root's direct `data-proof-block-summary` child, and
+ * so names nothing of a typed block inside the content: a drawing of many blocks gets one call
+ * for each typed block in it, with that block's own type. A root with no such header is left as
+ * drawn, as an `ask` is, whose card is not this drawing.
+ *
+ * The call comes once per drawn block, while the drawing is still off the page. A node view names
+ * the DOM it has just made: ProseMirror reads a change of a mounted header's text as an edit and
+ * redraws the block from its state (`SlottedBlockView`). A read-only drawing names each typed
+ * block of a fragment it has drawn before the fragment reaches the page, so a reader is never
+ * shown the schema's tokens first.
  */
-export function nameTypedBlockSpec(spec: DOMOutputSpec, names: TypedBlockNames): DOMOutputSpec {
-  if (!Array.isArray(spec)) return spec;
-  const parts: readonly unknown[] = spec;
-  const [tag, attributes, text] = parts;
-  const eyebrow =
-    tag === "span" &&
-    typeof attributes === "object" &&
-    attributes !== null &&
-    "data-proof-block-name" in attributes;
-  if ((tag === "dt" || eyebrow) && typeof text === "string" && parts.length === 3) {
-    return [String(tag), attributes, eyebrow ? names.type(text) : names.attribute(text)];
+export function nameTypedBlock(block: Element, typeName: string, names: TypedBlockNames): void {
+  const header = block.querySelector(":scope > [data-proof-block-summary]");
+  if (header === null) return;
+  const eyebrow = header.querySelector("[data-proof-block-name]");
+  if (eyebrow !== null) eyebrow.textContent = names.type(typeName);
+  for (const label of header.querySelectorAll("dt")) {
+    const attribute = label.nextElementSibling?.getAttribute("data-proof-block-attribute");
+    if (attribute != null) label.textContent = names.attribute(attribute);
   }
-  return parts.map((part, index) =>
-    index === 0 ? part : nameTypedBlockSpec(part as DOMOutputSpec, names)
-  ) as unknown as DOMOutputSpec;
 }
 
 /** What an `ask` node says about itself, read once per render from its attributes and content. */
