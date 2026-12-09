@@ -1,0 +1,613 @@
+package delivery
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// ci_head_copy.go is the store of Dispatch's copy of the CI evidence that Envoy's webhook intake
+// publishes as revisions (migration 20261209213309_ci_head_checks): a row for each head
+// (ci_heads), its check runs (ci_head_checks) and its commit statuses (ci_head_statuses), and the
+// record of each difference a results read finds between its CI answer from GitHub and the
+// answer from the copy (ci_parity_mismatches). The revisions' consumer writes a head through
+// ApplyCIHeadRevision, a results read reads the copy (ReadCIHeadCopies) and records what differs
+// and the heads the copy lacks (RecordCIParity), and the backfill asks intake for each enrolled
+// head that holds no revision (CIHeadsToAsk, MarkCIHeadsAsked, CIBackfillCounts). This file holds
+// no order of two observations: the consumer passes intake's contract's order, its one source.
+
+// CIHeadAskAgainAfter is how long the backfill waits after its ask of intake for a head before it
+// asks for it again: intake answers asynchronously, and the hour bounds the asks for one missing
+// head to 24 a day.
+const CIHeadAskAgainAfter = time.Hour
+
+// CIHeadLateAfter is how long an enrolled head waits for its first revision before
+// CIBackfillCounts counts it as waiting (CIHeadCounts.Waiting).
+const CIHeadLateAfter = time.Hour
+
+// CIHead is one head of the copy, its key in every table of the copy: a repository, lower-cased
+// under its canonical name, and a head SHA as GitHub writes it. CIHeadOf makes one.
+type CIHead struct {
+	Repo    string
+	HeadSHA string
+}
+
+// CIHeadOf is the copy's key of sha in repo: repo lower-cased, sha as given. The caller resolves
+// repo to its canonical name first (refs.Renames.Canonical), so a renamed repository's head has
+// one key.
+func CIHeadOf(repo, sha string) CIHead {
+	return CIHead{Repo: strings.ToLower(repo), HeadSHA: sha}
+}
+
+// CopiedCheck is one check run of a head as the copy holds it, keyed in its head by AppID and
+// CheckRunID. CheckSuiteID is 0, and StartedAt and CompletedAt are zero, where GitHub has given
+// none, and each is stored null; a text field GitHub leaves empty is "". Revision is the number
+// of the revision that wrote the row.
+type CopiedCheck struct {
+	AppID, CheckRunID                       int64
+	AppSlug                                 string
+	CheckSuiteID                            int64
+	WorkflowEvent, Name, Status, Conclusion string
+	StartedAt, CompletedAt                  time.Time
+	URL, OutputTitle, OutputSummary         string
+	Unresolved                              bool
+	Revision                                int64
+}
+
+// CopiedStatus is one commit status of a head as the copy holds it, the newest of its Context by
+// the order the consumer applies. CreatedAt and StatusID are GitHub's. CreatorID is 0 where GitHub
+// names no creator's id, and is stored null. Revision is the number of the revision that wrote
+// the row.
+type CopiedStatus struct {
+	Context, State, TargetURL, Description string
+	CreatedAt                              time.Time
+	StatusID                               int64
+	CreatorLogin                           string
+	CreatorID                              int64
+	Revision                               int64
+}
+
+// CopiedHead is what the copy holds of one head. Known is whether it has the head's row: a
+// revision made it, or a results read enrolled it. Held is whether a revision of the head has been
+// applied, so a head that is Known and not Held is one intake has sent nothing of, a gap of the
+// copy, where a Held head with no check of a name is one on which intake holds no run of that name.
+// Revision, Settled and Complete are the newest applied revision's, and Checks are the head's
+// checks of the names asked for, by name, App id and check-run id.
+type CopiedHead struct {
+	Known, Held       bool
+	Revision          int64
+	Settled, Complete bool
+	Checks            []CopiedCheck
+}
+
+// readCIHeadCopiesStatement answers one row for each head of $1 and $2, joined to its row of
+// ci_heads and to each of its checks whose name $3 holds, through ci_head_checks_name, the checks
+// by name, App id and check-run id: a head with no row or no such check answers one row whose
+// check columns are null.
+const readCIHeadCopiesStatement = `
+	select want.repo, want.head_sha, h.repo is not null, h.revision is not null, coalesce(h.revision, 0),
+		coalesce(h.settled, false), coalesce(h.complete, false), c.repo is not null,
+		coalesce(c.app_id, 0), coalesce(c.check_run_id, 0), coalesce(c.app_slug, ''),
+		coalesce(c.check_suite_id, 0), coalesce(c.workflow_event, ''), coalesce(c.name, ''),
+		coalesce(c.status, ''), coalesce(c.conclusion, ''), c.started_at, c.completed_at,
+		coalesce(c.url, ''), coalesce(c.output_title, ''), coalesce(c.output_summary, ''),
+		coalesce(c.unresolved, false), coalesce(c.revision, 0)
+	from unnest($1::text[], $2::text[]) as want(repo, head_sha)
+	left join ci_heads h on h.repo = want.repo and h.head_sha = want.head_sha
+	left join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha and c.name = any($3::text[])
+	order by c.name, c.app_id, c.check_run_id`
+
+// ReadCIHeadCopies reads, in one statement, what the copy holds of each of heads and of their
+// checks named in names. It answers every head given, a head the copy has no row of as the zero
+// CopiedHead; a head given twice is read once.
+func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, names []string) (map[CIHead]CopiedHead, error) {
+	copies := make(map[CIHead]CopiedHead, len(heads))
+	repos := make([]string, 0, len(heads))
+	shas := make([]string, 0, len(heads))
+	for _, head := range heads {
+		if _, seen := copies[head]; seen {
+			continue
+		}
+		copies[head] = CopiedHead{}
+		repos = append(repos, head.Repo)
+		shas = append(shas, head.HeadSHA)
+	}
+	if len(repos) == 0 {
+		return copies, nil
+	}
+	rows, err := q.Query(ctx, readCIHeadCopiesStatement, repos, shas, names)
+	if err != nil {
+		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			head               CIHead
+			copied             CopiedHead
+			hasCheck           bool
+			check              CopiedCheck
+			started, completed pgtype.Timestamptz
+		)
+		if err := rows.Scan(&head.Repo, &head.HeadSHA, &copied.Known, &copied.Held, &copied.Revision,
+			&copied.Settled, &copied.Complete, &hasCheck,
+			&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
+			&check.Name, &check.Status, &check.Conclusion, &started, &completed,
+			&check.URL, &check.OutputTitle, &check.OutputSummary, &check.Unresolved, &check.Revision); err != nil {
+			return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
+		}
+		copied.Checks = copies[head].Checks
+		if hasCheck {
+			check.StartedAt, check.CompletedAt = started.Time, completed.Time
+			copied.Checks = append(copied.Checks, check)
+		}
+		copies[head] = copied
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
+	}
+	return copies, nil
+}
+
+// CIParityRow is one difference a results read found between its CI answer from GitHub and the
+// answer from the copy, for the check block CheckBlockID of the issue IssueKey at Head: Field names
+// the compared field, or the comparison's outcome where the copy could not be compared, and
+// CopyValue and GitHubValue are the two values. The issue, the block, the head and the field are
+// its key in ci_parity_mismatches.
+type CIParityRow struct {
+	IssueKey, CheckBlockID string
+	Head                   CIHead
+	Field                  string
+	CopyValue, GitHubValue string
+}
+
+// compareCIParityKeys orders two rows by their key, the order RecordCIParity writes them in.
+func compareCIParityKeys(a, b CIParityRow) int {
+	return cmp.Or(strings.Compare(a.IssueKey, b.IssueKey), strings.Compare(a.CheckBlockID, b.CheckBlockID),
+		strings.Compare(a.Head.Repo, b.Head.Repo), strings.Compare(a.Head.HeadSHA, b.Head.HeadSHA),
+		strings.Compare(a.Field, b.Field))
+}
+
+// compareCIHeads orders two heads by repository, then head SHA.
+func compareCIHeads(a, b CIHead) int {
+	return cmp.Or(strings.Compare(a.Repo, b.Repo), strings.Compare(a.HeadSHA, b.HeadSHA))
+}
+
+// recordCIParityStatement upserts each row of $1..$7 into ci_parity_mismatches at $8, in the
+// order of the arrays: a new key with count 1 and first and last seen at $8, a key already there
+// with its two values, last seen at $8 and count + 1. It answers the ordinal of each row whose key
+// was new, or whose values differ from what the statement's snapshot held (prior), or whose count
+// is not that snapshot's count + 1: another writer wrote the key between the snapshot and the
+// upsert, which waited for it, so the values this write replaced are not known and the row is
+// answered. PostgreSQL before 18 cannot return a replaced row's values from the upsert itself.
+const recordCIParityStatement = `
+	with given as (
+		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+			with ordinality as g(issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, n)
+	), prior as (
+		select m.issue_key, m.check_block_id, m.repo, m.head_sha, m.field, m.copy_value, m.github_value, m.count
+		from ci_parity_mismatches m join given g using (issue_key, check_block_id, repo, head_sha, field)
+	), written as (
+		insert into ci_parity_mismatches as m
+			(issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, first_seen, last_seen, count)
+		select issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, $8::timestamptz, $8::timestamptz, 1
+		from given order by n
+		on conflict (issue_key, check_block_id, repo, head_sha, field) do update set
+			copy_value = excluded.copy_value, github_value = excluded.github_value,
+			last_seen = excluded.last_seen, count = m.count + 1
+		returning m.issue_key, m.check_block_id, m.repo, m.head_sha, m.field, m.copy_value, m.github_value, m.count
+	)
+	select g.n from written w
+	join given g using (issue_key, check_block_id, repo, head_sha, field)
+	left join prior p using (issue_key, check_block_id, repo, head_sha, field)
+	where p.count is null or w.count <> p.count + 1 or w.copy_value <> p.copy_value or w.github_value <> p.github_value
+	order by g.n`
+
+// enrollCIHeadsStatement makes the row of each head of $1 and $2 that the copy has none of,
+// enrolled at $3, in the order of the arrays, and leaves each row that exists as it is.
+const enrollCIHeadsStatement = `
+	insert into ci_heads (repo, head_sha, enrolled_at)
+	select repo, head_sha, $3::timestamptz from unnest($1::text[], $2::text[]) with ordinality as h(repo, head_sha, n)
+	order by n
+	on conflict (repo, head_sha) do nothing`
+
+// RecordCIParity records what one results read found at now, in one transaction on pool of at
+// most two statements: each of rows in ci_parity_mismatches (recordCIParityStatement), and each of
+// enroll, the heads the copy holds no revision of, in ci_heads (enrollCIHeadsStatement), each
+// statement skipped where its list is empty. It answers the rows whose key was new or whose
+// values changed, in the order of their keys, so the caller logs one line for each. A key given
+// twice is written once, with its last values, and a head given twice is enrolled once. Each
+// statement writes its rows in the order of their keys, so two reads that record the same keys at
+// once wait for each other in one order and never deadlock. Of two reads that record one key at
+// once, the second answers it too where it cannot read the values the first wrote: a line twice,
+// never a line lost. Its input is the rows and heads of one read.
+func RecordCIParity(ctx context.Context, pool *store.Pool, rows []CIParityRow, enroll []CIHead, now time.Time) ([]CIParityRow, error) {
+	rows = slices.Clone(rows)
+	slices.SortStableFunc(rows, compareCIParityKeys)
+	rows = lastOfEachKey(rows)
+	enroll = slices.Clone(enroll)
+	slices.SortFunc(enroll, compareCIHeads)
+	enroll = slices.Compact(enroll)
+	if len(rows) == 0 && len(enroll) == 0 {
+		return nil, nil
+	}
+	batch := &pgx.Batch{}
+	var answered []CIParityRow
+	if len(rows) > 0 {
+		columns := [7][]string{}
+		for i := range columns {
+			columns[i] = make([]string, len(rows))
+		}
+		for i, row := range rows {
+			columns[0][i], columns[1][i], columns[2][i], columns[3][i] = row.IssueKey, row.CheckBlockID, row.Head.Repo, row.Head.HeadSHA
+			columns[4][i], columns[5][i], columns[6][i] = row.Field, row.CopyValue, row.GitHubValue
+		}
+		batch.Queue(recordCIParityStatement, columns[0], columns[1], columns[2], columns[3], columns[4], columns[5], columns[6], now).
+			Query(func(result pgx.Rows) error {
+				for result.Next() {
+					var n int
+					if err := result.Scan(&n); err != nil {
+						return fmt.Errorf("upsert the mismatches: %w", err)
+					}
+					answered = append(answered, rows[n-1])
+				}
+				if err := result.Err(); err != nil {
+					return fmt.Errorf("upsert the mismatches: %w", err)
+				}
+				return nil
+			})
+	}
+	if len(enroll) > 0 {
+		repos, shas := ciHeadColumns(enroll)
+		store.QueueExec(batch, "enroll the heads", enrollCIHeadsStatement, repos, shas, now)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin the record of a results read's CI parity: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("record a results read's CI parity, %d mismatches and %d heads: %w", len(rows), len(enroll), err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit the record of a results read's CI parity: %w", err)
+	}
+	return answered, nil
+}
+
+// lastOfEachKey is rows, sorted by key with each key's rows in their given order, with the last
+// row of each key alone.
+func lastOfEachKey(rows []CIParityRow) []CIParityRow {
+	kept := rows[:0]
+	for i, row := range rows {
+		if i+1 < len(rows) && compareCIParityKeys(row, rows[i+1]) == 0 {
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept
+}
+
+// ciHeadColumns is heads as the two arrays a statement unnests: their repositories and their SHAs.
+func ciHeadColumns(heads []CIHead) (repos, shas []string) {
+	repos, shas = make([]string, len(heads)), make([]string, len(heads))
+	for i, head := range heads {
+		repos[i], shas[i] = head.Repo, head.HeadSHA
+	}
+	return repos, shas
+}
+
+// CIHeadRevision is the part of one of intake's revisions that the copy stores of its head: its
+// number, which rises for the head, its two flags, its time, and the head's checks and statuses as
+// the revision holds them. RevisionAt is stored as the time of the head's newest revision.
+type CIHeadRevision struct {
+	Head              CIHead
+	Revision          int64
+	Settled, Complete bool
+	RevisionAt        time.Time
+	Checks            []CopiedCheck
+	Statuses          []CopiedStatus
+}
+
+// CIHeadApplied is what ApplyCIHeadRevision did with one revision. Applied is whether it wrote
+// the revision; First, whether the head held no revision before it; and AskedAt, the time of the
+// backfill's last ask of intake for the head, nil where the backfill never asked for it. First and
+// AskedAt are set only where Applied is.
+type CIHeadApplied struct {
+	Applied bool
+	First   bool
+	AskedAt *time.Time
+}
+
+// insertCIHeadStatement makes the head's row where the copy has none, so that lockCIHeadStatement
+// has a row to lock. Of two consumers that make one head's row at once, the second waits for the
+// first's commit and then makes nothing.
+const insertCIHeadStatement = `insert into ci_heads (repo, head_sha) values ($1, $2) on conflict (repo, head_sha) do nothing`
+
+// lockCIHeadStatement is ApplyCIHeadRevision's locked read of the head's stored revision: it
+// takes the head's row for update, so two processes apply two revisions of one head one after the
+// other, and every write of the head's checks and statuses waits for it. A test that holds a
+// consumer after this read matches its text with a tracer (window_link_test.go's pauseAfterQuery).
+const lockCIHeadStatement = `select revision, asked_at from ci_heads where repo = $1 and head_sha = $2 for update`
+
+// storedCIChecksStatement reads each check the copy holds of a head, as CopiedCheck holds one.
+const storedCIChecksStatement = `
+	select app_id, check_run_id, app_slug, coalesce(check_suite_id, 0), workflow_event, name, status, conclusion,
+		started_at, completed_at, url, output_title, output_summary, unresolved, revision
+	from ci_head_checks where repo = $1 and head_sha = $2`
+
+// storedCIStatusesStatement reads each status the copy holds of a head, as CopiedStatus holds one.
+const storedCIStatusesStatement = `
+	select context, state, target_url, description, created_at, status_id, creator_login, coalesce(creator_id, 0), revision
+	from ci_head_statuses where repo = $1 and head_sha = $2`
+
+// writeCIHeadStatement sets the head row to the revision applied.
+const writeCIHeadStatement = `
+	update ci_heads set revision = $3, settled = $4, complete = $5, revision_at = $6
+	where repo = $1 and head_sha = $2`
+
+// writeCIChecksStatement writes each check of $3..$16 of the head $1, $2 as revision $17's: a
+// check-suite id of 0 as null.
+const writeCIChecksStatement = `
+	insert into ci_head_checks (repo, head_sha, app_id, check_run_id, app_slug, check_suite_id, workflow_event,
+		name, status, conclusion, started_at, completed_at, url, output_title, output_summary, unresolved, revision)
+	select $1::text, $2::text, c.app_id, c.check_run_id, c.app_slug, nullif(c.check_suite_id, 0), c.workflow_event,
+		c.name, c.status, c.conclusion, c.started_at, c.completed_at, c.url, c.output_title, c.output_summary,
+		c.unresolved, $17::bigint
+	from unnest($3::bigint[], $4::bigint[], $5::text[], $6::bigint[], $7::text[], $8::text[], $9::text[],
+		$10::text[], $11::timestamptz[], $12::timestamptz[], $13::text[], $14::text[], $15::text[], $16::boolean[])
+		as c(app_id, check_run_id, app_slug, check_suite_id, workflow_event, name, status, conclusion,
+			started_at, completed_at, url, output_title, output_summary, unresolved)
+	on conflict (repo, head_sha, app_id, check_run_id) do update set
+		app_slug = excluded.app_slug, check_suite_id = excluded.check_suite_id,
+		workflow_event = excluded.workflow_event, name = excluded.name, status = excluded.status,
+		conclusion = excluded.conclusion, started_at = excluded.started_at, completed_at = excluded.completed_at,
+		url = excluded.url, output_title = excluded.output_title, output_summary = excluded.output_summary,
+		unresolved = excluded.unresolved, revision = excluded.revision`
+
+// writeCIStatusesStatement writes each status of $3..$10 of the head $1, $2 as revision $11's: a
+// creator id of 0 as null.
+const writeCIStatusesStatement = `
+	insert into ci_head_statuses (repo, head_sha, context, state, target_url, description, created_at, status_id,
+		creator_login, creator_id, revision)
+	select $1::text, $2::text, s.context, s.state, s.target_url, s.description, s.created_at, s.status_id,
+		s.creator_login, nullif(s.creator_id, 0), $11::bigint
+	from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[], $8::bigint[], $9::text[], $10::bigint[])
+		as s(context, state, target_url, description, created_at, status_id, creator_login, creator_id)
+	on conflict (repo, head_sha, context) do update set
+		state = excluded.state, target_url = excluded.target_url, description = excluded.description,
+		created_at = excluded.created_at, status_id = excluded.status_id, creator_login = excluded.creator_login,
+		creator_id = excluded.creator_id, revision = excluded.revision`
+
+// ciCheckKey is a check's key in its head: its App and its check-run id.
+type ciCheckKey struct{ appID, checkRunID int64 }
+
+// ApplyCIHeadRevision writes rev in tx, the caller's transaction, which it leaves open. It takes
+// the lock of the head's row first (insertCIHeadStatement, then lockCIHeadStatement), and writes
+// nothing where the head's stored revision is at or above rev.Revision. Else it sets the head row
+// to rev, and writes each check of rev, keyed by its App id and check-run id, where the copy holds
+// none of its key or newerCheck(stored, incoming) holds, and each status, keyed by its context,
+// where the copy holds none of its context or newerStatus(stored, incoming) holds. The two order
+// functions are the caller's, intake's contract's, so the copy keeps no order rule of its own; a
+// key rev holds twice is folded by the same function before the stored row is compared. Each row
+// written records rev.Revision, the Revision that incoming carries when it is compared, whatever
+// the caller set. A check or a status the copy holds that rev leaves out stays.
+//
+// The locked read, the reads of the stored checks and statuses, and the writes are two round
+// trips: the reads run after the lock in one batch, so they read what the previous holder of the
+// lock committed.
+func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, newerCheck func(stored, incoming CopiedCheck) bool, newerStatus func(stored, incoming CopiedStatus) bool) (CIHeadApplied, error) {
+	head := rev.Head
+	var (
+		storedRevision *int64
+		askedAt        *time.Time
+		storedChecks   = map[ciCheckKey]CopiedCheck{}
+		storedStatuses = map[string]CopiedStatus{}
+	)
+	reads := &pgx.Batch{}
+	store.QueueExec(reads, "make the head's row", insertCIHeadStatement, head.Repo, head.HeadSHA)
+	reads.Queue(lockCIHeadStatement, head.Repo, head.HeadSHA).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&storedRevision, &askedAt); err != nil {
+			return fmt.Errorf("lock the head's row: %w", err)
+		}
+		return nil
+	})
+	reads.Queue(storedCIChecksStatement, head.Repo, head.HeadSHA).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var (
+				check              CopiedCheck
+				started, completed pgtype.Timestamptz
+			)
+			if err := rows.Scan(&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
+				&check.Name, &check.Status, &check.Conclusion, &started, &completed, &check.URL, &check.OutputTitle,
+				&check.OutputSummary, &check.Unresolved, &check.Revision); err != nil {
+				return fmt.Errorf("read the head's stored checks: %w", err)
+			}
+			check.StartedAt, check.CompletedAt = started.Time, completed.Time
+			storedChecks[ciCheckKey{check.AppID, check.CheckRunID}] = check
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the head's stored checks: %w", err)
+		}
+		return nil
+	})
+	reads.Queue(storedCIStatusesStatement, head.Repo, head.HeadSHA).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var status CopiedStatus
+			if err := rows.Scan(&status.Context, &status.State, &status.TargetURL, &status.Description, &status.CreatedAt,
+				&status.StatusID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
+				return fmt.Errorf("read the head's stored statuses: %w", err)
+			}
+			storedStatuses[status.Context] = status
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the head's stored statuses: %w", err)
+		}
+		return nil
+	})
+	if err := tx.SendBatch(ctx, reads).Close(); err != nil {
+		return CIHeadApplied{}, fmt.Errorf("apply revision %d of CI head %s@%s: %w", rev.Revision, head.Repo, head.HeadSHA, err)
+	}
+	if storedRevision != nil && *storedRevision >= rev.Revision {
+		return CIHeadApplied{}, nil
+	}
+
+	checks := newerOfEachKey(rev.Checks, rev.Revision, func(c CopiedCheck) ciCheckKey { return ciCheckKey{c.AppID, c.CheckRunID} },
+		func(c *CopiedCheck, revision int64) { c.Revision = revision }, storedChecks, newerCheck)
+	statuses := newerOfEachKey(rev.Statuses, rev.Revision, func(s CopiedStatus) string { return s.Context },
+		func(s *CopiedStatus, revision int64) { s.Revision = revision }, storedStatuses, newerStatus)
+
+	writes := &pgx.Batch{}
+	store.QueueExec(writes, "write the head's row", writeCIHeadStatement,
+		head.Repo, head.HeadSHA, rev.Revision, rev.Settled, rev.Complete, rev.RevisionAt)
+	if len(checks) > 0 {
+		queueCIChecksWrite(writes, rev, checks)
+	}
+	if len(statuses) > 0 {
+		queueCIStatusesWrite(writes, rev, statuses)
+	}
+	if err := tx.SendBatch(ctx, writes).Close(); err != nil {
+		return CIHeadApplied{}, fmt.Errorf("apply revision %d of CI head %s@%s: %w", rev.Revision, head.Repo, head.HeadSHA, err)
+	}
+	return CIHeadApplied{Applied: true, First: storedRevision == nil, AskedAt: askedAt}, nil
+}
+
+// newerOfEachKey is the observations of incoming that the copy writes, each with its revision set
+// to revision: of two observations of one key, the later replaces the earlier where
+// newer(earlier, later) holds, and the one kept is written where stored holds none of its key or
+// newer(stored, kept) holds.
+func newerOfEachKey[T any, K comparable](incoming []T, revision int64, key func(T) K, setRevision func(*T, int64), stored map[K]T, newer func(stored, incoming T) bool) []T {
+	folded := make([]T, 0, len(incoming))
+	index := make(map[K]int, len(incoming))
+	for _, observation := range incoming {
+		setRevision(&observation, revision)
+		k := key(observation)
+		if i, seen := index[k]; seen {
+			if newer(folded[i], observation) {
+				folded[i] = observation
+			}
+			continue
+		}
+		index[k] = len(folded)
+		folded = append(folded, observation)
+	}
+	written := folded[:0]
+	for _, observation := range folded {
+		if held, found := stored[key(observation)]; found && !newer(held, observation) {
+			continue
+		}
+		written = append(written, observation)
+	}
+	return written
+}
+
+// queueCIChecksWrite queues the write of checks as rev's into batch (writeCIChecksStatement).
+func queueCIChecksWrite(batch *pgx.Batch, rev CIHeadRevision, checks []CopiedCheck) {
+	n := len(checks)
+	appIDs, runIDs, suiteIDs := make([]int64, n), make([]int64, n), make([]int64, n)
+	slugs, events, names := make([]string, n), make([]string, n), make([]string, n)
+	statuses, conclusions := make([]string, n), make([]string, n)
+	started, completed := make([]pgtype.Timestamptz, n), make([]pgtype.Timestamptz, n)
+	urls, titles, summaries := make([]string, n), make([]string, n), make([]string, n)
+	unresolved := make([]bool, n)
+	for i, c := range checks {
+		appIDs[i], runIDs[i], slugs[i], suiteIDs[i], events[i] = c.AppID, c.CheckRunID, c.AppSlug, c.CheckSuiteID, c.WorkflowEvent
+		names[i], statuses[i], conclusions[i] = c.Name, c.Status, c.Conclusion
+		started[i], completed[i] = ciTime(c.StartedAt), ciTime(c.CompletedAt)
+		urls[i], titles[i], summaries[i], unresolved[i] = c.URL, c.OutputTitle, c.OutputSummary, c.Unresolved
+	}
+	store.QueueExec(batch, "write the head's checks",
+		writeCIChecksStatement, rev.Head.Repo, rev.Head.HeadSHA, appIDs, runIDs, slugs, suiteIDs, events, names, statuses,
+		conclusions, started, completed, urls, titles, summaries, unresolved, rev.Revision)
+}
+
+// queueCIStatusesWrite queues the write of statuses as rev's into batch (writeCIStatusesStatement).
+func queueCIStatusesWrite(batch *pgx.Batch, rev CIHeadRevision, statuses []CopiedStatus) {
+	n := len(statuses)
+	contexts, states, targets, descriptions := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	created, ids := make([]time.Time, n), make([]int64, n)
+	logins, creators := make([]string, n), make([]int64, n)
+	for i, s := range statuses {
+		contexts[i], states[i], targets[i], descriptions[i] = s.Context, s.State, s.TargetURL, s.Description
+		created[i], ids[i], logins[i], creators[i] = s.CreatedAt, s.StatusID, s.CreatorLogin, s.CreatorID
+	}
+	store.QueueExec(batch, "write the head's statuses",
+		writeCIStatusesStatement, rev.Head.Repo, rev.Head.HeadSHA, contexts, states, targets, descriptions, created, ids,
+		logins, creators, rev.Revision)
+}
+
+// ciTime is t as the copy stores it: null where t is zero.
+func ciTime(t time.Time) pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: t, Valid: !t.IsZero()}
+}
+
+// ciHeadsToAskStatement lists up to $2 enrolled heads that hold no revision and that the backfill
+// has not asked for since $1, the head asked longest ago first and a head never asked before
+// them, through ci_heads_unheld.
+const ciHeadsToAskStatement = `
+	select repo, head_sha from ci_heads
+	where revision is null and enrolled_at is not null and (asked_at is null or asked_at < $1)
+	order by asked_at nulls first, repo, head_sha
+	limit $2`
+
+// CIHeadsToAsk lists up to limit heads the backfill asks intake for at now: each enrolled head
+// that holds no revision, at any age, that it has not asked for within CIHeadAskAgainAfter before
+// now, the head asked longest ago first and a head never asked before them.
+func CIHeadsToAsk(ctx context.Context, q store.Queryer, now time.Time, limit int) ([]CIHead, error) {
+	rows, err := q.Query(ctx, ciHeadsToAskStatement, now.Add(-CIHeadAskAgainAfter), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list the CI heads to ask intake for: %w", err)
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CIHead, error) {
+		var head CIHead
+		err := row.Scan(&head.Repo, &head.HeadSHA)
+		return head, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the CI heads to ask intake for: %w", err)
+	}
+	return heads, nil
+}
+
+// MarkCIHeadsAsked records now as the time of the backfill's last ask of intake for each of heads
+// the copy has a row of. It sends nothing where heads is empty.
+func MarkCIHeadsAsked(ctx context.Context, q dbWriter, heads []CIHead, now time.Time) error {
+	if len(heads) == 0 {
+		return nil
+	}
+	repos, shas := ciHeadColumns(heads)
+	if _, err := q.Exec(ctx, `
+		update ci_heads set asked_at = $3
+		from unnest($1::text[], $2::text[]) as asked(repo, head_sha)
+		where ci_heads.repo = asked.repo and ci_heads.head_sha = asked.head_sha`, repos, shas, now); err != nil {
+		return fmt.Errorf("record the ask of intake for %d CI heads: %w", len(heads), err)
+	}
+	return nil
+}
+
+// CIHeadCounts are the copy's heads that a backfill pass logs: Enrolled, the heads a results read
+// enrolled; Held, the heads that hold a revision; and Waiting, the enrolled heads that hold none
+// and were enrolled more than CIHeadLateAfter before the count.
+type CIHeadCounts struct {
+	Enrolled, Held, Waiting int64
+}
+
+// CIBackfillCounts counts the copy's heads at now (CIHeadCounts), in one statement over ci_heads.
+func CIBackfillCounts(ctx context.Context, q store.Queryer, now time.Time) (CIHeadCounts, error) {
+	var counts CIHeadCounts
+	if err := q.QueryRow(ctx, `
+		select count(*) filter (where enrolled_at is not null),
+			count(*) filter (where revision is not null),
+			count(*) filter (where revision is null and enrolled_at < $1)
+		from ci_heads`, now.Add(-CIHeadLateAfter)).Scan(&counts.Enrolled, &counts.Held, &counts.Waiting); err != nil {
+		return CIHeadCounts{}, fmt.Errorf("count the CI heads of the copy: %w", err)
+	}
+	return counts, nil
+}
