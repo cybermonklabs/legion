@@ -6880,14 +6880,19 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
       null
     )
   );
-  // At 1440 px the column's screen-height minimum and the view's 120 px foot room leave spare
-  // scroll for the short predecessor. R's whole heading and body need several screens of words
-  // to put its recorded top beyond the range once R is gone.
-  const endFiller = Array.from({ length: 2400 }, (_unused, at) => `word${at}`).join(" ");
-  const endLast = ownRows(() =>
-    writeDecisions(copy, [`Decision ${endWord} last ${endFiller}`], null)
-  );
+  // The press focuses the tall R, and the page places a focused row whose top stands above the
+  // band under it (`NodeRow.tsx`'s `useRowOnScreen`), so R's recorded top is the band's, however
+  // tall R is. The words filter leaves the foot's two decisions alone, and a page that short
+  // stands at the column's minimum height, a screen high (`IssueOutlinePage.tsx`), whose spare
+  // scroll lets the predecessor reach R's top at 1440 px (102 px wanted, 128 px of range, with R
+  // of 300 words and of 2,400). A long decision tied to a statement, which the filter also leaves
+  // and the view draws above the foot, keeps the page longer than that minimum once R is gone.
+  const endLast = ownRows(() => writeDecisions(copy, [`Decision ${endWord} last ${filler}`], null));
   const endBefore = ownRows(() => writeDecisions(copy, [`Decision ${endWord} preceding`], null));
+  const endFiller = Array.from({ length: 2400 }, (_unused, at) => `word${at}`).join(" ");
+  const endAbove = ownRows(() =>
+    writeDecisions(copy, [`Decision ${endWord} above the foot ${endFiller}`], 20)
+  );
   const [among, only] = size.touch ? [90, 100] : [91, 101];
   const question = (part: number) => `Which way does part ${part} of the views go?`;
   const answered = await questionNode(copy, question(among));
@@ -6915,6 +6920,7 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
       prepare: async () => {
         await endLast.prepare();
         await endBefore.prepare();
+        await endAbove.prepare();
       },
       range: "end",
       reach: async (page, at) => {
@@ -6932,9 +6938,13 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
       search: `?q=${endWord}`,
       undo: async () => {
         try {
-          await endBefore.takeBack();
+          await endAbove.takeBack();
         } finally {
-          await endLast.takeBack();
+          try {
+            await endBefore.takeBack();
+          } finally {
+            await endLast.takeBack();
+          }
         }
       },
       view: "decisions",
