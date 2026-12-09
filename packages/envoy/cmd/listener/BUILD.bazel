@@ -388,6 +388,7 @@ go_test(
         "silent_cut_test.go",
         "slowbody_test.go",
         "soft_claim_copy_behind_test.go",
+        "source_refusal_test.go",
         "start_credential_wait_test.go",
         "start_later_connects_test.go",
         "start_time_gauge_test.go",
@@ -420,17 +421,17 @@ go_test(
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
-        "//packages/envoy:infra/README.md",  # keep
-        "//packages/envoy:infra/docs/nats-hub.md",  # keep
-        "//packages/envoy:infra/gcp/clusteredhub_listener.go",  # keep
-        "//packages/envoy:infra/gcp/testdata/clustered-hub-listener-pod.golden",  # keep
-        "//packages/envoy:infra/gcp/testdata/dispatch-listener-pod.golden",  # keep
+        "//packages/envoy/infra:README.md",  # keep
+        "//packages/envoy/infra:docs/nats-hub.md",  # keep
+        "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
+        "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
+        "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
         # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep
     ],
     embed = [":listener_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -494,6 +495,7 @@ go_test(
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_google_uuid//:uuid",

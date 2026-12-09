@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
-# The row whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
@@ -232,7 +232,7 @@ go_test(
         ":commands_go_srcs",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -341,7 +341,7 @@ filegroup(
     ],
 )
 
-# Job envoy-go-checks: common.sh's lock (inherited lock,
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
 # refusals, holders in another PID namespace; no stack).
 # keep
 harness_test(
@@ -350,7 +350,7 @@ harness_test(
     data = [":common_scripts"],
 )
 
-# Job envoy-go-checks: one run at a time for run-step.sh
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
 # and run-series.sh (fakes go and uv; no stack).
 # keep
 harness_test(
@@ -364,7 +364,7 @@ harness_test(
     ],
 )
 
-# Job envoy-go-checks: cluster.sh's thirteen parts (fakes
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes
 # kubectl, gh and curl; no cluster): harness.sh runs each part that --parts prints, spread over
 # four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's
 # own timeout less 30 s. Part units compares nats.yaml with a
@@ -395,7 +395,7 @@ harness_test(
     ],
 )
 
-# Job envoy-go-checks: vm.sh's fourteen parts (fakes ssh,
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm.sh's fourteen parts (fakes ssh,
 # docker, curl, psql, nc and loadgen; no VMs): harness.sh runs each part that --parts prints,
 # spread over four shards. vm.sh reads the route mix a deployment file names by a bare
 # name from this directory's committed mixes.
@@ -411,11 +411,26 @@ harness_test(
     shard_count = 4,
 )
 
-# Job envoy-go-checks: vm/sample.sh, the VM sampler's
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm/sample.sh, the VM sampler's
 # reader (a prepared cgroup tree and /proc; no VMs).
 # keep
 harness_test(
     name = "sample_test",
     src = "vm/sample.test.sh",
     data = ["vm/sample.sh"],
+)
+
+# Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of
+# //.github/ci/jobs.
+# keep
+exports_files(
+    [
+        "cluster/cluster.sh",
+        "cluster/manifests/nats.yaml",
+        "cluster/render-nats.sh",
+        "vm/deployment.example.json",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
 )

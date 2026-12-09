@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "armed": {
+      "type": "boolean"
+    },
+    "parked": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "armed",
+    "parked"
+  ],
+  "type": "object"
+}

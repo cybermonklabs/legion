@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "group": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "members": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "op": {
+      "type": "string"
+    },
+    "principal": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "visibility": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "type": "object"
+}
