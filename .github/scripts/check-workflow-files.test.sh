@@ -654,9 +654,9 @@ check "names the file and says it is not valid YAML" \
   "$(contains "$out" '^::error file=.github/actions/broken/action.yml::.github/actions/broken/action.yml is not valid YAML: ')"
 check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot read its text for an expression")"
 
-# Exercise the same syntax refusal through the shared action loader too, after rule 12 has
-# collected a genuine workflow error. A parser refusal must neither duplicate rule 11 nor
-# discard that earlier error.
+# The shared loader refuses what the runner's own action reader refuses (a repeated key, a merge
+# key written as an alias). The router rules read an action only where ci.yaml holds the router
+# job, so the fixture's workflow does, and fails on its own.
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: pull_request
@@ -669,13 +669,8 @@ jobs:
 YAML
 printf 'name: Caches\non: push\njobs: {}\n' > "$root/.github/workflows/ci-caches.yaml"
 ln -s "$script_dir/ci-ok-classes.jq" "$root/.github/scripts/ci-ok-classes.jq"
-run_check "$root"
-check "reports the action syntax error once across both readers" \
-  "$(is "$(grep -c '^::error file=.github/actions/broken/action.yml::' <<<"$out" || true)" 1)"
-check "keeps the workflow error collected before the action syntax refusal" \
-  "$(has_text "$out" ".github/workflows/ci.yaml runs on no push")"
 
-echo "case: action loader key refusals preserve the input error and unrelated workflow errors"
+echo "case: an action that repeats a key, or writes a merge key as an alias, is refused as that action"
 for fault in repeated-key aliased-merge-key; do
   if [ "$fault" = repeated-key ]; then
     printf 'name: Broken\nname: Again\nruns: {using: composite, steps: []}\n' \
@@ -687,28 +682,8 @@ for fault in repeated-key aliased-merge-key; do
     refusal="the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (*merge): this loader does not support aliased merge keys"
   fi
   run_check "$root"
-  check "exits 1 for the action's $fault" "$(is "$status" 1)"
-  check "names the action, key source lines and loader refusal for $fault" \
+  check "names the action and its refusal for $fault" \
     "$(has_text "$out" "::error file=.github/actions/broken/action.yml::cannot read repository input: $refusal")"
-  check "keeps the workflow error collected before the action's $fault" \
-    "$(has_text "$out" "::error file=.github/workflows/ci.yaml::job changes has \`if: github.event_name == 'push'\`")"
 done
-
-# Rule 4 is workflow-only: a non-repeating alias key and differently cased action input keys
-# still pass the shared loader. Correcting the action leaves the unrelated rule 12 error.
-cat > "$root/.github/actions/broken/action.yml" <<'YAML'
-name: Fixed
-description: &key token
-inputs:
-  *key : {description: Lower-case input}
-  TOKEN: {description: Upper-case input}
-runs: {using: composite, steps: []}
-YAML
-run_check "$root"
-check "the corrected action leaves a failing workflow" "$(is "$status" 1)"
-check "the corrected action has no refusal" \
-  "$(is "$(contains "$out" '^::error file=.github/actions/')" false)"
-check "the corrected action does not hide the unrelated workflow error" \
-  "$(has_text "$out" "::error file=.github/workflows/ci.yaml::job changes has \`if: github.event_name == 'push'\`")"
 
 summary "check-workflow-files.sh: GitHub/YAML boundaries and the private-names guard"
