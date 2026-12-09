@@ -2454,6 +2454,13 @@ type supervision struct {
 	// before the sweep it is for, to land a pause's hold between the sweep's read of the holds and
 	// a later read of them. No production path sets it.
 	afterPauseHoldsRead func()
+	// afterMachinesRead is a test's seam right after a read of the project pause's holds has read
+	// the claims' machines (podPauseHolds, claimStopViews) and before it counts and logs the stops
+	// they owe (owedStopHolds), run on the reader's goroutine; nil runs nothing. A test sets it on
+	// the supervision its rig builds to run another read of the holds between the two, as the
+	// sweep, the controller's request and the launches' hook can on goroutines of their own. No
+	// production path sets it.
+	afterMachinesRead func()
 	// pauses is the project's pause (projectPause), nil without a workflow: the boot loads its
 	// flag before it restores any claim, and asks the stop of every claim it finds live while the
 	// project is paused (start).
@@ -2574,10 +2581,11 @@ type supervision struct {
 	// claim the claim's machine owes the store (supervise.Machine.OwedPauseStops) and which a read of
 	// the pause's holds has counted as a hold of the issue's pod and logged why its round waits
 	// (owedStopHolds), so each such stop is logged once, at the first read that counts it. A pause
-	// goes from it at the first read of the claim's machine that finds the stop no longer owed, and
-	// a claim with none goes. Nothing of it is in the store: a restart forgets it with the machines'
-	// owed writes. A mutex of its own, because the reads come from the sweep, the controller's
-	// request and the launches' hook, each on a goroutine of its own.
+	// goes from it at the first read of the holds that finds the claim's machine, as it publishes
+	// then, no longer owing the stop, and a claim with none goes. Nothing of it is in the store: a
+	// restart forgets it with the machines' owed writes. A mutex of its own, because the reads come
+	// from the sweep, the controller's request and the launches' hook, each on a goroutine of its
+	// own.
 	owedStopsLoggedMu sync.Mutex
 	owedStopsLogged   map[claim.Token][]int64
 	// reportStore persists each report as it arrives (store.Store), so a restart renders the

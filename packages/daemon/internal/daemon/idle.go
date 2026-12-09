@@ -173,8 +173,9 @@ type stopViews struct {
 	decidingRole claim.Role
 }
 
-// issueStopViews is one reading of the machines for issue alone (claimStopViews, which the sweep
-// makes for every issue at once), and no reading for issue "".
+// issueStopViews is one reading of the machines for issue alone (claimStopViews, which every read
+// of the pause's holds makes for every issue at once, podPauseHolds), and no reading for issue "".
+// The release passes (issueOwedStops) and a release's teardown (outbox.pauseStopViews) read it.
 func (s *supervision) issueStopViews(issue string) stopViews {
 	if issue == "" {
 		return stopViews{}
@@ -197,13 +198,20 @@ type claimStops struct {
 }
 
 // claimStopViews reads every supervised machine whose published claim names issue, including
-// retired claims; issue "" selects every nonempty issue for a sweep. except excludes only that
-// token from the deciding answer, not from owed stops, so a launch does not keep itself.
+// retired claims; issue "" selects every nonempty issue, for a read of the pause's holds
+// (podPauseHolds). except excludes only that token from the deciding answer, not from owed stops,
+// so a launch does not keep itself.
 //
 // Each machine is asked Deciding before OwedPauseStops, without waiting on its decision. A
 // machine publishes what it owes before its decision ends: a decision still in flight is seen by
-// the first question, and one that ended has published its stop by the second. Callers read this
-// before the store's stopped rows, so a repair between those reads is found in one of them.
+// the first question, and one that ended has published its stop by the second. Every caller reads
+// this before the store's stopped rows, so a repair between those reads is found in one of them: a
+// read of the pause's holds, before the store's holds and stopped rows (podPauseHolds), whose
+// round clock carries each issue's part of this reading, from which a replacement reads a decision
+// in flight (roundClock.machines); a launch, for its issue and without its own claim's decision
+// (decidingSiblingWhilePaused), before the stopped rows (pauseStopCovers) or before the read of
+// the holds that reads them (launchReadAgain); and the release passes and a release's teardown
+// (issueStopViews), before the transaction that reads the stopped rows.
 func (s *supervision) claimStopViews(issue string, except claim.Token) claimStops {
 	var read claimStops
 	for _, m := range s.supervisor.supervised() {

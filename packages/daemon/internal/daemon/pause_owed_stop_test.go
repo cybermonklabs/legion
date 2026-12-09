@@ -603,6 +603,102 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 	}
 }
 
+// (g) Two reads of the pause's holds overlap, as the sweep, the controller's request and the
+// launches' hook can on goroutines of their own. The first reads the claims' machines while a
+// pause is in force and before the pause's stop of the implementer is owed. Before it counts the
+// stops it read (supervision.afterMachinesRead), the stop becomes owed, and a second read counts
+// the stop and logs it (owedStopHoldsLine). The first read then forgets no stop that the
+// implementer's machine, as it publishes now, still owes, although its own reading of the machines
+// found none, so a third read finds the stop logged, and the line is written once across the three.
+//
+// Where a read forgets each logged stop its own reading of the machines did not find, the first
+// read forgets the stop the second logged, and the third logs it again.
+func TestAReadOfTheMachinesMadeBeforeAStopWasOwedForgetsNoStopALaterReadLogged(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	pause := rig.mustPause(flag)
+	claims, err := rig.sup.Claims(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readHolds := func() {
+		t.Helper()
+		if _, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now()); err != nil {
+			t.Fatalf("read the pause's holds: %v", err)
+		}
+	}
+	overlapped := false
+	rig.s.afterMachinesRead = func() {
+		rig.s.afterMachinesRead = nil
+		if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+			t.Fatalf("the %s's machine owes %+v at the first read of the machines, want nothing yet", stopped, owed)
+		}
+		rig.stopOwed(stopped, pause)
+		readHolds()
+		rig.wantOwedStopLogged(stopped, pause)
+		overlapped = true
+	}
+	readHolds()
+	if !overlapped {
+		t.Fatal("no second read of the pause's holds ran between the first's read of the machines and its count of their stops")
+	}
+	readHolds()
+	rig.wantStopOwed(stopped, pause)
+	rig.wantOwedStopLogged(stopped, pause)
+}
+
+// A read of the pause's holds snapshots an owed stop and waits at afterMachinesRead. Another read
+// logs the stop once, its repair lands, and a further read forgets it because the live machine
+// owes nothing. When the stale read continues, its snapshot still protects the pod, but must not
+// log the repaired stop again (owedStopHoldsLine).
+//
+// Where noteOwedStops records from the snapshot alone, the stale read restores the forgotten stop
+// and writes its line a second time.
+func TestAReadOfTheMachinesMadeBeforeAStopsRepairDoesNotLogTheStopAgain(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	pause := rig.mustPause(flag)
+	rig.stopOwed(stopped, pause)
+	claims, err := rig.sup.Claims(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readHolds := func() {
+		t.Helper()
+		if _, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now()); err != nil {
+			t.Fatalf("read the pause's holds: %v", err)
+		}
+	}
+	overlapped := false
+	rig.s.afterMachinesRead = func() {
+		rig.s.afterMachinesRead = nil
+		rig.wantStopOwed(stopped, pause)
+		readHolds()
+		rig.wantOwedStopLogged(stopped, pause)
+
+		stop.armed.Store(false)
+		rig.repairOwed(stopped)
+		if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+			t.Fatalf("the %s's machine owes %+v after its repair landed, want nothing", stopped, owed)
+		}
+		if held, err := rig.standingHolds(); err != nil || held != 1 {
+			t.Fatalf("the store holds %d holds of the pod that stand (%v), want the one the landed stop opened", held, err)
+		}
+		readHolds()
+		rig.wantOwedStopLogged(stopped, pause)
+		overlapped = true
+	}
+	readHolds()
+	if !overlapped {
+		t.Fatal("no repair and later read of the pause's holds ran between the stale read's snapshot and its count of the stops")
+	}
+	rig.wantOwedStopLogged(stopped, pause)
+	readHolds()
+	rig.wantOwedStopLogged(stopped, pause)
+}
+
 // A stop still in its transaction is neither owed nor recorded. The process replacement's last
 // word must keep the pod for that decision while paused, even after the ordinary round bound.
 func TestAProcessReplacementsLastWordKeepsThePodForAPauseStopStillInADecision(t *testing.T) {
