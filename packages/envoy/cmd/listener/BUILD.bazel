@@ -531,9 +531,13 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The registry-write fixture agenthistory's contract test reads.
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
-    ["testdata/legion-daemon-writes.json"],
-    visibility = ["//packages/daemon/internal/agenthistory:__pkg__"],
+    [
+        "testdata/legion-daemon-writes.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/agenthistory:__pkg__",
+    ],
 )

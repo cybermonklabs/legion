@@ -34,7 +34,9 @@ go_test(
         "leakcheck_test.go",
         "standin_test.go",
     ],
-    data = ["//packages/daemon/cmd/legion:files_testdata_gh_help_any"],  # keep
+    data = [
+        "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
+    ],
     embed = [":ghtool"],
     deps = [
         "//packages/daemon/internal/appauth",

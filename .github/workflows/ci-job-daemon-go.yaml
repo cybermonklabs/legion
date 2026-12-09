@@ -274,10 +274,10 @@ jobs:
 
   # The race unit's legs, each over its share of the unit's reached targets, beside the plain
   # legs: three, each running a group of internal/daemon's tests (its test_groups.bzl, one
-  # go_test_part a group). That package alone took 616 s on this runner where the four
-  # other packages, which daemon-go-race-rest runs, took 290 s together, and its tests wait rather
-  # than compute (the step's CPU was 60.4% busy of four cores), so its legs are more test slots
-  # and not more cores.
+  # go_test_part a group). That package alone took 616 s on this runner where intake, launcher,
+  # sessionproxy and shimwire, which daemon-go-race-rest runs, took 290 s together, and its tests
+  # wait rather than compute (the step's CPU was 60.4% busy of four cores), so its legs are more
+  # test slots and not more cores.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
@@ -457,20 +457,11 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The other race-tested packages (intake, launcher, sessionproxy, shimwire, and the question
+  # The other race-tested packages (intake, launcher, sessionproxy and shimwire, and the question
   # pipeline's answer, answerloop and ghtool) — with PostgreSQL 18 + pgvector for launcher's
   # TestPGDisk — followed by internal/api's stamped merge-order shape gate (daemon-go/merge-order,
   # BAZEL_UNIT_2).
-  # The question pipeline's packages run under the detector for their goroutines: the answer
-  # engine, internal/answer, whose map of the answer running on each session and closed flag
-  # (Engine.mu) End and Close reach from the daemon's other goroutines, whose configuration writes
-  # take Engine.configMu, and whose tool calls run on goroutines of their own and hand their
-  # outputs back on the run's done channel; the loop, internal/answerloop, whose workers, one
-  # goroutine per conversation being answered, share its running, waiting and kept state under
-  # Loop.mu; and the gh tool, internal/ghtool, whose calls of one model turn run at once and share
-  # the gh help they have read (Answer.helpsMu), and whose leak check the daemon installs into
-  # while those calls read it (LeakCheck.mu). internal/answer's rig and internal/answerloop's
-  # engine rig run the pinned Oh My Pi (testbin.OMP), which this job installs.
+  # why: .github/ci-notes/ci-job-daemon-go.md#why-the-question-pipelines-packages-run-under-the-race-detector
   # Its limit, as daemon-go-race-legs' adds a step's measured duration to its own timeout, rests on
   # the original four-package race unit (intake, launcher, sessionproxy, shimwire): the setup,
   # 100 s cold (no Bazel cache), with the PostgreSQL 18 install at its own 5 minutes in place of
@@ -616,7 +607,7 @@ jobs:
         with:
           job: daemon-go
           export-go-env: 'true'
-      - name: Test intake, launcher, sessionproxy, shimwire, answer, answerloop and ghtool under the race detector
+      - name: Test the other race packages under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test
         with:
