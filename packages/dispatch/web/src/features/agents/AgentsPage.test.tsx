@@ -14,6 +14,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
+import { type Commits, recordCommits } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -226,6 +227,7 @@ function storedState(queryClient: QueryClient, session: string): UserAgentState 
 
 function renderAgents({
   agentState = {},
+  commits,
   sessions = [PLANNER_COUNTS],
   initialEntry = "/agents",
   listedAgents = agents,
@@ -234,6 +236,8 @@ function renderAgents({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
+  /** Records every commit of the app (`recordCommits`), for a row that counts them. */
+  commits?: Commits<null>;
   /** What the by-session count read answers for each session, or a promise a test resolves
    *  itself to hold that read out. The Inbox is not answered: a read of it reaches the network,
    *  which fails the row. */
@@ -359,7 +363,13 @@ function renderAgents({
   const view = render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
-        <AuthGate />
+        {commits === undefined ? (
+          <AuthGate />
+        ) : (
+          <commits.Recorded host={null}>
+            <AuthGate />
+          </commits.Recorded>
+        )}
         <LocationProbe />
       </QueryClientProvider>
     </MemoryRouter>
@@ -6672,6 +6682,59 @@ test("a first count read the network paused keeps every row and its draft when i
     page.queryClient.clear();
     onlineManager.setOnline(online);
     realClock();
+    page.restore();
+  }
+});
+
+// Once the hold has ended, the page draws the answer of each read that places a row in its group,
+// and nothing else of it. So a read of the counts asked again that answers the counts the page
+// already holds commits nothing, as it goes out or as it answers. The hold reads each read's fetch
+// state (`firstFetchOut`), and a page drawn again for every property it has read would commit at
+// both of those steps of every such read for as long as it stays mounted.
+test("a session count read asked again after the hold, answering the counts the page holds, commits nothing", async () => {
+  // On the held clock, so nothing but the read moves while the row counts the commits.
+  jest.useFakeTimers();
+  const needsYouCount = () =>
+    document.querySelector('[data-testid="agents-group-count-needs-you"]')?.textContent ?? "";
+  const commits = recordCommits<null>(needsYouCount);
+  const page = renderAgents({ commits });
+  const countRead = () => page.queryClient.getQueryState(sessionAskCountsQuery().queryKey);
+
+  try {
+    await waitFor(() => expect(serveListViews().agents.frames()).toBeGreaterThan(0));
+    // What the frame sets off, to a zero-delay timer, has run, and what the first draw sets off.
+    await tick(0);
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(needsYouCount()).toBe("(1)");
+
+    // An event that can move a count reads the counts again (`ASK_COUNTS`), and Dispatch answers
+    // the same counts.
+    const asked = page.getSessionAskCounts.mock.calls.length;
+    const answered = countRead()?.dataUpdateCount ?? 0;
+    const again = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+    page.getSessionAskCounts.mockReturnValue(again.promise);
+    const fromRefetch = commits.markAt(document, "refetch");
+    document.dispatchEvent(new Event("refetch"));
+    await act(async () => {
+      void page.queryClient.invalidateQueries({
+        exact: true,
+        queryKey: sessionAskCountsQuery().queryKey,
+      });
+    });
+    await tick(0);
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(asked + 1);
+    expect(countRead()?.fetchStatus).toBe("fetching");
+    await act(async () => again.resolve({ sessions: [PLANNER_COUNTS] }));
+    await tick(0);
+    expect(countRead()).toMatchObject({ dataUpdateCount: answered + 1, fetchStatus: "idle" });
+
+    expect(fromRefetch()).toEqual([]);
+    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
+  } finally {
+    realClock();
+    page.view.unmount();
     page.restore();
   }
 });

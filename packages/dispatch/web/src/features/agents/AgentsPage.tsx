@@ -1355,6 +1355,17 @@ function firstFetchOut(read: {
   return read.isFetching && !read.isFetchedAfterMount;
 }
 
+/** What the page draws of each read that places a row in its group while its hold may still be
+ *  on: the answer, and the fetch state the hold reads (`firstFetchOut`). */
+const GROUPING_PROPS_IN_HOLD: ("data" | "isFetchedAfterMount" | "isFetching")[] = [
+  "data",
+  "isFetchedAfterMount",
+  "isFetching",
+];
+
+/** What the page draws of each such read once its hold has ended: the answer alone. */
+const GROUPING_PROPS_AFTER_HOLD: "data"[] = ["data"];
+
 /**
  * Whether the list's first draw waits for the reads that place a row in its group, given whether
  * either of them has its first fetch since the mount out (`firstFetchOut`). A row drawn before
@@ -1398,9 +1409,19 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
+  // The page reads the fetch state of the two reads that place a row in its group for its hold
+  // alone (`firstFetchOut`), and TanStack draws a caller again whenever a property it has read
+  // changes, for as long as it stays mounted. So once the hold has ended (`holdEnded`) the page
+  // hears only of each read's answer, and a read asked again that answers what it holds draws it
+  // no more.
+  const holdEnded = useRef(false);
+  const groupingProps = useCallback(
+    () => (holdEnded.current ? GROUPING_PROPS_AFTER_HOLD : GROUPING_PROPS_IN_HOLD),
+    []
+  );
   // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys
   // (`useSessionAskCounts`). The page reads the read's state as well as its data (`firstFetchOut`).
-  const sessionCountsRead = useSessionAskCounts();
+  const sessionCountsRead = useSessionAskCounts(groupingProps);
   const sessionCounts = sessionCountsRead.data;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
@@ -1410,7 +1431,7 @@ export function AgentsPage(): ReactNode {
   // The viewer's own state for each session, which the rows already read for their unread
   // badges: one query, one answer, and the replies they have not read are what put a session in
   // Needs you beside the asks that wait on them.
-  const agentStateRead = useQuery(userAgentStateQuery());
+  const agentStateRead = useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: groupingProps });
   const agentStates = agentStateRead.data ?? {};
   // Whether the grouping is the answered one. Until the session counts and the agent state have
   // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
@@ -1423,6 +1444,11 @@ export function AgentsPage(): ReactNode {
   const groupingHeld = useGroupingHold(
     firstFetchOut(sessionCountsRead) || firstFetchOut(agentStateRead)
   );
+  // The hold ends once on a mount (`useGroupingHold`), so from the commit it ends in, the reads
+  // tell the page of their answers alone (`groupingProps`).
+  useEffect(() => {
+    if (!groupingHeld) holdEnded.current = true;
+  }, [groupingHeld]);
   // The two card numbers and the search box's "issue key" field, from the one read: the first,
   // the reader's own work with this session - a question whose next move is a person's and which
   // waits on them, one meaning for every count of what waits on the reader, wherever it is shown.

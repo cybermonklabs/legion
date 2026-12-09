@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { useQuery } from "@tanstack/react-query";
+import { type NotifyOnChangeProps, useQuery } from "@tanstack/react-query";
 
 import {
   asksWaitingCountQuery,
@@ -46,9 +46,11 @@ export function useUnreadThreadCount(): number | undefined {
  *  issue keys (`GET /api/v1/me/asks/by-session`): a count read with no ask row, asked only for a
  *  person, whose sign-in holds the scope it needs. A machine page draws its data, which is
  *  undefined until it answers and after a first read that failed. The Agents page draws it too,
- *  and reads the read's fetch state as well, for the hold on its rows (`useGroupingHold`). */
-export function useSessionAskCounts() {
-  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() });
+ *  and reads the read's fetch state as well, for the hold on its rows (`useGroupingHold`), so it
+ *  names the properties it is drawn again for (`notifyOnChangeProps`); a caller that names none is
+ *  drawn again for each property it has read. */
+export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
+  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman(), notifyOnChangeProps });
 }
 
 /** The one number the Inbox entry carries: the open asks waiting on the reader (`waiting`, the
