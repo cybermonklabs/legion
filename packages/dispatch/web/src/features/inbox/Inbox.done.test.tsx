@@ -40,7 +40,14 @@ import {
   throughToken,
 } from "./done-fixture";
 import { installInboxApiMocks, selectWords } from "./inbox-fixture";
-import { address, mockIssueReads, renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
+import {
+  address,
+  mockIssueReads,
+  renderInbox,
+  rowIds,
+  setInboxViewport,
+  shortRow,
+} from "./inbox-page-fixture";
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -1250,3 +1257,29 @@ test("q and d act on the selected words of the card a Change answer opens, the f
     widthWas();
   }
 });
+
+test.each([390, 1024])(
+  "Done's answered reading view at %d px marks the displayed owner as first-screen content",
+  async (width) => {
+    const restoreViewport = setInboxViewport({ width });
+    doneReads({ answers: () => answersPage([answerEntry()]) });
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const { unmount } = renderInbox("/?show=done&item=ask-1");
+    try {
+      const view = await screen.findByTestId("inbox-reading-view");
+      const owner = await waitFor(() => {
+        const heading = view.querySelector<HTMLElement>(
+          width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
+        );
+        if (heading === null) throw new Error("Done's reading view has drawn no owner");
+        return within(heading).getByText("CORE-1");
+      });
+      expect(owner).toHaveAttribute("elementtiming", "inbox-content");
+    } finally {
+      unmount();
+      restoreViewport();
+    }
+  }
+);

@@ -67,7 +67,7 @@ function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
   const reference = answeredReferenceRoute(answered);
   return (
     <PaneHead>
-      <AskOwnerLink className="min-w-0" owner={newest.owner} />
+      <AskOwnerLink className="min-w-0" elementTiming="inbox-content" owner={newest.owner} />
       <WorkspaceLink
         className={`text-sm ${linkText} ${linkHoverText}`}
         data-inbox-owner=""
