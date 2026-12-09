@@ -445,6 +445,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		CredentialCheck: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -534,6 +535,8 @@ func (m *manager) serve(ctx context.Context, address string) error {
 			answer = m.stop(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
+		case shimwire.LauncherCredentialCheck:
+			answer = m.checkGitHubCredential(command)
 		case shimwire.WorkspaceWork:
 			// The read answers on this connection when it is done, from a goroutine of its own,
 			// so this role's starts and stops do not wait behind jj (readWorkspace).

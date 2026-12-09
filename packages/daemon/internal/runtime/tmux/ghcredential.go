@@ -138,7 +138,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			}
 		}
 		root := runtime.GHConfigDir(r.stateDir, token)
-		changed, err := r.writeWatchedBundle(entry, root, bundle)
+		changed, _, err := r.writeWatchedBundle(entry, root, bundle)
 		if err != nil {
 			refreshFailed(fmt.Errorf("write the github credential: %w", err))
 			continue
@@ -152,30 +152,38 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 }
 
 // writeWatchedBundle checks the pane under the launch lock and keeps that lock through the
-// refresh write. It does not write if the pane is no longer watched, so a relaunch that
-// already replaced the pane keeps its files. A relaunch that starts after the check waits
-// for the refresh, then writes its own files last.
-func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle ghconfig.Bundle) ([]string, error) {
+// write. It does not write if the pane is no longer watched, so a relaunch that already replaced
+// the pane keeps its files, and answers watched false. A relaunch that starts after the check
+// waits for the write, then writes its own files last.
+func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle ghconfig.Bundle) (changed []string, watched bool, err error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
+	if !r.watches(entry) {
+		return nil, false, nil
+	}
+	changed, err = r.writeBundle(root, bundle)
+	return changed, true, err
+}
+
+// watches is whether the runtime still watches entry's pane: its incarnation is tracked for the
+// same claim. The caller holds the launch lock, so no launch replaces the pane until it releases it.
+func (r *Runtime) watches(entry trackedProcess) bool {
 	r.trackedMu.Lock()
 	watched, ok := r.tracked[entry.locator.Incarnation]
 	r.trackedMu.Unlock()
-	if !ok || watched.locator.Claim != entry.locator.Claim {
-		return nil, nil
-	}
-	return r.writeBundle(root, bundle)
+	return ok && watched.locator.Claim == entry.locator.Claim
 }
 
 // paneRole uses the role the pane was launched as. If this runtime only adopted the pane,
-// it asks for the stored role instead. The controller's token already identifies its role.
+// it asks for the stored role instead. A set ActsAs names the App role in place of either
+// (runtime.SlotRole). The controller's token already identifies its role.
 func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Role, error) {
 	token := entry.locator.Claim
 	if token.IsController() {
 		return claim.RoleController, nil
 	}
 	if entry.role != "" {
-		return entry.role, nil
+		return runtime.SlotRole(ctx, r.actsAs, token, entry.role)
 	}
 	if _, _, named := token.Cut(); !named {
 		return "", nil
@@ -184,5 +192,5 @@ func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Rol
 	if err != nil {
 		return "", fmt.Errorf("the claim's role: %w", err)
 	}
-	return role, nil
+	return runtime.SlotRole(ctx, r.actsAs, token, role)
 }

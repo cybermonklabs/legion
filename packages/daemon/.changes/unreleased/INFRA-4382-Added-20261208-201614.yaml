@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    Launchers advertise `credentialCheck` and answer `launcher_credential_check`.
+    The launcher reads a slot's `hosts.yml` once as a bounded regular file.
+    It compares the token's SHA-256 digest with the supplied digest.
+
+    Sandbox and tmux runtimes gain serialized slot-credential writes and checks using their launch and refresh bundle writers.
+    The daemon calls no slot operations and binds no `runtime.ActsAs`.
+    Launches and refreshes keep their App selection.
+
+    For older launchers, sandbox's `SlotHoldsCredential` returns `ErrAwaitsPodUpdate` without sending the new frame.
+    Earlier daemons ignore the hello member and send no checks.
+    Earlier launchers advertise no `credentialCheck` capability.
+    This release adds no database migration or persisted workflow state.
+time: 2026-12-08T20:16:14Z
+custom:
+    Issue: INFRA-4382

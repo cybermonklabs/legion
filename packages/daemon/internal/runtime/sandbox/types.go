@@ -277,6 +277,12 @@ type Options struct {
 	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
 	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
 	RoleApps appauth.RoleApps
+	// ActsAs, when set, names the App role a tree slot's gh credential holds in place of the role
+	// its claim runs (runtime.SlotRole): in a pod's build (builtSlotBundle) and in each write of a
+	// slot's Secret by a launch, a refresh or WriteSlotCredential (writeSlotCredential), where the
+	// architect slot of a launcher whose hello offered no credential check keeps the architect's
+	// App. Nil keeps each claim's own role's App.
+	ActsAs runtime.ActsAs
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim

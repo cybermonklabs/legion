@@ -99,6 +99,10 @@ type launcherSession struct {
 	readsWorkspace bool
 	// credentialWait is whether the hello said this launcher can wait for projected gh files.
 	credentialWait bool
+	// credentialCheck is whether the hello said this launcher answers a credential check
+	// (shimwire.LauncherHello.CredentialCheck). A launcher built before it closes its connection
+	// on that frame, so the daemon asks only one that said so (SlotHoldsCredential).
+	credentialCheck bool
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -129,7 +133,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, credentialCheck: hello.CredentialCheck}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -183,6 +187,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			s.deliver(value.ID, value)
 		case shimwire.LauncherLeakCheckResult:
 			s.deliver(sliceWaiter(value.ID, value.Index), value)
+		case shimwire.LauncherCredentialCheckResult:
+			s.deliver(value.ID, value)
 		case shimwire.LauncherRestored:
 			s.owner.earlierRestoreReport(s, value)
 		case shimwire.LauncherMemoryKill:
@@ -398,6 +404,18 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 		return nil, nil, fmt.Errorf("launcher %s did not connect: %w", token, err)
 	}
 	return d.requestSession(ctx, session, frame, id)
+}
+
+// credentialChecker is the session of token's launcher in the pod podUID, nil where none of that
+// pod is connected, and whether its hello said it answers a credential check.
+func (d *launchers) credentialChecker(token claim.Token, podUID string) (*launcherSession, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	session := d.sessions[token]
+	if session == nil || session.podUID != podUID {
+		return nil, false
+	}
+	return session, session.credentialCheck
 }
 
 // requestSession sends one frame to session itself. A reconnect after the caller decided what that

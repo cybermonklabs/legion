@@ -629,8 +629,13 @@ type rig struct {
 	wanted     map[claim.Token]bool
 	// holdStart holds every start answer until the channel closes. commandsMu guards it.
 	holdStart <-chan struct{}
-	// legacyCredentialHello omits CredentialWait for a launcher built before the wait.
+	// legacyCredentialHello omits CredentialWait and CredentialCheck for a launcher built before
+	// the wait.
 	legacyCredentialHello bool
+	// credentialProof, when set, answers each credential check a fake launcher is sent, so a test
+	// can make the launcher's read of its projection lag the Secret the runtime wrote. Nil answers
+	// from the slot's role Secret, as a launcher whose projection holds that Secret would.
+	credentialProof func(claim.Token, shimwire.LauncherCredentialCheck) shimwire.LauncherCredentialCheckResult
 	// leakCheckTag and leakCheckInstalled are what every fake launcher's hello says of the shared
 	// public leak check: its pin, "" for none, and whether it holds that pin installed
 	// (withLeakCheckHello). refuseLeakCheck, when set, is the cause every fake launcher answers
@@ -1817,7 +1822,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		CredentialWait: !g.legacyCredentialHello, CredentialCheck: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -1882,6 +1887,24 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 					installed = installed || len(checks[command.ID]) == command.Count
 					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, OK: true, Installed: installed})
 				}
+			case shimwire.LauncherCredentialCheck:
+				answer := shimwire.LauncherCredentialCheckResult{ID: command.ID}
+				if g.credentialProof != nil {
+					answer = g.credentialProof(token, command)
+				} else {
+					slot, _ := token.Slot()
+					secret := g.secret(roleSecretName(SandboxName(token), launcherOf(slot)))
+					if secret != nil {
+						owner, _, _ := strings.Cut(command.HostsFile, "/")
+						value, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)])
+						if err != nil {
+							answer.Error = err.Error()
+						} else {
+							answer.OK = shimwire.GitHubTokenDigest(value) == command.TokenDigest
+						}
+					}
+				}
+				_ = writer.WriteFrame(answer)
 			case shimwire.WorkspaceWork:
 				answer := g.workspaceAnswer
 				answer.ID = command.ID

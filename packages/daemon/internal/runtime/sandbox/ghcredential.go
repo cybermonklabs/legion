@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -308,6 +309,7 @@ func (r *Runtime) namesApp(ctx context.Context, issue string, role claim.Role) (
 
 type slotFence struct {
 	launches  int
+	ended     chan struct{}
 	version   uint64
 	updating  chan struct{}
 	forgotten bool
@@ -344,6 +346,10 @@ func (r *Runtime) endSlotLaunch(key slotKey) {
 	defer r.launchedMu.Unlock()
 	fence := r.slotFences[key]
 	fence.launches--
+	if fence.launches == 0 && fence.ended != nil {
+		close(fence.ended)
+		fence.ended = nil
+	}
 	r.dropIdleSlotFence(key, fence)
 }
 
@@ -511,6 +517,24 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			role = write.launched.role
 		} else {
 			role = write.role(secret)
+		}
+		// A set ActsAs names the slot's App role (runtime.SlotRole). The architect slot of a
+		// launcher whose hello offered no credential check keeps the architect's App, since
+		// SlotHoldsCredential cannot confirm another App's token in that slot's files.
+		if launcher != claim.RoleController && r.actsAs != nil {
+			token, err := r.slotToken(secret.Annotations[annotationIssue], slot)
+			if err != nil {
+				return slotCredential{}, role, err
+			}
+			role, err = runtime.SlotRole(ctx, r.actsAs, token, role)
+			if err != nil {
+				return slotCredential{}, role, err
+			}
+			if role != claim.RoleArchitect && launcher == claim.RoleArchitect {
+				if session, checks := r.launchers.credentialChecker(token, string(pod.UID)); session != nil && !checks {
+					role = claim.RoleArchitect
+				}
+			}
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
 		if !ok {

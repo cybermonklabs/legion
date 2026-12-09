@@ -327,8 +327,9 @@ func (r *localRuntime) startedPanes() []*localPane {
 	return slices.Clone(r.started)
 }
 
-// Launches is every spec this runtime was asked to start, in order, so a step can read which
-// session a relaunch opened and what it was started from.
+// Launches is each successfully started process's spec, oldest first. A failure
+// before cmd.Start, including a failed ComposePrompt read, appears in the
+// supervisor's retained launch-failure log and public claim state, not here.
 func (r *localRuntime) Launches() []runtime.SpawnSpec {
 	panes := r.startedPanes()
 	specs := make([]runtime.SpawnSpec, 0, len(panes))

@@ -222,6 +222,10 @@ type LauncherHello struct {
 	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
 	// that wait sends no member.
 	CredentialWait bool `json:"credentialWait,omitempty"`
+	// CredentialCheck says this launcher answers LauncherCredentialCheck: one bounded read of a
+	// hosts.yml in its slot's gh directory, whose token it compares with the check's digest. A
+	// launcher of an image before that check sends no member.
+	CredentialCheck bool `json:"credentialCheck,omitempty"`
 	// ActsAfterGiveUp says this launcher's guard, in an issue pod, acts again at each further rise
 	// of 1% of the limit after it gave a rise up. A launcher of an image before those steps sends
 	// no member, and the daemon sends it an issue pod's act share for a guard that reads nothing
@@ -1754,8 +1758,7 @@ func (f LauncherStart) Validate() error {
 		if credential.WaitMs <= 0 {
 			return fmt.Errorf("%w: launcher_start gitHubCredential waitMs is %d", ErrMalformedFrame, credential.WaitMs)
 		}
-		hostsFile := credential.HostsFile
-		if !filepath.IsLocal(filepath.FromSlash(hostsFile)) || path.Clean(hostsFile) != hostsFile || path.Base(hostsFile) != "hosts.yml" {
+		if hostsFile := credential.HostsFile; !ghHostsFile(hostsFile) {
 			return fmt.Errorf("%w: launcher_start gitHubCredential hostsFile %q is no hosts.yml under the role's gh directory", ErrMalformedFrame, hostsFile)
 		}
 	}
@@ -1778,6 +1781,14 @@ func (f LauncherStart) Validate() error {
 		}
 	}
 	return nil
+}
+
+// ghHostsFile is whether name, a slash path, is a hosts.yml under a role's gh directory: local
+// (filepath.IsLocal: neither empty nor absolute, and climbing out of no directory), in its clean
+// form (path.Clean), and with `hosts.yml` (ghconfig.HostsFile, which this package does not import)
+// as its last element.
+func ghHostsFile(name string) bool {
+	return filepath.IsLocal(filepath.FromSlash(name)) && path.Clean(name) == name && path.Base(name) == "hosts.yml"
 }
 
 func (f LauncherStop) Validate() error {
@@ -1980,6 +1991,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherLeakCheck](trimmed)
 	case TypeLauncherLeakCheckResult:
 		return decodeInto[LauncherLeakCheckResult](trimmed)
+	case TypeLauncherCredentialCheck:
+		return decodeInto[LauncherCredentialCheck](trimmed)
+	case TypeLauncherCredentialCheckResult:
+		return decodeInto[LauncherCredentialCheckResult](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

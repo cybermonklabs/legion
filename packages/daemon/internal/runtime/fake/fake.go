@@ -31,6 +31,7 @@ var (
 	_ runtime.PodWorkspaceReader  = (*Runtime)(nil)
 	_ runtime.IssueVolumeReader   = (*Runtime)(nil)
 	_ runtime.ActReader           = (*Runtime)(nil)
+	_ runtime.SlotCredentials     = (*Runtime)(nil)
 )
 
 // Call is one method the caller called, with the arguments it called it with. A method that does
@@ -59,8 +60,10 @@ type Call struct {
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Token is WorkspaceWork's claim.
+	// Token is the claim of WorkspaceWork, WriteSlotCredential and SlotHoldsCredential.
 	Token claim.Token
+	// Role is the App role requested by SlotHoldsCredential.
+	Role claim.Role
 	// AllHeads is the scope requested of the pod's launcher.
 	AllHeads bool
 	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
@@ -133,6 +136,8 @@ type Runtime struct {
 	resumes      []SpawnResult
 	probes       []ProbeResult
 	failures     map[string]error
+	slotHolds    func(claim.Role) error
+	slotWrite    error
 	drift        map[claim.Token]runtime.DriftReasons
 	issueDrift   map[string]runtime.DriftReasons
 	repository   map[claim.Token]string

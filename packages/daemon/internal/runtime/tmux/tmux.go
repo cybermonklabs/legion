@@ -97,6 +97,10 @@ type Options struct {
 	// way (appauth.AppRoleFor). Nil is a daemon with no GitHub Apps (Stage 2's, which configures no
 	// workflow): its panes are told no gh variable, hold no gh files, and the refresher does nothing.
 	GitHubBundles func() *appauth.Bundles
+	// ActsAs, when set, names the App role a tree pane's gh files hold in place of its claim's role
+	// (runtime.SlotRole), at its launch, at each refresh and in WriteSlotCredential. Nil keeps each
+	// claim's own role's App.
+	ActsAs runtime.ActsAs
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the pane's launch
 	// recorded (trackedProcess.ghDefault); a launch asks for none, taking the first owner, which
@@ -206,6 +210,7 @@ type Runtime struct {
 	dispatchURL      string
 	dispatchToken    string
 	newGitHubBundles func() *appauth.Bundles
+	actsAs           runtime.ActsAs
 	// controllerCredential is the controller pane's bundle by default owner
 	// (Options.ControllerCredential), set with newGitHubBundles and nil without it.
 	controllerCredential runtime.ControllerCredential
@@ -259,7 +264,8 @@ type Runtime struct {
 	// to the private server's set of panes the runtime must not race: session creation, a launch's
 	// refusal of a claim whose process still runs and the files it then writes for the claim, window
 	// choice, the pane's opening and recording, orphan reaping, and the scrub.
-	// The credential refresher checks that it still watches the pane and writes under this lock.
+	// The credential refresher checks that it still watches the pane and writes under this lock,
+	// and WriteSlotCredential and SlotHoldsCredential read and write a pane's gh files under it.
 	launchMu sync.Mutex
 
 	trackedMu sync.Mutex
@@ -385,6 +391,7 @@ func New(opts Options) (*Runtime, error) {
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
 		newGitHubBundles:        opts.GitHubBundles,
+		actsAs:                  opts.ActsAs,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,
