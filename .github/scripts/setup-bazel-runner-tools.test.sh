@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The runner-tools key of .github/actions/setup-bazel's first step, which .bazelrc's
-# `test:ci --test_env=LEGION_RUNNER_TOOLS` puts in every test's key. The harness runs that step
-# whole, as the runner's bash runs it, with ci-tools.sh, a fixture manifest and a loopback
+# Exercise setup-bazel's first step and the runner-tools key it writes to GITHUB_ENV.
+# The ci test configuration passes that key to every test through LEGION_RUNNER_TOOLS.
+# This harness runs the step whole with ci-tools.sh, a fixture manifest and a loopback
 # release origin, and reads the key the step writes to GITHUB_ENV: a sha256 of the platform line
 # and every probe's output together, the same on an unchanged runner, and another for a changed
 # probe or another platform. The payloads are shell fixtures that no case runs.

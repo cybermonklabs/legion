@@ -604,17 +604,6 @@ harness_test(
     ],
 )
 
-# Job test: check-shellcheck.sh with a base and with the no-base fact of a local plan, over
-# fixture repositories with a stand-in ShellCheck.
-harness_test(
-    name = "check_shellcheck_test",
-    src = "check-shellcheck.test.sh",
-    data = [
-        "check-shellcheck.sh",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: the release credential check.
 harness_test(
     name = "check_release_credentials_test",
@@ -876,6 +865,9 @@ harness_test(
     tools = ["lint_inputs"],
 )
 
+# Job test: committed ShellCheck selection and checker statuses over Git fixtures.
+# The native lint-inputs tool prepares projections with the mode helper (and its fetch helper);
+# check-shellcheck.sh runs a recording ShellCheck and keeps local no-base results incomplete.
 harness_test(
     name = "check_shellcheck_test",
     src = "check-shellcheck.test.sh",

@@ -14,5 +14,8 @@ go_library(
 go_binary(
     name = "connections",
     embed = [":connections_lib"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
