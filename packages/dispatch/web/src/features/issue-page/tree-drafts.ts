@@ -942,9 +942,14 @@ function addRequirements(
     // view reads for its counts alone, keeps the words its
     // block was drawn with: the batched reference read's, where that read names the block.
     const omitted = "words_omitted" in requirement;
-    const tree = (omitted ? undefined : requirement.text_tree) ?? held?.tree;
+    const tree =
+      (omitted ? undefined : requirement.text_tree) ??
+      context.treeOf(requirement.ref) ??
+      held?.tree;
     if (omitted && tree === undefined) draft.wordsOmitted = true;
-    draft.text = omitted ? (held?.text ?? "") : requirement.text;
+    draft.text = omitted
+      ? context.excerptOf(requirement.ref) || (held?.text ?? "")
+      : requirement.text;
     if (tree !== undefined) {
       draft.tree = tree;
       draft.source = held?.source ?? textSourceOf("artifact", specId, context.key);
