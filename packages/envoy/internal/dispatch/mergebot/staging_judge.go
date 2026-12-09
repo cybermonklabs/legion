@@ -27,14 +27,21 @@ func judgeRun(jobs []RunJob) RunState {
 		default:
 			red = true
 		}
-		if job.Name == CIOKCheck && job.Conclusion == "success" {
-			ci = true
-		}
-		if job.Name == "private-names" && job.Conclusion == "success" {
-			private = true
+		if job.Name == CIOKCheck || job.Name == "private-names" {
+			if job.Conclusion == "neutral" || job.Conclusion == "skipped" || job.Conclusion == "" {
+				return RunIncomplete
+			}
+			if job.Name == CIOKCheck {
+				ci = true
+			} else {
+				private = true
+			}
 		}
 	}
-	if red || !ci || !private {
+	if !ci || !private {
+		return RunIncomplete
+	}
+	if red {
 		return RunRed
 	}
 	return RunGreen

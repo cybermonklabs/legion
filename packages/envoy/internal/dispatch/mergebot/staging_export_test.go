@@ -74,3 +74,16 @@ func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
 		t.Fatalf("retry error logs = %d: %s", got, logs.String())
 	}
 }
+
+func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
+	t.Parallel()
+	for _, jobs := range [][]RunJob{
+		{{Name: CIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: "shard", Status: "completed", Conclusion: "failure"}},
+		{{Name: "private-names", Status: "completed", Conclusion: "success"}, {Name: "shard", Status: "completed", Conclusion: "failure"}},
+		{{Name: CIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: "private-names", Status: "completed", Conclusion: "skipped"}},
+	} {
+		if got := judgeRun(jobs); got != RunIncomplete {
+			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
+		}
+	}
+}
