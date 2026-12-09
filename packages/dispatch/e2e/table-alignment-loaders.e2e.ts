@@ -113,11 +113,13 @@ function classifyUpdate(shadow: Y.Doc, update: Uint8Array): UpdateChange {
 
 function watchFrames(documentId: string) {
   const frames: Frame[] = [];
-  // bobServer follows only server sync replies and updates received by bob. The working shadow
-  // also takes sent updates after judging them: a server need not echo bob's own edits, and his
-  // later keystrokes depend on them. Neither copy writes to a page or to the server.
+  // One observation copy per page: what that page's editor has been sent and has sent. A page's
+  // frame is judged against its own copy, since Playwright reports the two pages' frames in the
+  // order their events reach this process, so a page's own send can arrive after the other page
+  // received it. bobServer follows only what the server sent bob, for the raw attributes and the
+  // state vector. No copy writes to a page or to the server.
   const bobServer = new Y.Doc();
-  const shadow = new Y.Doc();
+  const shadows: Record<Person, Y.Doc> = { alice: new Y.Doc(), bob: new Y.Doc() };
   let lastSyncAt = 0;
   const watch = (page: Page, person: Person) => {
     page.on("websocket", (socket) => {
@@ -142,13 +144,13 @@ function watchFrames(documentId: string) {
             throw new Error(`a sync frame names another document: ${message.document}`);
           }
           if (message.subtype !== SYNC_STEP_2 && message.subtype !== SYNC_UPDATE) return;
+          const shadow = shadows[person];
           if (direction === "sent") {
             frame.change = classifyUpdate(shadow, message.payload);
-            Y.applyUpdate(shadow, message.payload);
           } else if (person === "bob") {
             Y.applyUpdate(bobServer, message.payload);
-            Y.applyUpdate(shadow, message.payload);
           }
+          Y.applyUpdate(shadow, message.payload);
         } catch (error) {
           frame.error = String(error);
         }
@@ -188,8 +190,7 @@ function watchFrames(documentId: string) {
       return version;
     },
     destroy() {
-      bobServer.destroy();
-      shadow.destroy();
+      for (const doc of [bobServer, shadows.alice, shadows.bob]) doc.destroy();
     },
   };
 }
