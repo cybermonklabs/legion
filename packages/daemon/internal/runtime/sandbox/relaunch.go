@@ -864,9 +864,9 @@ const (
 // configuration gained since is no candidate, and one it renamed or dropped still is. A pod with
 // no record, made before the record existed, offers the configuration's entries as they read now,
 // the operator's (operatorOverlays) and then the role's own (role_config_files), in that order.
-// So does a pod whose record does not decode or holds no key for the role, which is logged once,
-// naming the Sandbox and the pod. Either list is followed by the files of the arms l's unit was
-// drawn into (runtime.SpawnSpec.Variants), each arm's in its own order.
+// So does a pod whose record does not decode or holds no key for the role, which each call logs
+// once, naming the Sandbox and the pod. Either list is followed by the files of the arms l's
+// unit was drawn into (runtime.SpawnSpec.Variants), each arm's in its own order.
 //
 // Each candidate is told where the pod can be shown to hold it. The held test reads the stored
 // template (overlayHolding), and its answer decides together with whether the pod's record holds
@@ -893,7 +893,7 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 	}
 	recorded, arms, state, err := recordedOverlays(s.Spec.PodTemplate.Metadata.Annotations, role)
 	if err != nil {
-		r.log.Warn("sandbox runtime: the settings overlays record of the pod this launch keeps cannot be read for its role; the role is told the configuration's entries that the pod can be shown to hold, as in a pod made before the record",
+		r.log.Warn("sandbox runtime: the settings overlays record of a pod that a launch keeps cannot be read for its role; the role is told the configuration's entries that the pod can be shown to hold, as in a pod made before the record",
 			"sandbox", s.Name, "pod", podUID, "role", role, "error", err)
 	}
 	kept.overlaysRecord = state

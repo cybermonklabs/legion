@@ -13,7 +13,7 @@ var _ runtime.LaunchOverlayReader = (*Runtime)(nil)
 
 // LaunchOverlays reads the complete PI_CONFIG_FILES list that a launch under token gives role.
 // Where token's Sandbox runs a live pod, the list is the one a launch that keeps that pod tells.
-// It uses the launcher's retained-pod filtering (keptOverlays) without preparing or changing a launch.
+// It reads that list with keptOverlays, as such a launch does, without preparing or changing a launch.
 // It does not decide whether a launch keeps that pod: a launch can still replace it.
 // Where no live pod stands, the list is the configured operator, role and variant overlays.
 // A stopped claim needs no locator: its token names the Sandbox that can still hold its pod.

@@ -1177,7 +1177,7 @@ What each part is for:
   An answer takes the asking agent's model fallback chains.
   At each question the daemon reads the configured `retry.fallbackChains` and complete raw merged `modelRoles` together, in one `omp config list --json` run of the answering Oh My Pi, started the way the answer is (in the runner, or in the memory scope), under that agent's whole `PI_CONFIG_FILES`.
   Under tmux, and where the agent's pod is not live, that list is the configured one that a new pane or pod gets: the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into, in that order.
-  While the agent's pod is live, the list is the one that a launch keeping that pod gives the role, not the paths configured since.
+  While the agent's pod is live, the list is the one that a launch keeping that pod gives the role; where the pod recorded its overlays for the role, paths configured since the pod was made are not in it.
   The request keeps both objects in their key order, with every role and raw value, including arrays and nulls; the daemon neither normalizes the roles nor expands chains.
   The engine writes the complete raw roles to the answer's settings, except for its own `judge` assignment.
   The answering Oh My Pi's `Settings.getModelRoles()` normalizes them, and its `getRetryFallbackChains()` gives the `default` chain to every assigned role without its own chain.

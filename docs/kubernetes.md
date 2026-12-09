@@ -2211,7 +2211,7 @@ For messages that can ask nothing, the engine can accept `none`.
 A model call that the provider refuses moves the answer to the next model of the asking agent's fallback chain, as the agent's own run moves.
 At each question the daemon reads that agent's configured `retry.fallbackChains` and complete raw merged `modelRoles` in one `omp config list --json` run, started the way the answer is (in the runner, or in the memory scope), under the agent's whole `PI_CONFIG_FILES` (`answerWithChains` and `answerchains.Read`).
 Under tmux, and where the agent's pod is not live, that list is the configured one that a new pane or pod gets: the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into.
-While the agent's pod is live, the list is the one that a launch keeping that pod gives the role, not the paths configured since (`LaunchOverlays`, and "What a role started in a kept pod is told" in [Operator configuration](#operator-configuration)).
+While the agent's pod is live, the list is the one that a launch keeping that pod gives the role (`LaunchOverlays`, and "What a role started in a kept pod is told" in [Operator configuration](#operator-configuration)); where the pod's settings overlays record holds the role, paths configured since the pod was made are not in it.
 The request keeps both objects in Oh My Pi's key order, including every role and raw value, so where two chain keys match the refused model equally, the first key's chain applies (`answer.ParseFallbackChains`).
 The daemon neither normalizes role values nor expands chains.
 The engine writes the complete raw role record to the answer's settings, except for `judge`, which remains the engine's own.
