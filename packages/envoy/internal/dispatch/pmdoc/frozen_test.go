@@ -2,11 +2,14 @@ package pmdoc
 
 // frozenFindAllUnits, frozenFindAllRunes, frozenImageAlt, frozenUpdateYText and frozenContext16
 // are findAllUnits, findAllRunes, imageAlt, updateYText and context16 as the package held them
-// before the work that makes each one cheaper: copied verbatim but for their names, and kept in
-// the tree beside the live functions, as find_marks_bench_test.go keeps frozenFindMark beside
-// FindMarks. They are what the fuzz targets below hold each live function to, so that a faster
-// implementation is held to the result the base gave, and what the benchmarks below measure
-// beside it, so that benchstat of the two commits compares like with like.
+// before the work that makes each one cheaper, kept in the tree beside the live functions, as
+// find_marks_bench_test.go keeps frozenFindMark beside FindMarks. Each is copied verbatim but for
+// its name, and frozenImageAlt but for one thing more: it writes a carriage return as `&#13;` in
+// both of its forms, as imageAlt does, since that spelling is what the writer must write rather
+// than part of the work that makes it cheaper. They are what the fuzz targets below hold each live
+// function to, so that a faster implementation is held to the result the base gave, and what the
+// benchmarks below measure beside it, so that benchstat of the two commits compares like with
+// like.
 //
 // Only those five functions are frozen. The helpers they call - altReadsBack, simpleDiff,
 // yTextDeltaInTransaction, formatAttributes, len16 - are the package's own, and each frozen copy
@@ -69,7 +72,7 @@ func frozenFindAllRunes(haystack, needle []rune) []int {
 }
 
 func frozenImageAlt(alt string, context inlineContext) string {
-	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
+	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
 	writtenDepth := altReadsBack(written, alt, context)
 	if writtenDepth == 2 {
 		return written
@@ -79,6 +82,8 @@ func frozenImageAlt(alt string, context inlineContext) string {
 		switch {
 		case alt[index] == '\n':
 			out.WriteString("&#10;")
+		case alt[index] == '\r':
+			out.WriteString("&#13;")
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:

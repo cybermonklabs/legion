@@ -2772,14 +2772,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Stored documents: renderings.**
   A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
-  The writer preserves a carriage return in a text node outside code as `&#13;`.
-  It doubles a literal backslash before that reference.
+  The writer preserves a carriage return as `&#13;` in a text node outside code, in a link or image title and in an image alt.
+  It doubles a literal backslash right before a character it writes as a reference, in text, in a link or image destination and in a footnote label.
   Paragraph and heading bodies in `dispatch-exchange-v1` use the same spelling.
-  Renderer version 5 (`pmdoc.RendererVersion`) invalidates current-text renderings stored by other renderer versions.
-  Current-text reads use this build's rendering, which the room may already cache.
+  A current-text read serves a stored rendering only when its renderer version is this build's (`pmdoc.RendererVersion`); otherwise it answers this build's rendering of the room.
+  The room may already cache that rendering.
   Numbered historical versions retain their stored bytes.
 
-  `ParseForWrite` and `ParseInline` still normalize physical CRLF and lone CR before character references decode.
+  `ParseForWrite` and `ParseInline` normalize physical CRLF and lone CR before character references decode.
   Exchange code and front matter bodies keep their original bytes.
 
 - **Stored documents: the document socket, and ygo's encoding.**

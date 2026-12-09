@@ -83,12 +83,12 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
-		// Keep a backslash literal before punctuation or reference-written whitespace.
-		// Before a line feed it would otherwise form a hard break.
+		// Before a character written as a reference, a backslash would escape its `&`; before a
+		// line feed it would form a hard break.
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
-			offset+1 < len(value) && (value[offset+1] == '\n' || value[offset+1] == '\r') ||
+			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
-			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
+			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t' || value[offset+1] == '\r') &&
 				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
@@ -129,7 +129,8 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	case '@':
 		return context.ats
 	case '\r':
-		// A raw carriage return ends a line. Its reference preserves the character.
+		// A raw carriage return is a line ending to the readers that normalize line endings
+		// (LineFeeds) and to the browser editor; its reference reads back as the character.
 		return true
 	case ' ', '\t':
 		// The parser trims whitespace that begins a line of a textblock's text, ends one before a
@@ -799,27 +800,27 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 // imageAlt is how an image's alt text is written. The parser reads it as the plain text of the
 // label, so a bracket, a backslash, emphasis, a code span, a reference or a tag in it changes the
 // text or ends the image, and a line ending ends a table row or starts a line that can open a
-// block. The alt text is written with its `]` escaped, as it always was, where that reads back,
-// and otherwise with every ASCII punctuation character escaped as the text writer escapes it and
-// each line feed written as a character reference, which both parsers read back as the
-// character. That is kept only if it reads back, so an alt that fails for another
-// reason keeps the bytes it had, as inlineWithEscapes does.
+// block. The alt text is written with its `]` escaped, as it always was, and each carriage return
+// as `&#13;`, where that reads back, and otherwise with every ASCII punctuation character escaped
+// as the text writer escapes it and each line feed and carriage return written as a character
+// reference, which both parsers read back as the character. That is kept only if it reads back, so
+// an alt that fails for another reason keeps the bytes it had, as inlineWithEscapes does. Neither
+// form holds a raw carriage return, which a reader that normalizes line endings (LineFeeds) reads
+// as a line feed.
 //
 // An alt holding no ASCII punctuation, no line feed and no carriage return is written as it
-// stands, without reading it back at all: it holds no `]` and no `|`, so the written form is the
-// alt itself, and the escaped form below is the alt itself as well, since that loop writes a
-// character reference only for a line feed and an escape only for ASCII punctuation. The two
-// forms being the same string, they read back to the same depth, and the writer keeps the written
-// form whatever that depth is - so the two reads back it costs to find that out are two parses of
-// a document whose answer is known, about 30 microseconds of the writer's work per alt. A
-// carriage return is held out of the fast path with the line feed: a lone one is a line ending to
-// the parser as well, and an alt holding one is left to the reads back rather than reasoned about
-// here (plainAlt).
+// stands, without reading it back at all: it holds no `]`, no `|` and no carriage return, so the
+// written form is the alt itself, and the escaped form below is the alt itself as well, since that
+// loop writes a character reference only for a line feed or a carriage return and an escape only
+// for ASCII punctuation. The two forms being the same string, they read back to the same depth,
+// and the writer keeps the written form whatever that depth is - so the two reads back it costs to
+// find that out are two parses of a document whose answer is known, about 30 microseconds of the
+// writer's work per alt (plainAlt).
 func imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
 		return alt
 	}
-	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
+	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
 	writtenDepth := altReadsBackFn(written, alt, context)
 	if writtenDepth == 2 {
 		return written
@@ -829,6 +830,8 @@ func imageAlt(alt string, context inlineContext) string {
 		switch {
 		case alt[index] == '\n':
 			out.WriteString("&#10;")
+		case alt[index] == '\r':
+			out.WriteString("&#13;")
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:

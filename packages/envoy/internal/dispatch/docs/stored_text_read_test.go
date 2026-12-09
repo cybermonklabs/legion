@@ -233,26 +233,15 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedSettledDocument(t, service, artifactID, looseList)
-			storeRespelled := func(renderer int) {
-				t.Helper()
-				stored, err := service.store.Pool.Exec(context.Background(), `
-					update artifact_versions set markdown = $2, renderer_version = $3
-					where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
-				`, artifactID, respelledLooseList, renderer)
-				if err != nil || stored.RowsAffected() != 1 {
-					t.Fatalf("store the latest version in renderer version %d's spelling: %v, %d rows; want one",
-						renderer, err, stored.RowsAffected())
-				}
-			}
 			// Stamped with this build's renderer version, the respelled version is served as it is
 			// stored, since the document still stands where the version was written: the stamp alone
 			// keeps the read below from answering it.
-			storeRespelled(pmdoc.RendererVersion)
+			respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion)
 			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != respelledLooseList {
 				t.Fatalf("with this build's renderer version the read answered %q (%v), want the stored %q",
 					markdown, err, respelledLooseList)
 			}
-			storeRespelled(version.renderer)
+			respellLatestVersion(t, service.store, artifactID, respelledLooseList, version.renderer)
 
 			renders := countRenders(t)
 			markdown, token, err := service.TextWithToken(context.Background(), artifactID)
