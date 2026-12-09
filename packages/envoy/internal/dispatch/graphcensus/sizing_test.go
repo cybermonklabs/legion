@@ -894,7 +894,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 			}
 		},
 		Drive: func(t *testing.T) {
-			actor := workgraph.Actor{Login: "alice", Session: "source-daemon:ACME", Sources: []string{"ACME-1", "ACME-3"}}
+			// ACME's daemon writes every ACME issue the drive names: the two originals and ACME-2, the
+			// view it binds the task into.
+			actor := workgraph.Actor{Login: "alice", Session: "source-daemon:ACME", Sources: []string{"ACME-1", "ACME-2", "ACME-3"}}
 			operation := func(id string) workgraph.OperationInput {
 				return workgraph.OperationInput{ID: id, Actor: actor,
 					SourceIssues: actor.Sources, PreparedState: json.RawMessage(`{"source_state":"prepared"}`)}
