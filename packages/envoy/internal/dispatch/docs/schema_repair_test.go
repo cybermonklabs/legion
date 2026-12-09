@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
@@ -339,7 +338,7 @@ func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) 
 		t.Fatalf("store the ask answered at an address: %v", err)
 	}
 	service := newTestServiceOnTo(t, database, logger)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) || !strings.Contains(err.Error(), address) {
 		t.Fatalf("read the ask answered at an address: %v, want ErrDocOutsideSchema quoting the value", err)
 	}
