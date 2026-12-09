@@ -5,14 +5,20 @@
  * `../address-target.test.tsx`): the issue the captured fixtures were read from
  * (`fixtures/README.md`), the server's answers to every read Threads sends, Threads drawn at an
  * address under what the app and the page provide, with the router's
- * address and its Back, and a window whose width a case sets.
+ * address and its Back and Forward, and a window whose width a case sets.
  */
 import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import {
+  MemoryRouter,
+  type NavigateFunction,
+  type NavigateOptions,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
@@ -168,9 +174,12 @@ interface DrawnThreads {
   query(): string | undefined;
   /** Returns to the entry before, as the browser's Back does. */
   back(): void;
+  /** Goes on to the entry after, as the browser's Forward does. */
+  forward(): void;
   client: QueryClient;
-  /** Moves the address to `to`, as a link the reader follows does. */
-  go(to: string): void;
+  /** Moves the address to `to`, as a link the reader follows does, with the router's own
+   *  `options`, such as the history state the entry holds. */
+  go(to: string, options?: NavigateOptions): void;
   view: RenderResult;
   /** Unmounts the page and restores what the draw stubbed. */
   done(): void;
@@ -212,10 +221,15 @@ export function drawThreads(
         void held.navigate?.(-1);
       });
     },
-    client,
-    go(to: string): void {
+    forward(): void {
       act(() => {
-        void held.navigate?.(to);
+        void held.navigate?.(1);
+      });
+    },
+    client,
+    go(to: string, options?: NavigateOptions): void {
+      act(() => {
+        void held.navigate?.(to, options);
       });
     },
     view,

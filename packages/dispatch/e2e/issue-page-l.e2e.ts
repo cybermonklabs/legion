@@ -27,7 +27,7 @@ import {
 import { updateBanner } from "./foot-floats";
 import { nextFrames } from "./frames";
 import { seedReplyNesting } from "./issue-layout-seed";
-import { closeDetails, gotoIssue, openDetails, phase, showWholeHistory } from "./issue-page";
+import { closeDetails, gotoIssue, phase, showWholeHistory } from "./issue-page";
 import {
   blockNode,
   DESKTOP,

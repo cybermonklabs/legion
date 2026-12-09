@@ -332,19 +332,26 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   // An entry the address focuses (R12) stands in the record's column in the split. That column
   // scrolls only once it has its height, so the record's focus takes no scroll there
   // (`OpenedRecord`), and the column brings the entry in by its own nearest move once it has that
-  // height, once for each record. The page around the split stays where it is.
+  // height, once for each opening of the record at that entry. A resize, or a crossing of
+  // 1,304 px, keeps the opening. It ends once another record or no record is open, or once the
+  // address focuses another entry or none, so Back and then Forward to the same entry make a new
+  // opening. The page around the split stays where it is.
   const focus = focusedEntry(state);
   const openedId = opened?.id;
+  const recordColumn = useRef<HTMLDivElement>(null);
   const placedFocus = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
+    const placing =
+      focus === undefined || openedId === undefined ? undefined : `${openedId} ${focus}`;
+    if (placedFocus.current === placing) return;
+    // The opening that the last placement was made in has ended.
+    placedFocus.current = undefined;
     if (!split || splitHeight === undefined || focus === undefined || openedId === undefined) {
       return;
     }
-    const placing = `${openedId} ${focus}`;
-    if (placedFocus.current === placing) return;
-    const column = splitBox.current?.querySelector<HTMLElement>("[data-thread-main]");
+    const column = recordColumn.current;
     const entry = column?.querySelector<HTMLElement>(`[data-thread-entry="${focus}"]`);
-    if (column === null || column === undefined || entry === null || entry === undefined) return;
+    if (column === null || entry === null || entry === undefined) return;
     placedFocus.current = placing;
     moveTheBox(column, nearestScroll(entry.getBoundingClientRect(), placingPort(column)));
   }, [focus, openedId, split, splitHeight]);
@@ -596,6 +603,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
             }
             data-thread-main=""
             id={split ? THREADS_SPLIT.pane : undefined}
+            ref={recordColumn}
           >
             {split ? null : strip}
             {main}

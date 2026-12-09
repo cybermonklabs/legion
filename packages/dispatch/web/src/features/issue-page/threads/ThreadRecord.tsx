@@ -261,6 +261,9 @@ export function OpenedRecord({
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const [open, setOpen] = useState<OpenBox>();
   const [expanded, setExpanded] = useState(focus !== undefined);
+  // Track address requests separately from the reader's fold choice. A new request may reveal a
+  // folded reply without resetting the kept record or its composers.
+  const [asked, setAsked] = useState(focus);
   const [order, setOrder] = useThreadOrder();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
@@ -292,10 +295,16 @@ export function OpenedRecord({
         );
       }
     }
-    // In the split the column cannot scroll until its height is measured, so a focus that
-    // scrolled here would move the page; the split brings the entry in itself (`ThreadsView`).
-    focused.current?.focus(scroller === null ? undefined : { preventScroll: true });
   }, []);
+  // Focus each newly addressed entry, not every render or fold press. A split owns this scroll
+  // before its height is measured, so native focus must leave the page still. ThreadsView places
+  // the entry inside the column once its height is known.
+  useLayoutEffect(() => {
+    if (focus === undefined) return;
+    const element = article.current;
+    const scroller = element === null ? null : scrollingAncestor(element);
+    focused.current?.focus(scroller === null ? undefined : { preventScroll: true });
+  }, [focus]);
   const closed = issue.closed_at !== null;
   const newest = record.writes.reduce(
     (latest, write) => (compareTimestamps(write.at, latest.at) > 0 ? write : latest),
@@ -348,6 +357,13 @@ export function OpenedRecord({
   const link = nodeLink(record, issue.key);
   const leave = () => setOpen(undefined);
   const layout = threadLayout<Post>({ collapse: true, order, replies: record.replies, unread });
+  // Reveal a newly addressed folded reply before committing. Both the focus effect and the
+  // parent's split placement must find it in that commit. Unchanged requests leave manual folds
+  // alone.
+  if (asked !== focus) {
+    setAsked(focus);
+    if (!expanded && layout.folded.some((post) => post.id === focus)) setExpanded(true);
+  }
   const visible = expanded ? [...layout.folded, ...layout.shown] : layout.shown;
   const placed = placedEntries(record, visible, order, pages.parents);
   const source =

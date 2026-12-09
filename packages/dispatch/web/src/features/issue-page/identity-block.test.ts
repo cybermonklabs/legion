@@ -17,8 +17,7 @@ function scrolledTo(y: number): void {
 }
 
 // R11: the identity block draws its shadow once the page has scrolled more than 40 px, as the
-// prototype's `#hdr-sticky.stuck` does (`scrollY > 40`), and not at the first pixel; a place
-// the page restores past 40 px draws it in the commit that restores it.
+// prototype's `#hdr-sticky.stuck` does (`scrollY > 40`), and not at the first pixel.
 test("the header's shadow appears only after 40 px of scroll", () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const original = globalThis.ResizeObserver;
@@ -113,7 +112,7 @@ test("the header draws no shadow where it scrolls away", () => {
 });
 
 /** A drawn header whose scroll and later condensed commit the test controls independently. */
-function pageForRestore(narrow = false, limit = Number.POSITIVE_INFINITY) {
+function pageWithHeader(narrow = false, limit = Number.POSITIVE_INFINITY) {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const held = inlineAnchoring([document.documentElement, document.body]);
   const header = document.createElement("header");
@@ -156,7 +155,7 @@ function movePage(top: number): PageScrollHold {
 // it. Either way the browser's own anchoring stays off until that commit has been laid out.
 for (const when of ["before", "after"] as const) {
   test(`a page move keeps anchoring off until a header commit ${when} its own rendering update has been laid out`, async () => {
-    const page = pageForRestore();
+    const page = pageWithHeader();
     let layoutPending = false;
     const layout = spyOn(page.block, "getBoundingClientRect").mockImplementation(() => {
       if (layoutPending) {
@@ -195,7 +194,7 @@ for (const when of ["before", "after"] as const) {
 
 for (const end of [...READER_ACTS, "unmount", "width-change"]) {
   test(`a pending page move returns anchoring at once on ${end}, and takes no later header commit back`, async () => {
-    const page = pageForRestore();
+    const page = pageWithHeader();
     document.documentElement.style.setProperty("overflow-anchor", "auto", "important");
     const hold = movePage(640);
     try {
@@ -230,7 +229,7 @@ for (const [name, narrow, limit, condensed] of [
   ["an already condensed header", false, 1000, true],
 ] as const) {
   test(`a page move with ${name} keeps its offset through its own rendering update, and the browser anchors the page again after it`, async () => {
-    const page = pageForRestore(narrow, limit);
+    const page = pageWithHeader(narrow, limit);
     page.header.setAttribute("data-condensed", String(condensed));
     // The browser's own anchoring, as a model: a change of height above the view moves the page
     // 8 px with it unless the page's anchoring is off.

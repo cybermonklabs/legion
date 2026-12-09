@@ -1,21 +1,15 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, getConfig, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
-import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { api } from "../../../api/client";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import * as readersPlace from "../../doc/readers-place";
-import { parseIssuePath } from "../../refs/page-routes";
-import { useKeymapScope } from "../../shell/keymap";
 import { userPreferenceStorageKey } from "../../shell/userPreference";
-import { NoTooltips } from "../NoTooltips";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -23,19 +17,16 @@ import {
   PRESET_NAMES,
   THREADS_WORDS,
 } from "../page-words";
-import { AppProviders } from "../slots/stage-fixtures";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import { ThreadsView } from "./ThreadsView";
 import type { EntryFocus } from "./thread-address";
 import { routePagesQuery, threadEventsQuery } from "./thread-reads";
 import {
   answerThreads,
   drawThreads,
-  ISSUE,
   KEY,
   stubColumn,
   stubWindow,
@@ -50,6 +41,11 @@ import {
 
 /** The newest thread of All's first pages, the reader's comment: a record a page holds. */
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
+
+/** A message thread of All's first pages with four replies: the reader's question, which the
+ *  planner answers. The record folds its two oldest replies and shows its two newest. */
+const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
+const QUESTION = MESSAGES.find((row) => row.message.body.startsWith("Can the list show"));
 
 /** The window the cases draw at, which the view's stage asks its media queries of. */
 const DESKTOP_WIDTH = 1440;
@@ -91,21 +87,6 @@ function drawIn(width: number, path: string) {
       window.restore();
     },
   };
-}
-
-/** Threads at the address the router holds, as `drawThreads` draws them, with the router's
- *  navigation handed out in `held`, so a case can follow an address with its history state: the
- *  entry a message's address focuses (R12, `EntryFocus`). */
-function AtStatefulAddress({
-  held,
-}: {
-  readonly held: { navigate?: NavigateFunction };
-}): ReactNode {
-  useKeymapScope("issue");
-  const { pathname, search } = useLocation();
-  held.navigate = useNavigate();
-  const route = parseIssuePath(pathname, search);
-  return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
 }
 
 describe("the widths (content LS-4, sections 14 and 15)", () => {
@@ -256,8 +237,9 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
         requestAnimationFrame(() => requestAnimationFrame(() => drawn.resolve()));
         await drawn.promise;
       });
-      // Scroll-priority header rendering can commit after both frames of the old hold.
-      // The first-rAF layout model let that hold pass without covering this boundary.
+      // The header's scroll-priority render can commit after both frames of the restore's own
+      // rendering update. The restore keeps the browser's own anchoring off until that commit has
+      // been laid out, so the header's new height leaves the page at the place it gave back.
       expect(document.documentElement.style.overflowAnchor).toBe("none");
       headerLayoutPending = true;
       act(() => header.setAttribute("data-condensed", "true"));
@@ -410,14 +392,10 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
     }
   });
 
-  test("an entry the address focuses in the split takes the focus with no scroll, and the record's own column brings it in once the column has its height, leaving the page where it is", async () => {
+  test("an entry the address focuses in the split takes the focus with no scroll, and the record's own column brings it in once the column has its height, once for each opening: not again across 1,304 px and back, and again once Back and then Forward open the record anew, leaving the page where it is", async () => {
     const widths = stubWindow(2560);
     const column = stubColumn(SPLIT);
     answerThreads();
-    const spies = [
-      spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
-      spyOn(api, "listAgents").mockResolvedValue([]),
-    ];
     const sheet = document.createElement("style");
     sheet.textContent = "[data-thread-main] { overflow-y: auto; }";
     document.head.append(sheet);
@@ -442,40 +420,57 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
     const focus = spyOn(HTMLElement.prototype, "focus");
     const by = spyOn(window, "scrollBy").mockImplementation(() => {});
     const to = spyOn(window, "scrollTo").mockImplementation(() => {});
-    const held: { navigate?: NavigateFunction } = {};
-    const view = render(
-      <MemoryRouter initialEntries={[listPath]}>
-        <AppProviders client={signedInAsReader(newQueryClient())}>
-          <NoTooltips>
-            <AtStatefulAddress held={held} />
-          </NoTooltips>
-        </AppProviders>
-      </MemoryRouter>
-    );
+    // The moves of the record's column since the moves were last cleared, and whether one of them
+    // moved the page.
+    const columnMoves = () =>
+      moves.mock.calls.filter(([box]) => box === main()).map(([, moved]) => moved);
+    const pageMoved = () => moves.mock.calls.some(([box]) => box === null);
+    const drawn = drawThreads(listPath);
     try {
       await waitFor(() => expect(rows()).toHaveLength(20));
       // The list's pages are held, so the record opens in the commit that first draws the split,
       // before the split's height is measured.
       const state: EntryFocus = { threadEntry: FIRST };
-      act(() => {
-        void held.navigate?.(recordPath, { state });
-      });
+      drawn.go(recordPath, { state });
       await waitFor(() => expect(record()).not.toBeNull());
       const entry = document.querySelector(`[data-thread-entry="${FIRST}"]`);
       expect(document.activeElement, "the focused entry does not hold the focus").toBe(entry);
       expect(focus).toHaveBeenCalledWith({ preventScroll: true });
       expect(
-        moves.mock.calls.filter(([box]) => box === main()).map(([, moved]) => moved),
+        columnMoves(),
         "the record's column did not bring the focused entry into its view"
       ).toContain(1260);
+      expect(pageMoved(), "the page around the split moved").toBe(false);
+      // Across 1,304 px and back the record stays open, and its column keeps the entry's place.
+      moves.mockClear();
+      column.resize(ONE_COLUMN);
+      column.resize(SPLIT);
+      await waitFor(() => expect(rows()).toHaveLength(20));
       expect(
-        moves.mock.calls.some(([box]) => box === null),
-        "the page around the split moved"
-      ).toBe(false);
+        columnMoves(),
+        "the record's column brought the entry in again while the record stayed open"
+      ).not.toContain(1260);
+      expect(pageMoved(), "the page around the split moved across 1,304 px").toBe(false);
+      // Back to the list, then Forward to the same address and history state: the record opens
+      // anew, its entry takes the focus again, and its column brings the entry in again.
+      drawn.back();
+      await waitFor(() => expect(record()).toBeNull());
+      moves.mockClear();
+      focus.mockClear();
+      drawn.forward();
+      await waitFor(() => expect(record()).not.toBeNull());
+      const reopened = document.querySelector(`[data-thread-entry="${FIRST}"]`);
+      expect(document.activeElement, "the reopened entry does not hold the focus").toBe(reopened);
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(
+        columnMoves(),
+        "the record's column did not bring the entry in once Forward opened the record again"
+      ).toContain(1260);
+      expect(pageMoved(), "the page around the split moved on Forward").toBe(false);
       expect(by, "the page around the split scrolled").not.toHaveBeenCalled();
       expect(to, "the page around the split was put elsewhere").not.toHaveBeenCalled();
     } finally {
-      view.unmount();
+      drawn.done();
       to.mockRestore();
       by.mockRestore();
       focus.mockRestore();
@@ -484,7 +479,133 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       else Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
       rect.mockRestore();
       sheet.remove();
-      for (const spy of spies) spy.mockRestore();
+      column.restore();
+      widths.restore();
+    }
+  });
+
+  test("a record that stays open gives each new entry the address focuses the focus with no scroll of the page, Back's and Forward's too, and opens the fold that hides one, while a fold press, a scroll and a resize leave the fold and the caret where the reader put them", async () => {
+    if (QUESTION === undefined) throw new Error("The captured messages hold no question.");
+    const replies = QUESTION.replies ?? [];
+    // The oldest reply is one the record folds and the newest one it shows: the case reads both
+    // as the record draws them, so a capture that folded them otherwise fails it.
+    const folded = replies[0]?.id ?? "";
+    const shown = replies.at(-1)?.id ?? "";
+    const questionPath = threadsAt(QUESTION.message.id);
+    const widths = stubWindow(2560);
+    const column = stubColumn(SPLIT);
+    const sent = answerThreads();
+    const sheet = document.createElement("style");
+    sheet.textContent = "[data-thread-main] { overflow-y: auto; }";
+    document.head.append(sheet);
+    const focus = spyOn(HTMLElement.prototype, "focus");
+    const by = spyOn(window, "scrollBy").mockImplementation(() => {});
+    const to = spyOn(window, "scrollTo").mockImplementation(() => {});
+    const entryOf = (id: string) => document.querySelector(`[data-thread-entry="${id}"]`);
+    const drawn = drawThreads(listPath);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      const first: EntryFocus = { threadEntry: shown };
+      await act(async () => {
+        drawn.go(questionPath, { state: first });
+      });
+      await waitFor(() => expect(document.activeElement).toBe(entryOf(shown)));
+      const opened = document.querySelector<HTMLElement>("[data-thread-record]");
+      if (opened === null) throw new Error("The question's record did not open.");
+      expect(entryOf(folded), "the record opened at an entry hid its oldest reply").not.toBeNull();
+      // The reader folds the earlier replies: the press keeps the focus, and the oldest reply goes.
+      const fold = within(opened).getByRole("button", { name: "Show fewer replies" });
+      await user.click(fold);
+      expect(entryOf(folded), "the fold press left the oldest reply drawn").toBeNull();
+      expect(entryOf(shown)).not.toBeNull();
+      expect(document.activeElement, "the fold press gave the focus back to the entry").toBe(fold);
+      // The reader writes in the box at the record's foot. A scroll, and a resize across 1,304 px
+      // and back, draw the record again round the caret.
+      const foot = opened.querySelector<HTMLElement>('[data-thread-box="foot"]');
+      if (foot === null) throw new Error("The question's record draws no box at its foot.");
+      const field = await within(foot).findByRole("textbox", { name: CONTROL_LABELS.reply });
+      await user.type(field, "Kept words");
+      act(() => {
+        main()?.dispatchEvent(new Event("scroll"));
+        window.dispatchEvent(new Event("scroll"));
+      });
+      column.resize(ONE_COLUMN);
+      column.resize(SPLIT);
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      expect(document.activeElement, "a scroll or a resize took the caret").toBe(field);
+      expect(entryOf(folded), "a scroll or a resize opened the fold the reader closed").toBeNull();
+      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+      const beforeReads = { ...sent };
+      // A new address of the same record, at the folded reply: the fold opens and the reply takes
+      // the focus with no scroll, while the record and the box's words stay.
+      focus.mockClear();
+      by.mockClear();
+      to.mockClear();
+      const second: EntryFocus = { threadEntry: folded };
+      // The focus change blurs the typed field. Keep user-event's resulting change in the
+      // address action's event scope.
+      getConfig().eventWrapper(() => {
+        drawn.go(questionPath, { state: second });
+      });
+      await waitFor(() => expect(document.activeElement).toBe(entryOf(folded)));
+      expect(record(), "the record was drawn anew").toBe(opened);
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(fold).toHaveAttribute("aria-expanded", "true");
+      expect(opened.querySelector('[data-thread-box="foot"]')).toBe(foot);
+      expect(field.isConnected, "opening the fold unmounted the box at the foot").toBe(true);
+      expect(field).toHaveValue("Kept words");
+      const foldedEntry = entryOf(folded);
+      const shownEntry = entryOf(shown);
+      // Back, then Forward, move the focus between the two entries of the record that stays open.
+      focus.mockClear();
+      await act(async () => {
+        drawn.back();
+      });
+      await waitFor(() => expect(document.activeElement).toBe(entryOf(shown)));
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(record(), "Back mounted the record anew").toBe(opened);
+      expect(entryOf(shown), "Back mounted the shown entry anew").toBe(shownEntry);
+      expect(entryOf(folded), "Back mounted the folded entry anew").toBe(foldedEntry);
+      expect(entryOf(folded), "Back folded the replies again").not.toBeNull();
+      await act(async () => {
+        drawn.forward();
+      });
+      await waitFor(() => expect(document.activeElement).toBe(entryOf(folded)));
+      expect(record(), "the record was drawn anew").toBe(opened);
+      expect(entryOf(folded), "Forward mounted the folded entry anew").toBe(foldedEntry);
+      expect(entryOf(shown), "Forward mounted the shown entry anew").toBe(shownEntry);
+      expect(field.isConnected, "history unmounted the box at the foot").toBe(true);
+      expect(field).toHaveValue("Kept words");
+      // An entry's open reply box and draft also belong to the kept record, not to its address.
+      const root = entryOf(QUESTION.message.id);
+      if (!(root instanceof HTMLElement)) throw new Error("The record draws no root entry.");
+      await user.click(within(root).getByRole("button", { name: CONTROL_LABELS.reply }));
+      const box = opened.querySelector(`[data-thread-box="${QUESTION.message.id}"]`);
+      if (!(box instanceof HTMLElement)) throw new Error("The root's reply box did not open.");
+      const reply = await within(box).findByRole("textbox", { name: CONTROL_LABELS.reply });
+      await user.type(reply, "Kept reply");
+      getConfig().eventWrapper(() => {
+        drawn.back();
+      });
+      await waitFor(() => expect(document.activeElement).toBe(entryOf(shown)));
+      expect(record(), "changing the address mounted the record anew").toBe(opened);
+      expect(opened.querySelector(`[data-thread-box="${QUESTION.message.id}"]`)).toBe(box);
+      expect(reply.isConnected, "changing the address closed the reply box").toBe(true);
+      expect(reply).toHaveValue("Kept reply");
+      await user.click(reply);
+      column.resize(WIDEST);
+      expect(document.activeElement, "a rerender stole the reply box's caret").toBe(reply);
+      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+      expect(sent, "addressed entries or incidental renders sent extra reads").toEqual(beforeReads);
+      expect(by, "the page around the split scrolled").not.toHaveBeenCalled();
+      expect(to, "the page around the split was put elsewhere").not.toHaveBeenCalled();
+    } finally {
+      drawn.done();
+      to.mockRestore();
+      by.mockRestore();
+      focus.mockRestore();
+      sheet.remove();
       column.restore();
       widths.restore();
     }
