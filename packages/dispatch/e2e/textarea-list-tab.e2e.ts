@@ -2,13 +2,14 @@
  * Dispatch stores or sends the actual Markdown written in each box, while a real browser
  * preserves native insertText undo and focus. */
 import { getSentMessages } from "./agents";
-import { getAsk, listComments } from "./api";
+import { createIssue, getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
-import { barAction, openSpec, selectEditorText } from "./editor";
+import { barAction, documentEditor, openSpec, placeCaretIn, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { composer, composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { listItems } from "./list-items";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -735,6 +736,64 @@ test("comment: Tab and Shift+Tab on a selection over items at different depths m
   await field.press("ControlOrMeta+z");
   await expect(field).toHaveValue(indented);
 });
+
+// SLOW(>=2s): Opens a real document and a real comment, and in each one extends a caret at the
+// start of Two's words with Shift+ArrowDown, which ends the selection where Three's words start.
+// The selection holds none of Three's words, so the document editor moves Two alone; the comment
+// box moves the same items, keeps the focus, and one undo takes back the key.
+for (const [key, before, editorMoved, textareaMoved] of [
+  [
+    "Tab",
+    "- One\n- Two\n- Three\n- Four",
+    [
+      ["One", null],
+      ["Two", "One"],
+      ["Three", null],
+      ["Four", null],
+    ],
+    "- One\n  - Two\n- Three\n- Four",
+  ],
+  [
+    "Shift+Tab",
+    "- One\n  - Two\n  - Three\n- Four",
+    [
+      ["One", null],
+      ["Two", null],
+      ["Three", "Two"],
+      ["Four", null],
+    ],
+    "- One\n- Two\n  - Three\n- Four",
+  ],
+] as const) {
+  test(`comment: ${key} after Shift+ArrowDown from an item's first word moves what the editor moves`, async ({
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    const { key: issue } = await createIssue({
+      project: "CORE",
+      spec: `${before}\n`,
+      title: `Arrow boundary ${key}`,
+    });
+    await openSpec(page, issue, "Four");
+    const editor = documentEditor(page);
+    await placeCaretIn(editor, "before", "Two");
+    await page.keyboard.press("Shift+ArrowDown");
+    await page.keyboard.press(key);
+    expect(await listItems(editor)).toEqual(editorMoved);
+    await expect(editor).toBeFocused();
+
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, before.indexOf("Two"));
+    await field.press("Shift+ArrowDown");
+    await expectSelected(field, before.indexOf("Two"), before.indexOf("Three"));
+    await field.press(key);
+    await expect(field).toHaveValue(textareaMoved);
+    await expect(field).toBeFocused();
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
 
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.
 // Outside a list, Tab moves from the note to Cancel.
