@@ -532,6 +532,10 @@ func PinnedParent(ctx context.Context, q Queryer, kind, id string) (*model.NodeP
 	return parent, nil
 }
 
+var _ = declareNodeKind(graphstore.KindLens, authoredKind(loadReasoningNodes))
+var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNodes).storedAsBlock())
+var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes))
+
 // loadReasoningNodes resolves the nodes of kind - lenses, the findings of lenses (lens_block) or
 // risks - whose store ids are ids, for who, in one statement over graph_nodes, under the kind the
 // store keys them by (StoredKindOf): each row through its kind's predicate over the row the read

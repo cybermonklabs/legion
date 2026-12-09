@@ -1047,6 +1047,13 @@ func resolveNodesWith(ctx context.Context, q Queryer, who model.Actor, byRefKey 
 	return nodes, nil
 }
 
+// The kinds the node and tuple store holds itself. None carries a `dispatch://` address, so the
+// artifact's address rewrite does not reach them.
+var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes))
+
 // loadStoreNodes resolves the kinds the node and tuple store holds itself: a person, a session,
 // a role and a role's or a session's page (graphstore). Each is read from graph_nodes, and one
 // the store has no row for, or holds gone, is absent from the answer, as every other loader leaves
@@ -1078,6 +1085,8 @@ func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes))
 
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
@@ -1119,6 +1128,8 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes))
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
@@ -1237,6 +1248,8 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	}
 	return nil
 }
+
+var _ = declareNodeKind("block", resolvedKind(loadBlockNodes))
 
 // loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
 // current blocks of their documents' latest indexed versions. A block no current version holds
@@ -1409,6 +1422,8 @@ func anchorVersion(alias string) string {
 	return `case when ` + alias + `.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (` + alias + `.anchor->>'version')::int end`
 }
 
+var _ = declareNodeKind("ask", resolvedKind(loadAskNodes))
+
 // loadAskNodes resolves ask nodes. An ask is made by its author. Its last change is its own edit
 // (edited_at: its wording, a block ask's settlement, an approval request's version move), by the
 // editor the latest ask.edited event names; an answer or a resolution is no change of it. It
@@ -1497,6 +1512,8 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 	return rows.Err()
 }
 
+var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes))
+
 // loadCommentNodes resolves comment nodes. A comment is made by its author, and only its author
 // edits it, so its last change is its author at edited_at; a resolution is no change of it, and
 // a delete is no change of it either: it is the mark model.DeletedPostMark reads, which the node
@@ -1574,6 +1591,8 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 	return rows.Err()
 }
 
+var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
+
 // loadMessageNodes resolves message nodes. A message is made by its author, and only its author
 // edits it (PATCH /api/v1/messages/{id}, NOT_AUTHOR), so its last change is its author at
 // edited_at, as a comment's is, and a delete is the mark model.DeletedPostMark reads, which the
@@ -1630,6 +1649,8 @@ func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind("component", resolvedKind(loadComponentNodes))
 
 // loadComponentNodes resolves component nodes addressed '<project>/<id>' from the current
 // model. A component a re-import retired resolves to nothing, so edges at it are omitted like

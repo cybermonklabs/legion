@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes))
+
 func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, scopes, ids, nodes)
 }
@@ -146,6 +148,8 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 	}
 	return blocks, rows.Err()
 }
+
+var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes))
 
 // loadMessageBlockNodes resolves the block nodes of messages, stored under kind message_block and
 // addressed 'message/<message uuid>#<block id>', from the current blocks of their messages, as

@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes))
+
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
 // run's own uuid and written by the going POST (api's recordGoingRequest). A run stands under no

@@ -32,8 +32,8 @@ import (
 // The test is bound into the SQL of each read and never applied in Go, so a count and the list
 // behind it cannot disagree: a row the count includes is a row the list shows.
 //
-// nodeRegistry (below) is the registry: one entry per node kind, carrying that kind's predicate
-// beside the loader that reads its nodes, and every read binds its predicate through
+// nodeRegistry (below) collects one entry per node kind from declarations beside the loaders.
+// Each entry carries the kind's predicate and loader, and every read binds its predicate through
 // VisibleKind, VisibleEnd, VisibleNode, VisibleRow or VisibleKindRow rather than writing a test of
 // its own. Every kind answers the same rule - the store's row for the node says whether the
 // acting person may see it (visibleWhere) - and an entry states only what its kind's rule
@@ -89,9 +89,9 @@ type nodeKind struct {
 	// authorOnly says every read of the kind binds its predicate, so the kind may hold a node
 	// reserved for its author: init hands every kind flagged so to the store, which refuses such
 	// a node of any other kind (graphstore.AdmitAuthorOnly). It is set by authoredKind and
-	// credentialAuthoredKind alone, the constructors of the kinds cybermonklabs/legion#4193 adds that
-	// take `author` - interaction, lens, lens_block, risk and constraint - each called in the
-	// commit that registers its kind; a lens_kind is always project-visible and takes neither.
+	// credentialAuthoredKind alone, the constructors of the kinds that take `author` -
+	// interaction, lens, lens_block, risk and constraint - each declared beside its loader; a
+	// lens_kind is always project-visible and takes neither.
 	// The reads that leave a predicate out for a kind that can hold no such node read the store's
 	// list back (authorOnlyGate).
 	authorOnly bool
@@ -135,6 +135,20 @@ func credentialAuthoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
 }
 
+// declaredNodeKinds stages each package-level declaration before init assigns the completed map
+// to nodeRegistry.
+var declaredNodeKinds = make(map[string]nodeKind)
+
+// declareNodeKind records one kind and its constructed visibility entry and returns true.
+// Each loader's file calls it from a package-level blank variable; a duplicate kind panics.
+func declareNodeKind(kind string, entry nodeKind) bool {
+	if _, held := declaredNodeKinds[kind]; held {
+		panic("refs: the node kind " + kind + " is registered more than once")
+	}
+	declaredNodeKinds[kind] = entry
+	return true
+}
+
 // nodeRegistry is every node kind this build knows: how each one resolves, and the visibility
 // predicate every read of it binds. These are node kinds, the ends of an edge, not edge kinds:
 // a node kind a newer build adds to the graph is addressable, listed and counted only once it
@@ -144,10 +158,11 @@ func credentialAuthoredKind(load nodeLoader) nodeKind {
 // lens_block and resolves to a node of that kind, since no document and no item holds it; the
 // store keys it as a block (nodeVisibility.storedKind).
 //
-// It is filled in init rather than in its own declaration because the loaders it holds render,
-// through VisibleKind, the predicates this same registry answers: as the initializer of the
-// variable, that reference is an initialization cycle the compiler refuses, while at init it
-// is what it is at a read - a loader that reads the registry long after it is built.
+// Each kind is declared beside its loader with var _ = declareNodeKind(...); the two kinds
+// without loaders are declared below. The declarations fill declaredNodeKinds, and init assigns
+// the completed map here after every package-level variable has been initialized. Keeping this
+// variable without an initializer lets the loaders refer back to the registry without an
+// initialization cycle and preserves registered's pre-init panic.
 var nodeRegistry map[string]nodeKind
 
 // nodeKinds is every node kind nodeRegistry resolves, sorted, as the reads that filter
@@ -180,54 +195,17 @@ var registrySQL struct {
 	storedRewrites string
 }
 
+// The block schema's own nodes, which a type is (migration 20261109051232). Nothing
+// writes one outside a migration, every one of them is project-visible and no read of
+// the graph resolves one, so neither has a loader; but they are nodes of the store like
+// any other, so the registry answers for them rather than leaving the one read that lists
+// them (pmdoc/schemanodes, through graphstore.NodesOfKind) with no predicate to bind the
+// day a type is reserved for whoever drafted it.
+var _ = declareNodeKind("supertag", unresolvedKind())
+var _ = declareNodeKind("attribute", unresolvedKind())
+
 func init() {
-	nodeRegistry = map[string]nodeKind{
-		// The kinds the projection tables hold, whose nodes the graph addresses by the id
-		// their own loader reads.
-		"issue":         resolvedKind(loadIssueNodes),
-		"artifact":      resolvedKind(loadArtifactNodes),
-		"ask":           resolvedKind(loadAskNodes),
-		"comment":       resolvedKind(loadCommentNodes),
-		"message":       resolvedKind(loadMessageNodes),
-		"component":     resolvedKind(loadComponentNodes),
-		"block":         resolvedKind(loadBlockNodes),
-		"ask_block":     resolvedKind(loadAskBlockNodes),
-		"comment_block": resolvedKind(loadCommentBlockNodes),
-		"message_block": resolvedKind(loadMessageBlockNodes),
-		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its three
-		// siblings, loadStoreNodes). None of them carries a `dispatch://` address, so the
-		// artifact's address rewrite does not reach them.
-		graphstore.KindPerson:  resolvedKind(loadStoreNodes),
-		graphstore.KindSession: resolvedKind(loadStoreNodes),
-		graphstore.KindRole:    resolvedKind(loadStoreNodes),
-		graphstore.KindPage:    resolvedKind(loadStoreNodes),
-		// The kinds of cybermonklabs/legion#4193 the store holds alone, each registered in the commit
-		// that first writes a node of it (migration 20261123174710 writes the first two, the
-		// reasoning write of api the next three, and the going POST of api the last). A lens kind
-		// is a node of the catalogue, always project-visible, so its entry takes no node reserved
-		// for its author; a constraint, a lens, a finding of a lens and a risk may each be reserved
-		// for its author, and each one's predicate compares the author a credential proved, as
-		// every kind cybermonklabs/legion#3178 registers does. A finding is stored as a node of kind
-		// block at its own id, `lens/<uuid>#<block id>`, so its entry reads the store under that
-		// kind (storedAsBlock). A lens, a finding and a risk are read by one loader, which takes the
-		// kind it reads (loadReasoningNodes). An interaction, one run of the command bar, is
-		// always reserved for its author, and its predicate compares the whole credential, as the
-		// going stream compares its reader with the run's author.
-		graphstore.KindLensKind:    resolvedKind(loadLensKindNodes),
-		graphstore.KindConstraint:  authoredKind(loadConstraintNodes),
-		graphstore.KindLens:        authoredKind(loadReasoningNodes),
-		graphstore.KindLensBlock:   authoredKind(loadReasoningNodes).storedAsBlock(),
-		graphstore.KindRisk:        authoredKind(loadReasoningNodes),
-		graphstore.KindInteraction: credentialAuthoredKind(loadInteractionNodes),
-		// The block schema's own nodes, which a type is (migration 20261109051232). Nothing
-		// writes one outside a migration, every one of them is project-visible and no read of
-		// the graph resolves one, so neither has a loader; but they are nodes of the store like
-		// any other, so the registry answers for them rather than leaving the one read that lists
-		// them (pmdoc/schemanodes, through graphstore.NodesOfKind) with no predicate to bind the
-		// day a type is reserved for whoever drafted it.
-		"supertag":  unresolvedKind(),
-		"attribute": unresolvedKind(),
-	}
+	nodeRegistry = declaredNodeKinds
 	for _, kind := range slices.Sorted(maps.Keys(nodeRegistry)) {
 		if !nodeRegistry[kind].stated {
 			// Nothing of this build runs rather than one read of this kind answering under a

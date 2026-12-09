@@ -17,6 +17,8 @@ import (
 // each is read from graph_nodes and its text from the attributes its row carries: a lens kind's
 // words, and a constraint's standard or, for one that holds a measurement, the measurement.
 
+var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes))
+
 // loadLensKindNodes resolves lens_kind nodes. A kind of the catalogue stands under no issue and in
 // no project, has no parent, and is always project-visible, so every viewer reads it; it is read
 // through the predicate all the same, as every node is. One the store holds gone is absent, as a
@@ -47,6 +49,8 @@ func loadLensKindNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	}
 	return rows.Err()
 }
+
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes))
 
 // loadConstraintNodes resolves constraint nodes. A constraint written under an issue stands under
 // it through its current part_of tuple, so it is located by that issue - its IssueKey, its parent,
