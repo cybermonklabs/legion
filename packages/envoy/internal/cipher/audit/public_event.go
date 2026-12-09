@@ -203,6 +203,8 @@ type publicState struct {
 	factsActive        bool
 	facts              publicFacts
 	command            publicCommand
+	// position records the last output-producing site, not speculative parser progress.
+	position PublicPosition
 }
 
 // NewPublicEvent returns the public event codec's projection, under the recorded codec version,
@@ -286,6 +288,14 @@ func (p *Projection) publicWindow(ctx context.Context, dst []byte) (int, bool, e
 			wrote := copy(dst[n:], s.literal[s.literalOffset:])
 			n += wrote
 			s.literalOffset += wrote
+			if wrote > 0 {
+				s.public.position = PublicPosition{Segment: s.segment, Ordinal: s.ordinal}
+				if s.scalar.active {
+					s.public.position.Ordinal = s.scalar.descriptor.ordinal
+				} else if s.public.command.active {
+					s.public.position.Ordinal = s.public.command.at
+				}
+			}
 			if s.literalOffset < len(s.literal) {
 				return n, false, nil
 			}
@@ -302,7 +312,12 @@ func (p *Projection) publicWindow(ctx context.Context, dst []byte) (int, bool, e
 		switch {
 		case s.scalar.active:
 			var replay bool
+			before := n
 			n, replay, err = p.writeScalar(ctx, dst, n)
+			if err == nil && n > before {
+				s.public.position = PublicPosition{Segment: s.scalar.descriptor.segment,
+					Ordinal: s.scalar.descriptor.ordinal, ScalarOffset: s.scalar.offset}
+			}
 			if err == nil && replay {
 				return n, false, nil
 			}
@@ -970,6 +985,7 @@ func (p *Projection) startCommand(ctx context.Context, open ProjectionSpan, ordi
 // record.ClipArgument reads; a null one is "". The projection is recomputed from the source in
 // each Window call that writes it, so no caller byte outlives the call.
 func (p *Projection) writeCommand(ctx context.Context, dst []byte, n int) (int, error) {
+	before := n
 	s := &p.state
 	c := &s.public.command
 	if !c.open {
@@ -1016,6 +1032,9 @@ func (p *Projection) writeCommand(ctx context.Context, dst []byte, n int) (int, 
 			c.emitOffset = 0
 			c.offset += width
 		}
+	}
+	if n > before {
+		s.public.position = PublicPosition{Segment: s.segment, Ordinal: c.at, ScalarOffset: int64(c.offset)}
 	}
 	if c.offset == len(text) {
 		s.literal = `"`

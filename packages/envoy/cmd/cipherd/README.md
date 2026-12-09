@@ -144,6 +144,10 @@ The internal `store.ReadPublicEvents` source reads a bounded time-ordered range 
 It resolves frozen facts in that selection and reuses `audit.NewPublicEvent` for projection and reconstruction.
 `Window` and `Rewind` work only within the callback.
 Callers stage output until the read returns successfully, after native cleanup.
+`audit.EncodePublicCursor` and `DecodePublicCursor` bind exact request times, event identities, the public recipe, and structural/output coordinates in a private binary record.
+`store.ReadPublicCursor` and `PublicEvent.Resume` reconstruct those coordinates from the event's beginning through the same portal.
+`Checkpoint` reads the source to confirm that the event is unfinished.
+The cursor contains no parser state and proves no prior delivery.
 Archive projection v1 still reads inline facts only.
 This source API adds no HTTP paging mode.
 

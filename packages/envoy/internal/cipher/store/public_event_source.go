@@ -80,6 +80,12 @@ type PublicEvent struct {
 	done       bool
 	err        error
 	windows    int
+	// A checkpoint probes one output byte to derive non-finality from the source.
+	// It is delivered by the next Window, never discarded or accepted from a cursor.
+	pending         bool
+	pendingByte     byte
+	pendingDone     bool
+	pendingPosition audit.PublicPosition
 }
 
 // Identity is the immutable full identity of the selected row.
@@ -352,7 +358,11 @@ func publicEventAfter(a, b audit.ProjectionIdentity) bool {
 }
 
 func (p *PublicEvent) visit(visit func(*PublicEvent) (bool, error)) (bool, error) {
-	defer func() { p.source.fill = nil }()
+	defer func() {
+		p.source.fill = nil
+		p.projection = nil
+		p.clearPending()
+	}()
 	if err := p.Rewind(); err != nil {
 		return false, err
 	}
@@ -378,6 +388,7 @@ func (p *PublicEvent) Rewind() error {
 	var err error
 	p.projection, err = audit.NewPublicEvent(audit.PublicEventVersion1, p.header.identity, p.header.frozenAt, &p.source)
 	p.done = false
+	p.clearPending()
 	p.err = err
 	return err
 }
@@ -405,6 +416,10 @@ func (p *PublicEvent) Window(ctx context.Context, dst []byte) (int, bool, error)
 	case len(dst) == 0:
 		err = errors.New("store: a public event window needs a buffer")
 	default:
+		if p.pending {
+			dst[0], n, p.done = p.pendingByte, 1, p.pendingDone
+			p.clearPending()
+		}
 		for n < len(dst) && !p.done {
 			var k int
 			k, p.done, err = p.projection.Window(ctx, dst[n:])
@@ -424,6 +439,7 @@ func (p *PublicEvent) Window(ctx context.Context, dst []byte) (int, bool, error)
 	}
 	if err != nil {
 		p.err = err
+		p.clearPending()
 		clear(dst)
 		return 0, false, err
 	}

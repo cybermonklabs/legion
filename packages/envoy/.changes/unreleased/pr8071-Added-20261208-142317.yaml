@@ -8,6 +8,8 @@ body: |
   An internal public-event source selects a bounded time-ordered range or an exact unfinished
   event once, resolves frozen facts there, and keeps projection and reconstruction in one
   work-pool SCROLL operation. Native cleanup finishes before the source operation returns.
+  A private binary cursor binds exact request times and event positions. Resume reconstructs
+  and checks those positions from the immutable event instead of trusting saved parser state.
   Archive projection v1 remains inline-only, and no new HTTP paging mode is enabled.
 time: 2026-12-08T14:23:17Z
 custom:
