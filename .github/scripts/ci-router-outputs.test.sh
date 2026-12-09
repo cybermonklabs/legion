@@ -1028,7 +1028,7 @@ from ci_router_outputs import Evaluator, Refused, evaluated_env, interpolate
 
 evaluator = Evaluator({
     "runner": {"temp": "/runner/temp"},
-    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"},
+    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2", "startup-flags": "--host_jvm_args=-Xmx1g"},
 })
 action = yaml.safe_load(Path(sys.argv[2]).read_text())
 step = next(step for step in action["runs"]["steps"]
@@ -1058,8 +1058,8 @@ for name, result in values.items():
     print(name + "=" + json.dumps(result, separators=(",", ":"), sort_keys=True))
 PY
 )
-check "the real Go-event step receives its complete OUT, UNIT and LEG" \
-  "$(is "$(value "$interpolated" env)" '{"LEG":"2","OUT":"/runner/temp/bazel-test/daemon-go-legs-2","UNIT":"legs"}')"
+check "the real Go-event step receives its complete OUT, UNIT, LEG and STARTUP_FLAGS" \
+  "$(is "$(value "$interpolated" env)" '{"LEG":"2","OUT":"/runner/temp/bazel-test/daemon-go-legs-2","STARTUP_FLAGS":"--host_jvm_args=-Xmx1g","UNIT":"legs"}')"
 check "adjacent expressions use GitHub's boolean, number and null text" "$(is "$(value "$interpolated" adjacent)" '"false0"')"
 check "mixed text preserves quoted closing delimiters and doubled quotes" "$(is "$(value "$interpolated" mixed)" "\"before-a}}'b-true-after\"")"
 check "literal closing braces stay literal" "$(is "$(value "$interpolated" literal)" '"literal }} text"')"
