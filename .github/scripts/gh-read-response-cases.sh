@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Sourced by gh-read.test.sh for its response cases, in their original order.
+# Sourced by gh-read.test.sh for its response cases.
 # The harness owns work, its stand-in servers, drive helpers and test-lib.sh's counters.
 # These cases read the harness's status, out and err and leave fixture state for later cases.
 #
 # Not executable: the harness sources it after its own set -euo pipefail and test-lib.sh.
 # shellcheck disable=SC2034,SC2154 # work, script_dir and results belong to the harness; case variables are shared
 
-# The original eight permanent cases retain gh's diagnostics and their resource counts.
 echo "case: gh_read makes one request for a paginated read that gh answers (HTTP 404)"
 github never 404
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api --paginate repos/o/r/pulls/1'
