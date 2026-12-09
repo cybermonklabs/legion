@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import type {} from "../web/src/features/doc/editor";
 import { latestVersion } from "./api";
 import { documentViewport, openDocument, savedDocument, spec } from "./document-pages";
 import { documentEditor, placeCaret } from "./editor";
@@ -173,7 +174,11 @@ function watchFrames(documentId: string) {
             }
             return Date.now() - Math.max(stableSince, lastSyncAt) >= QUIET_MS;
           },
-          { message: "document sync frames and the stored version never settled", timeout: 15_000 }
+          {
+            intervals: [100],
+            message: "document sync frames and the stored version never settled",
+            timeout: 15_000,
+          }
         )
         .toBe(true);
       expect(
@@ -287,9 +292,16 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
         ),
         contentType: "application/json",
       });
-      expect(decoded.bob, "the loaders decode different cells or alignments").toEqual(
-        decoded.alice
-      );
+      // Evidence for a reader of the report, compared with nothing.
+      await testInfo.attach("alice-unaligned-table", {
+        body: await documentEditor(alice).locator("table").nth(1).screenshot(),
+        contentType: "image/png",
+      });
+      // Soft, so a build whose readers disagree still fails here but goes on through the clicks
+      // and the typing, and its frame log shows the alignment write the disagreement causes.
+      expect
+        .soft(decoded.bob, "the loaders decode different cells or alignments")
+        .toEqual(decoded.alice);
       expect(raw.map((rows) => rows.map((cells) => cells.length))).toEqual(
         TABLE_TEXT.map((rows) => rows.map((cells) => cells.length))
       );
@@ -299,7 +311,9 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
           ["left", "center", "right"],
         ]);
         for (const cell of tables.slice(1).flat(2)) {
-          expect([null, "none"], "an unset column acquired an alignment").toContain(cell.alignment);
+          expect
+            .soft([null, "none"], "an unset column acquired an alignment")
+            .toContain(cell.alignment);
         }
       }
       for (const alignment of raw.slice(1).flat(2)) {
@@ -310,22 +324,26 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
         "the setMarkdown load sent no document change"
       ).toBe(true);
 
+      const header = (page: Page) =>
+        documentEditor(page).locator("table").nth(1).locator("th").first();
       for (const page of [alice, bob]) {
         const clickStart = wire.frames.length;
-        await documentEditor(page).locator("table").nth(1).locator("th").first().click();
+        await header(page).click();
         expect(await wire.quiet(), "a click advanced the stored version").toBe(version);
         expect(changingFrames(wire.frames.slice(clickStart)), "a click wrote the document").toEqual(
           []
         );
       }
-
-      const header = (page: Page) =>
-        documentEditor(page).locator("table").nth(1).locator("th").first();
-      await expect(header(bob)).toHaveText("Plain");
+      // A peer's cursor label is an awareness decoration drawn inside the cell; the editor's own
+      // node holds only the document text.
+      const headerText = async (page: Page) => (await decodedTables(page))[1]?.[0]?.[0]?.text;
+      await expect.poll(() => headerText(bob)).toBe("Plain");
       await placeCaret(bob, "after", "Plain", header(bob));
       const typingStart = wire.frames.length;
       await bob.keyboard.type(WORD);
-      for (const page of [alice, bob]) await expect(header(page)).toHaveText(`Plain${WORD}`);
+      for (const page of [alice, bob]) {
+        await expect.poll(() => headerText(page)).toBe(`Plain${WORD}`);
+      }
       await expect
         .poll(() => savedDocument(bob, document), { timeout: 10_000 })
         .toContain(`| Plain${WORD} | Also plain |\n| --- | --- |`);
@@ -346,9 +364,13 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
 
       // This spec's history is shared Undo, independent of the alignment and click assertions.
       await bob.keyboard.press("ControlOrMeta+z");
-      for (const page of [alice, bob]) await expect(header(page)).toHaveText("Plain");
+      for (const page of [alice, bob]) {
+        await expect.poll(() => headerText(page)).toBe("Plain");
+      }
       await bob.keyboard.press("ControlOrMeta+Shift+z");
-      for (const page of [alice, bob]) await expect(header(page)).toHaveText(`Plain${WORD}`);
+      for (const page of [alice, bob]) {
+        await expect.poll(() => headerText(page)).toBe(`Plain${WORD}`);
+      }
       await wire.quiet();
       expect(
         wire.frames.slice(loadStart).filter((frame) => frame.change?.kind === "alignment only"),
@@ -359,6 +381,23 @@ test("Markdown and Yjs table loaders agree; clicks write nothing and typing pres
     }
   } finally {
     await aliceContext.close();
+    const sentChanges: Record<
+      string,
+      Record<string, { alignmentChanged: number; count: number }>
+    > = {};
+    for (const { change, person } of wire.frames) {
+      if (change === undefined) continue;
+      const byPerson = sentChanges[change.kind] ?? {};
+      const counts = byPerson[person] ?? { alignmentChanged: 0, count: 0 };
+      counts.count += 1;
+      if (change.alignmentChanged) counts.alignmentChanged += 1;
+      byPerson[person] = counts;
+      sentChanges[change.kind] = byPerson;
+    }
+    await testInfo.attach("sent-document-changes", {
+      body: JSON.stringify(sentChanges),
+      contentType: "application/json",
+    });
     await testInfo.attach("document-socket-frames", {
       body: JSON.stringify(wire.frames, null, 2),
       contentType: "application/json",

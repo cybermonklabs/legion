@@ -15,8 +15,8 @@ import type { Clipboard } from "./paste";
  * alignment reads as none (patches/@milkdown%2Fpreset-gfm@7.22.1.patch, hunk 1).
  * Here the editor's own serializer writes that same document, and the two writers spell it
  * differently, so paste-matrix.test.ts compares through a normaliser.
- * That normaliser collapses a row's padding,
- * the editor's `<br />` for an empty cell, its `&#x20;` against the engine's `&#32;`, its `*`
+ * That normaliser collapses a row's padding, the editor's `<br />` for an empty cell, its
+ * `&#x20;` against the engine's `&#32;`, its `*`
  * bullet against the engine's `-`, a directive attribute left bare against the engine's
  * `title=""`, and the blank line the engine writes after a table in a list item. It keeps each
  * column's alignment, which the test compares column by column against the delimiter row of
