@@ -1145,6 +1145,7 @@ step_test(
         "no-sandbox",
     ],
     tools = _LINT_TOOLS,
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check each image stage copies every file its Bun builds read": check-image-build-inputs.sh,
@@ -1439,6 +1440,7 @@ step_test(
         "no-sandbox",
     ],
     tools = ["gofmt"],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Dispatch reaches Envoy through public packages": lint's boundary step, with the same
@@ -1525,6 +1527,7 @@ step_test(
         "requires-network",
     ],
     tools = ["go"],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check the legion release's version paths cover every package the binary links": go list over
@@ -1621,6 +1624,7 @@ quality_check(
     policy = ["//rules/conftest/census:policy"],
     fixtures = "//rules/conftest/census:fixtures.json",
     tags = ["manual"],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # ShellCheck reads only selected committed blobs and the explicit S/event projection.
@@ -1629,6 +1633,7 @@ quality_check(
     check = "shellcheck",
     inputs = "@lint_inputs//:shellcheck",
     tags = ["exclusive", "manual"],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # The public private-name scan, the second job of the lint job's workflow before (it walks every
@@ -1746,6 +1751,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # Job ci-filters, the third check: no command or self-starting test binary links

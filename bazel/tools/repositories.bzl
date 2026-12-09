@@ -31,7 +31,7 @@ ci_tool: one tool, from its row of .github/ci-tools.yaml for the host's machine 
 
   Native checkers require all four Linux/Darwin platform rows before any one is fetched.
   Preparation runs the resolved executable's version command and records its SHA-256,
-  the archive digest, URL and execution platform in resolution.json.
+  the archive digest, source URL and execution platform in resolution.v1.json.
 """
 
 load("//bazel/bun:repositories.bzl", "tool_row")
@@ -90,36 +90,70 @@ def _validate_checker_rows(rctx, text):
         digest = row.get("digest", "")
         if len(digest) != 64 or any([char not in "0123456789abcdef" for char in digest.elems()]):
             fail("ci_tool %s: required row %s needs a 64-character lower-case SHA-256" % (rctx.attr.name, name))
+        if row.get("primary_member") or row.get("mirror_member"):
+            fail("ci_tool %s: native checker row %s must pin the whole release archive" % (rctx.attr.name, name))
     if len(versions) != 1:
         fail("ci_tool %s: all checker rows must have the same version" % rctx.attr.name)
     if not rctx.attr.executables:
         fail("ci_tool %s: native_checker requires an executable member" % rctx.attr.name)
 
-def _checker_resolution(rctx, row_name, row, url, machine, files):
-    """Record the downloaded archive and the executable bytes, after a real version check."""
+def _checker_resolution(rctx, row_name, row, url, source, machine, files, members):
+    """Record native acquisition, executable bytes and the real version-command output."""
     sha256sum = rctx.which("sha256sum")
     shasum = rctx.which("shasum") if not sha256sum else None
     if not sha256sum and not shasum:
         fail("ci_tool: executable integrity requires sha256sum or shasum")
+    rctx.file("_version_home/.keep", "", executable = False)
+    home = str(rctx.path("_version_home"))
+    environment = {name: None for name in rctx.os.environ} | {
+        "PATH": "",
+        "LANG": "C",
+        "LC_ALL": "C",
+        "HOME": home,
+        "XDG_DATA_HOME": home + "/data",
+        "XDG_CONFIG_HOME": home + "/config",
+        "XDG_CACHE_HOME": home + "/cache",
+    }
     executables = {}
     for name, path in files.items():
         executable = rctx.path(path)
-        checked = rctx.execute([str(executable), "--version"])
+        checked = rctx.execute([str(executable), "--version"], environment = environment)
         tokens = [token for token in (checked.stdout + " " + checked.stderr).replace(",", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") if token]
         if checked.return_code or (row["version"] not in tokens and "v" + row["version"] not in tokens):
             fail("ci_tool %s: %s did not report version %s:\n%s%s" % (rctx.attr.name, path, row["version"], checked.stdout, checked.stderr))
-        hashed = rctx.execute(([str(sha256sum)] if sha256sum else [str(shasum), "-a", "256"]) + [str(executable)])
-        if hashed.return_code:
+        if str(rctx.path(".")) in checked.stdout + checked.stderr:
+            fail("ci_tool %s: version output contains a repository preparation path" % rctx.attr.name)
+        hashed = rctx.execute(([str(sha256sum)] if sha256sum else [str(shasum), "-a", "256"]) + [str(executable)], environment = environment)
+        digest = hashed.stdout.strip().split(" ")[0]
+        if hashed.return_code or len(digest) != 64 or any([char not in "0123456789abcdef" for char in digest.elems()]):
             fail("ci_tool %s: cannot hash executable %s: %s" % (rctx.attr.name, path, hashed.stderr))
-        executables[name] = {"path": path, "sha256": hashed.stdout.replace("\n", " ").replace("\r", " ").replace("\t", " ").strip().split(" ")[0]}
-    rctx.file("resolution.json", json.encode_indent({
+        executables[name] = {
+            "label": "@@%s//:%s" % (rctx.name, name),
+            "archive_member": members[name],
+            "path": path,
+            "sha256": digest,
+            "version_command": [path, "--version"],
+            "version_stdout": checked.stdout,
+            "version_stderr": checked.stderr,
+        }
+    rctx.delete("_version_home")
+    os = "linux" if machine in ("amd64", "arm64") else "darwin"
+    cpu = _MACHINE[rctx.os.arch]
+    rctx.file("resolution.v1.json", json.encode_indent({
+        "schema": "legion.tool-resolution.v1",
+        "schema_version": 1,
+        "repository": rctx.name,
+        "manifest": str(rctx.attr.ci_tools),
         "row": row_name,
+        "declared_platform_rows": dict(rctx.attr.rows),
+        "host": {"os": os, "cpu": cpu, "platform": os + "-" + cpu},
         "version": row["version"],
-        "platform": "linux-" + machine if machine in ("amd64", "arm64") else machine,
-        "url": url,
+        "declared_url": url,
+        "source_url": source.url,
+        "source_kind": source.kind,
         "archive_sha256": row["digest"],
         "executables": executables,
-    }, indent = "  ") + "\n")
+    }, indent = "  ") + "\n", executable = False)
 
 def _registry(text):
     """The package of the ghcr-mirror copies: the manifest's top-level `registry:`."""
@@ -150,9 +184,14 @@ def _fetch_whole(rctx, row_name, row, registry, url, output, archive_type, strip
     """The asset whose digest is the row's, extracted at output (or written there, for a file)."""
     digest = row["digest"]
     urls = [url] + ([row["second_url"]] if row.get("second_url") and not row.get("second_member") else [])
-    attempts = [struct(urls = urls, headers = {})]
+    # A checker needs the successful address, not the first address of an opaque
+    # multi-URL fallback. Generic ci_tool consumers keep their existing fetch.
+    attempts = [
+        struct(urls = [candidate], headers = {}, kind = "declared" if index == 0 else "second_url")
+        for index, candidate in enumerate(urls)
+    ] if rctx.attr.native_checker else [struct(urls = urls, headers = {}, kind = "declared")]
     if row.get("second_source") == "ghcr-mirror":
-        attempts.append(struct(urls = None, headers = None))
+        attempts.append(struct(urls = None, headers = None, kind = "ghcr-mirror"))
     failures = []
     for attempt in attempts:
         headers = attempt.headers
@@ -169,7 +208,7 @@ def _fetch_whole(rctx, row_name, row, registry, url, output, archive_type, strip
         else:
             fetched = rctx.download_and_extract(url = attempt_urls, output = output, sha256 = digest, type = archive_type, strip_prefix = strip_prefix, headers = headers, allow_fail = True)
         if fetched.success:
-            return
+            return struct(url = attempt_urls[0], kind = attempt.kind)
         failures.extend(attempt_urls)
     fail("ci_tool: no source of the row %s of .github/ci-tools.yaml served the bytes whose sha256 is %s: %s" % (row_name, digest, ", ".join(failures)))
 
@@ -241,7 +280,7 @@ def _write_build(rctx, files):
             ")",
         ])
     if rctx.attr.native_checker:
-        build.extend(["", "exports_files([\"resolution.json\"])"])
+        build.extend(["", "exports_files([\"resolution.v1.json\"])"])
     rctx.file("BUILD.bazel", "\n".join(build) + "\n")
 
 def _no_row(rctx, machine):
@@ -301,18 +340,20 @@ def _ci_tool_impl(rctx):
     elif rctx.attr.archive_type == "file":
         if len(rctx.attr.executables) != 1:
             fail("ci_tool %s: the row %s pins one file, so the repository has one executable" % (rctx.attr.name, row_name))
-        _fetch_whole(rctx, row_name, row, registry, url, dist + "/" + at(rctx.attr.executables.values()[0]), "file", "")
+        source = _fetch_whole(rctx, row_name, row, registry, url, dist + "/" + at(rctx.attr.executables.values()[0]), "file", "")
     else:
-        _fetch_whole(rctx, row_name, row, registry, url, dist, rctx.attr.archive_type, at(rctx.attr.strip_prefix))
+        source = _fetch_whole(rctx, row_name, row, registry, url, dist, rctx.attr.archive_type, at(rctx.attr.strip_prefix))
     rctx.file("dist/.root", "%s %s %s\n" % (row_name, version, row["digest"]))
 
     files = {}
+    members = {}
     for name, path in rctx.attr.executables.items():
         files[name] = dist + "/" + at(path)
+        members[name] = (at(rctx.attr.strip_prefix).rstrip("/") + "/" if rctx.attr.strip_prefix else "") + at(path)
         if not rctx.path(files[name]).exists:
             fail("ci_tool %s: the row %s's asset holds no %s" % (rctx.attr.name, row_name, files[name]))
     if rctx.attr.native_checker:
-        _checker_resolution(rctx, row_name, row, url, machine, files)
+        _checker_resolution(rctx, row_name, row, url, source, machine, files, members)
     _write_build(rctx, files)
 
 ci_tool = repository_rule(

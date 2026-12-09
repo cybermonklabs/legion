@@ -4,8 +4,10 @@ QualityCheckInfo is binding evidence for graph consumers. It does not select
 checks. The CI catalog remains the only check inventory.
 """
 
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("//bazel/tools:defs.bzl", "tool_attributes")
+load("//bazel/tools:runtime.bzl", "native_posix_argv", "native_posix_functions", "native_posix_receipt")
 
 def _host_platform():
     """Normalize Bazel's detected host constraints to the checker's OS/CPU spelling."""
@@ -30,6 +32,107 @@ QualityCheckInfo = provider(fields = {
     "platform": "Required OS/CPU of the checker and its adapter.",
     "inputs": "Complete declared file depset.",
 })
+
+def quality_file(file):
+    """A configured File identity; paths are execroot-relative, never preparation paths."""
+    return {"path": file.path, "short_path": file.short_path, "owner": str(file.owner)}
+
+def quality_configuration(ctx, platform):
+    """Keep Bazel's configuration-bearing output root, not a guessed configuration name."""
+    return {
+        "bin_dir": ctx.bin_dir.path,
+        "cpu": ctx.var.get("TARGET_CPU", ""),
+        "compilation_mode": ctx.var.get("COMPILATION_MODE", ""),
+        "platform": platform,
+    }
+
+def quality_tool(target, file, kind, resolution = None, runtime = []):
+    """Build a tool role from the same configured targets/files that its action consumes."""
+    targets = [target] + runtime
+    files = depset([file], transitive = [
+        depset(transitive = [dep[DefaultInfo].files, dep[DefaultInfo].default_runfiles.files])
+        for dep in targets
+    ])
+    return struct(
+        label = target.label,
+        file = file,
+        kind = kind,
+        resolution = resolution[DefaultInfo].files.to_list()[0] if resolution else None,
+        resolution_label = resolution.label if resolution else None,
+        runtime = files,
+        runtime_edges = [struct(
+            label = dep.label,
+            files = depset(transitive = [dep[DefaultInfo].files, dep[DefaultInfo].default_runfiles.files]),
+        ) for dep in targets],
+    )
+
+def quality_binding(label, info, configuration, attrs):
+    """Serialize QualityCheckInfo identically for an aspect or a rule's own context.
+
+    Each role must also have a matching configured attribute edge. The policy
+    checks that relation and the action input closure; provider text alone is
+    not evidence of a dependency.
+    """
+    tools = {}
+    labels = {}
+    for role, tool in info.tools.items():
+        labels[str(tool.label)] = True
+        resolution_label = getattr(tool, "resolution_label", None)
+        if resolution_label:
+            labels[str(resolution_label)] = True
+        runtime_edges = []
+        for edge in getattr(tool, "runtime_edges", []):
+            labels[str(edge.label)] = True
+            runtime_edges.append({"label": str(edge.label), "files": sorted([file.path for file in edge.files.to_list()])})
+        tools[role] = {
+            "label": str(tool.label),
+            "file": quality_file(tool.file),
+            "kind": getattr(tool, "kind", ""),
+            "resolution": quality_file(tool.resolution) if tool.resolution else None,
+            "resolution_label": str(resolution_label) if resolution_label else None,
+            "runtime": sorted([file.path for file in tool.runtime.to_list()]),
+            "runtime_edges": runtime_edges,
+        }
+    edges = []
+    for name in dir(attrs):
+        value = getattr(attrs, name)
+        targets = [value] if type(value) == "Target" else value if type(value) == "list" else value.keys() if type(value) == "dict" else []
+        for target in targets:
+            if type(target) == "Target" and str(target.label) in labels:
+                edges.append({
+                    "attribute": name,
+                    "label": str(target.label),
+                    "files": sorted([file.path for file in target[DefaultInfo].files.to_list()]),
+                    "runtime": sorted([file.path for file in target[DefaultInfo].default_runfiles.files.to_list()]),
+                })
+    environment = info.environment
+    return {
+        "target": str(label),
+        "configuration": configuration,
+        "native": True,
+        "schema_version": info.schema,
+        "check": info.check,
+        "projection": info.projection,
+        "comparison": info.comparison,
+        "missing_comparison": info.missing_comparison,
+        "tools": tools,
+        "edges": edges,
+        "command": info.command,
+        "tool_commands": {
+            "argv": info.tool_commands.argv,
+            "append_each": info.tool_commands.append_each,
+            "projection": info.tool_commands.projection,
+        },
+        "environment": {
+            "fixed": environment.fixed,
+            "path_from": quality_file(environment.path_from) if environment.path_from else None,
+            "private": environment.private,
+            "inherit": environment.inherit,
+        },
+        "action_environment": info.action_environment,
+        "platform": info.platform,
+        "inputs": sorted([file.path for file in info.inputs.to_list()]),
+    }
 
 def _runfile(file):
     path = file.short_path
@@ -95,8 +198,8 @@ def _quality_check_impl(ctx):
             comparison = {"census": "B", "shellcheck": "S", "census_policy": "none"}[ctx.attr.check],
             missing_comparison = "incomplete" if ctx.attr.check == "shellcheck" else "fallback_class_set" if ctx.attr.check == "census" else "not_applicable",
             tools = {
-                ctx.attr.role: struct(label = ctx.attr.tool.label, file = ctx.file.tool, resolution = ctx.file.resolution, runtime = ctx.attr.tool[DefaultInfo].default_runfiles.files),
-                "adapter": struct(label = ctx.attr.runner.label, file = ctx.executable.runner, resolution = None, runtime = ctx.attr.runner[DefaultInfo].default_runfiles.files),
+                ctx.attr.role: quality_tool(ctx.attr.tool, ctx.file.tool, "release", resolution = ctx.attr.resolution, runtime = ctx.attr.runtime),
+                "adapter": quality_tool(ctx.attr.runner, ctx.executable.runner, "first_party"),
             },
             command = [ctx.executable.runner.path, "check", "--spec", spec.path, "--result", result.path],
             tool_commands = struct(argv = commands, append_each = "selected[].path" if ctx.attr.check == "shellcheck" else "", projection = projection),
@@ -139,6 +242,240 @@ def quality_check(name, check, inputs = None, policy = [], fixtures = None, **kw
         resolution = tool.resolution,
         runtime = held.data,
         role = role,
+        platform = _host_platform(),
+        exec_compatible_with = HOST_CONSTRAINTS,
+        **kwargs
+    )
+
+# Conftest reads YAML and JSON itself. Only the two non-JSON language sources
+# need normalization: Conftest's JSONNET parser and Go's own work-file command.
+_PIN_ENV = {
+    "PATH": "",
+    "LANG": "C",
+    "LC_ALL": "C",
+    "TZ": "UTC",
+    "NO_COLOR": "1",
+    "GOENV": "off",
+    "GOTOOLCHAIN": "local",
+    "GOTELEMETRY": "off",
+    "GOWORK": "off",
+    "GOPROXY": "off",
+    "GOSUMDB": "off",
+    "GOMAXPROCS": "2",
+}
+
+def _tool_pins_impl(ctx):
+    runtime = ctx.toolchains["//bazel/tools:posix_runtime_type"]
+    if runtime.programs["bash"] not in ctx.attr._shell[DefaultInfo].files.to_list():
+        fail("pin action's shell edge differs from its resolved execution toolchain")
+    if sorted([file.path for file in runtime.files.to_list()]) != sorted([file.path for file in ctx.attr._posix_files[DefaultInfo].files.to_list()]):
+        fail("pin action's runtime files differ from its resolved execution toolchain")
+    tools = {role: target for target, role in ctx.attr.tools.items()}
+    resolutions = {role: target for target, role in ctx.attr.resolutions.items()}
+    conftest = tools["conftest"][DefaultInfo].files.to_list()[0]
+    go = tools["go"][DefaultInfo].files.to_list()[0]
+    go_root = ctx.file.go_root.dirname
+    prefix = ctx.label.name + ".inputs/"
+    bun_lock = ctx.actions.declare_file(prefix + "bun.lock.v1.json")
+    go_work = ctx.actions.declare_file(prefix + "go.work.v1.json")
+    sdk = ctx.actions.declare_file(prefix + "go-sdk.v1.json")
+    module_lock = ctx.actions.declare_file(prefix + "MODULE.bazel.lock.json")
+    bun_version = ctx.actions.declare_file(prefix + "bun-version.yaml")
+    ctx.actions.symlink(output = module_lock, target_file = ctx.file.module_lock)
+    ctx.actions.symlink(output = bun_version, target_file = ctx.file.bun_version)
+    normalize = ctx.actions.declare_file(prefix + "normalize.sh")
+    parse_command = [conftest.path, "parse", "--parser", "jsonnet", ctx.file.bun_lock.path]
+    work_command = native_posix_argv(runtime, "go", go) + ["work", "edit", "-json", ctx.file.go_work.path]
+    sdk_command = native_posix_argv(runtime, "go", go) + ["env", "-json", "GOVERSION", "GOHOSTOS", "GOHOSTARCH"]
+    ctx.actions.write(normalize, """
+%s
+scratch="$PWD/%s.work"
+trap 'native_rm -rf "$scratch"' EXIT HUP INT TERM
+native_mkdir -p "$scratch/home" "$scratch/tmp"
+export HOME="$scratch/home" TMPDIR="$scratch/tmp"
+export GOROOT="$PWD/%s"
+export LD_LIBRARY_PATH="$PWD/%s"
+%s > %s
+%s > %s
+%s > %s
+""" % (
+        native_posix_functions(runtime),
+        bun_lock.path, go_root, runtime.library_root.dirname,
+        " ".join([shell.quote(arg) for arg in parse_command]), shell.quote(bun_lock.path),
+        " ".join([shell.quote(arg) for arg in work_command]), shell.quote(go_work.path),
+        " ".join([shell.quote(arg) for arg in sdk_command]), shell.quote(sdk.path),
+    ))
+    shell_argv = native_posix_argv(runtime, "bash")
+    language_inputs = depset(
+        [normalize, conftest, go, ctx.file.go_root, ctx.file.bun_lock, ctx.file.go_work],
+        transitive = [runtime.files, tools["conftest"][DefaultInfo].default_runfiles.files, tools["go"][DefaultInfo].default_runfiles.files],
+    )
+    ctx.actions.run(
+        executable = runtime.loader if "bash" in runtime.dynamic else runtime.programs["bash"],
+        arguments = shell_argv[1:] + ["-euo", "pipefail", normalize.path],
+        inputs = language_inputs,
+        outputs = [bun_lock, go_work, sdk],
+        env = _PIN_ENV,
+        use_default_shell_env = False,
+        toolchain = "//bazel/tools:posix_runtime_type",
+        mnemonic = "NativePinLanguageInputs",
+    )
+    contract = ctx.actions.declare_file(prefix + "pin-inputs.v1.json")
+    self_binding = ctx.actions.declare_file(prefix + "self-bindings.v1.json")
+    log = ctx.actions.declare_file(prefix + "conftest.log")
+    documents = {
+        "manifest": ctx.file.manifest.path,
+        "module_lock": module_lock.path,
+        "consumer_bindings": ctx.file.bindings.path,
+        "self_bindings": self_binding.path,
+        "package": ctx.file.package_json.path,
+        "bun_lock": bun_lock.path,
+        "bun_version": bun_version.path,
+        "go_work": go_work.path,
+        "go_sdk": sdk.path,
+    }
+    resolution_files = {role: target[DefaultInfo].files.to_list()[0] for role, target in resolutions.items()}
+    expected_tools = {
+        role: {
+            "label": str(target.label),
+            "file": quality_file(target[DefaultInfo].files.to_list()[0]),
+            "resolution": resolution_files[role].path if role in resolution_files else None,
+        }
+        for role, target in tools.items()
+    }
+    expected_tools["shell"] = {
+        "label": str(ctx.attr._shell.label),
+        "file": quality_file(runtime.programs["bash"]),
+        "resolution": None,
+    }
+    ctx.actions.write(contract, json.encode_indent({
+        "schema": "legion.pin-inputs.v1",
+        "schema_version": 1,
+        "platform": ctx.attr.platform,
+        "configuration": quality_configuration(ctx, ctx.attr.platform),
+        "manifest_label": str(ctx.attr.manifest.label),
+        "documents": documents,
+        "resolutions": {role: file.path for role, file in resolution_files.items()},
+        "expected_tools": expected_tools,
+        "policy": [file.path for file in ctx.files.policy],
+    }, indent = "  ") + "\n")
+    command = [
+        conftest.path, "test", "--combine",
+        "--namespace", "native_tool_pins",
+        "--policy", ctx.file.policy.path,
+        contract.path,
+    ] + documents.values() + [file.path for file in resolution_files.values()]
+    script = ctx.actions.declare_file(prefix + "check.sh")
+    ctx.actions.write(script, """
+%s
+scratch="$PWD/%s.work"
+trap 'native_rm -rf "$scratch"' EXIT HUP INT TERM
+native_mkdir -p "$scratch/home" "$scratch/tmp"
+export HOME="$scratch/home" TMPDIR="$scratch/tmp"
+status=0
+%s > %s 2>&1 || status=$?
+native_cat %s
+exit "$status"
+""" % (
+        native_posix_functions(runtime),
+        log.path,
+        " ".join([shell.quote(arg) for arg in command]),
+        shell.quote(log.path), shell.quote(log.path),
+    ))
+    inputs = depset(
+        [script, contract, self_binding, bun_lock, go_work, sdk, module_lock, bun_version] +
+        ctx.files.manifest + ctx.files.package_json + ctx.files.bun_lock + ctx.files.go_work +
+        ctx.files.go_root + ctx.files.policy + ctx.files.bindings + ctx.files.patches +
+        resolution_files.values(),
+        transitive = [runtime.files, ctx.attr.bindings[DefaultInfo].default_runfiles.files] + [
+            depset(transitive = [target[DefaultInfo].files, target[DefaultInfo].default_runfiles.files])
+            for target in tools.values()
+        ],
+    )
+    environment = struct(fixed = _PIN_ENV, path_from = None, private = ["HOME", "TMPDIR"], inherit = [])
+    info = QualityCheckInfo(
+        schema = 1,
+        check = "tool_pins",
+        projection = str(ctx.attr.bindings.label),
+        comparison = "none",
+        missing_comparison = "not_applicable",
+        tools = {
+            "conftest": quality_tool(tools["conftest"], conftest, "release", resolution = resolutions["conftest"]),
+            "go": quality_tool(tools["go"], go, "go_sdk", runtime = [ctx.attr.go_root]),
+            "shell": quality_tool(ctx.attr._shell, runtime.programs["bash"], "runtime", runtime = [ctx.attr._posix_files]),
+        },
+        command = shell_argv + ["-euo", "pipefail", script.path],
+        tool_commands = struct(argv = [parse_command, work_command, sdk_command, command], append_each = "", projection = contract.path),
+        environment = environment,
+        action_environment = _PIN_ENV,
+        platform = ctx.attr.platform,
+        inputs = inputs,
+    )
+    # This document describes THIS rule context. consumer_bindings never visits
+    # this target, so neither it nor an aspect result depends on the pin verdict.
+    ctx.actions.write(self_binding, json.encode_indent({
+        "schema": "legion.consumer-bindings.v1",
+        "schema_version": 1,
+        "origin": "rule_context",
+        "targets": [quality_binding(ctx.label, info, quality_configuration(ctx, ctx.attr.platform), ctx.attr)],
+    }, indent = "  ") + "\n")
+    ctx.actions.run(
+        executable = runtime.loader if "bash" in runtime.dynamic else runtime.programs["bash"],
+        arguments = shell_argv[1:] + ["-euo", "pipefail", script.path],
+        inputs = inputs,
+        outputs = [log],
+        env = _PIN_ENV,
+        use_default_shell_env = False,
+        toolchain = "//bazel/tools:posix_runtime_type",
+        mnemonic = "NativeToolPins",
+        progress_message = "Checking native tool integrity and all eight configured bindings",
+    )
+    executable = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(executable, native_posix_receipt(runtime, log), is_executable = True)
+    return [
+        DefaultInfo(
+            executable = executable,
+            files = depset([executable, log]),
+            runfiles = ctx.runfiles(files = [log], transitive_files = runtime.files),
+        ),
+        OutputGroupInfo(pin_inputs = depset(
+            [contract, self_binding, bun_lock, go_work, sdk, module_lock, bun_version, ctx.file.bindings] +
+            resolution_files.values(),
+        )),
+        info,
+    ]
+
+_tool_pins_test = rule(
+    implementation = _tool_pins_impl,
+    test = True,
+    attrs = {
+        "bindings": attr.label(mandatory = True, allow_single_file = True),
+        "tools": attr.label_keyed_string_dict(mandatory = True, allow_files = True, cfg = "exec"),
+        "resolutions": attr.label_keyed_string_dict(mandatory = True, allow_files = True, cfg = "exec"),
+        "manifest": attr.label(default = "//:.github/ci-tools.yaml", allow_single_file = True),
+        "module_lock": attr.label(default = "//:MODULE.bazel.lock", allow_single_file = True),
+        "package_json": attr.label(default = "//:package.json", allow_single_file = True),
+        "bun_lock": attr.label(default = "//:bun.lock", allow_single_file = True),
+        "bun_version": attr.label(default = "//:.bun-version", allow_single_file = True),
+        "go_work": attr.label(default = "//:go.work", allow_single_file = True),
+        "go_root": attr.label(default = "//bazel/tools:go_root", allow_single_file = True, cfg = "exec"),
+        "patches": attr.label_list(default = ["//patches:tree"], allow_files = True),
+        "policy": attr.label(default = "//rules/conftest/tool-pins:native_tool_pins.rego", allow_single_file = True),
+        "platform": attr.string(mandatory = True),
+        "_shell": attr.label(default = "@native_posix_runtime//:bash", allow_single_file = True, cfg = "exec"),
+        "_posix_files": attr.label(default = "@native_posix_runtime//:files", cfg = "exec"),
+    },
+    toolchains = ["//bazel/tools:posix_runtime_type"],
+)
+
+def tool_pins_check(name, bindings = "//bazel/quality:consumer_bindings", additional_tools = [], **kwargs):
+    """Run all required bindings; integrations add their real tool_attributes roles, never a subset."""
+    held = tool_attributes(["actionlint", "conftest", "golangci_lint", "shellcheck", "go", "gofmt", "bun"] + additional_tools)
+    _tool_pins_test(
+        name = name,
+        bindings = bindings,
+        tools = {tool.executable: role for role, tool in held.native_tools.items()},
+        resolutions = {tool.resolution: role for role, tool in held.native_tools.items() if tool.resolution},
         platform = _host_platform(),
         exec_compatible_with = HOST_CONSTRAINTS,
         **kwargs

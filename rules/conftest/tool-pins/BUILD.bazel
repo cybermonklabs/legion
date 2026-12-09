@@ -1,0 +1,10 @@
+package(default_visibility = ["//visibility:public"])
+
+# The native action loads this file and namespace only. The retained mise task
+# keeps its default-main policy and all of its existing tests unchanged.
+exports_files(["native_tool_pins.rego", "tool_pins.rego", "tool_pins_test.rego"])
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["*"]),
+)

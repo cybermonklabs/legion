@@ -1,5 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("//bazel/bun:defs.bzl", "BUN_WORKSPACES", "bun_manifest_fields", "bun_workspace_file")
+load("//bazel/quality:defs.bzl", "tool_pins_check")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and the lint configuration's
@@ -62,6 +63,13 @@ step_test(
         "manual",
         "no-sandbox",
     ],
+)
+
+# Native Conftest checks all seven payload bindings and its own configured
+# action/tool binding. Unintegrated payloads are incomplete, never a subset pass.
+tool_pins_check(
+    name = "check_tool_pins",
+    tags = ["manual"],
 )
 
 # The pins no rule reads as a label: every test target holds them through its macro.
@@ -651,6 +659,7 @@ filegroup(
         "//bazel/fetch:all_files",
         "//bazel/go:all_files",
         "//bazel/playwright:all_files",
+        "//bazel/quality:all_files",
         "//bazel/sh:all_files",
         "//bazel/tools:all_files",
         "//docs/site:all_files",
@@ -1154,6 +1163,8 @@ filegroup(
         "//packages/proof-editor:all_files",
         "//packages/test-fixtures:all_files",
         "//patches:all_files",
+        "//rules/conftest/census:all_files",
+        "//rules/conftest/tool-pins:all_files",
         "//scripts:all_files",
         "//scripts/approval-eval:all_files",
         "//scripts/conflicts:all_files",

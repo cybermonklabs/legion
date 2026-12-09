@@ -29,23 +29,23 @@ go_tools gives a go_test that names no `tools` the tools of its module's tests.
 
 # Each tool: `path`, the executables first on PATH; `files` and `dirs`, the variables above.
 TOOLS = {
-    "actionlint": struct(path = ["@actionlint//:actionlint"]),
+    "actionlint": struct(path = ["@actionlint//:actionlint"], resolution = "@actionlint//:resolution.v1.json"),
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
     "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
-    "bun": struct(path = ["@bun//:bun"]),
+    "bun": struct(path = ["@bun//:bun"], native_kind = "bun"),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}, data = ["@bun_deps//:files"]),
     "changie": struct(path = ["@changie//:changie"]),
     "chromium": struct(dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium//:browsers"}),
     "claude": struct(files = {"LEGION_TEST_CLAUDE": "@claude_code//:claude"}),
     "crane": struct(path = ["@crane//:crane"]),
-    "conftest": struct(path = ["@conftest//:conftest"], resolution = "@conftest//:resolution.json"),
+    "conftest": struct(path = ["@conftest//:conftest"], resolution = "@conftest//:resolution.v1.json"),
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
-    "go": struct(path = ["//bazel/tools:go"], dirs = {"GOROOT": "//bazel/tools:go_root"}),
-    "gofmt": struct(path = ["//bazel/tools:gofmt"]),
+    "go": struct(path = ["//bazel/tools:go"], dirs = {"GOROOT": "//bazel/tools:go_root"}, native_kind = "go_sdk"),
+    "gofmt": struct(path = ["//bazel/tools:gofmt"], native_kind = "go_sdk"),
     "go_licenses": struct(files = {"GO_LICENSES_BIN": "//tools:go_licenses"}),
-    "golangci_lint": struct(path = ["@golangci_lint//:golangci-lint"]),
+    "golangci_lint": struct(path = ["@golangci_lint//:golangci-lint"], resolution = "@golangci_lint//:resolution.v1.json"),
     "helm": struct(path = ["@helm//:helm"]),
     "jj": struct(path = ["@jj//:jj"]),
     "lean": struct(path = ["@lean_toolchain//:lake"]),
@@ -57,7 +57,7 @@ TOOLS = {
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "pulumi": struct(path = ["@pulumi//:pulumi"], files = {"ENVOY_INFRA_DOCKER_PLUGIN": "@pulumi_docker//:tarball"}),
     "quint": struct(path = ["@quint//:quint"], dirs = {"QUINT_HOME": "@quint_evaluator//:root"}),
-    "shellcheck": struct(path = ["@shellcheck//:shellcheck"], resolution = "@shellcheck//:resolution.json"),
+    "shellcheck": struct(path = ["@shellcheck//:shellcheck"], resolution = "@shellcheck//:resolution.v1.json"),
     "tmux": struct(path = ["@tmux//:tmux"]),
     "uv": struct(files = {"LEGION_TEST_UV": "@uv//:uv"}),
     "zsh": struct(path = ["@zsh//:zsh"], files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
@@ -87,8 +87,8 @@ def tool_attributes(tools):
       tools: names of TOOLS.
 
     Returns:
-      struct(data, env): the labels to add to the target's data, and the variables to add to its
-      env, which hold runfiles paths that //bazel/tools:with_tools makes absolute.
+      struct(data, env, native_tools): the existing runfiles labels/environment, plus native
+      executable, resolution, ownership kind and runtime labels for configured quality rules.
     """
     data = []
     path = []
@@ -101,10 +101,12 @@ def tool_attributes(tools):
             fail("no tool %s: bazel/tools/defs.bzl's TOOLS names %s" % (name, ", ".join(sorted(TOOLS.keys()))))
         data.extend(getattr(tool, "data", []))
         path.extend(getattr(tool, "path", []))
-        if hasattr(tool, "resolution"):
+        if hasattr(tool, "resolution") or hasattr(tool, "native_kind"):
             native_tools[name] = struct(
                 executable = tool.path[0],
-                resolution = tool.resolution,
+                resolution = getattr(tool, "resolution", None),
+                kind = getattr(tool, "native_kind", "release"),
+                runtime = getattr(tool, "data", []) + getattr(tool, "path", []) + getattr(tool, "files", {}).values() + getattr(tool, "dirs", {}).values(),
             )
         files.update(getattr(tool, "files", {}))
         dirs.update(getattr(tool, "dirs", {}))
