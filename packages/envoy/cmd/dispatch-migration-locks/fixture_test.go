@@ -1,8 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/build-dispatch-build.sh releaseFixture copies the release script into each fixture repository, which TestTheNewestReleaseIsTheTagTheBuildScriptResolves and the check's tests run
-//ci:builds packages/envoy/cmd/dispatch-migration-locks . applyBinary builds this command with cmdtest.Build, the check and apply processes the database tests start
-
 import (
 	"bytes"
 	"fmt"
