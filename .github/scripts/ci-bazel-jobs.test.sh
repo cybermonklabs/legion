@@ -91,7 +91,7 @@ from pathlib import Path
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, expression, path_of  # noqa: E402
+from bazel_patterns import Graph, expression, named_labels, path_of  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
@@ -374,6 +374,11 @@ def lock_sources():
 # the target reads of it that its package_fields.json does not hold).
 WHOLE_MANIFEST_READS = [
     (
+        "//packages/contracts:bun_test",
+        "package.json",
+        "scripts/openapi-files.test.ts reads the root manifest's scripts.postinstall and executes it",
+    ),
+    (
         "//packages/dispatch:check_programs",
         "packages/proof-editor/package.json",
         "scripts/check-programs.ts reads the proof editor's scripts: the project its typecheck script hands "
@@ -531,16 +536,26 @@ def pin_inputs():
 
 
 def every_test_target_in_a_configuration():
-    expressions = [f"tests({expression(pattern_set['patterns'])})"
-                   for configuration in configurations() for pattern_set in configuration["pattern_sets"]]
-    if not expressions:
+    if not any(configuration["pattern_sets"] for configuration in configurations()):
         problems.append(f"{CONFIGURATIONS} names no pattern")
         return
-    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
-    if unheld is None:
-        problems.append(f"the query of the test targets no configuration holds fails: {error}")
+    try:
+        rules = bazel_patterns.query_rules("tests(//...)", ("tags",))
+    except bazel_patterns.QueryFailed as error:
+        problems.append(f"the query of the test targets and their manual tags fails: {error}")
         return
-    for label in sorted(unheld):
+    every_test = Graph(rules)
+    manual = {label for label, rule in rules.items() if "manual" in rule["tags"]}
+    held = set()
+    for configuration in configurations():
+        named = named_labels(configuration)
+        for pattern_set in configuration["pattern_sets"]:
+            try:
+                held |= every_test.tests(pattern_set["patterns"], named, manual)
+            except bazel_patterns.QueryFailed as error:
+                problems.append(f"{configuration['name']} ({pattern_set['from']}): {error}")
+                return
+    for label in sorted(every_test.labels - held):
         problems.append(f"{label}: no pattern of a configuration of {CONFIGURATIONS} holds it, so no job requests it")
 
 
@@ -606,13 +621,18 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:proof_sdk_offline_test",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/openapi-files.ts",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble both OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:proof_sdk_offline_test",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v1 document from these entries during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:proof_sdk_offline_test",
+        "packages/contracts/schemas/dispatch-openapi-v2/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
     ),
     (
         "//.github/scripts:go_release_notices",

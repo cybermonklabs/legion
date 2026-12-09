@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "dismissed": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "dismissed"
+  ],
+  "type": "object"
+}

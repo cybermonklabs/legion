@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "state",
+    "body"
+  ],
+  "type": "object"
+}

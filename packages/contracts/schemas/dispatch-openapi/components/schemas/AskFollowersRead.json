@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "followers": {
+      "items": {
+        "$ref": "#/components/schemas/AskFollower"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "followers"
+  ],
+  "type": "object"
+}

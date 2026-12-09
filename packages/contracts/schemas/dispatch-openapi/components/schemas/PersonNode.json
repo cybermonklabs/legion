@@ -1,0 +1,66 @@
+{
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "href": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "relations": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "relations",
+    "title",
+    "created_at",
+    "href"
+  ],
+  "type": "object"
+}

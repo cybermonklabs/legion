@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 // openAPIVersions are the versions of the API a document is emitted for (RenderOpenAPI).
@@ -336,7 +336,7 @@ func TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		if !bytes.Equal(committedOpenAPIOf(t, version), renderOpenAPI(t, version)) {
-			t.Fatalf("%s is stale: run `go run ./cmd/dispatch openapi` in packages/envoy and commit the result",
+			t.Fatalf("%s entries are stale: run `go run ./cmd/dispatch openapi` in packages/envoy and commit the entries",
 				openAPIDocumentPathOf(version))
 		}
 	})
@@ -350,16 +350,29 @@ func committedOpenAPI(t testing.TB) []byte {
 	return committedOpenAPIOf(t, apiV1)
 }
 
+// Each test reads the same snapshot. Assemble its entries once, not once per
+// assertion or parallel test, so the split does not multiply filesystem reads.
+var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
+	documents := make(map[apiVersion][]byte, len(openAPIVersions))
+	for _, version := range openAPIVersions {
+		path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
+		data, err := openapifiles.Read(path)
+		if err != nil {
+			return nil, err
+		}
+		documents[version] = data
+	}
+	return documents, nil
+})
+
 // committedOpenAPIOf reads the committed document of version.
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
-	// From this package to the repository root, which openAPIDocumentPathOf is written from.
-	path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
-	committed, err := os.ReadFile(path)
+	documents, err := committedOpenAPIEntries()
 	if err != nil {
 		t.Fatalf("read the committed /api/v%d document: %v", version, err)
 	}
-	return committed
+	return documents[version]
 }
 
 // Each route that answers as_of (asOfAnswers) declares the query parameter as_of in the committed

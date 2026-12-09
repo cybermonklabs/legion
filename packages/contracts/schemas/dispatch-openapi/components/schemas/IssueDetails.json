@@ -1,0 +1,326 @@
+{
+  "properties": {
+    "advances": {
+      "items": {
+        "$ref": "#/components/schemas/IssueAdvance"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "advances_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
+    "artifacts": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "assignee": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "blocked_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "blocks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "children": {
+      "items": {
+        "$ref": "#/components/schemas/IssueChild"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueClaim"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "comment_count": {
+      "type": "integer"
+    },
+    "components": {
+      "$ref": "#/components/schemas/IssueComponents"
+    },
+    "components_reason_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decisions_artifact_id": {
+      "type": "string"
+    },
+    "design_gates": {
+      "items": {
+        "$ref": "#/components/schemas/IssueDesignGate"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "due_date": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "external_links": {
+      "items": {
+        "$ref": "#/components/schemas/ExternalLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "holder_state": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_seen": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_seq": {
+      "type": "integer"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "open_asks": {
+      "items": {
+        "$ref": "#/components/schemas/IssueOpenAsk"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "plan_artifact_id": {
+      "type": "string"
+    },
+    "primary_artifact_id": {
+      "type": "string"
+    },
+    "priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "progress": {
+      "$ref": "#/components/schemas/IssueProgress"
+    },
+    "project": {
+      "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/IssuePullRequest"
+    },
+    "rank": {
+      "type": "string"
+    },
+    "referenced_by_count": {
+      "type": "integer"
+    },
+    "repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "resolved_repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_holder": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_status": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route_status_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status": {
+      "type": "string"
+    },
+    "takeable_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "verification_artifact_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "project",
+    "number",
+    "title",
+    "status",
+    "priority",
+    "resolved_priority",
+    "priority_from",
+    "rank",
+    "labels",
+    "parent",
+    "blocked_by",
+    "advances",
+    "advances_revision",
+    "assignee",
+    "claim",
+    "components",
+    "external_links",
+    "route",
+    "repo",
+    "resolved_repo",
+    "due_date",
+    "created_by",
+    "created_at",
+    "updated_at",
+    "closed_at",
+    "primary_artifact_id",
+    "verification_artifact_id",
+    "plan_artifact_id",
+    "decisions_artifact_id",
+    "last_seq",
+    "route_status",
+    "route_holder",
+    "route_status_reason",
+    "holder_state",
+    "last_seen",
+    "takeable_at",
+    "progress",
+    "artifacts",
+    "open_asks",
+    "children",
+    "design_gates",
+    "referenced_by_count"
+  ],
+  "type": "object"
+}

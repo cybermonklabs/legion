@@ -1,0 +1,71 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "artifact_id": {
+      "type": "string"
+    },
+    "ask_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "carries_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "content_sha256": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "content_sha256_source": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "artifact_id",
+    "version",
+    "state",
+    "kind",
+    "carries_version",
+    "actor",
+    "reason",
+    "ask_id",
+    "created_at",
+    "content_sha256",
+    "content_sha256_source"
+  ],
+  "type": "object"
+}

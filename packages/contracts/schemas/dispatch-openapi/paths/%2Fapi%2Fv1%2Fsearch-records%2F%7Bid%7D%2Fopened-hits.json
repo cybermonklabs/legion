@@ -1,0 +1,75 @@
+{
+  "post": {
+    "description": "Record a hit the caller opened from one of its own searches, the search whose answer carried search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row for each request it takes; the command bar sends one for each result a person opens. 404 SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; each refusal stores nothing.",
+    "operationId": "postApiV1SearchRecordsByIdOpenedHits",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/SearchOpenedHitInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SearchOpenedHit"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "session"
+  }
+}

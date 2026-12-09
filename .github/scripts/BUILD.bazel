@@ -31,14 +31,12 @@ _WORKFLOW_CHECK_MODULES = [
     "bun_test_steps.py",
     "ci-ok-classes.jq",
     "ci_ok_classes.py",
-    "ci_router_outputs.py",
     "ci_workflow_rules.py",
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
     "workflow_paths.py",
     "//:github_workflows",
     "//bazel:cache-fill.sh",
-    "//bazel:bazel-select.sh",
     "//bazel:bazel_patterns.py",
 ]
 
@@ -1815,7 +1813,6 @@ exports_files(
         "ci-tools.sh",
         "ci_images.py",
         "ci_ok_classes.py",
-        "ci_router_outputs.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",

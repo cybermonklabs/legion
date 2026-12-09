@@ -1,0 +1,121 @@
+# changed: packages/daemon/go.sum
+# The change: one empty line after its last line, on bd098a32920e767fc507e39391c7cbbc46e91301; bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03.
+# Each expect line is a label of bazel query --output=label 'tests(rdeps(//..., //packages/daemon:go.sum))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
+# expect: //.github/ci/jobs:envoy-infra-build_steps
+# expect: //.github/ci/jobs:envoy-infra-go_steps
+# expect: //.github/scripts:check_go_work_sum
+# expect: //.github/scripts:check_private_names_port_test
+# expect: //.github/scripts:ci_citations_test
+# expect: //.github/scripts:ci_router_carry_test
+# expect: //.github/scripts:ci_router_outputs_test
+# expect: //.github/scripts:go_test_step_expansion_test
+# expect: //.github/scripts:testcontainers_links
+# expect: //packages/claude-envoy:bun_test_stall
+# expect: //packages/daemon/internal/api:api_merge_order_test
+# expect: //packages/daemon/internal/api:api_test
+# expect: //packages/daemon/internal/fixtureenv:fixtureenv_test
+# expect: //packages/daemon/internal/record:record_test
+# expect: //packages/daemon/internal/textcheck:textcheck_go_list_test
+# expect: //packages/daemon/internal/textcheck:textcheck_test
+# expect: //packages/daemon:go_vet_darwin
+# expect: //packages/daemon:go_vet_e2e
+# expect: //packages/daemon:worker_image
+# expect: //packages/envoy-client:bun_test_ci_report
+# expect: //packages/envoy-client:bun_test_ci_result_refusal_log
+# expect: //packages/envoy-client:bun_test_ci_results
+# expect: //packages/envoy-client:bun_test_comment_mention
+# expect: //packages/envoy-client:bun_test_design_gate_advice
+# expect: //packages/envoy-client:bun_test_dispatch_keyed_resend
+# expect: //packages/envoy-client:bun_test_moved_approval_advice
+# expect: //packages/envoy-client:bun_test_nats_credential
+# expect: //packages/envoy-client:bun_test_nats_stall
+# expect: //packages/envoy-client:bun_test_result_role
+# expect: //packages/envoy-client:bun_test_session_stall
+# expect: //packages/envoy/infra/host:host_test
+# expect: //packages/envoy/internal/dispatch/graphstore:graphstore_test
+# expect: //packages/envoy/internal/textcheck:textcheck_test
+# expect: //packages/envoy/scripts:callout_check_stack_test
+# expect: //packages/envoy/scripts:database_skips_test
+# expect: //packages/envoy/scripts:e2e_local_test
+# expect: //packages/envoy/scripts:e2e_refill
+# expect: //packages/envoy/scripts:forced_order_daemon_test
+# expect: //packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+# expect: //packages/envoy/scripts:forced_order_linked_test
+# expect: //packages/envoy/scripts:forced_order_v2_10_29_test
+# expect: //packages/envoy/scripts:forced_order_v2_15_3_test
+# expect: //packages/envoy:go_vet_cipher_no_github
+# expect: //packages/envoy:go_vet_cipher_no_google
+# expect: //packages/envoy:go_vet_cipher_no_kubernetes
+# expect: //packages/envoy:go_vet_darwin
+# expect: //packages/envoy:go_vet_modellive_agentloop
+# expect: //packages/envoy:go_vet_moto_cipher
+# expect: //packages/pi-envoy:bun_test_role_topics
+# expect: //packages/pi-envoy:bun_test_stall
+# expect: //packages/pi-envoy:smoke_role_takeover
+# expect: //packages/pi-legion:bun_test
+# expect: //scripts/e2e/lib:bun_test
+# expect: //scripts/e2e/lib:bun_test_nats_image
+# expect: //scripts/e2e/lib:bun_test_worker_tar
+# expect: //scripts:stage1_skeleton_test
+//packages/daemon:go.sum
+//.github/ci/jobs:envoy-infra-build_steps
+//.github/ci/jobs:envoy-infra-go_steps
+//.github/scripts:check_go_work_sum
+//.github/scripts:check_private_names_port_test
+//.github/scripts:ci_citations_test
+//.github/scripts:ci_router_carry_test
+//.github/scripts:ci_router_outputs_test
+//.github/scripts:go_test_step_expansion_test
+//.github/scripts:testcontainers_links
+//:go_work
+//:tree
+//packages/claude-envoy:bun_test_stall
+//packages/daemon/internal/api:api_merge_order_test
+//packages/daemon/internal/api:api_test
+//packages/daemon/internal/api:test_go_srcs
+//packages/daemon/internal/fixtureenv:fixtureenv_test
+//packages/daemon/internal/record:record_test
+//packages/daemon/internal/textcheck:textcheck_go_list_test
+//packages/daemon/internal/textcheck:textcheck_test
+//packages/daemon:all_files
+//packages/daemon:go_vet_darwin
+//packages/daemon:go_vet_e2e
+//packages/daemon:tree
+//packages/daemon:worker_image
+//packages/envoy-client:bun_test_ci_report
+//packages/envoy-client:bun_test_ci_result_refusal_log
+//packages/envoy-client:bun_test_ci_results
+//packages/envoy-client:bun_test_comment_mention
+//packages/envoy-client:bun_test_design_gate_advice
+//packages/envoy-client:bun_test_dispatch_keyed_resend
+//packages/envoy-client:bun_test_moved_approval_advice
+//packages/envoy-client:bun_test_nats_credential
+//packages/envoy-client:bun_test_nats_stall
+//packages/envoy-client:bun_test_result_role
+//packages/envoy-client:bun_test_session_stall
+//packages/envoy/infra/host:host_test
+//packages/envoy/internal/dispatch/graphstore:graphstore_test
+//packages/envoy/internal/textcheck:textcheck_test
+//packages/envoy/scripts:callout_check_stack_test
+//packages/envoy/scripts:database_skips_test
+//packages/envoy/scripts:e2e_local_test
+//packages/envoy/scripts:e2e_refill
+//packages/envoy/scripts:forced_order_daemon_test
+//packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+//packages/envoy/scripts:forced_order_linked_test
+//packages/envoy/scripts:forced_order_v2_10_29_test
+//packages/envoy/scripts:forced_order_v2_15_3_test
+//packages/envoy:go_vet_cipher_no_github
+//packages/envoy:go_vet_cipher_no_google
+//packages/envoy:go_vet_cipher_no_kubernetes
+//packages/envoy:go_vet_darwin
+//packages/envoy:go_vet_modellive_agentloop
+//packages/envoy:go_vet_moto_cipher
+//packages/pi-envoy:bun_test_role_topics
+//packages/pi-envoy:bun_test_stall
+//packages/pi-envoy:smoke_role_takeover
+//packages/pi-legion:bun_test
+//scripts/e2e/lib:bun_test
+//scripts/e2e/lib:bun_test_nats_image
+//scripts/e2e/lib:bun_test_worker_tar
+//scripts:stage1_skeleton_test

@@ -1,0 +1,194 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "advances": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "advances_revision": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "assignee": {
+      "anyOf": [
+        {
+          "description": "the lowercase email of a person who has signed in to Dispatch",
+          "format": "email",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "blocked_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "components": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueComponentsInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "design_gates": {
+      "items": {
+        "$ref": "#/components/schemas/IssueDesignGateInput"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "due_date": {
+      "anyOf": [
+        {
+          "description": "a calendar day as \"YYYY-MM-DD\" (0001-01-01 to 9999-12-31)",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expected_sequence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "external_links": {
+      "items": {
+        "$ref": "#/components/schemas/ExternalLink"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "include_children": {
+      "type": "boolean"
+    },
+    "include_parent": {
+      "type": "boolean"
+    },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "labels_add": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "description": "an issue key, such as CORE-123",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "priority": {
+      "anyOf": [
+        {
+          "description": "an issue priority, P0 to P3",
+          "maximum": 3,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rank": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueRankInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "refuse_open_foreign_children": {
+      "type": "boolean"
+    },
+    "repo": {
+      "anyOf": [
+        {
+          "description": "a GitHub repository as \"owner/name\"",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "route": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "unlink_children": {
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}

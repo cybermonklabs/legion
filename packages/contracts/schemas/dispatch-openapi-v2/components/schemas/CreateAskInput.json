@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AnchorInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "multiple": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "question": {
+      "type": "string"
+    },
+    "urgency": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "question"
+  ],
+  "type": "object"
+}

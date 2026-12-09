@@ -1,0 +1,82 @@
+{
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReasoningAuthor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/components/schemas/LensFinding"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "on": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "triggered_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "verdict": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "id",
+    "kind",
+    "on",
+    "verdict",
+    "triggered_by",
+    "author",
+    "created_at",
+    "state",
+    "visibility",
+    "findings"
+  ],
+  "type": "object"
+}

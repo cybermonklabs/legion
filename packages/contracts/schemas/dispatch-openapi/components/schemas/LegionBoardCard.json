@@ -1,0 +1,119 @@
+{
+  "properties": {
+    "blocked_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "children": {
+      "type": "integer"
+    },
+    "key": {
+      "type": "string"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "phase_since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "roles": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "slot": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "slot_use": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "tree": {
+      "type": "string"
+    },
+    "waiting": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LegionBoardWaiting"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "waiting_on": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LegionBoardWait"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "waiting_place": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "priority",
+    "resolved_priority",
+    "priority_from",
+    "phase",
+    "phase_since",
+    "slot",
+    "waiting_place",
+    "roles",
+    "blocked_by",
+    "waiting_on",
+    "slot_use",
+    "waiting",
+    "tree",
+    "children"
+  ],
+  "type": "object"
+}

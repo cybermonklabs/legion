@@ -12,5 +12,5 @@ packages/envoy/internal/roles	The listener uses the role names and rules to rout
 packages/envoy/internal/legionagents	The listener uses the shared Legion agent vocabulary.
 packages/envoy/internal/explaintest	The Envoy packages share this test support.
 packages/envoy/internal/pgmigrate	Dispatch and Cipher share the Postgres migration runner and its packages.
-packages/envoy/internal/contracts	The Go package of the `contracts` note: the listener, the bus, Cipher and Dispatch import it, and the daemon reads its rules through `steprecord` and `subjectforms`; the Going module claims one file of it, the generated tool catalogue `dispatch_tools_generated.go`.
+packages/envoy/internal/contracts	The Go package of the `contracts` note: the listener, the bus, Cipher and Dispatch import it, and the daemon reads its rules through `steprecord` and `subjectforms`. The Going module claims the generated tool catalogue files `dispatch_tool*.go`.
 packages/envoy/subjectforms	The daemon uses this facade for `internal/contracts`; no Dispatch package imports it.

@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "outcome": {
+      "enum": [
+        "stopped",
+        "nothing_to_stop",
+        "cannot_stop"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "turn_id": {
+      "type": "string"
+    },
+    "withdrawn": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "turn_id",
+    "outcome"
+  ],
+  "type": "object"
+}

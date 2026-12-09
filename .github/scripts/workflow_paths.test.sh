@@ -163,4 +163,37 @@ check "main RUN mounts share the same aliases" \
 check "shell arguments are not instruction mounts" \
   "$(is "$(py 'print(wp.named_context_sources("RUN", sys.argv[1]), wp.bind_mounts(sys.argv[1]))' 'echo --mount=from=inputs,src=debs,dst=/debs')" '[] []')"
 
+echo "case: workflow expressions retain typed values, operand semantics and case-insensitive reads"
+check "boolean operators return operands, including a nonempty false string" \
+  "$(is "$(py 'print(wp.Evaluator({}).evaluate(sys.argv[1]))' "false || 'false' && 'kept'")" kept)"
+check "context properties and string comparisons ignore case" \
+  "$(is "$(py 'print(wp.Evaluator({"inputs": {"Name": "Value"}}).evaluate(sys.argv[1]))' "INPUTS.name == 'value'")" True)"
+check "a whole interpolation keeps its array value" \
+  "$(is "$(py 'print(wp.interpolate(sys.argv[1], wp.Evaluator({})))' "\${{ fromJSON('[1,2]') }}")" '[1, 2]')"
+check "embedded interpolation writes booleans as GitHub text" \
+  "$(is "$(py 'print(wp.interpolate(sys.argv[1], wp.Evaluator({})))' 'value=${{ true }}')" value=true)"
+check "format preserves doubled braces and typed arguments" \
+  "$(is "$(py 'print(wp.formatted("{{{0}}}", [False]))')" '{false}')"
+check "a skipped step exposes no output" \
+  "$(is "$(py 'print(wp.Evaluator({"steps": {"one": {"outputs": wp.Skipped()}}}).evaluate("steps.one.outputs.value"))')" None)"
+check "a missing preceding job succeeded without outputs" \
+  "$(is "$(py 'print(wp.Evaluator({"needs": wp.Succeeded()}).evaluate("needs.one.result"))')" success)"
+
+echo "case: unsupported or incomplete workflow inputs are refused rather than read as false"
+for expression in 'unknown.context' 'unknownFunction(true)' 'format("{missing}", true)'; do
+  # Expression strings use single quotes; the final case is an invalid token.
+  refused=$(py 'try:
+    wp.Evaluator({}).evaluate(sys.argv[1])
+    print("accepted")
+except wp.Refused:
+    print("refused")' "$expression")
+  check "$expression" "$(is "$refused" refused)"
+done
+check "a missing condition is true" "$(is "$(py 'print(wp.runs({}, wp.Evaluator({}), "job"))')" True)"
+check "an empty condition is refused" "$(is "$(py 'try:
+    wp.runs({"if": ""}, wp.Evaluator({}), "job")
+    print("accepted")
+except wp.Refused:
+    print("refused")')" refused)"
+
 summary "workflow_paths.py, the path model the CI path checks import"

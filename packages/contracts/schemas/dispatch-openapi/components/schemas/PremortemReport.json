@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "already_converted": {
+      "type": "boolean"
+    },
+    "document": {
+      "$ref": "#/components/schemas/PremortemDocument"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "lens": {
+      "$ref": "#/components/schemas/PremortemLens"
+    },
+    "risks": {
+      "items": {
+        "$ref": "#/components/schemas/PremortemRisk"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "document",
+    "dry_run",
+    "already_converted",
+    "lens",
+    "risks",
+    "summary"
+  ],
+  "type": "object"
+}

@@ -1,10 +1,11 @@
 """Pinned Debian packages, unpacked for test tools or retained as original installation archives.
 
 deb_package: the packages of one entry of packages.lock.json for the host's machine, each a .deb
-  fetched by its address in snapshot.ubuntu.com's dated snapshot of Ubuntu 24.04 (or the pool of
-  apt.postgresql.org, whose archive host serves the same file once the pool drops it) and held to
-  its sha256, which Bazel's repository cache, and the bucket's remote downloader where a run names
-  one, serve before any network source. Each package's data is unpacked into one tree under
+  fetched first from snapshot.ubuntu.com's dated snapshot of Ubuntu 24.04, with official Ubuntu
+  archive mirrors as fallbacks (or from the pool of apt.postgresql.org, whose archive host serves
+  the same file once the pool drops it). Every source is held to the same sha256. Bazel's
+  repository cache, and the bucket's remote downloader where a run names one, serve the pinned
+  file before any network source. Each package's data is unpacked into one tree under
   root/, as dpkg would place it under /, and nothing a package's maintainer scripts do is run.
 
   An entry lists the program's package and, for an entry whose programs link a shared library the

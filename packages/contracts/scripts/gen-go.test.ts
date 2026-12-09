@@ -1,15 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
-const dispatchToolsOutput = resolve(
-  import.meta.dir,
-  "../../envoy/internal/contracts/dispatch_tools_generated.go"
-);
+const dispatchToolsOutput = [
+  ...new Bun.Glob("dispatch_tool_*_generated.go").scanSync(
+    resolve(import.meta.dir, "../../envoy/internal/contracts")
+  ),
+  "dispatch_tools_head_generated.go",
+].map((name) => resolve(import.meta.dir, "../../envoy/internal/contracts", name));
 const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
@@ -29,11 +31,12 @@ const dispatchFrameOutputs = [
 const generated = [
   output,
   envelopeOutput,
-  dispatchToolsOutput,
+  ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
+  resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");
@@ -42,6 +45,61 @@ const repoRoot = resolve(import.meta.dir, "../../..");
 // Every case here runs `gen-go --check`, which renders each Go file through gofmt and refuses to
 // compare without it, so a host with no gofmt is one where these cases say nothing.
 const skip = skipWithout("gofmt");
+
+// The image's web stage copies contracts and the document schema, not Go outputs.
+// Its Bun dependencies are already installed, and its Bun-only base has no gofmt.
+test("gen-go creates missing outputs from the web stage's copied inputs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "gen-go-web-stage-"));
+  const packageDir = join(root, "packages/contracts");
+  const omitted: Record<string, true> = {
+    node_modules: true,
+    dist: true,
+    build: true,
+    coverage: true,
+    testdata: true,
+    ".changes": true,
+  };
+  try {
+    mkdirSync(dirname(packageDir), { recursive: true });
+    cpSync(resolve(import.meta.dir, ".."), packageDir, {
+      recursive: true,
+      filter: (source) => omitted[basename(source)] !== true,
+    });
+    const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
+    mkdirSync(dirname(join(root, blocks)), { recursive: true });
+    cpSync(join(repoRoot, blocks), join(root, blocks));
+    symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    symlinkSync(process.execPath, join(bin, "bun"));
+    expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+    const env = { ...process.env, PATH: bin, GEN_GO_CHECK_ROOT: "" };
+    const check = Bun.spawnSync(
+      [process.execPath, "run", join(packageDir, "scripts/gen-go.ts"), "--check"],
+      { cwd: packageDir, env, stdout: "pipe", stderr: "pipe" }
+    );
+    expect(check.exitCode).not.toBe(0);
+    expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+
+    const spawned = Bun.spawn([process.execPath, "run", "gen:go"], {
+      cwd: packageDir,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const stderr = await new Response(spawned.stderr).text();
+    const exitCode = await spawned.exited;
+    expect(stderr).not.toContain("ENOENT");
+    expect(exitCode).toBe(0);
+    for (const source of generated) {
+      const fresh = Bun.file(join(root, relative(repoRoot, source)));
+      expect(await fresh.exists()).toBe(true);
+      expect(fresh.size).toBeGreaterThan(0);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);
 
 describe.skipIf(skip)("gen-go", () => {
   // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner.

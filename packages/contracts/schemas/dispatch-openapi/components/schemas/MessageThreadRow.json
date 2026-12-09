@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "last_activity_at": {
+      "type": "string"
+    },
+    "message": {
+      "$ref": "#/components/schemas/MessageWithTrees"
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/MessageWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "message",
+    "replies",
+    "last_activity_at"
+  ],
+  "type": "object"
+}

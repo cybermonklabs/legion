@@ -1,0 +1,244 @@
+{
+  "put": {
+    "description": "Move an ask to a state, its body by state. state: answered answers it, which needs the person scope, and the approve scope for an approval request: expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: a reference inside code names nobody, a named person is not told, and nothing the text names refuses the answer; an approve-only token's answer names nobody. state: resolved or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), and any other ask by any caller. state: declined declines it, which needs the person scope: the reason stands beside the words Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block records the state too. A body equal to the ask's present state and fields, from the caller who set them, answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's proxy for a person's approvals) may send state answered of an approval request and no other declared state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer included, and each other state this route declares (resolved, retracted, declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule; 400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+    "operationId": "putApiV2AsksByIdState",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "discriminator": {
+              "mapping": {
+                "answered": "#/components/schemas/AnswerAskStateInput",
+                "declined": "#/components/schemas/DeclineAskStateInput",
+                "resolved": "#/components/schemas/ResolveAskStateInput",
+                "retracted": "#/components/schemas/ResolveAskStateInput"
+              },
+              "propertyName": "state"
+            },
+            "oneOf": [
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/AnswerAskStateInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "answered"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DeclineAskStateInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "declined"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ResolveAskStateInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "resolved",
+                          "retracted"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AskWriteV2"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SpecFormError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-authorities": [
+      {
+        "in": "body",
+        "name": "state",
+        "value": "answered",
+        "scopes": [
+          "person"
+        ]
+      },
+      {
+        "in": "body",
+        "name": "state",
+        "value": "declined",
+        "scopes": [
+          "person"
+        ]
+      }
+    ],
+    "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "ASK_ANSWERED": 409,
+      "ASK_ANSWER_CHANGED": 409,
+      "ASK_APPROVAL_REVIEW": 409,
+      "ASK_EDITED": 409,
+      "ASK_NOT_DECLINABLE": 409,
+      "ASK_NOT_FOUND": 404,
+      "ASK_RESOLVED": 409,
+      "ASK_REVISION_REQUIRED": 400,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DOCUMENT_UNLOADABLE": 409,
+      "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_ANSWER": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_RESOLUTION": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_CLOSED": 409,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NOT_ANSWERER": 403,
+      "NOT_AUTHOR": 403,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REASON_REQUIRED": 400,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "SPEC_FORM": 409,
+      "STATE_INVALID": 400,
+      "TARGET_NOT_FOUND": 404,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "project"
+  }
+}

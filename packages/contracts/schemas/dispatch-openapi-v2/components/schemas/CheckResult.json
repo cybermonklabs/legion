@@ -1,0 +1,135 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "check_artifact_id": {
+      "type": "string"
+    },
+    "check_block_id": {
+      "type": "string"
+    },
+    "check_issue_key": {
+      "type": "string"
+    },
+    "check_sha256": {
+      "type": "string"
+    },
+    "check_version": {
+      "type": "integer"
+    },
+    "check_words_moved": {
+      "type": "boolean"
+    },
+    "commit_sha": {
+      "type": "string"
+    },
+    "commit_stands": {
+      "$ref": "#/components/schemas/ResultCommitStands"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "currency": {
+      "description": "A compatibility field answered only by GET /api/v1/issues/{key}/results with no ?at=, for dispatch clients older than pi-envoy 17.1.0, which print it beside each result and read none of commit_stands, check_words_moved and retracted; read those instead. current: commit_stands is at_basis, check_words_moved is false and no retraction stands. older: commit_stands is other_commit, or it is at_basis and check_words_moved is true. Left out otherwise (commit_stands unknown, a retracted result at its basis under the check's words now). It is removed once no client older than pi-envoy 17.1.0 is in use.",
+      "enum": [
+        "current",
+        "older"
+      ],
+      "type": "string"
+    },
+    "event_seq": {
+      "type": "integer"
+    },
+    "excluded": {
+      "type": "integer"
+    },
+    "failed": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "negative_control": {
+      "type": "string"
+    },
+    "not_counted": {
+      "type": "string"
+    },
+    "observed": {
+      "type": "string"
+    },
+    "observed_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "retracted": {
+      "$ref": "#/components/schemas/CheckResultRetracted"
+    },
+    "role": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "screenshots": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "skipped": {
+      "type": "integer"
+    },
+    "surface": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "check_issue_key",
+    "check_artifact_id",
+    "check_block_id",
+    "check_version",
+    "check_sha256",
+    "role",
+    "surface",
+    "run",
+    "observed",
+    "commit_sha",
+    "negative_control",
+    "failed",
+    "skipped",
+    "excluded",
+    "verdict",
+    "screenshots",
+    "session",
+    "actor",
+    "created_at"
+  ],
+  "type": "object"
+}

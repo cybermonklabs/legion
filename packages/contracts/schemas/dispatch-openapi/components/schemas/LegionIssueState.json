@@ -1,0 +1,69 @@
+{
+  "properties": {
+    "blocked_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "phase": {
+      "type": "string"
+    },
+    "phase_since": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "phase_start_seen": {
+      "type": "boolean"
+    },
+    "roles": {
+      "items": {
+        "$ref": "#/components/schemas/LegionRoleClaim"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "slot": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "waiting_line": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LegionIssueWaitingLine"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "waiting_on": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LegionIssueWaitingOn"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "phase",
+    "phase_since",
+    "phase_start_seen",
+    "roles",
+    "slot",
+    "waiting_line",
+    "blocked_by",
+    "waiting_on"
+  ],
+  "type": "object"
+}

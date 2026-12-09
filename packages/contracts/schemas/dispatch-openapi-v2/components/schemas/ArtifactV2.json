@@ -1,0 +1,132 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approval": {
+      "$ref": "#/components/schemas/ArtifactApprovalWithTrees"
+    },
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/TextAsk"
+      },
+      "type": "array"
+    },
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactBlock"
+      },
+      "type": "array"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "latest_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "latest_version_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "latest_version_size": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "markdown": {
+      "type": "string"
+    },
+    "markdown_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "name": {
+      "type": "string"
+    },
+    "primary": {
+      "type": "boolean"
+    },
+    "project": {
+      "type": "string"
+    },
+    "ref_key": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "slug": {
+      "type": "string"
+    },
+    "token": {
+      "type": "string"
+    },
+    "unsettled": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "version": {
+      "type": "integer"
+    },
+    "version_count": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "project",
+    "session_id",
+    "ref_key",
+    "slug",
+    "name",
+    "kind",
+    "primary",
+    "created_by",
+    "created_at",
+    "latest_version",
+    "latest_version_at",
+    "latest_version_size",
+    "version_count",
+    "unsettled"
+  ],
+  "type": "object"
+}

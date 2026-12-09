@@ -269,7 +269,6 @@ GROUPS = [
         "TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned",
         "TestBlockIndexIndexesAnOwedDocument",
         "TestBlockNotFoundNamesTheBlockHoldingTheQuotedText",
-        "TestCarriedFromVersionReadsTheVersionEachCarrysReasonNames",
         "TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted",
         "TestCheckEditPreconditionAnswersTheBatchToken",
         "TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation",

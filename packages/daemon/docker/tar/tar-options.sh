@@ -179,6 +179,7 @@ option '-m'
 # shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
 caller 'kubectl cp' '-xmf - -C DIR' 'packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go'
 elsewhere 'packages/envoy/loadtest/cluster/cluster.sh' 'the tar of its runner pod, which runs debian:bookworm-slim'
+elsewhere '.github/workflows/ci-job-daemon-go.yaml' 'the tar of the GitHub runner host, through dpkg-deb --extract'
 mkdir old
 printf 'old\n' > old/f
 touch -t 200109090146.40 old/f

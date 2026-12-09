@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "sessions": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "updated_by": {
+      "$ref": "#/components/schemas/Actor"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "sessions",
+    "created_by",
+    "created_at",
+    "updated_by",
+    "updated_at"
+  ],
+  "type": "object"
+}

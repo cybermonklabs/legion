@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "at": {
+      "type": "string"
+    },
+    "by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "at",
+    "by"
+  ],
+  "type": "object"
+}

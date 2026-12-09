@@ -1,0 +1,89 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "$ref": "#/components/schemas/DefinitionAgent"
+    },
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ask_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "calls": {
+      "items": {
+        "$ref": "#/components/schemas/ReviewerCall"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "definitions": {
+      "items": {
+        "$ref": "#/components/schemas/DefinitionMeaning"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "failure": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "inputs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "person": {
+      "type": "string"
+    },
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "words": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "person",
+    "ask_id",
+    "artifact_id",
+    "version",
+    "words",
+    "inputs",
+    "definitions",
+    "agent",
+    "calls",
+    "created_at"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,46 @@
+{
+  "properties": {
+    "approval": {
+      "$ref": "#/components/schemas/ArtifactApprovalWithTrees"
+    },
+    "artifact_id": {
+      "type": "string"
+    },
+    "ask": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskWithTrees"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "coverage": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "coverage_unread": {
+      "type": "boolean"
+    },
+    "spec_form": {
+      "$ref": "#/components/schemas/SpecFormSummary"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "ask",
+    "artifact_id",
+    "version",
+    "approval",
+    "coverage"
+  ],
+  "type": "object"
+}

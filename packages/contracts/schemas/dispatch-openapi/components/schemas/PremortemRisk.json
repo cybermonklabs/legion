@@ -1,0 +1,44 @@
+{
+  "properties": {
+    "address": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "early_warning": {
+      "type": "string"
+    },
+    "heading": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "prevented_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "prevention": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "number",
+    "address",
+    "heading",
+    "early_warning",
+    "prevention",
+    "prevented_by",
+    "reason"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,90 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ask": {
+      "$ref": "#/components/schemas/SessionAnswerAsk"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "command_outcome": {
+      "enum": [
+        "ran",
+        "refused",
+        "not_sent",
+        "not_known"
+      ],
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "dispatch_words": {
+      "type": "string"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "href": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "owner": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/OpenAskOwner"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ref": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "relation": {
+      "type": "string"
+    },
+    "replaced": {
+      "type": "boolean"
+    },
+    "selected": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "relation",
+    "id",
+    "at",
+    "author",
+    "text",
+    "owner",
+    "ref",
+    "href"
+  ],
+  "type": "object"
+}

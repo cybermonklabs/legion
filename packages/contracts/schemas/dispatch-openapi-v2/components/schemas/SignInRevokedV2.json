@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "tokens_ended": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "tokens_ended"
+  ],
+  "type": "object"
+}

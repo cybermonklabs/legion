@@ -1,0 +1,135 @@
+{
+  "patch": {
+    "description": "Change a project, a bearer naming its session in actor; a patch naming default_assignee or proven_sessions false is written as the person the credential acts for instead, with the session that credential proved or the session query parameter names, and its actor is ignored. default_assignee moves the person a project's unowned work lands on: who an issue created with no assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue nobody holds reaches to another person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends settings.project_default_assignee.updated naming the people; a body naming default_assignee at all, null included, needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and since a project always names a person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at every boot. default_repository sets the repository, owner/name, an issue of the project resolves to when neither the issue nor an issue above it names one: \"owner/name\" sets it, read lowercase with one trailing .git trimmed and stored under its new name where the repository was renamed, and null clears it. The default belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's proven-sessions setting on (true) or off (false): with it on, an architect's write of an issue's spec or Verification document passes only on a credential that proves the architect's session, and a role-holder publication only on one that proves legion-daemon:\u003cproject\u003e, or legion-daemon:\u003cP\u003e of another project's daemon on a broker token that names P. Turning it on makes a check stronger, so any credential that may write the project's issues turns it on and it needs no scope, a token scoped to another project included; a token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private project that it does not name. Turning it off weakens the check, so proven_sessions false needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its event names the person. A list, a default repository or a setting the project already holds changes nothing and appends no event; another appends project.updated. A body that names none of the fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null default_repository clears it), a blank default_assignee, a step that is none of the three or is named twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+    "operationId": "patchApiV2ProjectsByKey",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/PatchProjectV2Input"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProjectV2"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-authorities": [
+      {
+        "in": "body",
+        "name": "default_assignee",
+        "scopes": [
+          "person"
+        ]
+      },
+      {
+        "in": "body",
+        "name": "proven_sessions",
+        "value": "false",
+        "scopes": [
+          "person"
+        ]
+      }
+    ],
+    "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "ASSIGNEE_NOT_ALLOWED": 400,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_PROJECT": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_NOT_FOUND": 404,
+      "PROJECT_SCOPE": 403,
+      "PROJECT_SCOPE_DEPLOYMENT": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "project"
+  }
+}

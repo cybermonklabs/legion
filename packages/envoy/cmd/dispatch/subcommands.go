@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -163,20 +164,17 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeOpenAPIDocument runs `envoy-dispatch openapi` over the OpenAPI document of each version of
-// the API (api.RenderOpenAPI). With no flag it writes each document where the repository commits
-// it, found from the working directory; --check writes nothing at all — it renders each document
-// to memory and holds its committed artifact to it, printing, for each that differs, a unified
-// diff and then the line that names the file stale and the command that fixes it, the convention
-// packages/contracts/scripts/gen-go.ts follows for every file it generates, and exiting 1.
-// --version 1 or 2 takes that version's document alone, and --out <path>, which needs it, names
-// the file to write, or with --check to compare, in place of the committed one (- writes stdout).
+// writeOpenAPIDocument emits each version's committed path/component entries and
+// ignored JSON aggregate. --check compares the entries, detecting changed, missing
+// and extra files without writing. --version selects one version; --out selects
+// a complete document instead of entries (- writes stdout). An explicit --out
+// with --check retains the complete-document comparison and unified diff.
 func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("openapi", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	version := flags.Int("version", 0, "the version of the API whose document alone to write or check: 1 or 2; both where it is left out")
-	out := flags.String("out", "", "write the --version document to this path instead of the committed one (- for stdout); with --check, the file compared")
-	check := flags.Bool("check", false, "compare each committed document with a fresh render, write nothing, and exit 1 on a difference")
+	out := flags.String("out", "", "write the --version document to this path instead of its entries (- for stdout); with --check, compare this file")
+	check := flags.Bool("check", false, "compare committed entries with a fresh render, write nothing, and exit 1 on a difference")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -212,6 +210,19 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fix = fmt.Sprintf("envoy-dispatch openapi --version %d --out %s", file.Version, path)
 		}
+		if *out == "" {
+			if *check {
+				if err := openapifiles.Check(path, file.Bytes); err != nil {
+					fmt.Fprintln(stderr, err)
+					stale = true
+				}
+				continue
+			}
+			if err := openapifiles.Write(path, file.Bytes); err != nil {
+				fmt.Fprintf(stderr, "openapi: %v\n", err)
+				return 1
+			}
+		}
 		switch {
 		case *check:
 			committed, err := os.ReadFile(path)
@@ -234,7 +245,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			fmt.Fprint(stdout, diff)
-			fmt.Fprintf(stderr, "%s is stale: run `%s` and commit the result.\n", path, fix)
+			fmt.Fprintf(stderr, "%s is stale: run `%s`.\n", path, fix)
 			stale = true
 		case path == "-":
 			if _, err := stdout.Write(file.Bytes); err != nil {
@@ -254,11 +265,8 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// committedOpenAPIPath finds where the repository commits the document at relative, a path from
-// the repository root, by walking up from the working directory to the first directory that holds
-// its parent directory, so `openapi` reads and writes the same file whether it is run from the
-// repository root or from a package in it, and writes a document the repository does not hold
-// yet where it belongs.
+// committedOpenAPIPath locates an aggregate's output path beside its committed
+// entry directory by walking up to the repository's schemas directory.
 func committedOpenAPIPath(relative string) (string, error) {
 	directory, err := os.Getwd()
 	if err != nil {

@@ -1285,7 +1285,7 @@ broken="$work/broken-scripts"
 mkdir -p "$broken"
 cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/postgres_service_steps.py" "$script_dir/bun_test_steps.py" \
   "$script_dir/bun_test_record.py" "$script_dir/ci_workflow_rules.py" \
-  "$script_dir/ci_router_outputs.py" "$script_dir/ci_ok_classes.py" "$broken/"
+  "$script_dir/ci_ok_classes.py" "$broken/"
 printf '#!/usr/bin/env bash\necho "no settings here" >&2\nexit 3\n' > "$broken/postgres-service-settings.sh"
 root="$work/broken-settings"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows"

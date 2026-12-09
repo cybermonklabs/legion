@@ -9,6 +9,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # GOPROXY), so the target runs outside the sandbox. tar-pin-verdict.test.ts parses the tar row of
 # .github/ci-tools.yaml (//:reads_scripts_e2e_lib); claude-backend-choices.test.ts reads
 # testnats.HubImage from nats.go.
+# dispatch-keyed-comment.test.ts reads the assembled OpenAPI document through route-answers.ts.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -19,6 +20,7 @@ bun_test(
             "worker-tar.test.ts",
         ],
     ),
+    before = GEN_API,
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
@@ -55,6 +57,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job lint: "Check every NATS server a script starts or installs is one the floor takes" (`bun

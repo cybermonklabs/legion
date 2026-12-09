@@ -1,0 +1,234 @@
+{
+  "put": {
+    "description": "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or rejected is closed. {state: open} reopens a resolved thread root, which needs the person scope (a resolved reply or ask thread's comment is 400 INVALID_COMMENT). {state: accepted} accepts a suggestion, which needs the person scope: its replacement is applied to the live document and a version is named after the comment, and the answer carries lost, whether the document already lacks the accepted text (null when the check reached no verdict); an anchor the document no longer holds is recorded orphaned and refused. {state: rejected} rejects a suggestion, which needs the person scope, and removes its mark. Accepting an unanchored suggestion, and accepting or rejecting a comment with no suggestion, are 400 INVALID_SUGGESTION. A suggestion already accepted or rejected is a thread resolved by whoever decided it: accepting, rejecting or resolving it is 409 ALREADY_ACTIONED, but for the body equal to its state from the person who decided it. A body equal to the comment's present state, from the caller who set it, answers 200 and writes nothing (an accept's answer with lost null), and {state: resolved} from the person who accepted or rejected a suggestion is such a body; an open thread records no setter, so a body of open on an open thread writes nothing whoever sends it. Answers the comment; 400 STATE_INVALID for any other state, 409 ISSUE_CLOSED on a closed issue for every body but one that writes nothing and a resolve of a decided suggestion, 404 COMMENT_NOT_FOUND.",
+    "operationId": "putApiV2CommentsByIdState",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "discriminator": {
+              "mapping": {
+                "accepted": "#/components/schemas/CommentStateInput",
+                "open": "#/components/schemas/CommentStateInput",
+                "rejected": "#/components/schemas/CommentStateInput",
+                "resolved": "#/components/schemas/ResolveCommentStateInput"
+              },
+              "propertyName": "state"
+            },
+            "oneOf": [
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CommentStateInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "accepted",
+                          "open",
+                          "rejected"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ResolveCommentStateInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "resolved"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CommentWithTrees"
+                },
+                {
+                  "$ref": "#/components/schemas/AcceptSuggestionResponse"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EditLostError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-authorities": [
+      {
+        "in": "body",
+        "name": "state",
+        "value": "open",
+        "scopes": [
+          "person"
+        ]
+      },
+      {
+        "in": "body",
+        "name": "state",
+        "value": "accepted",
+        "scopes": [
+          "person"
+        ]
+      },
+      {
+        "in": "body",
+        "name": "state",
+        "value": "rejected",
+        "scopes": [
+          "person"
+        ]
+      }
+    ],
+    "x-refusal-codes": {
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ALREADY_ACTIONED": 409,
+      "ANCHOR_ORPHANED": 409,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "COMMENT_NOT_FOUND": 404,
+      "DOCUMENT_UNLOADABLE": 409,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_ASK_BLOCK": 400,
+      "INVALID_CI_CHECK": 400,
+      "INVALID_COMMENT": 400,
+      "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
+      "INVALID_OP": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_SUGGESTION": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_CLOSED": 409,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "POST_DELETED": 409,
+      "PROJECT_SCOPE": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STATE_INVALID": 400,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "project"
+  }
+}

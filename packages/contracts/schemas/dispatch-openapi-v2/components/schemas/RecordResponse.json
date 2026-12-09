@@ -1,0 +1,116 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approver": {
+      "type": "string"
+    },
+    "decided": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RecordDecisionResp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dispatch_scopes": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "enrollment": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RecordEnrollmentResp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "identifiers": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "lifetime_seconds": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "machine_account": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "record_id": {
+      "type": "string"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "rules_version": {
+      "type": "string"
+    },
+    "service": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session": {
+      "$ref": "#/components/schemas/CredentialSession"
+    },
+    "state": {
+      "type": "string"
+    },
+    "thumbprint": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "record_id",
+    "kind",
+    "state",
+    "approver",
+    "machine_account",
+    "thumbprint",
+    "enrollment",
+    "session",
+    "identifiers",
+    "service",
+    "dispatch_scopes",
+    "reason",
+    "lifetime_seconds",
+    "rules_version",
+    "expires_at",
+    "requested_at",
+    "decided"
+  ],
+  "type": "object"
+}

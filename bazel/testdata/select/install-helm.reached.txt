@@ -1,0 +1,12 @@
+# changed: .github/actions/install-helm/action.yml
+# bazel/affected.sh's stdout for the same run: the tests among the labels of install-helm.bazel-diff.txt
+//.github/ci/jobs:envoy-go-checks_steps
+//.github/ci/jobs:tool-fallback_steps
+//.github/scripts:actionlint
+//.github/scripts:check_workflow_files
+//.github/scripts:ci_citations_test
+//.github/scripts:ci_router_carry_test
+//.github/scripts:ci_router_outputs_test
+//.github/scripts:go_test_step_expansion_test
+//packages/daemon/internal/textcheck:textcheck_test
+//scripts/e2e/lib:bun_test_nats_image

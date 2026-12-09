@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "message": {
+      "$ref": "#/components/schemas/MessageWithTrees"
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/MessageWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "message",
+    "replies"
+  ],
+  "type": "object"
+}

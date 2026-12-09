@@ -1,0 +1,76 @@
+{
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReasoningAuthor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "early_warning": {
+      "type": "string"
+    },
+    "heading": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "lens": {
+      "type": "string"
+    },
+    "prevented_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "prevention": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "id",
+    "lens",
+    "heading",
+    "early_warning",
+    "prevention",
+    "prevented_by",
+    "author",
+    "created_at",
+    "state",
+    "visibility"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,117 @@
+{
+  "properties": {
+    "anchor": {
+      "$ref": "#/components/schemas/Anchor"
+    },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "dismissed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "document": {
+      "$ref": "#/components/schemas/OpenAskDocument"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue": {
+      "$ref": "#/components/schemas/OpenAskIssue"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "priority": {
+      "type": "integer"
+    },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "read_through": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "reply": {
+      "$ref": "#/components/schemas/MyReplyReply"
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "root_author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "session": {
+      "$ref": "#/components/schemas/MyReplySession"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "subject_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "thread_id": {
+      "type": "string"
+    },
+    "unread": {
+      "type": "boolean"
+    },
+    "unread_count": {
+      "type": "integer"
+    },
+    "unread_reply_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "thread_id",
+    "kind",
+    "ref",
+    "resolved_priority",
+    "priority_from",
+    "subject",
+    "reply",
+    "unread",
+    "unread_count"
+  ],
+  "type": "object"
+}

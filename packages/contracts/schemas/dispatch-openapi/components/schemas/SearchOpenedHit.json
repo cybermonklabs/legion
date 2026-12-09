@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "opened_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "rank": {
+      "type": "integer"
+    },
+    "search_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "search_id",
+    "rank",
+    "kind",
+    "id",
+    "opened_at"
+  ],
+  "type": "object"
+}

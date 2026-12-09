@@ -272,7 +272,7 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
         folded.update(hashlib.sha256(path.read_bytes()).hexdigest().encode())
         folded.update(b"\0")
     if image is not None and source.as_posix() != ".github/docker/browser.Dockerfile":
-        folded.update(b".github/ci-tools.yaml#pgdg-key\0")
+        folded.update(b".github/ci-tools.yaml" b"#pgdg-key\0")
         folded.update(hashlib.sha256(preparation_key_row()).hexdigest().encode())
         folded.update(b"\0")
     return folded.hexdigest()

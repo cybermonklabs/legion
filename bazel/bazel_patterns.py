@@ -107,6 +107,21 @@ def query(text, output="label"):
     return list(query_lines(text, output=output))
 
 
+def query_rules(text, fields):
+    """Rules keyed by label, retaining their kind and the requested string-list attributes.
+    Stream one rule at a time; callers that only need tags do not retain sources or data."""
+    rules = {}
+    for line in query_lines(text, output="streamed_jsonproto"):
+        target = json.loads(line)
+        rule = target.get("rule")
+        if target.get("type") != "RULE" or not rule:
+            continue
+        attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
+                      if a["name"] in fields}
+        rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in fields}}
+    return rules
+
+
 def expression(patterns):
     """The patterns as one query, read left to right as a command line reads them."""
     text = ""
@@ -114,6 +129,21 @@ def expression(patterns):
         word = json.dumps(pattern[1:] if pattern.startswith("-") else pattern)
         text = f"({text} {'-' if pattern.startswith('-') else '+'} {word})" if text else word
     return text
+
+
+def named_labels(configuration):
+    """Positive, non-wildcard labels across all sets, as Configuration.NamedLabels reads them."""
+    named = set()
+    for pattern_set in configuration["pattern_sets"]:
+        for pattern in pattern_set["patterns"]:
+            if pattern.startswith("-") or "..." in pattern:
+                continue
+            package, colon, name = pattern.partition(":")
+            if not colon:
+                name = package.rsplit("/", 1)[-1]
+            if name not in ("all", "*", "all-targets", ""):
+                named.add(f"{package}:{name}")
+    return named
 
 
 def path_of(label):
@@ -176,3 +206,12 @@ class Graph:
                 return None
             held = held - named if negative else held | named
         return held
+
+    def tests(self, patterns, named, manual):
+        """Test labels requested for execution or compilation, with the planner's manual rule.
+        A suite or an unfamiliar pattern falls back to Bazel; an unreadable query raises
+        QueryFailed. `named` spans the configuration, not just this pattern set."""
+        labels = self.evaluate(patterns, every_positive_names=True)
+        if labels is None:
+            labels = set(query(f"tests({expression(patterns)})"))
+        return labels - (manual - named)

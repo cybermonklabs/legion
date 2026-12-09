@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "rank": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "text",
+    "rank",
+    "state",
+    "visibility"
+  ],
+  "type": "object"
+}

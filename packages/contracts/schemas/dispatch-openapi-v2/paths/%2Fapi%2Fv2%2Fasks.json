@@ -1,0 +1,228 @@
+{
+  "get": {
+    "description": "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, resolved or all. project=\u003ckey\u003e, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or \u003cemail\u003e keeps the asks waiting on that person, resolved as each ask is read: the person the question was handed to, then the issue's assignee, then the project's default assignee (an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. author_session=\u003csession\u003e keeps one session's own asks. from and to (RFC3339) window created_at, from inclusive and to exclusive. source=\u003ckind\u003e:\u003cid\u003e (kind artifact, ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text names, of every state where no state is given; the document's id is beside the page as document, a source on no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 INVALID_QUERY). The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the caller's mark on it. sort=priority (the default: the issue's priority, unset last, then whose turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest first), each reversed after a -. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; {items, total, limit, offset, count, waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent count the rows among them whose state is open by whose turn it is (under state=open, the open asks on open issues and project documents; under another state, every ask of state open it keeps, one on a closed issue among them), and as_of the database time the read was made at.",
+    "operationId": "getApiV2Asks",
+    "parameters": [
+      {
+        "name": "limit",
+        "in": "query",
+        "description": "1 to 20 (default 20) with include=thread, which renders each listed row.",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "state",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "open",
+            "answered",
+            "resolved",
+            "all"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "project",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "waiting_on",
+        "in": "query",
+        "schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "const": "none"
+            }
+          ]
+        }
+      },
+      {
+        "name": "author_session",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "source",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "include",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "thread",
+              "mark"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "sort",
+        "in": "query",
+        "schema": {
+          "default": "priority",
+          "enum": [
+            "priority",
+            "-priority",
+            "created_at",
+            "-created_at"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AskListV2"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-authorities": [
+      {
+        "in": "query",
+        "name": "waiting_on",
+        "value": "me",
+        "scopes": [
+          "person"
+        ]
+      },
+      {
+        "in": "query",
+        "name": "include",
+        "value": "mark",
+        "scopes": [
+          "person"
+        ]
+      }
+    ],
+    "x-list": {
+      "default_limit": 50,
+      "max_limit": 200,
+      "min_limit": 1
+    },
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "APPROVE_ONLY_TOKEN": 403,
+      "ASSIGNEE_NOT_ALLOWED": 400,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_LIMIT": 400,
+      "INVALID_OFFSET": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-time-fields": [
+      "created_at"
+    ]
+  }
+}
