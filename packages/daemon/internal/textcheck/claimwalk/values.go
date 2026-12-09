@@ -20,10 +20,11 @@ import (
 // unchanged SQL field of a migration. Unread integer and boolean values can
 // be displayed by an approved formatter; unread strings cannot be part of
 // SQL. A reason is retained until SQL consumes it. A migration's field holds
-// no constant, no element and no reason, yet it is no empty value: a binary
-// operation on it, its len and cap, an index of it, an append of its bytes,
-// a slice that changes it and an outside reader of it give an unread value
-// (migrationOperationSSA).
+// no constant, no element and no reason, yet it is no empty value: the walk
+// knows neither its characters nor its length, so a binary operation on it,
+// its len and cap, an index of it, an append of its bytes, a slice that
+// changes it (migrationSliceSSA) and an outside reader of it each give an
+// unread value. Only the field unchanged keeps its Migrations entry.
 type ssaData struct {
 	constant  constant.Value
 	elements  []ssaData
@@ -568,6 +569,21 @@ func unarySSAData(value *ssa.UnOp, data ssaData, sizes types.Sizes) ssaData {
 		return out
 	}
 	data.constant = known
+	return data
+}
+
+// migrationSliceSSA is the data of value, a slice of data, a migration's SQL
+// field, where the caller reads value's low bound as low, known where
+// lowKnown, and as a known 0 where value has none. Only a slice with no high
+// bound and a known low bound of 0 leaves the field unchanged, so only its
+// result keeps the Migrations entry, with the slice's type. Any other slice
+// can cut the field, whose characters and length the walk does not know, and
+// gives an unread value (migrationOperationSSA).
+func migrationSliceSSA(value *ssa.Slice, data ssaData, low int, lowKnown bool) ssaData {
+	if value.High != nil || !lowKnown || low != 0 {
+		return unknownSSAData(value, migrationOperationSSA("a slice"))
+	}
+	data.typ = value.Type()
 	return data
 }
 
@@ -1726,11 +1742,7 @@ func (r *ssaValueReader) slice(value *ssa.Slice, frame *ssaReadFrame) ([]ssaAlte
 		}
 		low, lowKnown := bound(value.Low, 0)
 		if data.migration != "" {
-			if value.High != nil || !lowKnown || low != 0 {
-				*data = unknownSSAData(value, migrationOperationSSA("a slice"))
-			} else {
-				data.typ = value.Type()
-			}
+			*data = migrationSliceSSA(value, *data, low, lowKnown)
 			continue
 		}
 		text, isText := data.string()

@@ -628,7 +628,7 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 		case token.NOT, token.SUB, token.XOR:
 			return ssaRuntimeValue{data: unarySSAData(value, operand.data, r.program.sizes)}, nil
 		}
-		return unknown("an unread unary operand")
+		return unknown("a receive from a channel")
 	case *ssa.BinOp:
 		a, err := read(value.X)
 		if err != nil {
@@ -726,11 +726,7 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 		}
 		if base.data.migration != "" {
 			low, lowKnown := bound(value.Low, 0)
-			if value.High != nil || !lowKnown || low != 0 {
-				return unknown(migrationOperationSSA("a slice"))
-			}
-			base.data.typ = value.Type()
-			return base, nil
+			return ssaRuntimeValue{data: migrationSliceSSA(value, base.data, low, lowKnown)}, nil
 		}
 		address, length, capacity := base.address, 0, 0
 		lowBase := 0

@@ -549,31 +549,36 @@ func TestSSAMigrationSQLContentsAreUnread(t *testing.T) {
 }
 
 // Only a slice with no high bound and an absent or known-zero low bound
-// leaves migration SQL unchanged. Other slices refuse instead of claiming
-// that the send still carries the embedded migration's whole SQL.
+// leaves migration SQL unchanged. Other slices, a nonzero or unread low
+// bound's among them, refuse instead of claiming that the send still
+// carries the embedded migration's whole SQL.
 func TestSSAMigrationSlicesKeepOnlyUnchangedSQL(t *testing.T) {
 	t.Parallel()
 	for _, execute := range []bool{false, true} {
 		for _, tc := range []struct {
-			name, cut string
-			unchanged bool
+			// declare declares the variables that cut reads, in the function
+			// that cuts the SQL, and imports names the packages declare calls.
+			name, imports, declare, cut string
+			unchanged                   bool
 		}{
-			{"empty high bound", "[:0]", false},
-			{"empty explicit bounds", "[0:0]", false},
-			{"whole SQL", "[:]", true},
-			{"zero low bound", "[0:]", true},
+			{name: "empty high bound", cut: "[:0]"},
+			{name: "empty explicit bounds", cut: "[0:0]"},
+			{name: "whole SQL", cut: "[:]", unchanged: true},
+			{name: "zero low bound", cut: "[0:]", unchanged: true},
+			{name: "nonzero low bound", cut: "[1:]"},
+			{name: "unread low bound", imports: "\t\"strconv\"\n", declare: "n, _ := strconv.Atoi(\"1\")\n\t", cut: "[n:]"},
 		} {
 			t.Run(fmt.Sprintf("%s/finite execution=%t", tc.name, execute), func(t *testing.T) {
 				t.Parallel()
-				pick, sql := "", "migration.SQL"+tc.cut
+				pick, declare, sql := "", tc.declare, "migration.SQL"+tc.cut
 				if execute {
-					pick = "func pick(sql string) string {\n\tfor i := 0; i < 1; i++ { sql = sql" + tc.cut + " }\n\treturn sql\n}\n"
-					sql = "pick(migration.SQL)"
+					pick = "func pick(sql string) string {\n\t" + tc.declare + "for i := 0; i < 1; i++ { sql = sql" + tc.cut + " }\n\treturn sql\n}\n"
+					declare, sql = "", "pick(migration.SQL)"
 				}
 				send := "tx.Exec(ctx, " + sql + ")"
-				store := "package store\nimport \"example/internal/store/migrations\"\n" +
+				store := "package store\nimport (\n\t\"example/internal/store/migrations\"\n" + tc.imports + ")\n" +
 					"type querier interface { Exec(any, string, ...any) }\n" + pick +
-					"func apply(ctx any, tx querier, migration migrations.Migration) {\n\t" + send + "\n}\n" +
+					"func apply(ctx any, tx querier, migration migrations.Migration) {\n\t" + declare + send + "\n}\n" +
 					"func Migrate(ctx any, tx querier) {\n\tall, _ := migrations.All()\n\tfor _, migration := range all { apply(ctx, tx, migration) }\n}\n"
 				root := plantSSA(t, map[string]string{
 					"internal/store/migrations/migration.go": "package migrations\ntype Migration struct { SQL string }\nfunc All() ([]Migration, error) { return []Migration{{SQL: \"create table issues (key text)\"}}, nil }\n",
