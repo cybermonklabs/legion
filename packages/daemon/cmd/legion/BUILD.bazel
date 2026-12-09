@@ -381,19 +381,6 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
-exports_files(
-    [
-        "awaiting_summary_extract.txt",
-        "troubleshooting_refusals_extract.txt",
-        "waiting_line_block_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
 filegroup(
     name = "files_testdata_gh_help_all",
     srcs = glob(["testdata/gh-help/**"]),

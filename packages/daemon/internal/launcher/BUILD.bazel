@@ -204,14 +204,3 @@ go_test_part(
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
 )
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "testpg_disk_doc_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)

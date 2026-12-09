@@ -101,13 +101,10 @@ exports_files(
 exports_files(
     [
         "src/content/docs/legion/concepts.md",
-        "src/content/docs/legion/running-legion.md",
         "src/content/docs/legion/troubleshooting.md",
-        "src/content/docs/legion/using-legion.md",
         "src/content/docs/legion/walkthrough.md",
     ],
     visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
 )
@@ -121,9 +118,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/internal/dispatch/processes:__pkg__",
-        "//packages/envoy/internal/dispatch/store:__pkg__",
-        "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )
 

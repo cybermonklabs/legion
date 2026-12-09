@@ -305,15 +305,3 @@ go_test(
         "@io_k8s_client_go//util/flowcontrol",
     ],
 )
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "eviction_doc_extract.txt",
-        "reclaim_doc_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)

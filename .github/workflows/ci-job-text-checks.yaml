@@ -13,8 +13,8 @@ name: CI job text-checks
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# What runs here is the tests whose subject is text: a guide's wording against the code it
-# pins, a file copied from one tree to another, the imports a package may have, the Dispatch
+# This job runs static source and credential checks: a file copied from one tree to another,
+# the imports a package may have, the Dispatch
 # API's static source checks - its source guards and one_expression_guard_test.go -
 # which read the module's own source, and the two pure pins of the daemon's supervise table,
 # which read that package's own source and, with it, the source of every package it imports,
@@ -36,11 +36,9 @@ name: CI job text-checks
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
 #
-# A reached test always runs: these tests read files outside their own modules - a guide under
-# docs/, a skill under skills/, the committed extract beside the code it pins - and each one's
-# target names those files in its data, so Bazel reaches the test when one of them changes; the ci
-# configuration also sets --nocache_test_results (.bazelrc), so a reached test is run, never read
-# from a cache.
+# A reached test always runs: Bazel reaches tests through their declared file inputs, including
+# files named in a target's data. The ci configuration also sets --nocache_test_results (.bazelrc),
+# so a reached test is run, never read from a cache.
 #
 # The job's checks run at the same time: each is a target of the one unit, and bazel test runs the
 # reached targets beside each other, so no step here queues through .github/scripts/harness-pool.sh

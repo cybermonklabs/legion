@@ -1062,18 +1062,6 @@ go_test_part(
 # keep
 exports_files(
     [
-        "upgrade_architect_entry_way_back_extract.txt",
-        "upgrade_way_back_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         "awaiting_catchup.go",
     ],
     visibility = [

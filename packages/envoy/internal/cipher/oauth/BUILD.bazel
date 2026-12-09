@@ -144,14 +144,3 @@ exports_files(
         "//packages/cipher-client:__pkg__",
     ],
 )
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "claims_doc_extract.txt",
-    ],
-    visibility = [
-        "//packages/envoy/internal/textcheck:__pkg__",
-    ],
-)

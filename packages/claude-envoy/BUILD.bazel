@@ -212,17 +212,6 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".changes/unreleased/pr2989-Changed-20261108-074111.yaml",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)
-
 # The package's changelog configuration and the fragments it has not released, for the check that
 # renders each fragment (//.github/scripts:release_push_fold_check).
 filegroup(
