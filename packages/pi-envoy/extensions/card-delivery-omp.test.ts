@@ -2,9 +2,14 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { LISTENER_CALL_ATTEMPTS, LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
+import {
+  LISTENER_CALL_ATTEMPTS,
+  LISTENER_CALL_TIMEOUT_MS,
+  type SessionAnswer,
+} from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import {
   type Block,
   type Cleanup,
@@ -16,6 +21,7 @@ import {
   newestMessage,
   ompNatsGuard,
   ompRoot,
+  ownMessages,
   type Request,
   sendRelayFrame,
   serveStandin,
@@ -95,26 +101,30 @@ function forwardedRoleEnvelope(summary: string, label: string): string {
 }
 
 /**
- * A person's direct Send to session `sid` from Dispatch's Agents page, as the listener hands the
- * session its delivery frame (envoy.test.ts's `directDispatchEnvelope`): no issue, the person as
- * the event's actor, attempt 1 in `mode`.
+ * A person's message targeted at session `sid`, as the listener hands the session its delivery
+ * frame (envoy.test.ts's `directDispatchEnvelope`): the person as the event's actor, attempt 1 in
+ * `mode`. With no `issueKey` it is a direct Send from Dispatch's Agents page, which the session
+ * takes as the user's own turn; with one it is a message on that issue, which no session takes
+ * as a turn (`acceptUserTurn` takes a direct message alone), so the session shows it as a card.
  */
-function directDispatchEnvelope(
+function dispatchMessageEnvelope(
   sid: string,
   messageID: string,
   body: string,
   label: string,
-  mode: "btw" | "steer"
+  mode: "btw" | "steer",
+  issueKey: string | null = null
 ): string {
   const actor = { id: "alice", kind: "user" };
+  const kind = issueKey === null ? "send" : "message";
   return JSON.stringify({
-    dedupe_key: `send-${label}`,
-    event_id: `dispatch-send-${label}`,
+    dedupe_key: `${kind}-${label}`,
+    event_id: `dispatch-${kind}-${label}`,
     issued_at: Date.now(),
     payload: JSON.stringify({
       event: {
         actor,
-        issue_key: null,
+        issue_key: issueKey,
         payload: {
           author: actor,
           body,
@@ -122,7 +132,7 @@ function directDispatchEnvelope(
           deliveries: [],
           id: messageID,
           in_reply_to: null,
-          issue_key: null,
+          issue_key: issueKey,
           target: `session:${sid}`,
         },
         type: "message.created",
@@ -133,8 +143,145 @@ function directDispatchEnvelope(
     source: "dispatch",
     source_event_id: "1",
     topic: `notifications.agent.${sid}`,
-    trace_id: `send-${label}`,
+    trace_id: `${kind}-${label}`,
   });
+}
+
+/** The issue a case's message on an issue, and its comment, are on. */
+const ISSUE = { key: "CARD-1", title: "The card delivery work" } as const;
+
+/** A person's message a case names before Dispatch lists it or its frame reaches the session:
+ *  its Dispatch id, and its body, a marker no other text of the case holds. */
+interface PersonMessage {
+  readonly id: string;
+  readonly body: string;
+}
+
+/** A new person's message whose body is `<kind>-<label>-<8 hex>`. */
+function personMessage(kind: string, label: string): PersonMessage {
+  return { id: randomUUID(), body: `${kind}-${label}-${randomUUID().slice(0, 8)}` };
+}
+
+const MINUTE = 60_000;
+
+/** A person's comment on ISSUE, written `minutesAgo` minutes ago, as Dispatch lists it for a
+ *  session the issue reaches (`commented_on_an_issue`; `place` in
+ *  packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go): an item that is no
+ *  person's message to the session, which every list keeps. Its text is a marker of its own. */
+function commentItem(minutesAgo: number): SessionAnswer {
+  const id = randomUUID();
+  return {
+    kind: "comment",
+    relation: "commented_on_an_issue",
+    id,
+    at: new Date(Date.now() - minutesAgo * MINUTE).toISOString(),
+    author: { kind: "user", id: "bob" },
+    text: `COMMENT-${randomUUID().slice(0, 8)}: the queue needs an index.`,
+    owner: { issue: { key: ISSUE.key, title: ISSUE.title } },
+    ref: `dispatch://${ISSUE.key}/comment/${id}`,
+    href: `/issues/${ISSUE.key}/comments/${id}`,
+  };
+}
+
+/** A message in Dispatch's answers response. `onIssue` gives it an issue owner and address;
+ *  otherwise it links to the session's conversation. `targeted` marks a message addressed to
+ *  the session; an ordinary issue message has no such field, as on older Dispatch builds. */
+function messageItem(
+  sid: string,
+  message: PersonMessage,
+  minutesAgo: number,
+  options: { readonly onIssue?: boolean; readonly targeted?: true }
+): SessionAnswer & { readonly targeted?: true } {
+  return {
+    kind: "message",
+    relation: "sent_you_a_message",
+    id: message.id,
+    at: new Date(Date.now() - minutesAgo * MINUTE).toISOString(),
+    author: { kind: "user", id: "alice" },
+    text: message.body,
+    ...(options.targeted === true ? { targeted: true as const } : {}),
+    ...(options.onIssue
+      ? {
+          owner: { issue: { key: ISSUE.key, title: ISSUE.title } },
+          ref: `dispatch://${ISSUE.key}/message/${message.id}`,
+          href: `/issues/${ISSUE.key}/messages/${message.id}`,
+        }
+      : { owner: null, ref: null, href: `/agents/${encodeURIComponent(sid)}/live` }),
+  };
+}
+
+/** The texts of a request message: its string content, or each of its text blocks. */
+function textsOf(message: unknown): string[] {
+  if (typeof message !== "object" || message === null || !("content" in message)) return [];
+  const { content } = message;
+  if (typeof content === "string") return [content];
+  return (Array.isArray(content) ? content : []).flatMap((block: unknown) =>
+    typeof block === "object" && block !== null && "text" in block && typeof block.text === "string"
+      ? [block.text]
+      : []
+  );
+}
+
+/** Whether a request message is a list of what people wrote to the session: a user message whose
+ *  first text starts with SESSION_ANSWERS_MARKER. */
+function isAnswersList(message: unknown): boolean {
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    "role" in message &&
+    message.role === "user" &&
+    textsOf(message)[0]?.startsWith(SESSION_ANSWERS_MARKER) === true
+  );
+}
+
+/** The lists of what people wrote that a Messages request carries, oldest first, each its texts
+ *  joined, read from the request's own messages (`ownMessages`). */
+function answersLists(request: Request): string[] {
+  return ownMessages(request.body)
+    .filter(isAnswersList)
+    .map((message) => textsOf(message).join("\n"));
+}
+
+/** A Messages request's new input: its own messages after its last reply (`role: "assistant"`),
+ *  or all of them where it has none, but its lists of what people wrote, as one string. */
+function newInput(request: Request): string {
+  const messages = ownMessages(request.body);
+  const reply = messages.findLastIndex(
+    (message) =>
+      typeof message === "object" &&
+      message !== null &&
+      "role" in message &&
+      message.role === "assistant"
+  );
+  return JSON.stringify(messages.slice(reply + 1).filter((message) => !isAnswersList(message)));
+}
+
+/**
+ * Checks that the request carries at least one list and every list holds all `kept` texts.
+ * No list may hold an `absent` body, which `why` describes. A failure names the request,
+ * counted from 1, and includes the list text around each unexpected body.
+ */
+function expectLists(
+  turn: Turn,
+  kept: readonly string[],
+  absent: readonly string[] = [],
+  why = ""
+): void {
+  const request = `the session's request ${turn.index + 1}`;
+  const lists = answersLists(turn.request);
+  expect(lists.length, `${request} carries no list of what people wrote`).toBeGreaterThan(0);
+  for (const list of lists) {
+    for (const text of kept) {
+      expect(list, `a list of ${request} lost a preserved item`).toContain(text);
+    }
+  }
+  const holding = absent.flatMap((marker) =>
+    lists.flatMap((list) => {
+      const at = list.indexOf(marker);
+      return at === -1 ? [] : [list.slice(Math.max(0, at - 240), at + marker.length + 80)];
+    })
+  );
+  expect(holding, `${request}: a list holds ${why}`).toEqual([]);
 }
 
 /** One Messages request the stand-in holds until the test answers it. */
@@ -156,6 +303,8 @@ const RpcStateSchema = z.object({
 /** A running session with pi-envoy, a real NATS connection to it, and what it sent the stand-in. */
 interface CardSession {
   readonly root: string;
+  /** The session id the session registered with the listener, which its frames are relayed to. */
+  readonly sid: string;
   /** Every Messages request so far, in arrival order. */
   readonly turns: readonly Turn[];
   /** Every RPC frame so far, in order. */
@@ -164,8 +313,16 @@ interface CardSession {
   nextTurn(what: string): Promise<Turn>;
   /** Publishes a card and resolves once the session's subscription has taken its frame. */
   card(label: string): Promise<string>;
-  /** Publishes a person's Send and resolves once the session asked Dispatch to accept it. */
-  send(label: string): Promise<string>;
+  /** Publishes a person's Send, `message` or one minted from `label`, and resolves with its body
+   *  once the session asked Dispatch to accept it. */
+  send(label: string, message?: PersonMessage): Promise<string>;
+  /** Publishes `message` as a person's message on ISSUE targeted at the session, in `steer`, and
+   *  resolves once the session's subscription has taken its frame: the session shows it as a
+   *  card. */
+  issueMessage(label: string, message: PersonMessage): Promise<void>;
+  /** Makes Dispatch's answers route list `items`, newest first, from the next read on; it lists
+   *  none until a case calls this. */
+  listAnswers(items: readonly SessionAnswer[]): void;
   /**
    * Relays one late BTW to the session as the listener relays a session's consumer, and resolves
    * with the body it carries once the session has answered the frame `done`: the card is written.
@@ -251,6 +408,8 @@ async function startSession(
   let setupHold = holdSetup ? Promise.withResolvers<void>() : undefined;
   const releaseSetup = setupHold?.resolve ?? (() => undefined);
   const turns: Turn[] = [];
+  /** What the answers route lists, newest first (`listAnswers`): nothing unless a case says. */
+  let answerItems: readonly SessionAnswer[] = [];
   const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       endStartup(
@@ -281,15 +440,16 @@ async function startSession(
       }
       return new Response("unavailable", { status: 503 });
     }
-    // The answers route, as a Dispatch answers it with nothing for the session: every request
-    // carries no list, so its last message is what started the turn.
+    // The answers route, as Dispatch answers it: the items the case lists, and none unless it
+    // lists some, so a request of a case that lists none carries no list, and its last message is
+    // what started the turn.
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers !== null) {
       return Response.json({
         session_id: decodeURIComponent(answers[1] ?? ""),
-        since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-        total: 0,
-        items: [],
+        since: new Date(Date.now() - 72 * 60 * MINUTE).toISOString(),
+        total: answerItems.length,
+        items: answerItems,
       });
     }
     const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);
@@ -439,6 +599,7 @@ async function startSession(
   let taken = 0;
   const session: CardSession = {
     root,
+    sid,
     turns,
     frames,
     async nextTurn(what) {
@@ -454,23 +615,30 @@ async function startSession(
       );
       return summary;
     },
-    async send(label) {
-      const body = `SEND-${label}-${randomUUID().slice(0, 8)}`;
-      const messageID = randomUUID();
-      sends.set(messageID, body);
+    async send(label, message = personMessage("SEND", label)) {
+      sends.set(message.id, message.body);
       await relayFrame(
         `the session to take Send ${label}`,
-        directDispatchEnvelope(sid, messageID, body, label, "steer")
+        dispatchMessageEnvelope(sid, message.id, message.body, label, "steer")
       );
       await until(
         `Dispatch's accept of Send ${label}`,
         () =>
-          requests.some((request) => request.path.includes(`/messages/${messageID}/deliveries/`))
+          requests.some((request) => request.path.includes(`/messages/${message.id}/deliveries/`))
             ? true
             : undefined,
         closed
       );
-      return body;
+      return message.body;
+    },
+    async issueMessage(label, message) {
+      await relayFrame(
+        `the session to take the message ${label} on ${ISSUE.key}`,
+        dispatchMessageEnvelope(sid, message.id, message.body, label, "steer", ISSUE.key)
+      );
+    },
+    listAnswers(items) {
+      answerItems = items;
     },
     async lateBtw(label) {
       const body = `BTW-${label}-${randomUUID().slice(0, 8)}`;
@@ -510,7 +678,7 @@ async function startSession(
       })();
       connection.publish(
         deliverSubject(sid),
-        codec.encode(directDispatchEnvelope(sid, randomUUID(), body, label, "btw")),
+        codec.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
         { headers: frame, reply: inbox }
       );
       await until(
@@ -981,3 +1149,141 @@ test.skipIf(skip)("a card that arrives while the session starts holds no RPC inp
   woken.reply([text("Read the startup cards.")]);
   await probe(session, woken.index + 1);
 });
+
+// What people wrote to the session (src/session-answers-context.ts) is a list every model request
+// carries, and a person's Dispatch message to the session (a Send, an Aside, a message on an issue
+// targeted at it) is in it only once the session has taken that message into its conversation: a
+// list that held it sooner would tell the model the session already has a message the host still
+// holds, or show it beside the turn that brings it. Every other item of the list stays in every
+// list. The cases read only what the host sends the model, each list being a user message whose
+// first text starts with SESSION_ANSWERS_MARKER.
+//
+// Oh My Pi's default steering mode is one at a time: the host takes one queued message per step.
+// So an RPC steer queued ahead of a person's Send holds the Send back one step: the step after the
+// held request takes the steer, the next one the Send, and only the one after that follows the
+// session's reply to it. Dispatch lists the Send from its delivery on, so each request reads it.
+test.skipIf(skip)(
+  "a person's Send that waits in the steering queue is in no request's list before the session takes it, and in the list of the request after",
+  async () => {
+    const session = await startSession();
+    const comment = commentItem(10);
+    const reference = personMessage("REFERENCE", "g");
+    const ordinary = messageItem(session.sid, reference, 5, { onIssue: true });
+    const kept = [comment.text, reference.body];
+    session.listAnswers([ordinary, comment]);
+    await session.command({ type: "prompt", message: "Start case g." });
+    const first = await session.nextTurn("the first model request");
+    expectLists(first, kept);
+
+    const steer = `STEER-${randomUUID().slice(0, 8)}`;
+    await session.command({ type: "steer", message: steer });
+    const send = personMessage("SEND", "g");
+    await session.send("g", send);
+    session.listAnswers([messageItem(session.sid, send, 0, { targeted: true }), ordinary, comment]);
+    await session.until(
+      "the steer and the Send, in that order, in the host's steering queue",
+      async () => {
+        const queued = (await session.state()).queuedMessages.steering;
+        const steerAt = queued.findIndex((chip) => chip.includes(steer));
+        const sendAt = queued.findIndex((chip) => chip.includes(send.body));
+        return steerAt !== -1 && sendAt > steerAt ? true : undefined;
+      }
+    );
+    // A tool the host runs to its end: a `bash` call is moved to the background when a message
+    // is queued, and its result starts a run of its own.
+    first.reply([call("read", { path: "." })]);
+
+    const second = await session.nextTurn("the request that takes the steer");
+    expect(newInput(second.request)).toContain(steer);
+    expect(newInput(second.request)).not.toContain(send.body);
+    expect(
+      (await session.state()).queuedMessages.steering.some((chip) => chip.includes(send.body)),
+      "the Send still waits in the steering queue"
+    ).toBe(true);
+    expectLists(second, kept, [send.body], "the Send, which still waits in the queue");
+    second.reply([call("read", { path: "." })]);
+
+    const third = await session.nextTurn("the request that takes the Send");
+    expect(newInput(third.request)).toContain(send.body);
+    expectLists(third, kept, [send.body], "the Send beside the turn that takes it");
+    third.reply([call("read", { path: "." })]);
+
+    const fourth = await session.nextTurn("the request after the session's reply to the Send");
+    expect(newInput(fourth.request)).not.toContain(send.body);
+    expectLists(fourth, kept);
+    expect(answersLists(fourth.request).at(-1)).toContain(send.body);
+    fourth.reply([text("Read the Send.")]);
+    await session.settled();
+  }
+);
+
+// Dispatch lists a person's message from the moment the listener stored it for the session, which
+// is before the session holds its frame: a session that is not running has its frames stored and
+// relayed once it runs. Here Dispatch lists a Send and a message on an issue from the start while
+// the stand-in listener relays neither frame, so the session has neither when its first request
+// reads the list. Then both frames come: the Send, which is the user's own turn and starts one of
+// its own, and, while that turn's request is held, the message on the issue, a card the host takes
+// at a step of that run.
+test.skipIf(skip)(
+  "a message whose frame has not reached the session is in no list until it is taken",
+  async () => {
+    const session = await startSession();
+    const comment = commentItem(10);
+    const reference = personMessage("REFERENCE", "h");
+    const kept = [comment.text, reference.body];
+    const send = personMessage("SEND", "h2");
+    const onIssue = personMessage("ISSUE", "h3");
+    session.listAnswers([
+      messageItem(session.sid, onIssue, 1, { onIssue: true, targeted: true }),
+      messageItem(session.sid, send, 2, { targeted: true }),
+      messageItem(session.sid, reference, 5, { onIssue: true }),
+      comment,
+    ]);
+    await session.command({ type: "prompt", message: "Start case h." });
+    const first = await session.nextTurn("the first model request");
+    expectLists(first, kept);
+    first.reply([text("Answered case h.")]);
+    await session.settled();
+
+    await session.send("h2", send);
+    const sendTurn = await session.nextTurn("the turn the Send started");
+    expect(newInput(sendTurn.request)).toContain(send.body);
+    expectLists(sendTurn, kept);
+    await session.issueMessage("h3", onIssue);
+    // The card waits as an aside for a step boundary of the run, so each request until one takes
+    // it is answered with another `read` call, and the run goes on to its next step.
+    sendTurn.reply([call("read", { path: "." })]);
+    let taking = await session.nextTurn("the request after the Send's turn");
+    for (let step = 1; ; step += 1) {
+      const tookCard = ownMessages(taking.request.body).some(
+        (message) => !isAnswersList(message) && JSON.stringify(message).includes(onIssue.body)
+      );
+      expectLists(taking, kept);
+      if (tookCard) break;
+      if (step === 3) {
+        throw new Error(`none of the ${step} requests after the Send's turn took the card`);
+      }
+      taking.reply([call("read", { path: "." })]);
+      taking = await session.nextTurn("a later step of the run, until one takes the card");
+    }
+    taking.reply([call("read", { path: "." })]);
+
+    const after = await session.nextTurn("the request after the session's reply to the card");
+    expect(newInput(after.request)).not.toContain(send.body);
+    expect(newInput(after.request)).not.toContain(onIssue.body);
+    expectLists(after, kept);
+    const newest = answersLists(after.request).at(-1);
+    expect(newest).toContain(send.body);
+    expect(newest).toContain(onIssue.body);
+    after.reply([text("Read the Send and the message on the issue.")]);
+    await session.settled();
+    // Check the pre-relay request after driving both takes, so even a failing run exercises the
+    // later request that must list both messages.
+    expectLists(
+      first,
+      kept,
+      [send.body, onIssue.body],
+      "a person's message whose frame has not reached the session"
+    );
+  }
+);
