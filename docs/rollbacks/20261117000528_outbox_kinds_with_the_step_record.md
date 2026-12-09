@@ -35,7 +35,8 @@ Run the required ways back in this order, the release that reached main last fir
 
 3. `20261208143936_step_commits.up.sql` ([Rolling back the release that names the commits of each step's run](20261208143936_step_commits.md#rolling-back-the-release-that-names-the-commits-of-each-steps-run)), where the rollback requires it.
 
-4. [The status-write-ids conversion](20261207052802_status_write_ids.md#rolling-back-the-release-that-keeps-the-identities-of-a-next-changes-writes), where recorded and absent from the destination release. Run it for each project that rolls back, with its daemon stopped and its key substituted for `<PROJECT>`.
+4. [The status-write-ids conversion](20261207052802_status_write_ids.md#rolling-back-the-release-that-keeps-the-identities-of-a-next-changes-writes), where recorded and absent from the destination release.
+   Run it for each project that rolls back, with its daemon stopped and its key substituted for `<PROJECT>`.
 
 5. `20261206053940_sign_off_wake.up.sql` ([its rollback page](20261206053940_sign_off_wake.md)), the last paragraph of that header.
 
