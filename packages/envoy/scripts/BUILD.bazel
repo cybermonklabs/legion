@@ -446,6 +446,14 @@ exports_files(
     ],
 )
 
+# TestExcerptWritesRegistrationCheckScript runs --registration-check, which uses the host's bash
+# and psql and exits before the measurement path sources any helpers.
+# keep
+exports_files(
+    ["excerpt-writes.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
+)
+
 # The forced-order runs of daemon-go (its daemon-go-legs job) and envoy-go-race (its last leg):
 # forced-order.sh copies nats-server out of the module cache, patches it with
 # internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
