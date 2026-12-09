@@ -52,8 +52,8 @@ func launchOf(t *testing.T, s specs, issue string, role claim.Role) (runtime.Spa
 
 // A role the deployment defines launches with the daemon's copy of its prompt file between the
 // headless mechanics and Legion's worker part (prompts.Composer.ComposeStep), its words in a
-// paragraph of their own; a role the deployment does not define is refused, with no prompt and
-// no panic. The test
+// paragraph of their own, and with the model its settings give it; a role the deployment does not
+// define is refused, with no prompt and no panic. The test
 // plants a marker in its own snapshot of go/worker-common.md, the part whose SEPARATE-POD line
 // tells a phase worker of its own pod, and finds that marker in the checker's prompt as a live
 // launch composes it (runtime.ComposePrompt): a planted string, so the test quotes no phrase of
@@ -74,6 +74,9 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	spec, err := launchOf(t, s, "S1-2", "checker")
 	if err != nil {
 		t.Fatalf("the checker's spawn spec: %v", err)
+	}
+	if spec.Model != "checker-model" {
+		t.Errorf("the checker's model = %q, want checker-model", spec.Model)
 	}
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
