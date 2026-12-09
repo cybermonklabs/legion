@@ -126,7 +126,10 @@ func loadStack(path string) (*stackFile, error) {
 	return &st, nil
 }
 
-// Initial command reads warn here. PID refreshes use loadStack without repeating the warning.
+// warnRetiredStackKeys warns on initial command reads of stack.json with the
+// retired ports.metrics key. Otherwise valid files with that key remain readable.
+// The warning names ports.metrics and its replacement ports.dispatch and records
+// would_refuse=true. PID refreshes use loadStack without repeating the warning.
 func warnRetiredStackKeys(path string, st *stackFile) {
 	if st == nil || len(st.Ports.Metrics) == 0 {
 		return
