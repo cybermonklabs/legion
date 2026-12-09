@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
+import { sql } from "./psql";
 
 /** The stack's two-process control server port (`e2e/harness-pool.ts`), written into the stack's
  *  record in two-process mode so a row can stop, start or restore Dispatch A or B. */
@@ -96,9 +97,40 @@ export async function stopProcess(target: DispatchProcess): Promise<void> {
 /** Kills one Dispatch process (`a` or `b`) of this worker's stack through the stack's control
  *  server: the proxy routes around it first, then its process group receives SIGKILL with no
  *  SIGTERM before it, so it stores nothing it still holds, and this resolves once it has exited.
- *  `startProcess` or `restoreProcesses` starts it again. */
+ *  `startProcess` or `restoreProcesses` starts it again.
+ *
+ *  A killed process never deregisters, and the registry prunes its row only once its heartbeat is
+ *  older than `processes.PruneAge`, so a later row of the run would still count it among the
+ *  stack's processes (`e2e/schema-switch.multiprocess.e2e.ts` reads exactly two). This deletes the
+ *  killed process's rows as that prune does (`pruneStatement` in
+ *  `internal/dispatch/processes/processes.go`), naming its instance from the line its last start
+ *  logged (`dispatch: registered this server process`). */
 export async function killProcess(target: DispatchProcess): Promise<void> {
+  const instance = registeredInstance(target);
   await postControl(`/kill/${target}`);
+  await sql(
+    `with gone as (delete from server_processes where instance = '${instance}' returning instance),
+      keywords as (delete from server_process_keyword_spec_vectors k using gone where k.instance = gone.instance),
+      excerpts as (delete from server_process_excerpts_owed_by_document e using gone where e.instance = gone.instance)
+    select count(*) from gone`
+  );
+}
+
+/** The instance Dispatch `target` registered under at its last start, from the last
+ *  `dispatch: registered this server process` line of its copied log (`processLogLines`). */
+function registeredInstance(target: DispatchProcess): string {
+  const registered = processLogLines(target)
+    .map((line) =>
+      /msg="dispatch: registered this server process" instance=([0-9a-f-]{36})(?:\s|$)/u.exec(line)
+    )
+    .filter((match) => match !== null)
+    .at(-1);
+  if (registered === undefined) {
+    throw new Error(
+      `Dispatch ${target.toUpperCase()} logged no registration, so its registry row cannot be named`
+    );
+  }
+  return registered[1] as string;
 }
 
 /** Starts one Dispatch process (`a` or `b`) of this worker's stack again on its kept port, with an

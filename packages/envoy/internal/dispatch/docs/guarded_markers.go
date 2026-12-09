@@ -174,11 +174,16 @@ type guardedLoadResult struct {
 
 type guardedLoadKey struct{}
 
+// loadRoomHistory loads room with its guarded bytes beside the kept state. The context carries a
+// sink of its own for those bytes, never a field of the result: whatever keeps that context after
+// the load would otherwise keep the loaded history reachable with it, as a losing socket preload's
+// must not be (TestALosingPreloadIsReleasedAtOnce). The sink is emptied once read.
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
-	var loaded guardedLoadResult
-	var err error
-	loaded.LoadResult, err = store.Load(context.WithValue(ctx, guardedLoadKey{}, &loaded.guarded), room)
-	return loaded, err
+	sink := new([]byte)
+	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
+	guarded := *sink
+	*sink = nil
+	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
 }
 
 // stateWithGuarded is a read-only materialization, not a durable landing. Legacy, unmarked bytes
