@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // listComments answers an issue's comment list, scoped by ?artifact= to the comments anchored
@@ -295,28 +296,80 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 // /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
 // is pgx.ErrNoRows.
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, id)
+	comment, replies, err := s.readCommentThreadRows(ctx, s.deps.Store.Pool, who, id)
 	if err != nil {
 		return commentRead{}, err
 	}
-	comments, err := s.hydrateCommentSideTables(ctx, s.deps.Store.Pool, who, []model.Comment{comment})
+	return s.shapeCommentThread(ctx, comment, replies, trees)
+}
+
+// readCommentThreadWithBlocks is readCommentThread with the comment's blocks (itemBlocks), as GET
+// /api/v2/comments/{id}?include=blocks reads them. The rows of both are read in one read-only
+// transaction at repeatable read, so the body the answer carries is the body its revision and its
+// blocks are of. A client that edits from this answer sends that revision back as base_revision
+// beside the block ids it carries: read apart, a save that committed between the two reads paired
+// the body from before it with the save's revision, and the ids carried at that revision were
+// placed on a body their editor never read. GET /api/v2/comments/{id}/body reads its body the
+// same way (readCommentBody). The answer is shaped once the transaction has ended
+// (shapeCommentThread), since the shaping reads the pool, which a request that holds a
+// transaction may not (store.ErrNestedAcquire), and the document service.
+func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *model.ItemBlocks, error) {
+	var comment model.Comment
+	var replies []model.Comment
+	var blocks model.ItemBlocks
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
+			return err
+		}
+		blocks, err = s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
+		return err
+	})
 	if err != nil {
-		return commentRead{}, err
+		return commentRead{}, nil, err
+	}
+	read, err := s.shapeCommentThread(ctx, comment, replies, trees)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	return read, &blocks, nil
+}
+
+// readCommentThreadRows is the rows readCommentThread answers, read through q: the comment id
+// names with its side tables (hydrateCommentSideTables), and every comment replying to it with
+// theirs, oldest first; a comment that does not exist is pgx.ErrNoRows.
+func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model.Actor, id string) (model.Comment, []model.Comment, error) {
+	comment, err := s.loadComment(ctx, q, id)
+	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	comments, err := s.hydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
+	if err != nil {
+		return model.Comment{}, nil, err
 	}
 	query := focusedReplyChainQuery
 	if comment.ReplyTo == nil && comment.AskID == nil {
 		query = fmt.Sprintf(replyChainQuery, "reply_to")
 	}
-	replies, err := s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
+	replies, err := s.readReplyChain(ctx, q, who, query, comment.ID)
 	if err != nil {
-		return commentRead{}, err
+		return model.Comment{}, nil, err
 	}
+	return comments[0], replies, nil
+}
+
+// shapeCommentThread is the answer readCommentThread makes of comment and its replies as
+// readCommentThreadRows read them: at a cut, what the cut leaves out of each (commentsAtTheCut),
+// the place of the comment's anchor's block (anchorBlock), and each shaped, with its display
+// trees where trees asks for them.
+func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, replies []model.Comment, trees bool) (commentRead, error) {
 	// At a cut one call reads the comment and its replies: the comment at /comment, each reply
 	// at /replies/<n>. It answers whether no record gives the block id of the comment's anchor at
 	// the cut, which anchorAtTheCut takes to leave out the place of the comment's block.
 	var undatedBlocks map[string]bool
+	var err error
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		thread := append([]model.Comment{comments[0]}, replies...)
+		thread := append([]model.Comment{comment}, replies...)
 		reply := elementsOf("/replies")
 		undatedBlocks, err = s.commentsAtTheCut(ctx, thread, func(index int) string {
 			if index == 0 {
@@ -328,15 +381,15 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			return commentRead{}, err
 		}
 	}
-	if !anchorAtTheCut(ctx, comments[0].Anchor, "/comment", undatedBlocks[comments[0].ID]) {
-		comments[0].AnchorPosition, err = s.anchorBlock(ctx, comments[0].Anchor)
+	if !anchorAtTheCut(ctx, comment.Anchor, "/comment", undatedBlocks[comment.ID]) {
+		comment.AnchorPosition, err = s.anchorBlock(ctx, comment.Anchor)
 		if err != nil {
 			return commentRead{}, err
 		}
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	read := commentRead{Replies: shapedComments(replies, reader)}
-	read.Comment.Comment = comments[0]
+	read.Comment.Comment = comment
 	read.Comment.shape(reader)
 	reader.resolve()
 	return read, nil

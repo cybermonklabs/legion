@@ -39,7 +39,7 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	if !ok {
 		return
 	}
-	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
+	answer, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, kind, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -47,20 +47,18 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// itemBlocks is comment or message id's blocks as the blocks routes answer them. A read never
-// indexes: an item owed an index, or whose index was made from another body than the one it
-// stores, answers Indexed false and no blocks, and the dashboard's editor then edits without
-// carrying block ids. Each block's text, From and To are the stored body's split
-// (itemblocks.Split), paired with the item's current block rows by position and identity hash:
-// the stored body is the one the index split, so its split holds each indexed block where the row
-// says. Were the parser to read the body otherwise since, the two disagree and the item reads as
-// not indexed, as an owed one does, until the reconciliation indexes it again.
-func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
-	stored, err := readItemBlockRows(ctx, s.deps.Store.Pool, kind, id)
+// itemBlocks is comment or message id's blocks as the blocks routes answer them, read through q:
+// the pool, or the transaction a comment's read reads the comment in (readCommentThreadWithBlocks),
+// so that its body and its blocks are of one snapshot. A read never indexes: an item owed an
+// index, or whose index was made from another body than the one it stores, answers Indexed false
+// and no blocks, and the dashboard's editor then edits without carrying block ids. Each block's
+// text, From and To are its place in the stored body (indexedBlocks).
+func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
+	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}
-	item, found, err := refs.Node(ctx, s.deps.Store.Pool, who, string(kind), id, false)
+	item, found, err := refs.Node(ctx, q, who, string(kind), id, false)
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}
@@ -70,20 +68,66 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 	}
 	answer := model.ItemBlocks{Item: item, Blocks: []model.ItemBlock{}}
 	if kind == refs.ItemComment {
-		revision := 0
-		if stored.revision != nil {
-			revision = *stored.revision
-		}
+		revision := stored.commentRevision()
 		answer.Revision = &revision
 	}
-	if stored.owed || stored.bodySHA256 == nil || *stored.bodySHA256 != itemblocks.BodySHA256(stored.body) {
+	indexed, ok, err := indexedBlocks(kind, id, stored)
+	if err != nil {
+		return model.ItemBlocks{}, err
+	}
+	if !ok {
 		return answer, nil
+	}
+	blocks := make([]model.ItemBlock, len(indexed))
+	for index, block := range indexed {
+		blocks[index] = model.ItemBlock{
+			ID:              block.row.blockID,
+			Type:            block.row.nodeType,
+			Text:            block.text,
+			Ref:             refs.BlockRef(item.Ref, block.row.blockID),
+			From:            block.from,
+			To:              block.to,
+			ChangedRevision: block.row.changedRevision,
+			ChangedAt:       block.row.changedAt,
+		}
+	}
+	embedding, err := refs.BlockEmbeddingStates(ctx, q, kind.WindowKind(), kind.WindowOwnerKey(id))
+	if err != nil {
+		return model.ItemBlocks{}, err
+	}
+	for index := range blocks {
+		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
+	}
+	answer.Indexed, answer.Blocks = true, blocks
+	return answer, nil
+}
+
+// placedBlock is one current block of an item as its stored body holds it: its block row, its
+// whole text, and where it starts and ends in the body, in UTF-16 code units (a JavaScript string
+// index).
+type placedBlock struct {
+	row      itemBlockRow
+	text     string
+	from, to int
+}
+
+// indexedBlocks is the current blocks of item id of kind as stored holds them, and false, with
+// none, where the item reads as not indexed: owed an index, indexed from another body than the one
+// it stores, or with a split that disagrees with its rows. Each block is the stored body's split
+// (itemblocks.Split) paired with the item's current block rows by position and identity hash: the
+// stored body is the one the index split, so its split holds each indexed block where the row says.
+// Were the parser to read the body otherwise since, the two disagree and the item reads as not
+// indexed, as an owed one does, until the reconciliation indexes it again. Both reads of an item's
+// blocks place them so: itemBlocks, and the body a comment's editor reads (readCommentBody).
+func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]placedBlock, bool, error) {
+	if stored.owed || stored.bodySHA256 == nil || *stored.bodySHA256 != itemblocks.BodySHA256(stored.body) {
+		return nil, false, nil
 	}
 	split := itemblocks.Split(stored.body)
 	if len(split) != len(stored.rows) {
-		return answer, nil
+		return nil, false, nil
 	}
-	blocks := make([]model.ItemBlock, len(split))
+	blocks := make([]placedBlock, len(split))
 	// UTF-16 offsets counted once over the body: each block's offsets from the end of the one before.
 	byteAt, unitAt := 0, 0
 	units := func(byteOffset int) (int, error) {
@@ -97,36 +141,19 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 	for index, block := range split {
 		row := stored.rows[index]
 		if row.position != index || row.textSHA256 != block.Hash {
-			return answer, nil
+			return nil, false, nil
 		}
 		from, err := units(block.From)
 		if err != nil {
-			return model.ItemBlocks{}, err
+			return nil, false, err
 		}
 		to, err := units(block.To)
 		if err != nil {
-			return model.ItemBlocks{}, err
+			return nil, false, err
 		}
-		blocks[index] = model.ItemBlock{
-			ID:              row.blockID,
-			Type:            row.nodeType,
-			Text:            block.Text,
-			Ref:             refs.BlockRef(item.Ref, row.blockID),
-			From:            from,
-			To:              to,
-			ChangedRevision: row.changedRevision,
-			ChangedAt:       row.changedAt,
-		}
+		blocks[index] = placedBlock{row: row, text: block.Text, from: from, to: to}
 	}
-	embedding, err := refs.BlockEmbeddingStates(ctx, s.deps.Store.Pool, kind.WindowKind(), kind.WindowOwnerKey(id))
-	if err != nil {
-		return model.ItemBlocks{}, err
-	}
-	for index := range blocks {
-		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
-	}
-	answer.Indexed, answer.Blocks = true, blocks
-	return answer, nil
+	return blocks, true, nil
 }
 
 // blockEmbedding is where the states refs.BlockEmbeddingStates read put block blockID: a block
@@ -146,6 +173,15 @@ type storedItemBlocks struct {
 	owed       bool
 	bodySHA256 *string
 	rows       []itemBlockRow
+}
+
+// commentRevision is a comment's revision as stored holds it: its block state row's, 0 while no
+// block-aware build indexed it.
+func (stored storedItemBlocks) commentRevision() int {
+	if stored.revision == nil {
+		return 0
+	}
+	return *stored.revision
 }
 
 // itemBlockRow is one current block row of an item; a message's query reads neither changed

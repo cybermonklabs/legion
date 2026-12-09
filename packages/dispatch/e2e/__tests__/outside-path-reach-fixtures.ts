@@ -51,6 +51,7 @@ import { fileURLToPath } from "node:url";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { holdRefusedPort } from "@legion/test-fixtures/refused-port";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { shellQuote } from "../../scripts/shell-quote";
 import type { Answers, Seen } from "./outside-path-reach-origin";
 
 export const script = fileURLToPath(
@@ -617,9 +618,11 @@ export function reachFixtures() {
    *  curl. */
   function pathWithCurl(answers: string): string {
     const path = pathOf("bash", "sleep");
-    writeFileSync(join(path, "curl"), `#!${bash}\n${answers}\nexec ${curlStandIn} "$@"\n`, {
-      mode: 0o755,
-    });
+    writeFileSync(
+      join(path, "curl"),
+      `#!${bash}\n${answers}\nexec ${shellQuote(curlStandIn)} "$@"\n`,
+      { mode: 0o755 }
+    );
     return path;
   }
 
@@ -647,7 +650,7 @@ export function reachFixtures() {
       `[ -d "$rounds/${name}-$round" ] || exit 70; round=$((round + 1)); done`;
     const path = pathWithCurl(
       [
-        `rounds=${rounds} log=${log} target= round=`,
+        `rounds=${shellQuote(rounds)} log=${shellQuote(log)} target= round=`,
         'case "$*" in',
         ...Object.entries(paced).map(([name, at]) => `  *telnet://${at}) target=${name} ;;`),
         "esac",
@@ -665,7 +668,7 @@ export function reachFixtures() {
       sleep,
       [
         `#!${bash}`,
-        `rounds=${rounds} log=${log}`,
+        `rounds=${shellQuote(rounds)} log=${shellQuote(log)}`,
         claim("sleep"),
         `for target in ${Object.keys(paced).join(" ")}; do`,
         `  ${untilExists('"$rounds/$target-$round/logged"')}`,

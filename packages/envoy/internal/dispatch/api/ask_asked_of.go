@@ -11,11 +11,9 @@ import (
 // Handing an ask on: PUT /api/v1/asks/{id}/asked-of, and PATCH /api/v2/asks/{id} with asked_of
 // (editAskV2).
 //
-// An ask waits on one person, and until somebody hands it on that person is the assignee of its
-// issue, or, while the issue holds nobody and on a project document, the default assignee of
-// its project (askedOfPersonExpression, the three steps every read of an ask's person shares).
-// Each route writes the first step of that expression, asks.asked_of: the person a question is
-// for, when that is not whoever the two steps below it name. The ask keeps everything else -
+// An ask waits on its explicit recipient, or its issue's assignee, or the project's default
+// assignee (askedOfPersonExpression). The recipient may be set at creation or by a hand-on.
+// Each route writes the first step of that expression, asks.asked_of. The ask keeps everything else -
 // its question, its thread, its followers - and stays open; only whose Inbox it sits in moves.
 //
 // It is a person's act, so it needs the person scope (its declaration's OAuthScopes at /api/v1,

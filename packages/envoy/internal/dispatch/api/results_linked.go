@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -60,7 +61,7 @@ const linkedPullRequestReads = 10
 // A non-nil answer is the other repository's canonical name, stored in CheckResult.CommitRepo
 // by recordResultUnderOwnerLocks. A nil answer leaves the result in the issue's repository.
 // The results read and its read-through use that stored choice (commitRepositoryOf).
-func (s *server) refuseUnknownCommit(ctx context.Context, q refs.Queryer, issueKey string, repo *string, sha string) (*string, error) {
+func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issueKey string, repo *string, sha string) (*string, error) {
 	if repo == nil {
 		return nil, nil
 	}
@@ -341,7 +342,7 @@ type linkedRepository struct {
 // `before_merge` check with, so the route and the read take one list, under the rename pairs
 // the boot read. A link to a pull request of the issue's own repository names nothing here:
 // that repository is asked about the commit before any link is read.
-func (s *server) linkedRepositories(ctx context.Context, q refs.Queryer, issueKey string) ([]linkedRepository, error) {
+func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueKey string) ([]linkedRepository, error) {
 	pulls, err := s.deps.Attributor.LinkedPullRequests(ctx, q, issueKey)
 	if err != nil {
 		return nil, err

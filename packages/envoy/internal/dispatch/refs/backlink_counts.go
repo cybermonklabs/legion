@@ -37,7 +37,7 @@ import (
 // own count, and api.queueAskDetails for every list of asks), so the two paths cannot drift.
 func BacklinkCounts(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	who model.Actor,
 	toKind string,
 	ids []string,

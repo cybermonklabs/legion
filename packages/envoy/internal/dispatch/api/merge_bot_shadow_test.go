@@ -348,13 +348,16 @@ func TestTheShadowOfADayWhoseEveryMembershipIsUnknownFailsIt(t *testing.T) {
 	for _, failure := range report.Failures {
 		kinds = append(kinds, failure.Kind)
 	}
-	if !slices.Equal(kinds, []string{shadowMembershipsUnknown, shadowGroupsNotTested, shadowNoKnownCause}) ||
+	if !slices.Equal(kinds, []string{shadowMembershipsUnknown}) ||
 		!strings.Contains(report.Failures[0].Detail, "2 merge-group runs") {
-		t.Fatalf("failures %+v, want unknown memberships, no tested proposal and no known failed cause", report.Failures)
+		t.Fatalf("failures %+v, want only unknown memberships", report.Failures)
+	}
+	if len(report.Diagnostics) != 2 || report.Diagnostics[0].Kind != shadowGroupsNotTested || report.Diagnostics[1].Kind != shadowNoKnownCause {
+		t.Fatalf("coverage facts must remain separate diagnostics: %+v", report.Diagnostics)
 	}
 }
 
-// Each missing evidence requirement and each forbidden side effect is a separate failure.
+// Verification failures and incomplete coverage are separate, fixed-code answers.
 func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	t.Parallel()
 	after := shadowAt(30, 0)
@@ -370,30 +373,38 @@ func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	unexplained.BotVerdict, unexplained.Cause = "unknown", &mergeBotShadowCauseV2{}
 	botRun := []mergeBotRunV2{{ID: 301, HeadBranch: mergeBotStagingBranches + "0193", CreatedAt: shadowAt(4, 0)}}
 	for _, row := range []struct {
-		name    string
-		groups  []mergeBotGroupV2
-		runs    []mergeBotShadowRunV2
-		botRuns []mergeBotRunV2
-		now     time.Time
-		want    []string
+		name        string
+		groups      []mergeBotGroupV2
+		runs        []mergeBotShadowRunV2
+		botRuns     []mergeBotRunV2
+		now         time.Time
+		want        []string
+		diagnostics []string
 	}{
 		{name: "a day that stands", groups: groups, runs: []mergeBotShadowRunV2{good}, now: after},
 		{name: "no group", runs: []mergeBotShadowRunV2{good}, now: after, want: []string{shadowNoGroup}},
-		{name: "no run", groups: groups, now: after, want: []string{shadowNoRun, shadowNoKnownCause}},
-		{name: "no membership known", groups: groups, runs: []mergeBotShadowRunV2{unread}, now: after, want: []string{shadowMembershipsUnknown, shadowGroupsNotTested}},
-		{name: "empty groups", groups: []mergeBotGroupV2{{}}, runs: []mergeBotShadowRunV2{untested}, now: after, want: []string{shadowNoGroup, shadowGroupsNotTested}},
-		{name: "no tested proposal", groups: groups, runs: []mergeBotShadowRunV2{untested}, now: after, want: []string{shadowGroupsNotTested}},
-		{name: "no known failed cause", groups: groups, runs: []mergeBotShadowRunV2{unexplained}, now: after, want: []string{shadowGroupsNotTested, shadowNoKnownCause}},
+		{name: "no run", groups: groups, now: after, want: []string{shadowNoRun}, diagnostics: []string{shadowNoKnownCause}},
+		{name: "no membership known", groups: groups, runs: []mergeBotShadowRunV2{unread}, now: after, want: []string{shadowMembershipsUnknown}, diagnostics: []string{shadowGroupsNotTested}},
+		{name: "empty groups", groups: []mergeBotGroupV2{{}}, runs: []mergeBotShadowRunV2{untested}, now: after, want: []string{shadowNoGroup}, diagnostics: []string{shadowGroupsNotTested}},
+		{name: "no tested proposal", groups: groups, runs: []mergeBotShadowRunV2{untested}, now: after, diagnostics: []string{shadowGroupsNotTested}},
+		{name: "no known failed cause", groups: groups, runs: []mergeBotShadowRunV2{unexplained}, now: after, diagnostics: []string{shadowGroupsNotTested, shadowNoKnownCause}},
 		{name: "a CI run the bot started", groups: groups, runs: []mergeBotShadowRunV2{good}, botRuns: botRun, now: after, want: []string{shadowBotRanCI}},
 		{name: "a day not over", groups: groups, runs: []mergeBotShadowRunV2{good}, now: shadowAt(12, 0), want: []string{shadowDayNotOver}},
 	} {
-		failures := shadowFailures(shadowRepo, shadowDay, shadowAt(23, 59), row.now, row.groups, row.runs, row.botRuns)
+		failures, diagnostics := shadowDayStatus(shadowRepo, shadowDay, shadowAt(23, 59), row.now, row.groups, row.runs, row.botRuns)
 		var kinds []string
 		for _, failure := range failures {
 			kinds = append(kinds, failure.Kind)
 		}
 		if !slices.Equal(kinds, row.want) {
 			t.Errorf("%s: failures %+v, want %v", row.name, failures, row.want)
+		}
+		kinds = nil
+		for _, diagnostic := range diagnostics {
+			kinds = append(kinds, diagnostic.Kind)
+		}
+		if !slices.Equal(kinds, row.diagnostics) {
+			t.Errorf("%s: diagnostics %+v, want %v", row.name, diagnostics, row.diagnostics)
 		}
 	}
 }

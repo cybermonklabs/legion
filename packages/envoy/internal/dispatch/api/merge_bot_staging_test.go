@@ -143,7 +143,7 @@ func TestMergeBotShadowAStageDayIsNoPrintOnlyDay(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
 		groups := []mergeBotGroupV2{{Mode: mode, Members: []mergeBotMemberV2{{Number: 7}}}}
-		failures := shadowFailures("acme/widgets", shadowDay, shadowAt(23, 59), shadowAt(30, 0), groups, nil, nil)
+		failures, _ := shadowDayStatus("acme/widgets", shadowDay, shadowAt(23, 59), shadowAt(30, 0), groups, nil, nil)
 		got := slices.ContainsFunc(failures, func(f mergeBotShadowFailureV2) bool { return f.Kind == "stage_day" })
 		if got != (mode != mergebot.ModePrint) {
 			t.Errorf("mode %s: stage_day=%t, failures=%+v", mode, got, failures)

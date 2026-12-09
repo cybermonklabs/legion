@@ -105,7 +105,7 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 	t.Run("a node of the admitted kind, reserved for its author", func(t *testing.T) {
 		node := reserved(authorOnlyTestKind, "admitted")
 		writeNode(t, ctx, database, node)
-		held, found, err := ReadNode(ctx, database.Pool, node.Kind, node.ID)
+		held, found, err := ReadNode[authorOnlyTestAttributes](ctx, database.Pool, node.Kind, node.ID)
 		if err != nil || !found || held.Visibility != VisibilityAuthor {
 			t.Fatalf("the admitted kind's node reads %+v (found %t, %v), want it reserved for its author", held, found, err)
 		}
@@ -114,7 +114,7 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 		node := reserved(KindComment, "55555555-5555-4111-8111-555555555555")
 		node.Visibility = VisibilityProject
 		writeNode(t, ctx, database, node)
-		held, found, err := ReadNode(ctx, database.Pool, node.Kind, node.ID)
+		held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID)
 		if err != nil || !found || held.Visibility != VisibilityProject {
 			t.Fatalf("the project comment reads %+v (found %t, %v), want it written", held, found, err)
 		}

@@ -371,7 +371,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if err := database.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, decisions).Scan(&refKey); err != nil {
 		t.Fatalf("read the document's ref_key: %v", err)
 	}
-	if node, stands, err := graphstore.ReadNode(ctx, database, graphstore.KindArtifact, refKey); err != nil || !stands || node.State != graphstore.StateGone {
+	if node, stands, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database, graphstore.KindArtifact, refKey); err != nil || !stands || node.State != graphstore.StateGone {
 		t.Fatalf("after the conversion the document's node is held %t in state %q (%v), want gone", stands, node.State, err)
 	}
 	var listing []struct {

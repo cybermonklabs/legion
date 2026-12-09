@@ -55,7 +55,7 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 
 	// The comment is left whole out of the store: no node, its row names none, and the old comments
 	// arm of graph_edges answers its owned_by edge once.
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, commentID); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, commentID); err != nil || held {
 		t.Fatalf("the store holds the comment's node %t (err %v), want none", held, err)
 	}
 	var nodeKind *string
@@ -140,7 +140,7 @@ func TestTheCensusHoldsNoAuthorOfACommentPastTheBound(t *testing.T) {
 		{graphstore.KindPerson, longKeyPerson},
 		{graphstore.KindSession, longKeySession},
 	} {
-		if _, got, err := graphstore.ReadNode(ctx, database.Pool, held.kind, held.id); err != nil || got {
+		if _, got, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, held.kind, held.id); err != nil || got {
 			t.Fatalf("the store holds a %s node for %s: %t (err %v), want none: their only comment is past the bound",
 				held.kind, held.id, got, err)
 		}

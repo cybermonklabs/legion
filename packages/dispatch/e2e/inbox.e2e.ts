@@ -1304,7 +1304,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
   browser,
 }, testInfo) => {
   // CORE names carol, a third person: creating it as her is how the server takes a default, and
-  // it keeps every question nobody was handed out of the two lists this row reads.
+  // it keeps every question without an explicit recipient out of the two lists this row reads.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   // Nothing here is Alice's: Bob's own issue (a human's issue is assigned to its creator), an
   // issue the shared token created (which falls to CORE's default), and a project-document ask
@@ -1420,7 +1420,7 @@ test("an agent's issue reaches the Inbox of the person its own project names, an
 test("the assignee filter takes several people and Unassigned, narrows its rows, and lives in the address", async ({
   browser,
 }) => {
-  // CORE names carol: the question on an issue nobody holds and the document's both reach her,
+  // CORE names carol: the questions without explicit recipients on an unassigned issue and the document both reach her,
   // as the server's last step resolves them, so each of the three people here holds one row.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   const hers = await createIssue({ project: "CORE", title: "Alice's issue" });

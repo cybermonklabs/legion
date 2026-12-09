@@ -171,7 +171,7 @@ func BlockInDocument(record IndexedVersion, blockID string, at time.Time, event 
 // (IndexedVersion), read through q: the document's ref_key, the first actor the version's row
 // records as its writer, the project the document belongs to or the session whose conversation
 // holds it, and the issue that holds it.
-func ReadIndexedVersion(ctx context.Context, q Queryer, artifactID string, version int) (IndexedVersion, error) {
+func ReadIndexedVersion(ctx context.Context, q store.Queryer, artifactID string, version int) (IndexedVersion, error) {
 	var record IndexedVersion
 	var project, session, issue *string
 	var authors []byte
@@ -229,7 +229,7 @@ type nodelessBlock struct {
 // inserts is dated by.
 func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	stale bool,
 	nodes []model.ArtifactBlock,
 	texts blockTexts,
@@ -410,7 +410,7 @@ type blockFarEnd struct{ kind, id string }
 // them takes is the one a pass over the whole version gives it.
 func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	index BlockIndex,
 	nodes []model.ArtifactBlock,
 	fits []bool,
@@ -566,7 +566,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 // A scope (BlockIndexing.scope) limits the rows the reconcile drops to those it reaches: every
 // other link the index holds is held as it stands, whatever the pairs hold, so a pass that read
 // only its own ties drops nothing it did not read.
-func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
+func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
 	written := make(map[blockPairKey]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
 		written[pair.key()] = struct{}{}
@@ -719,7 +719,7 @@ type citedRef struct {
 
 // documentRefs reads the document's own refs rows, by target, as the insert of a first
 // indexing's pairs joins them.
-func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target]citedRef, error) {
+func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[Target]citedRef, error) {
 	rows, err := q.Query(ctx, `
 		select to_kind, to_id, created_at, source_seq from refs
 		where from_kind = 'artifact' and from_id = $1::uuid::text

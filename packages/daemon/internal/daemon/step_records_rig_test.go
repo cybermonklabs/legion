@@ -1060,6 +1060,10 @@ type stepRecordRead struct {
 	// where the record holds none.
 	Rating       *int    `json:"rating"`
 	RatingReason *string `json:"rating_reason"`
+	// StartCommit and EndCommit are the commits the record's run started and ended at, nil where
+	// the record names none.
+	StartCommit *string `json:"start_commit"`
+	EndCommit   *string `json:"end_commit"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.
@@ -1372,12 +1376,10 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // is open (inTurn), which joins that turn as the pane would run it.
 //
 // The walk takes no task of the architect's: its steps are turns the walk begins itself (ownTurn).
-// A turn a task of the architect's began and nothing ended, or the architect's send in flight, is
-// what the daemon reads as the issue's shared working copy in use (supervise's IssueInTurn), so the
-// issue's next phase task waited on it, and only a turn's end wakes that task (IssueTurnEnded):
-// the first step of a root whose gate opened as its architect's start task went out waited for
-// ever. The model answers nothing in this turn, so a record of the architect's step names the
-// model of the walk's own turn.
+// The architect's send in flight holds adoption of the issue's shared working copy
+// (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
+// run and settle their reports, without the walk taking their tasks. The model answers nothing
+// in these turns, so a record of the architect's step names the model of the walk's own turn.
 //
 // The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
 // waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits

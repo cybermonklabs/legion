@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -1393,7 +1394,7 @@ func (e *ErrAnsweredAskKept) Error() string {
 // one the decisions step's restore still owes, is no block this write drops. The asks are read
 // with their document's address, in the one statement, so the refusal names each ask's node and
 // its block's address and quotes its question.
-func refuseDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, standing bool) error {
+func refuseDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, standing bool) error {
 	rows, err := q.Query(ctx, `
 		select k.id::text, k.block_id, k.question, k.issue_key,
 		       d.issue_key, coalesce(d.project_key, ''), d.session_id, d.slug, d.kind, d.is_primary
@@ -3260,7 +3261,7 @@ func versionSlot(ctx context.Context, tx pgx.Tx, artifactID string) (int, time.T
 
 // latestStoredVersion is the number of artifactID's latest stored version, 0 for none, with the
 // transaction's now().
-func latestStoredVersion(ctx context.Context, q Queryer, artifactID string) (int, time.Time, error) {
+func latestStoredVersion(ctx context.Context, q store.Queryer, artifactID string) (int, time.Time, error) {
 	var number int
 	var at time.Time
 	if err := q.QueryRow(ctx, `

@@ -35,7 +35,7 @@ func TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers(t *tes
 		{graphstore.KindPerson, "alice"}, {graphstore.KindSession, session},
 		{graphstore.KindRole, role}, {graphstore.KindPage, page},
 	} {
-		node, found, err := graphstore.ReadNode(ctx, rig.database.Pool, held.kind, held.id)
+		node, found, err := graphstore.ReadAnyNode(ctx, rig.database.Pool, held.kind, held.id)
 		if err != nil || !found || node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive {
 			t.Fatalf("the store holds %s %s as %+v (found %t, %v), want a live project-visible node: the test's premise",
 				held.kind, held.id, node, found, err)

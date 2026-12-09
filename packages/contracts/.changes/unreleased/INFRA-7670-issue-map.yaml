@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Both Dispatch OpenAPI documents declare `GET /issues/{key}/map`, its lane, card, arrow and outside-blocker shapes, and the `422 MAP_TOO_LARGE` refusal with `found` and `limit`. Existing routes and their members are unchanged.
+time: 2026-12-04T05:58:48.000000000Z
+custom:
+  Issue: INFRA-7670

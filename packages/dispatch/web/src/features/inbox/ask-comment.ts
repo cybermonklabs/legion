@@ -1,4 +1,8 @@
-import { api, type WriteBounds } from "../../api/client";
+import {
+  createArtifactCommentRequest,
+  createCommentRequest,
+  type WriteRequest,
+} from "../../api/client";
 import type { Ask, Comment, CreateCommentInput } from "../../api/types";
 
 /**
@@ -16,23 +20,18 @@ export function askArtifactId(ask: Pick<Ask, "artifact_id">): string {
   return ask.artifact_id;
 }
 
-/** Posts the words `text` as a comment on `ask` where it lives: its issue, through
- *  `createReply`, or the document it was asked on. A party the words mention is a reference
- *  written in them, which the server reads deliveries from, so the comment carries no list of
- *  mentions beside its body. */
-export function postAskComment(
+/** The request that posts the words `text` as a comment on `ask` where it lives: its issue, or
+ *  the document it was asked on. Each write of it is made from this request alone
+ *  (`KeyedWriteMade`), so the store keeps it from the press and a reload with nothing sent still
+ *  holds it to say so. A party the words mention is a reference written in them, which the server
+ *  reads deliveries from, so the comment carries no list of mentions beside its body. */
+export function askCommentRequest(
   ask: Pick<Ask, "artifact_id" | "id" | "issue_key">,
-  text: string,
-  bounds: WriteBounds,
-  createReply: (
-    issueKey: string,
-    input: CreateCommentInput,
-    bounds: WriteBounds
-  ) => Promise<Comment>
-): Promise<Comment> {
+  text: string
+): WriteRequest<Comment> {
   const input: CreateCommentInput = { ask_id: ask.id, body: text };
   if (ask.issue_key === null) {
-    return api.createArtifactComment(askArtifactId(ask), input, bounds);
+    return createArtifactCommentRequest(askArtifactId(ask), input);
   }
-  return createReply(ask.issue_key, input, bounds);
+  return createCommentRequest(ask.issue_key, input);
 }

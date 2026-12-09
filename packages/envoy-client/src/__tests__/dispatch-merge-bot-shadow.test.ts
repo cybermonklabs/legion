@@ -125,6 +125,7 @@ const report: MergeBotShadowV2 = {
   ],
   bot_runs: [],
   failures: [],
+  diagnostics: [],
 };
 
 async function cli(argv: readonly string[], answer: MergeBotShadowV2) {
@@ -365,8 +366,14 @@ test("dispatch merge-bot-shadow prints a changed base as a group-wide head diffe
   );
 });
 
-test("dispatch merge-bot-shadow never calls missing comparison evidence a standing day", async () => {
-  for (const kind of ["no_group", "groups_not_tested", "no_known_cause"] as const) {
+test("dispatch merge-bot-shadow never calls a Verification failure a standing day", async () => {
+  for (const kind of [
+    "no_group",
+    "no_run",
+    "memberships_unknown",
+    "bot_ran_ci",
+    "day_not_over",
+  ] as const) {
     const failing = structuredClone(report);
     failing.groups[0].members = [];
     failing.failures = [{ kind, detail: "the required comparison evidence is missing" }];
@@ -381,7 +388,7 @@ test("dispatch merge-bot-shadow never calls missing comparison evidence a standi
   }
 });
 
-test("dispatch merge-bot-shadow does not call a cancelled match an outcome comparison", async () => {
+test("dispatch merge-bot-shadow diagnoses a cancelled match without inventing agreement", async () => {
   const failing = structuredClone(report);
   failing.runs[0].conclusion = "cancelled";
   failing.runs[0].bot_verdict = "unknown";
@@ -392,7 +399,7 @@ test("dispatch merge-bot-shadow does not call a cancelled match an outcome compa
       outcome: null,
     })) ?? null;
   failing.runs[1].bot_verdict = "not_tested";
-  failing.failures = [{ kind: "groups_not_tested", detail: "no known outcome was compared" }];
+  failing.diagnostics = [{ kind: "groups_not_tested", detail: "no known outcome was compared" }];
   const result = await cli(
     ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
     failing
@@ -400,10 +407,11 @@ test("dispatch merge-bot-shadow does not call a cancelled match an outcome compa
   expect(result.code, result.output).toBe(0);
   expect(result.output).toContain("bot verdict: unknown");
   expect(result.output).toContain("- groups_not_tested: no known outcome was compared");
-  expect(result.output).not.toContain("The day stands as a print-only day.");
+  expect(result.output).toContain("The day stands as a print-only day.");
+  expect(result.output.toLowerCase()).not.toContain("agreed");
 });
 
-test("dispatch merge-bot-shadow names an ambiguous member entry without a standing day", async () => {
+test("dispatch merge-bot-shadow names an ambiguous member entry without inventing agreement", async () => {
   const ambiguous = structuredClone(report);
   ambiguous.runs[0].bot_group = null;
   ambiguous.runs[0].bot_group_at = null;
@@ -418,7 +426,9 @@ test("dispatch merge-bot-shadow names an ambiguous member entry without a standi
       reason: "fact_not_read",
     },
   ];
-  ambiguous.failures = [{ kind: "groups_not_tested", detail: "the member's entry is ambiguous" }];
+  ambiguous.diagnostics = [
+    { kind: "groups_not_tested", detail: "the member's entry is ambiguous" },
+  ];
   const result = await cli(
     ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
     ambiguous
@@ -428,5 +438,52 @@ test("dispatch merge-bot-shadow names an ambiguous member entry without a standi
     "unknown: GitHub queue read unnamed; bot not compared; reason: fact_not_read"
   );
   expect(result.output).toContain("bot verdict: not_tested");
-  expect(result.output).not.toContain("The day stands as a print-only day.");
+  expect(result.output).toContain("The day stands as a print-only day.");
+  expect(result.output.toLowerCase()).not.toContain("agreed");
+});
+
+test("dispatch merge-bot-shadow keeps a no-failure day standing with its cause diagnostic", async () => {
+  for (const unknown of [false, true]) {
+    const standing = structuredClone(report);
+    standing.runs = [standing.runs[0]];
+    const observed = standing.runs[0];
+    observed.conclusion = unknown ? "failure" : "success";
+    observed.bot_verdict = unknown ? "unknown" : "lands";
+    observed.cause = unknown
+      ? { known: false, verdict: "unknown", named: [], tests: [], cancelled: false }
+      : null;
+    observed.members =
+      observed.members?.map((member) => ({
+        ...member,
+        outcome: null,
+      })) ?? null;
+    observed.differences = [
+      {
+        kind: "unknown",
+        number: 11,
+        github: "unknown",
+        bot: observed.bot_verdict,
+        reason: "outcome_not_recorded",
+      },
+    ];
+    standing.diagnostics = [
+      ...(unknown
+        ? [{ kind: "groups_not_tested" as const, detail: "no known outcome was compared" }]
+        : []),
+      { kind: "no_known_cause", detail: "no failed run has a known cause" },
+    ];
+    const result = await cli(
+      ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+      standing
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("The day stands as a print-only day.");
+    expect(result.output).toContain("Diagnostics:");
+    expect(result.output).toContain("- no_known_cause: no failed run has a known cause");
+    if (unknown)
+      expect(result.output).toContain("- groups_not_tested: no known outcome was compared");
+    expect(result.output).not.toContain("The day fails");
+    expect(result.output.toLowerCase()).not.toContain("agreed");
+    expect(result.output.toLowerCase()).not.toContain("agreement");
+  }
 });

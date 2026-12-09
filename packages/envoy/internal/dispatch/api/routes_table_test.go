@@ -484,7 +484,7 @@ func TestTheProjectCreateRouteNamesItsDefaultAssigneeFieldAndRefusal(t *testing.
 }
 
 // The Inbox route's description states the rule the person a question reaches is resolved by —
-// the person it was handed to, then the issue's assignee, then the project's default assignee —
+// the explicit recipient, then the issue's assignee, then the project's default assignee —
 // and that the read filters by no caller unless it asks for the caller's own (R10.1 of
 // dispatch://INFRA-2946/spec), at GET /api/v1/inbox and at GET /api/v2/asks alike; the /api/v1
 // descriptions of the default assignee's create, list and write state their side of the rule; and
@@ -499,9 +499,11 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 	}
 	for _, want := range []struct{ route, says string }{
 		// The steps, in the order the read resolves them.
+		{"GET /api/v1/inbox", "named at creation"},
 		{"GET /api/v1/inbox", "handed to"},
 		{"GET /api/v1/inbox", "the issue's assignee"},
 		{"GET /api/v1/inbox", "the project's default assignee"},
+		{"GET /api/v2/asks", "named at creation"},
 		{"GET /api/v2/asks", "handed to"},
 		{"GET /api/v2/asks", "the issue's assignee"},
 		{"GET /api/v2/asks", "the project's default assignee"},
@@ -529,10 +531,12 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 		{"PUT /api/v1/projects/{key}/default-assignee", "null to clear"},
 		// Every project names a default, so the list leaves none out.
 		{"GET /api/v1/settings/project-default-assignees", "that names a default assignee"},
-		// The create chain's last step always lands, so it carries no qualification.
+		// The default create chain's last step lands unless unassigned was requested.
 		{"POST /api/v1/issues", "still names a person who has signed in"},
 		// The inbox resolves steps and stops at none of them.
 		{"GET /api/v1/inbox", "until somebody hands it on"},
+		{"GET /api/v1/inbox", "the person it was handed to"},
+		{"GET /api/v2/asks", "the person it was handed to"},
 		// Neither read lists only the asks waiting on the caller unless it is asked to.
 		{"GET /api/v1/inbox", "waiting on the caller"},
 		{"GET /api/v2/asks", "waiting on the caller"},

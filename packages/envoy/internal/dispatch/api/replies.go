@@ -52,11 +52,11 @@ import (
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
 // (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
-// which askedOfPersonExpression decides: the person the ask was handed to, the assignee of its
-// issue until somebody hands it on, and its project's default assignee while the issue holds
-// nobody. The issue is reached by a left join, deliberately, and so are the ask's own document
-// and their project, so an ask on a project document is tested too: it waits on the person it
-// was handed to, else on that project's default, and either way it is that person's Inbox row
+// which askedOfPersonExpression decides: the explicit recipient, the assignee of its issue
+// when no recipient is named, and its project's default assignee while the issue holds nobody.
+// The issue is reached by a left join, deliberately, and so are the ask's own document and
+// their project, so an ask on a project document is tested too: it waits on its explicit
+// recipient, else on that project's default, and either way it is that person's Inbox row
 // and not their Reply row. An ask on another person's issue is a Reply row here the same way. A
 // close withdraws its issue's open asks, so an open ask on a closed issue is one a close by an
 // older release left during a roll; it stays too.

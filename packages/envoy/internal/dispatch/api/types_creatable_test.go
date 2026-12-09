@@ -49,7 +49,7 @@ func withAskShaped(t *testing.T, handler http.Handler, artifactID, shaped string
 // typ's own supertag, naming the block and the supertag it found.
 func requireTypeSupertag(t *testing.T, database *store.Store, typ, address string) {
 	t.Helper()
-	node, held, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, address)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, address)
 	if err != nil {
 		t.Fatalf("read the node of the %s block %s: %v", typ, address, err)
 	}

@@ -61,6 +61,7 @@ jobs:
       - name: Check the package holds every row of .github/ci-images.yaml
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ci-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: ci-images

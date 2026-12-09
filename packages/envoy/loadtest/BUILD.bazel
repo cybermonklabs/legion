@@ -341,15 +341,6 @@ filegroup(
     ],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
-# refusals, holders in another PID namespace; no stack).
-# keep
-harness_test(
-    name = "common_test",
-    src = "common.test.sh",
-    data = [":common_scripts"],
-)
-
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
 # and run-series.sh (fakes go and uv; no stack).
 # keep

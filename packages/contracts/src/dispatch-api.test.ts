@@ -47,9 +47,13 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
   type IdempotencyLandedCode,
+  type IssueClaimEventPayload,
+  IssueClaimEventPayloadSchema,
   IssueDeployedEventPayloadSchema,
   IssueEventPayloadSchema,
   IssuePullRequestClosedEventPayloadSchema,
+  type IssueReleasedEventPayload,
+  IssueReleasedEventPayloadSchema,
   IssueSchema,
   type ItemBlocks,
   inboxThreadRow,
@@ -385,6 +389,33 @@ test("keeps what an issue write changed, its ancestors and its thread logins, an
   };
   expect(IssueEventPayloadSchema.parse(payload)).toEqual(payload);
   expect(IssueEventPayloadSchema.parse({ title: "Older event" })).toEqual({ title: "Older event" });
+});
+
+// A claim and a release name the issue's ancestors as `issue.created`, `issue.updated` and
+// `issue.closed` do, [] for a root, and an event written before the member existed carries none.
+test("keeps the ancestors of a claim and a release, [] for a root, and accepts an event without them", () => {
+  const claim = { actor: { kind: "session", id: "ses_1" }, at: "2026-12-04T05:00:00Z" } as const;
+  const claimed = {
+    key: "CORE-3",
+    status: "in_progress",
+    repo: null,
+    resolved_repo: null,
+    claim,
+    reason: "claimed",
+    ancestors: ["CORE-2", "CORE-1"],
+  } satisfies IssueClaimEventPayload;
+  expect(IssueClaimEventPayloadSchema.parse(claimed)).toEqual(claimed);
+  const released = {
+    ...claimed,
+    key: "CORE-1",
+    claim: null,
+    previous_claim: claim,
+    reason: "released",
+    ancestors: [],
+  } satisfies IssueReleasedEventPayload;
+  expect(IssueReleasedEventPayloadSchema.parse(released)).toEqual(released);
+  const { ancestors: _, ...older } = released;
+  expect(IssueReleasedEventPayloadSchema.parse(older)).toEqual(older);
 });
 
 // An issue carries its due date, a day or null, on every read and every issue.* event of a

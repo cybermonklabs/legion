@@ -2,19 +2,18 @@
 // published NATS image, and the package drives it through the docker CLI: create, copy the
 // configuration in, start, wait for the server's ready line, read the published ports, remove.
 //
-// The package used testcontainers-go for this before. That library's package init (v0.41.0's
-// internal/core; internal/core/bootstrap in later versions) reads every process on the machine
-// through gopsutil's process.Processes(), so each start of a binary that links the library costs
+// A test binary that starts itself again links no testcontainers-go. The library's package init
+// (v0.41.0's internal/core; internal/core/bootstrap in later versions) reads every process on the
+// machine through gopsutil's process.Processes(), so each start of a binary that links it costs
 // seconds and hundreds of megabytes of allocation: 7.6 to 11.5 s and 600 to 910 MB per start of
 // internal/daemon's test binary, measured with GODEBUG=inittrace=1 on a machine that ran 13,000 to
 // 20,000 processes. A test binary pays the init at each start, and
 // internal/daemon's test binary starts itself again for each role process of its idle rig
-// (TestIdleRigRoleProcess), so that package's TestThisTestBinaryLinksNoTestcontainers fails when
-// the library is linked again, and so does this package's own.
+// (TestIdleRigRoleProcess). TestThisTestBinaryLinksNoTestcontainers in cmd/legion and internal/daemon
+// fails when the library is linked again.
 //
-// testcontainers-go also removed the containers of a test binary that ended before it removed them
-// (a -timeout panic, a kill), through its Ryuk reaper. The reaper below does the same with no image
-// of its own.
+// The reaper below removes the containers of a test binary that ends before it removes them
+// (a -timeout panic, a kill), with no image of its own.
 
 package testnats
 
@@ -46,14 +45,12 @@ const (
 	clientPort  = "4222/tcp"
 	monitorPort = "8222/tcp"
 
-	// configPath is where a server's configuration is copied, and what -config names. It is the
-	// path testcontainers-go's NATS module used.
+	// configPath is where a server's configuration is copied, and what -config names.
 	configPath = "/etc/nats.conf"
 
 	// readyLine is the line nats-server logs when its Start returns, which is after its client
 	// listener accepts connections (server.go, Start: `defer s.Noticef("Server is ready")`, in
-	// v2.10 and v2.15). startupTimeout bounds the wait for it. It is testcontainers-go's default
-	// startup timeout, which bounded that library's wait for the client port before.
+	// v2.10 and v2.15). startupTimeout bounds the wait for it.
 	readyLine      = "Server is ready"
 	startupTimeout = 60 * time.Second
 
@@ -91,18 +88,12 @@ func (c *Container) remove() error {
 type startOptions struct {
 	// config is the server's whole configuration, copied to configPath. Empty is no file.
 	config string
-	// labels go on the container beside the fixture's own.
-	labels map[string]string
-	// ready is the log line the start waits for, within. Empty is readyLine within
-	// startupTimeout. A test of a failed start gives a line that the server never logs.
-	ready  string
-	within time.Duration
 }
 
 // start runs a NATS container of image with JetStream, its debug and protocol trace (-DV), and its
-// monitoring endpoint on 8222, which is the command testcontainers-go's NATS module gave it, capped
-// at one CPU and 512 MiB as every container the repository's tests start is capped on a shared
-// host. It returns once the server has logged its ready line, which is after its client listener
+// monitoring endpoint on 8222, capped at one CPU and 512 MiB as every container the repository's
+// tests start is capped on a shared host. It returns once the server has logged its ready line,
+// which is after its client listener
 // accepts connections. A container that Docker created and that never became ready is returned
 // beside the error, and is removed before start returns: no test's end would remove a container
 // that the package shares.
@@ -153,9 +144,6 @@ func startAt(image string, o startOptions, label, dial, clientPublish, monitorPu
 	ctx := context.Background()
 	args := []string{"create", "--label", label, "--cpus", "1", "--memory", "512m",
 		"--publish", clientPublish, "--publish", monitorPublish}
-	for name, value := range o.labels {
-		args = append(args, "--label", name+"="+value)
-	}
 	args = append(args, image, "-DV", "-js")
 	if o.config != "" {
 		args = append(args, "-config", configPath)
@@ -192,11 +180,7 @@ func (c *Container) run(ctx context.Context, o startOptions, dial string) error 
 	if _, err := docker(ctx, nil, "start", c.id); err != nil {
 		return err
 	}
-	ready, within := o.ready, o.within
-	if ready == "" {
-		ready, within = readyLine, startupTimeout
-	}
-	if err := c.awaitLog(ready, within); err != nil {
+	if err := c.awaitLog(readyLine, startupTimeout); err != nil {
 		return err
 	}
 	client, err := c.port(ctx, clientPort)
@@ -327,8 +311,7 @@ const hostOverrideVariable = "TESTCONTAINERS_HOST_OVERRIDE"
 // endpoint alone, and a process in a developer container that reaches the host's Docker socket
 // reads it as this machine, whose 127.0.0.1 is the container's own: such a process names the host
 // as it reaches it (the bridge gateway, host.docker.internal) in TESTCONTAINERS_HOST_OVERRIDE.
-// testcontainers-go found the bridge gateway itself where /.dockerenv exists, and this fixture
-// does not: there the variable is how to reach it.
+// The fixture does not discover the bridge gateway itself: there the variable is how to reach it.
 func withHostOverride(d dockerDaemon, override string) dockerDaemon {
 	if override == "" {
 		return d
@@ -402,11 +385,10 @@ func lastLine(text string) string {
 }
 
 // The reaper removes the containers of this process when the process ends, however it ends.
-// testcontainers-go's Ryuk did that from a container of its own, which removed the containers of a
-// session when the session's connection to it closed. The reaper is a shell that this process
-// starts before its first container. The shell reads a pipe whose one writer is this process, and
-// the kernel closes that pipe when the process ends. The shell then removes every container that
-// carries this process's session label. The shell runs in a process group of its own, so a signal
+// The reaper is a shell that this process starts before its first container. The shell reads a pipe
+// whose one writer is this process, and the kernel closes that pipe when the process ends. The
+// shell then removes every container that carries this process's session label. The shell runs in
+// a process group of its own, so a signal
 // to the test's process group (an interrupt at a terminal, timeout(1) at its bound) does not stop
 // it too. Its output goes nowhere: a shell that held the test's standard output would keep `go
 // test` waiting for it. Main closes the pipe itself and waits for the shell, so a run that ends
@@ -428,8 +410,8 @@ var reaper struct {
 // container of this process carries.
 func armReaper() (string, error) {
 	reaper.once.Do(func() {
-		// The session is random, as testcontainers-go's session ID was, so no other process's
-		// containers carry it. The process ID beside it tells a reader which process made them.
+		// The session is random, so no other process's containers carry it. The process ID beside it
+		// tells a reader which process made them.
 		reaper.label = sessionLabel + "=" + strconv.Itoa(os.Getpid()) + "-" + rand.Text()
 		shell := exec.Command("sh", "-c", reaperScript, "sh", reaper.label)
 		shell.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

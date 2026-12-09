@@ -786,7 +786,8 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmed(t, "the retry after a move that failed", 1)
+	// The sweep's ticks are armed too; wait for the retry's own deadline, not a timer count.
+	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(context.Background(), conn); err != nil {
@@ -832,7 +833,7 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	if strings.Contains(logged(), knownBackLine) {
 		t.Fatalf("a move that failed said the store is back:\n%s", logged())
 	}
-	fake.AwaitArmed(t, "the retry after a move that failed", 1)
+	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(context.Background(), conn); err != nil {
@@ -966,7 +967,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmed(t, "the retry after a move that failed", 1)
+	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	known.StopWatch()
 	awaitKnown(t, 60*time.Second, "the retry did not end at the stop", func() bool {
@@ -979,9 +980,10 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	// The cluster takes the listener back, past several of the retry's waits: a store that
 	// stopped arms nothing, and moves nothing.
 	grant.Grant(t, knownBucketGrant()...)
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Fatalf("armed retry deadlines after stop: %v, want none", armed)
-	}
+	// The sweep goroutine stops its tickers independently of the retry's retirement.
+	fake.AwaitArmedWhere(t, "all store timers to stop", func(armed []time.Time) bool {
+		return len(armed) == 0
+	})
 	for range 3 {
 		fake.Advance(known.retryMax + time.Second)
 	}

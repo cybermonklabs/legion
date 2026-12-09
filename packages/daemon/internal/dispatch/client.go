@@ -597,12 +597,30 @@ func (c *HTTPClient) PutStepRating(ctx context.Context, key, id string, write St
 // pair off its rule; a Dispatch older than the route answers its router's 404 (NoRoute), which the
 // outbox's row waits on.
 func (c *HTTPClient) PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error {
-	identity := StepWrite{Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role, Type: write.Type,
-		Agent: write.Agent, Generation: write.Generation}
 	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/experiment", stepExperimentWrite{
-		StepWrite:      identity,
+		StepWrite:      write.identity(),
 		StepExperiment: experiment,
 		Actor:          c.actor(key),
+	}, nil)
+}
+
+// PutStepCommits writes the commits of a run onto the record id of the issue key, through the
+// record's commits route, PUT /api/v1/issues/{key}/steps/{id}/commit-set, as the daemon's own
+// session: the commit the run started at, its task's head then, and the commit it ended at, the one
+// the ending completion or review decision named, else its task's head then. The body is the run's
+// identity out of write, of which Dispatch sets each field the record does not hold yet, and the
+// commits, and no other field: the start and the end are the record's own write, which the outbox
+// sends first (the daemon's publishStepRecord), so a Dispatch older than this route takes the
+// record and only the commits wait. The commits have a route of their own because the step route
+// ignores a member it does not declare, so a commit sent there would be answered 200 and lost.
+// Dispatch answers the step route's refusals, and 400 STEP_INPUT for a commit that is not 40
+// lowercase hexadecimal digits; a Dispatch older than the route answers its router's 404 (NoRoute),
+// which the outbox's row waits on.
+func (c *HTTPClient) PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error {
+	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/commit-set", stepCommitsWrite{
+		StepWrite:   write.identity(),
+		StepCommits: commits,
+		Actor:       c.actor(key),
 	}, nil)
 }
 

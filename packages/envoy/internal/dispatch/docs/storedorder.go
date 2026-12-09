@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The stored-order check: whether a document's stored history replays. Folding its stored updates
@@ -669,7 +670,7 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 }
 
 // StoredOrderDocuments lists every document the check can read, oldest first.
-func StoredOrderDocuments(ctx context.Context, q Queryer) ([]string, error) {
+func StoredOrderDocuments(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select id::text from artifacts where kind = 'doc' order by created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)

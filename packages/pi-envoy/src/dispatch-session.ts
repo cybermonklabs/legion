@@ -4,17 +4,20 @@
 // moved — a new `dispatch.serverUrl` in the session's envoy.json, or a checkout's own
 // `.envoy/envoy.json` under the directory a gated command runs in — takes effect without a reload.
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { dispatchServerUrls } from "@legion/envoy-client/dispatch-execute";
+import { dispatchServerUrls, linkBaseOf } from "@legion/envoy-client/dispatch-execute";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import {
   type SessionConfigFile,
   sessionDispatchSettings,
 } from "@legion/envoy-client/session-settings";
 
-/** A Dispatch client for one directory, and the addresses a dashboard-URL `ref` may be on. */
+/** A Dispatch client for one directory, the addresses a dashboard-URL `ref` may be on, and the
+ *  base each link to Dispatch is built on (`linkBaseOf`, or undefined to print `dispatch://`
+ *  references). */
 export interface DispatchSession {
   readonly client: DispatchClient;
   readonly serverUrls: readonly string[];
+  readonly linkBase?: string | undefined;
 }
 
 /**
@@ -43,5 +46,6 @@ export async function sessionDispatchClient(
     : {
         client: new DispatchClient(config.url, config.credential, fetch, { ...limit, userAgent }),
         serverUrls: dispatchServerUrls(config),
+        linkBase: linkBaseOf(config.publicUrl ?? config.url),
       };
 }

@@ -112,8 +112,8 @@ const ROW_KEY: MutationKey = ["agent-composer", "planner-session"];
 
 /** What the composer says of a stopped send the reader took elsewhere with the composer's own
  *  control, off a reply or off the direct message. */
-const MOVED_REPLY_NOTE = movedNote("as a reply");
-const MOVED_MESSAGE_NOTE = movedNote("as a direct message");
+const MOVED_REPLY_NOTE = movedNote("message", "as a reply");
+const MOVED_MESSAGE_NOTE = movedNote("message", "as a direct message");
 
 /** What Send says while the host has the composer away from where its refused draft lives. */
 const WRITTEN_AS_REPLY =

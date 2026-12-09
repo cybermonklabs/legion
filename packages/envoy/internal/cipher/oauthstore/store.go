@@ -216,10 +216,16 @@ type Store struct {
 	// nothing.
 	sessionPairs map[string][]string
 
+	// sessionHandovers is the reviewed configuration's declaration for each session name
+	// (SetSessionHandovers), read only by a claim carrying the registrar the exchange proved.
+	// nil declares no handover.
+	sessionHandovers map[string]SessionHandover
+
 	// Reserved maps each session name the configuration fixes to the principal it fixes it for,
-	// so BindSession refuses a pair any name the configuration fixes, even one another principal
-	// still holds as an ordinary claim. oauth.New sets it from the exchange policy the provider is
-	// composed with (exchange.Set.Reservations), the same map the provider's own fixed claim and
+	// so BindSession and BindExchangeSession refuse a pair or a handover any name the configuration
+	// fixes, even one another principal still holds as an ordinary claim. oauth.New sets it from
+	// the exchange policy the provider is composed with (exchange.Set.Reservations), the same map
+	// the provider's own fixed claim and
 	// ReserveSessions read. nil reserves nothing. It must be set before the store serves an
 	// enrollment or a token exchange.
 	Reserved map[string]string

@@ -26,9 +26,11 @@ characters of `observed` (`SPEC_CHECK_OBSERVED_MAX`), so the command sends at mo
 longer text goes as its first 500 characters (`SPEC_CHECK_OBSERVED_START`), a line that says the
 middle was cut (`SPEC_CHECK_OBSERVED_CUT_NOTE`) and its last characters
 (`SPEC_CHECK_OBSERVED_END`), since a test's output names the test at its start and says why it
-failed at its end, and a test log of any size still writes its result. A NUL, which Dispatch
-cannot store, goes as U+FFFD, and so does each byte of a file that is not UTF-8. It prints the
-stored result as JSON and exits 0. A write that landed with its answer lost prints
+failed at its end, and a test log of any size still writes its result.
+A NUL, which Dispatch cannot store, goes as U+FFFD.
+The command refuses a file that is not UTF-8 before it sends the write.
+It prints the stored result as JSON and exits 0.
+A write that landed with its answer lost prints
 `{"landed_without_answer":"<code>"}` and exits 0: the result is stored, and that includes a 201
 that names the request's key back, as Dispatch's does, whose JSON is not a stored result
 (`ANSWER_LOST`), and a `409 KEY_COMMITTED` that names it back. Dispatch's keyed layer names the
@@ -234,3 +236,165 @@ bun packages/envoy-client/test/ci-results-stack.ts --forge-only
 ```
 
 It starts the stand-in's token endpoint alone and prints the variables a job reads it by. Each token it mints is signed by a key absent from the issuer's published key set, so a broker that verifies GitHub's tokens refuses it before the child writes anything.
+
+## Real Actions result proof
+
+`test/actions-result-proof.ts` runs a separately pinned candidate Dispatch server beside a genuine GitHub Actions job.
+It reuses `startDispatchStack` for the process, loopback listener, migrations, fresh database and teardown.
+It starts no broker and changes no production handler or authentication verifier.
+The candidate must support the direct Actions result route and the bounded older-ancestor exception.
+The driver can merge before that candidate.
+Publish the driver on its public repository's default branch before a sandbox workflow consumes it.
+The candidate may remain unmerged.
+
+### Prerequisites and source pins
+
+- Provide two clean source checkouts, one for the driver and one for the candidate.
+  Pin each with its full 40-character commit.
+  Run the script from the driver checkout that `--driver-checkout` names.
+  The driver confirms both HEADs and working copies before it creates a database or starts a process.
+  It builds the candidate's `packages/envoy/cmd/dispatch` into fresh scratch, never selects a prebuilt server, and confirms both source trees again.
+  Supply Bun dependencies in the driver checkout and the Go version required by the candidate.
+  Install dependencies before running this helper.
+
+- Provide an **existing isolated test PostgreSQL server** through `DISPATCH_TEST_DATABASE_URL`.
+  The account must create and force-drop databases.
+  The helper creates a UUID-named database from `template1`.
+  It does not start PostgreSQL.
+  Never give it a production database or a session-store URL.
+
+- Set `TMPDIR` to an absolute scratch directory outside both source checkouts.
+  Candidate binaries, logs, client state and Go build/module caches stay beneath a fresh directory there.
+  The receipt's parent directory must exist outside both checkouts.
+  Its filename must not exist.
+
+- Give genuine jobs only `contents: read`, `checks: read` and `id-token: write`.
+  Pass the runner's `GITHUB_TOKEN` as an environment variable.
+  Keep `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` available to the driver.
+  The helper requests a genuine token for its proof-only audience after the candidate build.
+  It never changes the candidate's GitHub issuer or verifier.
+  Outbound HTTPS to GitHub's API and Actions issuer must work.
+  The helper also requires the default public Go module proxy and checksum database, `proxy.golang.org` and `sum.golang.org`.
+  The build environment holds none of the runner's Go settings: not `GOPROXY`, `GOSUMDB` or `GOFLAGS`, and, with `GOENV=off`, no `go env -w` file.
+  It sets `GOTOOLCHAIN=local`, so the runner's `go` must be the version the candidate needs.
+  GitHub and runner credentials stay out of the build environment.
+  Each run builds with a fresh empty module cache, so its first build downloads the modules.
+
+- Configure checked ancestor `A` as nonsecret committed configuration, not an extra manual workflow input.
+  `A` must contain the actual `.dispatch/spec` fixture whose check names job `reconcile`.
+  Merge that fixture before the manual workflows at descendant `B`.
+  Pass `B` as `--sandbox-commit`.
+  The standalone reporting job must run at `B`, not at an unrelated later head.
+  The driver reads the committed fixture through GitHub, never from a dirty checkout or generated file.
+  The candidate reads the workflow at the genuine token's `job_workflow_sha`.
+
+The caller's three manual workflow inputs remain `driver_commit`, `candidate_commit` and `probe_context`.
+This repository adds no sandbox workflow.
+The sandbox's committed configuration supplies `A` and the fixture check id.
+The merge that makes `B` also commits the sandbox's workflows, so the configuration cannot name `B`: the sandbox takes `B` from its first-parent history.
+For a negative context, the sandbox reads the real negative branch's head at run time from the fetched ref.
+The driver takes `B` as `--sandbox-commit` and that head as `--negative-commit`.
+Create the negative branch separately from `B` with a distinct real commit.
+Do not overwrite an existing ref.
+Delete only that task-owned ref after its last proof run.
+
+### Caller command
+
+Run this command in the genuine job.
+Each variable below is a path or a nonsecret value: a manual workflow input, the runner's repository, committed proof configuration, or a commit the sandbox reads from its history or a fetched ref.
+`GITHUB_TOKEN` and the database URL are the credentials: set them in the job environment, not in command arguments.
+
+```sh
+bun "$DRIVER_CHECKOUT/packages/envoy-client/test/actions-result-proof.ts" \
+  --driver-checkout "$DRIVER_CHECKOUT" --driver-commit "$DRIVER_COMMIT" \
+  --candidate-checkout "$CANDIDATE_CHECKOUT" --candidate-commit "$CANDIDATE_COMMIT" \
+  --repository "$GITHUB_REPOSITORY" \
+  --sandbox-commit "$WORKFLOW_SURFACE_COMMIT" \
+  --checked-ancestor "$FIXTURE_ANCESTOR_COMMIT" --check "$FIXTURE_CHECK_ID" \
+  --probe-context "$PROBE_CONTEXT" --default-branch main \
+  --audience dispatch-actions-result-proof \
+  --receipt "$RECEIPT_DIRECTORY/$PROBE_CONTEXT.json"
+```
+
+For `nonancestor`, `offdefault` and `checkrun-mismatch`, also pass:
+
+```sh
+  --negative-ref refs/heads/proof/negative --negative-commit "$NEGATIVE_COMMIT"
+```
+
+Use the actual task-owned branch instead of the neutral example `proof/negative`.
+The helper reads that real ref and requires its head to equal the pin.
+For `nonancestor`, that head is the submitted checked commit.
+For `offdefault`, it is the actual job head.
+For `checkrun-mismatch`, it replaces only the served check-run `head_sha`.
+The original head must still equal the genuine token's reporting commit.
+No fixture changes any token's branch, workflow, job or event.
+
+The fixed contexts are:
+
+| Context | Genuine manual job | Required response | Total rows after |
+| --- | --- | --- | --- |
+| `standalone` | `reconcile` in `formal-models-deep-jobs.yaml` on the default branch at `B`, reporting `A` | 201 | 1 |
+| `nonancestor` | The same default-branch job, reporting the real negative ref's pinned head | 403 `COMMIT_NOT_THE_CHECK_RUNS` | 0 |
+| `offdefault` | The deep workflow on the real negative ref | 403 `WORKFLOW_NOT_CI` | 0 |
+| `reusable` | `formal-models-deep-called.yaml`, called by the deep workflow on the default branch | 403 `RUN_EVENT_REFUSED` | 0 |
+| `other-workflow` | `formal-models-other-manual.yaml` on the default branch | 403 `RUN_EVENT_REFUSED` | 0 |
+| `checkrun-mismatch` | The default-branch deep job, with only the controlled metadata head substitution | 403 `CHECK_RUN_NOT_THE_RUNS` | 0 |
+| `forged-token` | The default-branch deep job, with genuine run claims signed by a local throwaway key | 401 `ACTIONS_TOKEN_INVALID` | 0 |
+
+All workflow paths are under `.github/workflows/`.
+The driver sends one result POST, with no outcome retry.
+A transport error, malformed answer, missing input, 503, wrong code, wrong count or cleanup failure fails the probe.
+There is no skip outcome.
+Every request counts **all** `spec_check_results` rows before and after it, not one commit's list.
+The initial count must be zero.
+The standalone row must retain verdict `fail`, checked commit `A`, and the authenticated run id, attempt, check-run id and workflow separately.
+The existing `dispatch results --project ... --json` client must read that exact result at `A` and no result at reporting commit `B`.
+
+### Metadata, receipts and cleanup
+
+The existing `startFakeGitHubActions` adapter has an API-only metadata mode.
+In that mode it has no OIDC discovery, signing-key or runner-token endpoint.
+Its token, file, default-branch and comparison fixture setters all refuse calls.
+The driver forwards only read-only repository metadata to `https://api.github.com` with `GITHUB_TOKEN`.
+Default branch, comparison orientation, check runs, trees, blobs and workflow contents therefore reflect the requested real history.
+Its isolated App installation and installation-token answers are explicitly fixtures, not evidence of job identity.
+Only `checkrun-mismatch` replaces metadata, and only the one check-run head.
+Early refusals need not read the later files or comparisons.
+
+The JSON receipt records:
+
+- Immutable driver, candidate, sandbox, reporting, workflow, checked and configured-ancestor commits, plus the reporting run URL.
+- Expected and actual HTTP status/code, with complete before/after result-row counts.
+- Required claim-presence and equality booleans, never a decoded claim dump.
+  `configured_ancestor_differs_from_reporting` checks only that the configured ancestor and reporting commits differ; it does not establish ancestry.
+- Every metadata read actually served, its source and sanitized answer.
+  File answers retain the actual object identity, decoded size and SHA-256 digest, not raw source.
+  A head substitution retains its genuine original head and a `fixture_override` marker.
+  Negative-ref input reads are separate from candidate metadata reads.
+- Selected stored identity columns and the two existing-client read counts.
+- The fixture marker `model_proof: false`, final stage and cleanup outcome.
+
+The driver prints only a short JSON outcome.
+It does not print bearer values, runner request credentials, keys, database URLs, environment dumps, child logs or unfiltered exceptions.
+Upload only the requested receipt file, never scratch or an environment dump.
+A failure before the output path and both checkouts are validated writes no receipt.
+The helper stops Dispatch before dropping its database, stops the metadata adapter, and removes its exact scratch tree on success or failure.
+Cleanup attempts every resource even when another cleanup fails.
+`SIGINT` and `SIGTERM` cancel pending run-stage work and enter cleanup; the probe exits non-zero with its stage named.
+The signal does not cancel cleanup.
+A runner killed with `SIGKILL` cannot execute teardown, so use a disposable job and isolated PostgreSQL service.
+
+For a local signature-refusal smoke, use the same command with `--probe-context forged-token --local-forged`.
+This mode needs no runner OIDC credential or `GITHUB_TOKEN`.
+It reads GitHub's genuine published signing-key id, constructs explicitly marked fixture run claims and signs them locally.
+It still builds the pinned candidate, uses a fresh database, checks the exact 401/code/zero-row transition, and cleans up.
+Its receipt has `claim_source: local-forged-fixture` and no genuine run URL.
+It is not evidence of a genuine positive job.
+`--help` prints the complete interface without starting anything.
+
+These manual probes do not replace scheduled or ordinary-CI checks.
+The candidate's own ordinary-CI and API tests must keep the scheduled other-workflow and reusable-job refusals with `WORKFLOW_NOT_CI`.
+They must also keep the ordinary direct-Actions wrong-commit refusal `COMMIT_NOT_THE_CHECK_RUNS`.
+The broker-path wrong-commit refusal remains `COMMIT_NOT_THE_RUNS`.
+The ordinary CI ancestor-comparison fault control stays outside this manual helper.

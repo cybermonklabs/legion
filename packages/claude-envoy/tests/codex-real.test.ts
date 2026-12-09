@@ -12,6 +12,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
@@ -229,6 +231,112 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       expect(readFileSync(record.transcript_path ?? "", "utf8")).toBe(transcript)
       expect([...new Bun.Glob("**/*.jsonl").scanSync(join(codexHome, "sessions"))]).toEqual(files)
       expect([...new Bun.Glob("codex-sessions/*.json").scanSync(pluginData)]).toEqual(recordFiles)
+    },
+    WAIT_MS * 2,
+  )
+
+  test(
+    "Stop continues the turn once with the reminder and MCP tool guidance when a 25-hour ask is open",
+    async () => {
+      const t0 = "2026-12-01T12:00:00.000Z"
+      const hour = 3600
+      const dispatchToken = fixtureSecret("dsp")
+      const openAsksRequests: string[] = []
+      const dispatch = Bun.serve({
+        port: 0,
+        hostname: loopbackHost(),
+        fetch(request) {
+          const url = new URL(request.url)
+          if (url.pathname === "/api/v1/asks/open") {
+            openAsksRequests.push(`${url.pathname}${url.search}`)
+            const sessionId = url.searchParams.get("author_session") ?? ""
+            return Response.json({
+              session_id: sessionId,
+              as_of: t0,
+              opened_since: false,
+              count: 1,
+              waiting_on_human: 1,
+              waiting_on_agent: 0,
+              asks: [
+                {
+                  id: "ask-codex-old",
+                  ref: "/issues/LEGION-42#ask-codex-old",
+                  question: "Should the Codex stop hook remind on this ask?",
+                  kind: "question",
+                  urgency: "med",
+                  created_at: new Date(Date.parse(t0) - 25 * hour * 1000).toISOString(),
+                  age_seconds: 25 * hour,
+                  priority: 1,
+                  priority_from: null,
+                  resolved_priority: 1,
+                  owner: {
+                    issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null },
+                  },
+                  human_replied: false,
+                  last_reply: null,
+                  waiting_on: "human",
+                  waiting_on_person: "alex@example.com",
+                },
+              ],
+            })
+          }
+          if (url.pathname.endsWith("/answers")) {
+            return Response.json({
+              session_id: "",
+              since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+              total: 0,
+              items: [],
+            })
+          }
+          return new Response("not found", { status: 404 })
+        },
+      })
+      try {
+        const configHome = join(root, "stale-asks-xdg-config")
+        const stateDir = join(root, "stale-asks-dispatch-state")
+        mkdirSync(join(configHome, "legion"), { recursive: true })
+        mkdirSync(stateDir, { recursive: true })
+        writeFileSync(
+          join(configHome, "legion", "envoy.json"),
+          JSON.stringify({
+            dispatch: { enabled: true, serverUrl: dispatch.url.origin, token: dispatchToken },
+          }),
+        )
+        const before = requests.length
+        const exec = Bun.spawn(
+          [
+            codex as string,
+            "exec",
+            "--skip-git-repo-check",
+            "--dangerously-bypass-hook-trust",
+            "Finish this turn.",
+          ],
+          {
+            cwd: work,
+            env: {
+              ...environment(),
+              XDG_CONFIG_HOME: configHome,
+              DISPATCH_STATE_DIR: stateDir,
+            },
+            stderr: "pipe",
+            stdout: "pipe",
+          },
+        )
+        expect(await exec.exited).toBe(0)
+        const turn = requests.slice(before)
+        // Initial reply plus the single continuation the Stop hook's block produced.
+        expect(turn).toHaveLength(2)
+        const continuationText = JSON.stringify(turn[1]?.input ?? [])
+        expect(continuationText).toContain("Before you end this turn, check the old asks")
+        expect(continuationText).toContain("1d 1h")
+        expect(continuationText).toContain("ask-codex-old")
+        expect(continuationText).toContain("args: [")
+        // SessionStart open-asks read + Stop open-asks read; the continuation's stop
+        // (stop_hook_active: true) makes no third read.
+        expect(openAsksRequests).toHaveLength(2)
+      } finally {
+        await dispatch.stop(true)
+      }
     },
     WAIT_MS * 2,
   )

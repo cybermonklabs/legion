@@ -17,15 +17,16 @@ import (
 type HandlerOption func(*handlerWaits)
 
 type handlerWaits struct {
-	slackAnswer, slackRoom time.Duration
-	slackClock             clock.Clock
+	slackAnswer, slackRoom       time.Duration
+	slackClock, slackAnswerClock clock.Clock
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
 	waits := handlerWaits{
-		slackAnswer: SlackAnswerBudget,
-		slackRoom:   SlackRoomWait,
-		slackClock:  clock.Real(),
+		slackAnswer:      SlackAnswerBudget,
+		slackRoom:        SlackRoomWait,
+		slackClock:       clock.Real(),
+		slackAnswerClock: clock.Real(),
 	}
 	for _, opt := range opts {
 		opt(&waits)
@@ -42,6 +43,13 @@ func WithSlackAnswerBudget(wait time.Duration) HandlerOption {
 // uses the real clock. This option does not affect the handler's timeouts.
 func WithSlackClock(c clock.Clock) HandlerOption {
 	return func(w *handlerWaits) { w.slackClock = c }
+}
+
+// WithSlackAnswerClock sets the clock a Slack handler's answer budget (WithSlackAnswerBudget) runs
+// on. By default it is the real clock; a test whose verdict is not the budget's sets a clock it
+// does not move, so a loaded machine ends no publish the test waits for.
+func WithSlackAnswerClock(c clock.Clock) HandlerOption {
+	return func(w *handlerWaits) { w.slackAnswerClock = c }
 }
 
 // WithSlackRoomWait sets how long a Slack handler waits for room in the shared body budget.

@@ -110,8 +110,8 @@ func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 		node(graphstore.KindRisk, risk),
 		node(refs.BlockNodeKind, finding),
 	}
-	nodes[0].Attributes = map[string]any{graphstore.AttributeStandard: "The census standard."}
-	nodes[2].Attributes = map[string]any{graphstore.AttributeHeading: "The census risk."}
+	nodes[0].Attributes = graphstore.ConstraintAttributes{Standard: "The census standard."}
+	nodes[2].Attributes = graphstore.RiskAttributes{Heading: "The census risk."}
 	tuples := []graphstore.Tuple{
 		tuple(graphstore.KindLens, lens, graphstore.TuplePartOf, graphstore.KindIssue, issue),
 		tuple(graphstore.KindLens, lens, graphstore.TupleHasKind, graphstore.KindLensKind, graphstore.LensKindPreMortem),

@@ -54,9 +54,13 @@ const (
 	shadowMembershipsUnknown = "memberships_unknown"
 	shadowBotRanCI           = "bot_ran_ci"
 	shadowDayNotOver         = "day_not_over"
-	shadowGroupsNotTested    = "groups_not_tested"
-	shadowNoKnownCause       = "no_known_cause"
 	shadowStageDay           = "stage_day"
+)
+
+// Comparison-coverage diagnostics do not add pass gates to Verification's print-only day.
+const (
+	shadowGroupsNotTested = "groups_not_tested"
+	shadowNoKnownCause    = "no_known_cause"
 )
 
 // mergeBotRunV2 is one GitHub Actions run of mergeBotShadowWorkflow: its id and attempt, the
@@ -121,10 +125,15 @@ type mergeBotShadowDifferenceV2 struct {
 	Reason string `json:"reason"`
 }
 
-// mergeBotShadowFailureV2 is one reason the day cannot establish the print-only comparison.
-// Records with no members, no tested proposal and no known failed cause are not evidence.
+// mergeBotShadowFailureV2 is one failure of Verification's print-only comparison-day predicate.
 type mergeBotShadowFailureV2 struct {
-	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over,groups_not_tested,no_known_cause,stage_day"`
+	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over,stage_day"`
+	Detail string `json:"detail"`
+}
+
+// mergeBotShadowDiagnosticV2 describes missing comparison coverage, not failure or agreement.
+type mergeBotShadowDiagnosticV2 struct {
+	Kind   string `json:"kind" enum:"groups_not_tested,no_known_cause"`
 	Detail string `json:"detail"`
 }
 
@@ -390,7 +399,7 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 			report.BotRuns = append(report.BotRuns, mergeBotRunV2Of(fetched))
 		}
 	}
-	report.Failures = shadowFailures(repo, day, through, now, report.Groups, report.Runs, report.BotRuns)
+	report.Failures, report.Diagnostics = shadowDayStatus(repo, day, through, now, report.Groups, report.Runs, report.BotRuns)
 	return report, nil
 }
 
@@ -402,10 +411,11 @@ func gitHubRunsUnread(event, repo string, err error) error {
 	return &mergeBotGitHubUnread{what: fmt.Sprintf("the %s %s runs of %s", mergeBotShadowWorkflow, event, repo), err: err}
 }
 
-// shadowFailures requires nonempty proposals, known compared outcomes and known failed causes.
-// Unknown, cancelled and running matches cannot establish a print-only comparison.
-func shadowFailures(repo string, day, through, now time.Time, groups []mergeBotGroupV2, runs []mergeBotShadowRunV2, botRuns []mergeBotRunV2) []mergeBotShadowFailureV2 {
+// shadowDayStatus keeps the approved comparison-day failures separate from coverage diagnostics.
+// Recording a comparison is not an assertion that the bot and GitHub agreed.
+func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBotGroupV2, runs []mergeBotShadowRunV2, botRuns []mergeBotRunV2) ([]mergeBotShadowFailureV2, []mergeBotShadowDiagnosticV2) {
 	failures := []mergeBotShadowFailureV2{}
+	diagnostics := []mergeBotShadowDiagnosticV2{}
 	date := day.Format(time.DateOnly)
 	nonempty := slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool { return len(group.Members) > 0 })
 	known, tested, failedCause := false, false, false
@@ -435,11 +445,11 @@ func shadowFailures(repo string, day, through, now time.Time, groups []mergeBotG
 			"no queue read holds the merge group of any of the %d merge-group runs of %s on %s, so no run's members are known", len(runs), repo, date)})
 	}
 	if len(runs) > 0 && !tested {
-		failures = append(failures, mergeBotShadowFailureV2{shadowGroupsNotTested, fmt.Sprintf(
+		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{shadowGroupsNotTested, fmt.Sprintf(
 			"none of the %d merge-group runs of %s on %s tested the proposed bot group", len(runs), repo, date)})
 	}
 	if !failedCause {
-		failures = append(failures, mergeBotShadowFailureV2{shadowNoKnownCause, fmt.Sprintf(
+		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{shadowNoKnownCause, fmt.Sprintf(
 			"no failed merge-group run of %s on %s has a known recorded cause", repo, date)})
 	}
 	if len(botRuns) > 0 {
@@ -454,7 +464,7 @@ func shadowFailures(repo string, day, through, now time.Time, groups []mergeBotG
 		failures = append(failures, mergeBotShadowFailureV2{shadowDayNotOver, fmt.Sprintf(
 			"%s ends at %s and was read at %s: its runs are read through %s", date, end.Format(time.RFC3339), now.UTC().Format(time.RFC3339), through.Format(time.RFC3339))})
 	}
-	return failures
+	return failures, diagnostics
 }
 
 // mergeBotHead is one pull-request head: an outcome's key.

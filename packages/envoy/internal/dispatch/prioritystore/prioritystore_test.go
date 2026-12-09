@@ -48,11 +48,11 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 	// Postgres keeps a timestamptz to the microsecond, so the times written are the times read
 	// back and an equality is an equality.
 	start := time.Now().UTC().Truncate(time.Microsecond)
-	written := map[string]string{
-		AttributeTitle:       "Agents stop losing work",
-		AttributeDescription: "Every project's work, read in one place.",
-		AttributeOwner:       "sami@example.com",
-		AttributeRank:        "U",
+	written := Attributes{
+		Title:       "Agents stop losing work",
+		Description: "Every project's work, read in one place.",
+		Owner:       "owner@example.com",
+		Rank:        "U",
 	}
 	writeOnce(t, pool, func(tx pgx.Tx) error { return Create(ctx, tx, id, written, alice, start) })
 
@@ -73,22 +73,20 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 		t.Errorf("the node was made at %s by %+v for event %d, want %s by %+v for %d",
 			node.MadeAt, node.MadeBy, node.SourceEvent, start, alice, NoEvent)
 	}
-	for name, want := range written {
-		if held, carried := node.Attribute(name); !carried || held != want {
-			t.Errorf("the node's %s is %q (carried %t), want %q", name, held, carried, want)
-		}
+	if node.Attributes != written {
+		t.Errorf("the node attributes are %+v, want %+v", node.Attributes, written)
 	}
 	if stated, err := History(ctx, pool, KindPriority, id, AttributeTitle); err != nil {
 		t.Fatalf("read the title off the log: %v", err)
-	} else if len(stated) != 1 || stated[0].ToKind != KindValue || stated[0].ToID != written[AttributeTitle] {
+	} else if len(stated) != 1 || stated[0].ToKind != KindValue || stated[0].ToID != written.Title {
 		t.Errorf("the log holds %+v under the title, want the one value %q it was created with",
-			stated, written[AttributeTitle])
+			stated, written.Title)
 	}
 
 	// A second create of one id is refused, and writes neither a row nor a tuple.
 	beforeRefusal := wholeLog(t, pool)
 	if err := tryWrite(pool, func(tx pgx.Tx) error {
-		return Create(ctx, tx, id, map[string]string{AttributeTitle: "a second one"}, bob, start)
+		return Create(ctx, tx, id, Attributes{Title: "a second one"}, bob, start)
 	}); !errors.Is(err, ErrPriorityExists) {
 		t.Errorf("a second create of one id answered %v, want %v", err, ErrPriorityExists)
 	}
@@ -97,11 +95,11 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 	}
 
 	// The rename: one attribute, written by somebody else a minute later.
-	const renamed = "Agents never lose work"
+	renamed := "Agents never lose work"
 	renamedAt := start.Add(time.Minute)
 	beforeRename := wholeLog(t, pool)
 	writeOnce(t, pool, func(tx pgx.Tx) error {
-		return SetAttributes(ctx, tx, id, map[string]string{AttributeTitle: renamed}, bob, renamedAt)
+		return SetAttributes(ctx, tx, id, AttributesPatch{Title: &renamed}, bob, renamedAt)
 	})
 	afterRename := wholeLog(t, pool)
 	assertOnlyAppended(t, beforeRename, afterRename, 1)
@@ -110,12 +108,12 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 	if err != nil {
 		t.Fatalf("read the renamed priority: %v", err)
 	}
-	if title, _ := node.Attribute(AttributeTitle); title != renamed {
+	if title := node.Attributes.Title; title != renamed {
 		t.Errorf("the node row's title is %q, want the renamed %q", title, renamed)
 	}
-	if description, _ := node.Attribute(AttributeDescription); description != written[AttributeDescription] {
+	if description := node.Attributes.Description; description != written.Description {
 		t.Errorf("the rename moved the description to %q, want the %q it was written with",
-			description, written[AttributeDescription])
+			description, written.Description)
 	}
 	if !node.MadeAt.Equal(start) || node.MadeBy != alice {
 		t.Errorf("the rename moved who made the node to %+v at %s, want %+v at %s",
@@ -133,7 +131,7 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 		who   model.Actor
 		at    time.Time
 	}{
-		{written[AttributeTitle], alice, start},
+		{written.Title, alice, start},
 		{renamed, bob, renamedAt},
 	}
 	if len(history) != len(wantHistory) {
@@ -229,7 +227,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 			if err != nil {
 				return err
 			}
-			return Create(ctx, tx, id, map[string]string{AttributeTitle: id, AttributeRank: key}, alice, at)
+			return Create(ctx, tx, id, Attributes{Title: id, Rank: key}, alice, at)
 		})
 	}
 	assertListed(t, pool, ids)
@@ -249,7 +247,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	if err != nil {
 		t.Fatalf("read the moved priority: %v", err)
 	}
-	if key, _ := node.Attribute(AttributeRank); key != moved {
+	if key := node.Attributes.Rank; key != moved {
 		t.Errorf("the moved priority's node row holds the order %q, want the %q the move answered", key, moved)
 	}
 	if stated, err := History(ctx, pool, KindPriority, "third", AttributeRank); err != nil {
@@ -266,9 +264,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 		if err != nil {
 			return err
 		}
-		if err := Create(ctx, tx, "retired", map[string]string{
-			AttributeTitle: "retired", AttributeRank: key,
-		}, alice, at); err != nil {
+		if err := Create(ctx, tx, "retired", Attributes{Title: "retired", Rank: key}, alice, at); err != nil {
 			return err
 		}
 		return SetState(ctx, tx, "retired", StateGone, bob, at.Add(2*time.Minute))
@@ -339,7 +335,7 @@ func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing
 				return err
 			}
 			keys[index] = key
-			return Create(ctx, tx, id, map[string]string{AttributeTitle: id, AttributeRank: key}, alice, at)
+			return Create(ctx, tx, id, Attributes{Title: id, Rank: key}, alice, at)
 		})
 	}
 

@@ -95,7 +95,7 @@ const roomSyncMembersStatement = `
 // through q, so a caller inside a transaction passes that transaction and takes no second
 // connection of the pool. A process whose hub is redialing is not a member until its next
 // LISTEN stands.
-func roomSyncMembers(ctx context.Context, q Queryer) ([]string, error) {
+func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, roomSyncMembersStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the room-sync members: %w", err)

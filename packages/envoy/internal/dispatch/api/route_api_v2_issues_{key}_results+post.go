@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the empty string for a session that holds none and for a person. While the project of {key} records " +
 			"proven sessions (PATCH /api/v2/projects/<project>), a session's role is taken only from a credential " +
 			"that proves that session, and a credential that proves no session, such as the shared token, records " +
-			"with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, " +
+			"with no role whatever session it names. A role the request names is at most 32 characters of a-z, 0-9 and -, " +
 			"verdict pass or fail, commit 40 lowercase " +
 			"hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or " +
 			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +

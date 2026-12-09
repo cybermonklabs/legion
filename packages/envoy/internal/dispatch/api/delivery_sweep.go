@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -42,6 +43,21 @@ import (
 // owed once the key's holder is gone. Only an earlier release leaves such a row: this release's
 // createStoredMessage writes attempt 1 in the transaction that stores the message.
 //
+// A Define's side question (createDefinition) is a frame with no message row, and so no attempt:
+// its definition row holds question_owed from the transaction that commits it until the side
+// question is known sent, answered or cleared, so a process that stops between that commit and
+// the send leaves it owed. The sweep sends a side question still in its wait (sideQuestionWait)
+// once it is older than the send's window (dispatchenvoy.CallWindow), within which its own
+// request may still be sending it: one send, under the definition's key (sideQuestionFrame), so
+// the listener drops a frame that did land. It takes no claim: where the request's send, or the
+// settle after it, has not ended when the sweep reads the row, both send under that key, and the
+// listener drops the second. Whichever of the two ends first, a send that succeeded keeps the side
+// question with the writer and the question it sent, and the other's failure clears it only while
+// no success and no answer has settled it (settleSideQuestion, recordSideQuestionNotSent). A side
+// question whose wait ended still owed is one nothing can send, since no answer to it would be
+// taken, and the sweep settles it by clearing it, so its definition reads none rather than
+// unanswered (settleLapsedSideQuestions).
+//
 // An owed attempt nothing can send is settled instead of sent: a comment mention attempt whose
 // comment no longer holds its mention, and one whose document is no longer a project's, which the
 // comment's owner check refuses for good (ownerStatus). A closed issue is not one of them: a
@@ -66,17 +82,21 @@ import (
 
 // deliverySweepBatch bounds how many attempts of each kind one pass resumes, so a pass after a
 // crash that stranded many is bounded too; the rest are the next pass's. The attempts nothing can
-// send are read in batches of it too, until none is left.
+// send are read in batches of it too, until none is left, and the side questions nothing sends
+// any more are settled in batches of it, until a batch comes back short.
 //
 // It also bounds how long a pass can take, and so how long the suggestion-outcome sweep's lease
 // is held while it runs: a send may now wait a listener take-over out, listenerTakeoverWindow
 // (12 s) from its first try, and the try that starts just inside that window is bounded by the
 // listener client's own five seconds, so one attempt is about 17 seconds at worst. A pass reads
-// three kinds - the owed message attempts, the keyed sends with no attempt and the owed mention
-// attempts - deliverySweepBatch of each, so 300 attempts, and sends them
-// broadcastDeliveryWorkers (4) at a time: 75 rounds of about 17 seconds, some 21 minutes, is the
+// four kinds - the owed message attempts, the keyed sends with no attempt, the owed mention
+// attempts and the owed side questions - deliverySweepBatch of each, and sends them
+// broadcastDeliveryWorkers (4) at a time. The 300 attempts of the first three kinds are 75 rounds
+// of about 17 seconds, some 21 minutes; a side question's send has no take-over wait, so its batch
+// adds at most 25 rounds of the client's five seconds, about two minutes. Some 23 minutes is the
 // worst case, and no other process runs a pass of that loop for the whole of it. It needs every
-// one of those 300 attempts to meet a take-over; a pass with nothing owed ends in five reads.
+// one of those 300 attempts to meet a take-over, and every side question a listener silent for
+// the whole of the client's window; a pass with nothing owed ends in six reads and one update.
 const deliverySweepBatch = 100
 
 // sweepBatchSize is the batch one pass of the delivery sweep reads of each kind: deliverySweepBatch
@@ -151,8 +171,8 @@ var (
 		limit $3`
 )
 
-// owedDelivery is one attempt the sweep resumes, bound to its number: a message's, or a comment
-// mention's.
+// owedDelivery is one delivery the sweep resumes: a message's attempt or a comment mention's,
+// bound to its number, or a definition's side question, which has no attempt.
 type owedDelivery struct {
 	messageID string
 	attempt   int
@@ -162,16 +182,19 @@ type owedDelivery struct {
 	requestedBy *model.Actor
 	commentID   string
 	target      string
+	// definitionID is the definition whose side question is owed (resumeSideQuestion).
+	definitionID string
 }
 
 // resumeOwedDeliveries is one pass of the delivery sweep: it settles every owed attempt nothing can
-// send and every attempt a later attempt of its mention superseded, then reads every other owed
-// attempt and sends each, broadcastDeliveryWorkers at a time, returning once every one has
+// send, every attempt a later attempt of its mention superseded and every owed side question
+// nothing sends any more (settleLapsedSideQuestions), then reads every other owed attempt and side
+// question and sends each, broadcastDeliveryWorkers at a time, returning once every one has
 // settled. The sends run on a context the pass's own cancellation does
 // not reach and are counted in the server's background wait, so a shutdown that cuts the pass short
-// lets the sends it started finish. Only a read of what is owed fails it; a send the listener
-// refuses is recorded on its attempt, and an attempt it could not settle is logged and left to the
-// next pass.
+// lets the sends it started finish. Only a read of what is owed, or the update that settles side
+// questions, fails it; a send the listener refuses is recorded on its attempt, or clears its side
+// question, and an attempt it could not settle is logged and left to the next pass.
 func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	if s.deps.Envoy == nil {
 		return nil
@@ -182,6 +205,9 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 		return err
 	}
 	if err := s.settleSupersededMentions(ctx); err != nil {
+		return err
+	}
+	if err := s.settleLapsedSideQuestions(ctx); err != nil {
 		return err
 	}
 	owed, err := s.owedDeliveries(ctx)
@@ -206,7 +232,8 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 				}
 				if err != nil {
 					slog.Error("dispatch: resume an owed delivery", "message", delivery.messageID,
-						"comment", delivery.commentID, "target", delivery.target, "attempt", delivery.attempt, "error", err)
+						"comment", delivery.commentID, "target", delivery.target, "attempt", delivery.attempt,
+						"definition", delivery.definitionID, "error", err)
 				}
 			}
 		})
@@ -224,8 +251,13 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 // that settled, is left as it is, and no attempt of the sweep's own is opened. A mention attempt
 // whose session must take an earlier event of the comment's owner first, or whose read of that
 // rule failed (mentionHeldForOrder), is handed, under the claim the send took, to this process's
-// mention sender, whose lane for that session sends it once the outbox has sent that event.
+// mention sender, whose lane for that session sends it once the outbox has sent that event. A
+// definition's side question has no attempt and takes no claim: it is sent as its Define sends
+// it, under the definition's key (resumeSideQuestion).
 func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) error {
+	if owed.definitionID != "" {
+		return s.resumeSideQuestion(ctx, owed.definitionID)
+	}
 	if owed.commentID != "" {
 		comment, err := s.loadComment(ctx, s.deps.Store.Pool, owed.commentID)
 		if err != nil {
@@ -259,8 +291,9 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 }
 
 // owedDeliveries reads what the sweep resumes: the owed message attempts, the first attempt of
-// every keyed send that has none, and the owed comment mention attempts, oldest first, less every
-// one settleUndeliverable settles.
+// every keyed send that has none, the owed comment mention attempts, less every one
+// settleUndeliverable settles, and the side questions owed still with no answer that are older
+// than their send's window and still in their wait, each kind oldest first.
 func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	window := contracts.DeliveryDuplicateWindow.Seconds()
 	var owed []owedDelivery
@@ -327,7 +360,29 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the owed comment mention attempts: %w", err)
 	}
-	return append(owed, comments...), nil
+	owed = append(owed, comments...)
+
+	// A Define sends its side question right after its commit, within the listener client's
+	// window (dispatchenvoy.CallWindow), so a younger one may still be its own process's to send.
+	rows, err = s.deps.Store.Pool.Query(ctx, `
+		select id::text from definitions
+		where question_owed and agent_answer is null
+		  and created_at < now() - $1::interval and created_at + $2::interval > now()
+		order by created_at
+		limit $3
+	`, intervalOf(dispatchenvoy.CallWindow), intervalOf(sideQuestionWait), s.sweepBatchSize())
+	if err != nil {
+		return nil, fmt.Errorf("read the owed side questions: %w", err)
+	}
+	questions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedDelivery, error) {
+		var delivery owedDelivery
+		err := row.Scan(&delivery.definitionID)
+		return delivery, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the owed side questions: %w", err)
+	}
+	return append(owed, questions...), nil
 }
 
 // undeliverableAttempt is one owed comment mention attempt nothing can send, and the cause it is
@@ -437,6 +492,48 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 		return false, err
 	}
 	return settled.State != "pending", nil
+}
+
+// lapsedSideQuestion holds for an owed side question an answer reached or whose wait ended;
+// $1 is sideQuestionWait as an interval.
+const lapsedSideQuestion = `question_owed and (agent_answer is not null or created_at + $1::interval <= now())`
+
+// settleLapsedSideQuestions settles every side question owed still (question_owed) that nothing
+// sends any more: one an answer reached, which keeps its writer and its question (an answer the
+// release before this one took leaves the mark), and one whose wait (sideQuestionWait) ended
+// unsent, whose writer and question it clears. The second is one nothing can send: no answer to
+// it would be taken (DEFINITION_ANSWER_LATE, answerDefinitionFrame), so the definition reads none
+// rather than waiting and then unanswered. Each round is one statement that settles a batch
+// (sweepBatchSize), oldest first, and the rounds go on while one settles a full batch. A row a
+// pass leaves, one whose wait ends after its last round, is the next pass's, and no send takes it
+// meanwhile: the send read (owedDeliveries) takes only a side question whose wait is open, and
+// its send reads the wait again when its turn comes (resumeSideQuestion).
+// The update reads its subselect once. If it waits on a row's lock, only its own where is read
+// again against the row that committed, so it repeats lapsedSideQuestion there. A send that
+// settled the row meanwhile (settleSideQuestion) leaves question_owed false and is left as it
+// settled it.
+func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
+	var total int64
+	for {
+		settled, err := s.deps.Store.Pool.Exec(ctx, `
+			update definitions set `+settleUnsentSideQuestionSet+`
+			where `+lapsedSideQuestion+` and id in (
+				select id from definitions
+				where `+lapsedSideQuestion+`
+				order by created_at
+				limit $2
+			)`, intervalOf(sideQuestionWait), s.sweepBatchSize())
+		if err != nil {
+			return fmt.Errorf("settle the side questions nothing sends any more: %w", err)
+		}
+		total += settled.RowsAffected()
+		if settled.RowsAffected() < int64(s.sweepBatchSize()) {
+			if total > 0 {
+				slog.Info("dispatch: settled side questions whose wait ended or that an answer reached", "definitions", total)
+			}
+			return nil
+		}
+	}
 }
 
 // undeliverableDeliveries reads, oldest first, up to a batch (sweepBatchSize) of the owed comment

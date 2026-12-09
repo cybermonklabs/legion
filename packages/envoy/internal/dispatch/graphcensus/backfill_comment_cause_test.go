@@ -81,7 +81,7 @@ func TestTheBackfillCausesACommentByTheEventThatStoredIt(t *testing.T) {
 func requireCommentCause(t *testing.T, database *store.Store, comment string, cause int64) {
 	t.Helper()
 	ctx := context.Background()
-	node, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, comment)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, comment)
 	if err != nil || !found {
 		t.Fatalf("read the node of comment %s: found %t, %v", comment, found, err)
 	}

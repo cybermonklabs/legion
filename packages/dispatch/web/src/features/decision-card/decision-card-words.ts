@@ -59,7 +59,8 @@ export const DECISION_ACT_WORDS = Object.freeze({
   send_change: "Send change",
   /** What the card says of a write the reader stopped (`stoppedWriteNote`): the write, what it
    *  may have done, and what the control does now. These are the words today's Decisions tab
-   *  said on `main`. */
+   *  said on `main`. A Change a reload kept says the same of itself, with Discard
+   *  (`DISCARD_LABEL`). */
   stopped: Object.freeze({
     change: "your change",
     change_anew: "Send posts it again as a new comment.",

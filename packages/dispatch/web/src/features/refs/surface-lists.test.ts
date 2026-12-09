@@ -2394,6 +2394,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
       "the words of that Markdown an inline mark wraps (`wrapSince`): a bold's, an italic's, a link's, written back into the same quote and drawn nowhere",
     written: "core",
   },
+  {
+    file: `${FEATURES}/writes/PendingWritesIndicator.tsx`,
+    holds:
+      "the reader's own unsent text a write in this tab kept (an edit an older page kept, or a conflict's draft), which no server stored, offered to copy as they wrote it",
+    written: "text",
+  },
 ];
 
 /** Whether `draw` is one the list of fields that hold no stored text names. */

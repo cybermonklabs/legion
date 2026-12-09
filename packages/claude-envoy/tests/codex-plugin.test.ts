@@ -137,7 +137,22 @@ describe("the built Codex plugin", () => {
       readdirSync(join(packageRoot, "skills")).sort(),
     )
     const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
-    expect(Object.keys(hooks.hooks).sort()).toEqual(["PostToolUse", "SessionEnd", "SessionStart"])
+    expect(Object.keys(hooks.hooks).sort()).toEqual([
+      "PostToolUse",
+      "SessionEnd",
+      "SessionStart",
+      "Stop",
+    ])
+    const stopHooks = (
+      hooks.hooks["Stop"] as { hooks: { type: string; command: string; timeout: number }[] }[]
+    ).flatMap((group) => group.hooks)
+    expect(stopHooks).toEqual([
+      {
+        type: "command",
+        command: `bun "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
+        timeout: 20,
+      },
+    ])
     const commands: string[] = Object.values(hooks.hooks)
       .flat()
       .flatMap((group) =>

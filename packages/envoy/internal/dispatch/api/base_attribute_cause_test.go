@@ -84,7 +84,7 @@ func TestEveryBaseAttributeTupleCarriesTheWriteThatCausedIt(t *testing.T) {
 	// The two base attributes are among them, each holding what the node row holds: the row is
 	// the projection of these tuples, so a value in one and not the other is a row no appended
 	// fact explains, and no tuple may be updated to mend it afterwards.
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, "comment", written.ID)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, "comment", written.ID)
 	if err != nil || !held {
 		t.Fatalf("read the comment's node: held=%t err=%v", held, err)
 	}

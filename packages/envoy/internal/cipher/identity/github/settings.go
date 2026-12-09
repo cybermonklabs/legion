@@ -268,6 +268,17 @@ func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
 	return identity.Opened{Provider: p}, nil
 }
 
+// ExchangeListings is this configuration's exchange listing, validated and spelled by the same
+// constructor Open uses, without reading issuer keys. The settings loader reads its fixed
+// names before opening providers so a declared handover cannot name an entry's fixed session.
+func (c Config) ExchangeListings() ([]exchange.Listing, error) {
+	provider, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return provider.Listings(), nil
+}
+
 // WithShared is this configuration carrying the airlock's profiles file, which Check reads: a
 // result entry's run is granted a placeholder that only a profile's proxy block makes a write.
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {

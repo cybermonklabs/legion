@@ -16,31 +16,31 @@ import (
 )
 
 // formsOwed is every row of the forms queue as "kind id", in kind then id order (queuedRows).
-func formsOwed(t *testing.T, q Queryer) []string {
+func formsOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsFormsOwed)
 }
 
 // decisionsFormsOwed is formsOwed of the decisions forms queue.
-func decisionsFormsOwed(t *testing.T, q Queryer) []string {
+func decisionsFormsOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsDecisionsFormsOwed)
 }
 
 // decisionsFormsSeedOwed is formsOwed of the decisions forms queue's bootstrap half.
-func decisionsFormsSeedOwed(t *testing.T, q Queryer) []string {
+func decisionsFormsSeedOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsDecisionsFormsSeedOwed)
 }
 
 // storeFormsOwed is formsOwed of the store forms queue.
-func storeFormsOwed(t *testing.T, q Queryer) []string {
+func storeFormsOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsStoreFormsOwed)
 }
 
 // queuedRows is every row of queue as "kind id", in kind then id order.
-func queuedRows(t *testing.T, q Queryer, queue OwedQueue) []string {
+func queuedRows(t *testing.T, q store.Queryer, queue OwedQueue) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` order by kind, id`)
 	if err != nil {
@@ -59,7 +59,7 @@ func queuedRows(t *testing.T, q Queryer, queue OwedQueue) []string {
 // (migrations 20261206140100 and 20261126040100) at the end of its statement, so a write of this
 // build leaves them empty only by deleting the relayed rows in a statement of its own after that
 // delete, and the bootstrap half goes with them.
-func requireNoRelayedFormsOwed(t *testing.T, q Queryer, when string) {
+func requireNoRelayedFormsOwed(t *testing.T, q store.Queryer, when string) {
 	t.Helper()
 	if owed := storeFormsOwed(t, q); len(owed) != 0 {
 		t.Fatalf("the store forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
@@ -125,7 +125,7 @@ func settleFormsQueue(t *testing.T, q Execer) {
 }
 
 // edgesFrom is every refs row of one source as "kind id", sorted.
-func edgesFrom(t *testing.T, q Queryer, fromKind, fromID string) []string {
+func edgesFrom(t *testing.T, q store.Queryer, fromKind, fromID string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select to_kind || ' ' || to_id from refs where from_kind = $1 and from_id = $2 order by 1
@@ -142,7 +142,7 @@ func edgesFrom(t *testing.T, q Queryer, fromKind, fromID string) []string {
 
 // blockEdgesOf is every row of a block table whose owner column holds owner, as "block_id kind
 // id", sorted.
-func blockEdgesOf(t *testing.T, q Queryer, table, column, owner string) []string {
+func blockEdgesOf(t *testing.T, q store.Queryer, table, column, owner string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select block_id || ' ' || to_kind || ' ' || to_id from `+table+` where `+column+` = $1::uuid order by 1

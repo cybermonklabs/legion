@@ -1,7 +1,9 @@
 // Package testgit makes the temporary Git repositories the quality tool's tests read. Each
-// repository lives in the test's own t.TempDir, and every git command runs with a fixed identity
-// and without the user's or the system's Git configuration, so a signing key or a hook of the
-// machine never reaches a test.
+// repository lives in the test's own t.TempDir. Every git command this package runs stands in that
+// repository and inherits no GIT_* variable of the process, since one can name another repository
+// or add configuration, and it runs with a fixed identity and without the user's or the system's
+// Git configuration, so no other repository, signing key or hook of the machine reaches a fixture.
+// The code under test runs its own commands with the process's whole environment.
 package testgit
 
 import (
@@ -9,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +19,8 @@ import (
 
 // Env is the environment every git command of a test runs with.
 func Env() []string {
-	return append(os.Environ(),
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+	return append(env,
 		"GIT_AUTHOR_NAME=quality test",
 		"GIT_AUTHOR_EMAIL=quality@example.invalid",
 		"GIT_COMMITTER_NAME=quality test",
@@ -35,7 +39,8 @@ func Git(t testing.TB, repo string, args ...string) string {
 
 func gitAt(t testing.TB, repo string, extraEnv []string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	cmd := exec.Command("git", args...)
+	cmd.Dir = repo
 	cmd.Env = append(Env(), extraEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

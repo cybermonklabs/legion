@@ -86,6 +86,13 @@ var (
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
+// The conditions of a request's headers.
+var (
+	// IfMatchMissing is a write that takes effect only over the state its caller read, sent with
+	// no If-Match naming an ETag of that state: none at all, an empty one, or `*`.
+	IfMatchMissing = Condition{"If-Match missing"}
+)
+
 // The conditions of an earlier page of an agent's conversation.
 var (
 	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
@@ -118,6 +125,8 @@ var (
 
 // The conditions of the state the object a request's path names stands in.
 var (
+	// MapWalkTooLarge is an issue map walk that reads more descendants than its bound.
+	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
@@ -332,6 +341,9 @@ var (
 	SuggestionDecided = Condition{"suggestion already decided"}
 	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
 	MarkStateMoved = Condition{"mark state moved"}
+	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
+	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
+	CommentBodyMoved = Condition{"comment body moved"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.

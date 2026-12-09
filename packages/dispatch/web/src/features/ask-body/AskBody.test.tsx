@@ -6,24 +6,23 @@ import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
+import { answerAskHandOns } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
-import type { AgentNames } from "../conversation/CachedAuthor";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
-import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { AskBody } from "./AskBody";
 import { AskHandOn } from "./AskHandOn";
-import { type AskTextRenderer, markdownText } from "./ask-text";
+import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
+import type { AskTextRenderer } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
 // caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
-// thread here (`readThread: false`), and every write of the form refused, so a case that sends one
-// fails by it.
+// thread here (`readThread: false`). A write of the form goes out through the client, so a case
+// that sends one it does not answer itself fails by the network report (`__tests__/network.ts`).
 
 // Every row mounts the form's label of the question (`useQuestionLabel`), which reads the question
 // through the Markdown engine, a module loaded on first use (`markdown-engine.ts`), and the rows
@@ -32,17 +31,6 @@ import { type AskTextRenderer, markdownText } from "./ask-text";
 // "the ask body sends no request" did in its last tick. So the engine is loaded before the rows
 // begin, and each row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
-
-/** A write or a read the body has no business making: it fails, so a case that makes one fails. */
-const refuse = (): Promise<never> => Promise.reject(new Error("the ask body sent a request"));
-
-/** The asker: a person, whose name every surface draws as it is, from no read. */
-const ASKER = { id: "carol", kind: "user" } as const;
-
-/** An open question asked by `ASKER`, which waits on the reader. */
-function openAsk(overrides: Partial<Ask> = {}): Ask {
-  return answeredAsk({ answer: null, author: ASKER, state: "open", ...overrides });
-}
 
 /** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
 function approvalAsk(): Ask {
@@ -65,43 +53,6 @@ function approvalAsk(): Ask {
 /** A renderer that draws each text as it is, as a caller that hands its own renderer does. */
 const plainText: AskTextRenderer = (text) => <p>{text.markdown}</p>;
 
-function Body({
-  agentNames = "live",
-  ask,
-  frame = "card",
-  kindWords = false,
-  renderText = markdownText,
-  rewrite = refuse,
-}: {
-  agentNames?: AgentNames;
-  ask: Ask;
-  frame?: "block" | "card";
-  kindWords?: boolean;
-  renderText?: AskTextRenderer;
-  rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
-}): ReactNode {
-  const form = useAskAnswerForm({
-    answer: refuse,
-    ask,
-    createReply: refuse,
-    getAskThread: refuse,
-    readThread: false,
-  });
-  return (
-    <AskBody
-      agentNames={agentNames}
-      ask={ask}
-      decline={refuse}
-      documentLink
-      form={form}
-      frame={frame}
-      kindWords={kindWords}
-      renderText={renderText}
-      rewrite={rewrite}
-    />
-  );
-}
-
 /** Draws `node` with the reader signed in as `alice`, a fact the shell's cache already holds, so
  *  nothing is read for it. */
 function draw(node: ReactNode) {
@@ -118,15 +69,6 @@ function draw(node: ReactNode) {
   });
   const { view } = renderCard(node, queryClient);
   return view;
-}
-
-/** The ask body's root, the one element its mark names. */
-function bodyOf(container: HTMLElement): HTMLElement {
-  const bodies = container.querySelectorAll<HTMLElement>("[data-ask-body]");
-  expect(bodies).toHaveLength(1);
-  const body = bodies[0];
-  if (body === undefined) throw new Error("no ask body was drawn");
-  return body;
 }
 
 /** Each table of the issue page's list, its words being their keys: a surface with no tooltips,
@@ -413,7 +355,7 @@ test("the hand-on list heads its people with Nobody, picked where the ask names 
     { login: "alice" },
     { login: "bob" },
   ]);
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(refuse);
+  const handAskTo = answerAskHandOns().mockImplementation(refuse);
   const view = draw(<AskHandOn ask={openAsk()} assignee={null} />);
   // The list is portalled to the body, outside the card's own container.
   const page = within(document.body);

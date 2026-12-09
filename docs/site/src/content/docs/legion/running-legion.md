@@ -334,6 +334,42 @@ App's key, it says once as the reading starts that it reads each installation of
 naming their ids and the interval. An App on `token_command` holds no key to list its
 installations with, so it is not read, and the daemon says so once as the reading starts.
 
+**Native GitHub costs.**
+The daemon's owned GitHub clients also emit `github-native-cost-receipt/v1` records through the
+same `packages/envoy/githubrate` implementation that Dispatch uses. Its stream opens before the
+token manager sends, uses an immutable execution ID, checkpoints every minute even with no
+requests, and closes when the workflow stops. A restart gets a new execution ID. The old reading
+fields above stay compatible: own calls are counts, not GraphQL points. Native receipts keep
+HTTP-attempt counts, answered REST request units and received GraphQL primary points separate for
+each caller and installation. REST units count answered requests, including 304 and `/rate_limit`;
+they do not reconstruct charged REST points. The shared GraphQL hook records an explicit received
+price, including zero, before an error return; no daemon-only charge accumulator or extra GitHub
+read supplies it.
+
+Build the canonical reader from its pinned checkout root and run its binary directly:
+
+```sh
+BIN=/absolute/owned/scratch/github-native-cost
+MANIFEST=/absolute/path/manifest.json
+go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+"$BIN" --manifest "$MANIFEST"
+```
+
+`github-native-cost-manifest/v1` fixes the prospectively approved half-open interval, source
+revision, App, judged caller, repositories, installations and separate native budgets. The
+manifest also points to independent membership evidence and every participant's receipt stream,
+including zero-request processes and joins/leaves. Keep streams from their opening receipts through
+their close or first checkpoint after the interval, including boundary-spanning attempts. The reader
+checks supplied membership, sequences, pairing and coverage; it does not authenticate an
+arbitrary population file. Missing participants or closing coverage, unknown installations,
+unfinished or unpriced judged-caller attempts and unbounded timeout penalties produce
+`UNKNOWN`/exit 4, with no passing budget verdict. With complete evidence, `PASS`/exit 0 requires
+each upper amount within budget, and `FAIL`/exit 3 requires a lower amount above budget. Do not
+run through `go run`, which loses those nonzero exit statuses. Other callers' evidence stays
+separate, sampled installation-wide usage is never a caller charge, and old reading-only inputs
+remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full versioned schemas,
+result fields and the shared fixtures that the emitters' tests and the command use.
+
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
 `scripts/github-apps/implement.json` and `review.json` hold the permissions above and carry no
 webhook, and `scripts/github-apps/envoy.json` is the App whose webhook carries GitHub's events to
