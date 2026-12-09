@@ -161,9 +161,9 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // recordKeptExpiry records the expiry notice stored, and moves the cursor past it in the stream
 // whose identity is streamID, in one holder transaction (inHolderTransaction) under recordTimeout,
 // which publishes the events the record appended, if any, once it has committed, and writes
-// nothing and answers errNotTheHolder while the publisher hold is not instance's. A notice is of
-// one of the two kinds of copy Dispatch answers for, by the one rule the listener classified the
-// copy by (bus.KeptCopyExpiry.CopyKind):
+// nothing and answers errNotTheHolder while the publisher hold is not instance's. This outbox
+// answers for a notice of two of the kinds of copy Dispatch answers for, by the kind the notice
+// names (bus.KeptCopyExpiry.CopyKind):
 //
 //   - a copy Dispatch's outbox kept for a role (bus.KeptCopyOutbox) names the outbox's event by
 //     its decimal id: the notice is recorded in outbox_role_copy_expiries (recordExpiry), which may
@@ -176,15 +176,17 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 //     outbox_role_copy_expiries row is written.
 //
 // A notice is passed over with one Error line, and only the cursor moves, when it names no copy
-// Dispatch answers for: its body does not decode; its dedupe key and its source event id name
-// neither kind of copy, or an event that is no number; its role is no role name (roles.Valid); it
-// was stored on another role's expiry subject than the one its role names; the stream holds
-// something else than that copy at the sequence the notice names, or holds that copy under another
-// envelope than the notice names (noticedCopy); the event it names was never routed to that
-// role - the event's own destinations, and its comment's fallback rows, do not name the role's
-// topic - which an event the log does not hold is not either; or the post it names is one the
-// store holds no delivery of to that role. No read of such a notice will ever name one. Only a
-// NATS user on the listener's grant can store a notice at all, so this guards the
+// this outbox answers for: its body does not decode; it is of neither kind above - its dedupe key
+// and its source event id name neither, or it carries keep_for and names no delivery, which marks a
+// copy the listener kept for a time Dispatch chose (bus.KeptCopyDispatchKept) and which no send of
+// this Dispatch asks for - or it names an event that is no number; its role is no role name
+// (roles.Valid); it was stored on another role's expiry subject than the one its role names; the
+// stream holds something else than that copy at the sequence the notice names, or holds that copy
+// under another envelope than the notice names (noticedCopy); the event it names was never
+// routed to that role - the event's own destinations, and its comment's fallback rows, do not
+// name the role's topic - which an event the log does not hold is not either; or the post it
+// names is one the store holds no delivery of to that role. No read of such a notice will ever
+// name one. Only a NATS user on the listener's grant can store a notice at all, so this guards the
 // role that becomes a subject (bus.KeptRoleSubject) and is written into a posted message, and the
 // event whose delivery to the role a notice reopens or ends, and the post whose attempts it
 // settles, not a door. The notice's own attempt decides nothing (recordExpiry).
@@ -207,7 +209,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	case bus.KeptCopyOutbox:
 		eventID, kindErr = strconv.ParseInt(notice.SourceEventID, 10, 64)
 	default:
-		kindErr = fmt.Errorf("its dedupe key %q and its source event id %q name neither an outbox event's copy nor a delivery's", notice.DedupeKey, notice.SourceEventID)
+		kindErr = fmt.Errorf("its dedupe key %q, its source event id %q and its keep_for %q name neither an outbox event's copy nor a delivery's", notice.DedupeKey, notice.SourceEventID, notice.KeepFor)
 	}
 	refusal := errors.Join(decodeErr, kindErr)
 	switch {
@@ -252,7 +254,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 			}
 		}
 		if refusal != nil {
-			slog.Error("dispatch outbox: an expiry notice names no copy Dispatch answers for on a role; it is passed over",
+			slog.Error("dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over",
 				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", notice.Role,
 				"copy_sequence", notice.Sequence, "error", refusal)
 		}
@@ -458,18 +460,19 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 // notice's own key and source event id say (bus.KeptCopyExpiry.CopyKind), and whose envelope is
 // the notice's - or "" when it may be. A listener stores a copy's notice after it reads the copy,
 // names the copy's own envelope in it (EventID), and notices only a copy that decodes and that
-// bus.ClassifyKeptCopy, by which the listener's walk judges each copy it drops
+// bus.ClassifyKeptCopyFor, by which the listener's walk judges each copy it drops
 // (judgeKeptRoleCopy in cmd/listener/role_keep.go), calls one Dispatch answers for
-// (bus.KeptCopyKind.IsDispatch): one Dispatch's outbox kept (bus.KeptCopyOutbox), or one of
-// Dispatch's delivery of a post that the publish route kept (bus.KeptCopyDispatchDelivery), so:
+// (bus.KeptCopyKind.IsDispatch). This read is asked only of a notice of a copy Dispatch's outbox
+// kept (bus.KeptCopyOutbox), or of one of Dispatch's delivery of a post that the publish route
+// kept (bus.KeptCopyDispatchDelivery) (recordKeptExpiry), so:
 //
 //   - the copy's sequence is below the notice's own (stored);
 //   - a message the lane holds there is the notice's copy only when it decodes and is Dispatch's
-//     copy of the notice's kind under the notice's source event id and dedupe key (copyOfEvent),
-//     which the one classifier the listener judged it by says (bus.ClassifyKeptCopy), and its
-//     envelope is the one the notice names. One no read can decode, another copy, or the copy
-//     under another envelope is no copy the notice names, and the notice is passed over: no row
-//     is written, so nothing is kept again, nothing is recorded undelivered and no attempt is
+//     copy of the notice's kind under the notice's source event id and dedupe key, by the kind the
+//     listener judged it by (copyOfEvent), and its envelope is the one the notice names. One no
+//     read can decode, another copy, or the copy under another envelope is no copy the notice
+//     names, and the notice is passed over: no row is written, so nothing is kept again, nothing
+//     is recorded undelivered and no attempt is
 //     settled. The envelope is what a delivery's notice settles attempts by (settleKeptDelivery),
 //     so a notice that names one copy's sequence beside another copy's envelope settles nothing
 //     of either;
@@ -560,9 +563,10 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 // copyOfEvent reports whether item is Dispatch's copy of kind want - what the outbox kept for an
 // event (bus.KeptCopyOutbox, envelope in publisher.go), or the copy of Dispatch's delivery of a
 // post the publish route kept (bus.KeptCopyDispatchDelivery, bus.DispatchPostEventID) - under
-// sourceEventID and dedupeKey, which is what a notice of either names. item's kind is the one the
-// listener judged it by (bus.ClassifyKeptCopy), so a copy is never an outbox copy to the listener
-// and a delivery's to this read.
+// sourceEventID and dedupeKey, which is what a notice of either names. For those two kinds,
+// bus.ClassifyKeptCopy answers as bus.ClassifyKeptCopyFor, by which the listener judged item,
+// does whatever item's keep time, so a copy is never an outbox copy to the listener and a
+// delivery's to this read.
 func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, dedupeKey string) bool {
 	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
 }
