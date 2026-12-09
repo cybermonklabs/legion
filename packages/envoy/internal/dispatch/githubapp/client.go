@@ -390,11 +390,15 @@ func WithLimits(limits Limits) Option {
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
 // mint knows whose token it is. Every call the client's App JWT signs is marked as that App's
-// where send sends it (githubrate.WithApp), so it is counted under the App and among the App's
-// calls. Every client of one process that calls GitHub takes the one Counter, because GitHub
-// budgets each installation and each App separately, and the reading reports what the process
-// spent of each, whichever client spent it. A nil counter counts nothing, which is a client built
-// without the option.
+// where sendPartial sends it (githubrate.WithApp), so it is counted under the App and among the
+// App's calls, and each App JWT the client signs is registered as an App credential
+// (githubrate.Counter.RegisterApp), which the native cost receipts name it by. Every client of one
+// process that calls GitHub takes the one Counter, as Dispatch's do: the three that call with an
+// installation token (the API's, which the architecture importer and the delivery intakes and
+// reconcile share, the CI reconcile's, and the merge-group cancel App's) and the redelivery
+// sweep's, which calls with the App's JWT alone. GitHub budgets each installation and each App
+// separately, and the reading reports what the process spent of each, whichever client spent it.
+// A nil counter counts nothing, which is a client built without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }
@@ -453,7 +457,7 @@ type Client struct {
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
 	rate *githubrate.Counter
-	// rateApp is the id send marks each call the client's App JWT signs with for the counter
+	// rateApp is the id sendPartial marks each call the client's App JWT signs with for the counter
 	// (githubrate.WithApp): the numeric id where the configuration names one, else the client ID,
 	// the one id the JWT itself names (an end-to-end App has no numeric id).
 	rateApp string
@@ -632,7 +636,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 // as iss (it is the one identifier LoadAppFromEnv requires; the numeric App ID
 // is optional and zero in e2e).
 func (c *Client) appJWT() (string, error) {
-	return githubappjwt.Sign(c.app.ClientID, c.key, c.now())
+	token, err := githubappjwt.Sign(c.app.ClientID, c.key, c.now())
+	if err == nil {
+		c.rate.RegisterApp(token)
+	}
+	return token, err
 }
 
 // Installation resolves the App installation covering owner/repo and checks
@@ -1078,7 +1086,9 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 		}
 	}
 	target := c.base + "/graphql"
-	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
+	body, status, header, err := c.sendPartial(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	retainPrice(body)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1404,14 +1414,14 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 // request performs one API call under scope asking for the accept media type and returns its
 // complete body when it fits within limit, status and headers. Token mints and repository writes,
 // including check-run creates and updates, can carry a body. GraphQL sends its query through
-// send directly. A non-empty
+// sendPartial directly. A non-empty
 // ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
 // answer has not changed and charges no rate limit; an empty one sends no such header.
 //
 // It is send with GitHub's own REST limit read, once (keepAnsweredLimit), through the client's
 // http (requestVia). Every REST call of this package goes through here but ReadPastHold's, which
 // keeps the limit its answer names the same way, and ArtifactZip's, which goes through requestVia
-// with oneTrip. GraphQL calls send itself and reads, notes and records the limit in its answer
+// with oneTrip. GraphQL calls sendPartial and reads, notes and records the limit in its answer
 // itself, which is another detection and another scope (recordGraphQLLimit).
 func (c *Client) request(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
 	return c.requestVia(ctx, c.http, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
@@ -1647,10 +1657,10 @@ func requestEndpoint(route string) (template string, installation int64) {
 	return "/{other}", 0
 }
 
-// send is the one function that sends anything to GitHub, so it is where the shared limit on
-// scope is obeyed: while a limit is in force on it nothing is sent and a held *RateLimitError is
-// returned. A limit that cannot be read (the database failing, or not answering within
-// LimitRecordTimeout: limitWait) is logged and the request goes ahead, as
+// send returns a complete response or zero response values on error. Its shared implementation,
+// sendPartial, obeys the limit on scope: while a limit is in force nothing is sent and a held
+// *RateLimitError is returned. A limit that cannot be read (the database failing, or not answering
+// within LimitRecordTimeout: limitWait) is logged and the request goes ahead, as
 // embedqueue.reserveTokens goes ahead: GitHub still answers each process's own requests with the
 // limit. An empty scope, or a client without Limits, is no shared limit, which is how
 // ReadPastHold is sent past it.
@@ -1669,7 +1679,7 @@ func requestEndpoint(route string) (template string, installation int64) {
 // for every read but ArtifactZip's, which sends through oneTrip, one round trip of http's
 // transport, and follows GitHub's redirect itself.
 //
-// It marks each call the client's App JWT signs as that App's for the rate counter
+// sendPartial also marks each call the client's App JWT signs as that App's for the rate counter
 // (githubrate.WithApp, rateApp), so the counter counts it under the App, whose budget GitHub
 // charges it to, and not under installation none.
 //
@@ -1677,6 +1687,16 @@ func requestEndpoint(route string) (template string, installation int64) {
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
 // passes the bound in send's errors.
 func (c *Client) send(ctx context.Context, via doer, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
+	responseBody, status, header, err := c.sendPartial(ctx, via, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	return responseBody, status, header, nil
+}
+
+// sendPartial retains received bytes beside a read error so GraphQL can record
+// a received price before returning the error.
+func (c *Client) sendPartial(ctx context.Context, via doer, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
 	if c.limits != nil && scope != "" {
 		wait, recorded, err := c.limitWait(ctx, scope)
 		switch {
@@ -1717,12 +1737,12 @@ func (c *Client) send(ctx context.Context, via doer, scope, method, target, auth
 	if err != nil {
 		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
-		return nil, 0, nil, err
+		return responseBody, response.StatusCode, response.Header, err
 	}
 	if int64(len(responseBody)) > limit {
 		err := fmt.Errorf("%s %s: %w", method, ShownBody(target), &ResponseTooLargeError{Limit: limit})
 		noteFailure(ctx, err)
-		return nil, 0, nil, err
+		return responseBody, response.StatusCode, response.Header, err
 	}
 	// An outage status (httpoutage.Is: a 408 or a 5xx) and a 401 say GitHub could not answer
 	// or did not take the App's credentials; its 429 is a limit, noted as one. Every other status, a

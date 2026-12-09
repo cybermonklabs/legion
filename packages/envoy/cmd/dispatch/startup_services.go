@@ -143,6 +143,10 @@ func (startup *startupState) configureRuntime() {
 	// reading lists no line of, and the webhook redelivery sweep's, whose calls the App's JWT signs
 	// and the counter counts under the App, since GitHub charges them to no installation.
 	gitHubCalls := githubrate.NewCounter()
+	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+	gitHubCalls.SetReceiptStream(receipts)
+	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill

@@ -16,6 +16,10 @@
 // Beside the reading, a Counter tells a recorder of every call it sees (Counter.SetRecorder),
 // whatever signs it and whatever budget GitHub names, for a program's metrics.
 //
+// Native cost receipts retain sent attempts, answered REST request units and received GraphQL
+// primary points independently of those legacy counts. ReadNativeCost checks their stream and
+// independent process membership against a prospectively registered interval and native budgets.
+//
 // It is a package of its own, outside internal/, because the daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it from
 // this module's internal packages. It holds standard library code only.
@@ -145,12 +149,16 @@ type Counter struct {
 	appJWT map[string]int
 	// recorder is told of each call (SetRecorder); nil records nothing.
 	recorder atomic.Pointer[func(Call)]
+	receipts *ReceiptStream
 }
 
-// registration is the installation a token was minted on, and when the Counter was told.
+// registration names a token's installation or marks an App JWT, and records when it was registered.
 type registration struct {
 	installation string
 	at           time.Time
+
+	// app marks an App JWT: native receipts identify it, but legacy own-call counts exclude it.
+	app bool
 }
 
 // window is one counter of one installation.
@@ -192,12 +200,18 @@ func (c *Counter) Register(token, installation string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
+	c.register(hash, registration{installation: installation, at: now})
+}
+
+// register prunes both installation tokens and short-lived App JWT registrations.
+// The caller holds c.mu.
+func (c *Counter) register(hash [sha256.Size]byte, fresh registration) {
 	for held, registered := range c.tokens {
-		if now.Sub(registered.at) > tokenLife {
+		if fresh.at.Sub(registered.at) > tokenLife {
 			delete(c.tokens, held)
 		}
 	}
-	c.tokens[hash] = registration{installation: installation, at: now}
+	c.tokens[hash] = fresh
 }
 
 // SetRecorder makes record be told of each call the Counter's Transport counts, once the Counter
@@ -214,19 +228,22 @@ func (c *Counter) SetRecorder(record func(Call)) {
 }
 
 // Transport is base, or http.DefaultTransport when base is nil, counting each call to GitHub
-// (count): under the installation of the registered token its Authorization header carries, else
-// app-<id> where the App's JWT signs it (WithApp), else None; under the budget the answer's
-// X-RateLimit-Resource names, None where it names none; and under the caller kind of the
+// (count): under the installation of the registered installation token its Authorization header
+// carries, else app-<id> where the App's JWT signs it (WithApp), else None; under the budget the
+// answer's X-RateLimit-Resource names, None where it names none; and under the caller kind of the
 // request's context (CallerOf). A call that gets no answer is counted with status class
-// StatusError and resource None. Only an answer to a registered token on core or graphql moves
-// that installation's window, its own counts and its GraphQL points: a different reset starts a
-// new window only after the held window expires; conflicting non-idle answers are ignored; idle
-// answers count in a live window but move none. A GraphQL answer there costs the rise of its
-// X-RateLimit-Used over the largest used count its window held, none for the first answer of a
-// window, and none for an equal or a lower count. Neither GitHub's GET /rate_limit endpoint
-// (rateLimitPaths), which costs nothing, nor an answer of 304 Not Modified, which GitHub charges an
-// authenticated request nothing for, is ever counted. It also notes each secondary limit GitHub
-// answers a registered token with (SecondaryUntil).
+// StatusError and resource None. Only an answer to a registered installation token on core or
+// graphql moves that installation's window, its own counts and its GraphQL points: a different
+// reset starts a new window only after the held window expires; conflicting non-idle answers are
+// ignored; idle answers count in a live window but move none. A GraphQL answer there costs the
+// rise of its X-RateLimit-Used over the largest used count its window held, none for the first
+// answer of a window, and none for an equal or a lower count. Neither GitHub's GET /rate_limit
+// endpoint (rateLimitPaths), which costs nothing, nor an answer of 304 Not Modified, which GitHub
+// charges an authenticated request nothing for, is ever counted. It also notes each secondary
+// limit GitHub answers a registered installation token with (SecondaryUntil). An App JWT
+// registered with RegisterApp is no installation token: its calls are counted under the App only
+// where WithApp marks them, and under None otherwise. When a receipt stream is installed, every
+// attempt is also recorded on it, apart from these counts (SetReceiptStream).
 func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -240,9 +257,14 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	attempt, startErr := t.counter.beginNative(request)
+	if startErr != nil {
+		return nil, startErr
+	}
 	sent := time.Now()
 	response, err := t.base.RoundTrip(request)
 	took := time.Since(sent)
+	attempt.answered(request, response, err)
 	free := rateLimitPaths[request.URL.Path]
 	if err != nil {
 		if !free {
@@ -294,7 +316,7 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	if !registered || at.Sub(held.at) > tokenLife {
+	if !registered || held.app || at.Sub(held.at) > tokenLife {
 		return
 	}
 	message := strings.ToLower(peekBody(response))
@@ -359,9 +381,10 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 }
 
 // count counts one call to request that took took (Transport): an answer of status with headers,
-// or no answer where headers is nil. The call is the installation's of the registered token it
-// carries, else the App's where the App's JWT signed it (WithApp), else None's. An answer to a
-// registered token on core or graphql moves that installation's window (countWindow), and an
+// or no answer where headers is nil. The call is the installation's of the registered
+// installation token it carries (an App JWT that RegisterApp registered is none), else the App's
+// where the App's JWT signed it (WithApp), else None's. An answer to a registered installation
+// token on core or graphql moves that installation's window (countWindow), and an
 // answer to the App counts among the App's calls (AppJWT); no window is held for the App or for
 // None, so neither counts GraphQL points. The recorder is told of the call after the lock is let
 // go, so a slow recorder holds up no other call's count.
@@ -394,7 +417,7 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 	now := c.now()
 	held, registered := c.tokens[hash]
 	switch {
-	case bearing && registered && now.Sub(held.at) <= tokenLife:
+	case bearing && registered && !held.app && now.Sub(held.at) <= tokenLife:
 		call.Installation = held.installation
 		if headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
