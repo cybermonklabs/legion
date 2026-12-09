@@ -80,7 +80,7 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 	t.Run("a timeout that passed before gh started is said as the timeout", func(t *testing.T) {
 		dir := t.TempDir()
 		gh, ran := filepath.Join(dir, "gh"), filepath.Join(dir, "ran")
-		if err := execfile.Write(gh, []byte("#!/bin/sh\n: >'"+ran+"'\n"), 0o700); err != nil {
+		if err := execfile.Write(gh, []byte("#!/bin/sh\n: >"+shellprefix.Literal(ran)+"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		timeout := helpTimeout
