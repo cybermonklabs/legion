@@ -66,6 +66,18 @@ near() {
   if [ "$1" -ge "$(($2 - $3))" ] && [ "$1" -le "$(($2 + $3))" ]; then echo true; else echo false; fi
 }
 
+# in_grace_window <seconds>: true/false for check; true when the seconds are a one-second bound
+# plus the five-second kill grace, 6 to 9 s.
+in_grace_window() {
+  if [ "$1" -ge 6 ] && [ "$1" -le 9 ]; then echo true; else echo false; fi
+}
+
+# gone <pid file>: true/false for check; true when the process of the file's first pid is no
+# longer alive.
+gone() {
+  if kill -0 "$(head -n 1 "$1")" 2> /dev/null; then echo false; else echo true; fi
+}
+
 # The status the local `timeout` returns when it kills: 124 from GNU coreutils, 143 from BusyBox.
 # The helper may only call 124 the bound's own kill, so which one this machine gives decides which
 # wording the hanging case expects.
@@ -684,9 +696,9 @@ for caller_name in bash dash bash-unbuffered; do
   check "$caller_name: the first attempt reports its bound, not an unrelated 137" \
     "$(contains "$(cat "$work/ignores-term.err")" '^the TERM-ignoring tool: attempt 1 of 5 reached its 1s bound (exit 124); 4 attempts left$')"
   check "$caller_name: the bound plus five-second kill grace ends the attempt" \
-    "$([ "$grace_elapsed" -ge 6 ] && [ "$grace_elapsed" -le 9 ] && echo true || echo false)"
+    "$(in_grace_window "$grace_elapsed")"
   check "$caller_name: the TERM-ignoring process is no longer alive" \
-    "$(kill -0 "$(head -n 1 "$work/ignores-term.count")" 2> /dev/null && echo false || echo true)"
+    "$(gone "$work/ignores-term.count")"
 done
 
 echo "case: an ordinary 137 failure is preserved, even if its stderr claims a timeout"
@@ -825,7 +837,7 @@ echo "  measured (BusyBox timeout): ${grace_elapsed}s, $(wc -l < "$work/ignores-
 check "BusyBox: forced kill stays 137, then the retry recovers" \
   "$(is "$(cat "$work/ignores-term.attempts")" $'attempt 1 exit 137\nattempt 2 exit 0')"
 check "BusyBox: the bound plus five-second grace ends the attempt" \
-  "$([ "$grace_elapsed" -ge 6 ] && [ "$grace_elapsed" -le 9 ] && echo true || echo false)"
+  "$(in_grace_window "$grace_elapsed")"
 check "BusyBox: the caller receives only the successful value" \
   "$(is "$(cat "$work/ignores-term.out")" 'the recovered value')"
 # END KILL-GRACE REGRESSIONS
@@ -1297,6 +1309,15 @@ for file in packages/daemon/docker/worker.Dockerfile packages/envoy/docker/Docke
 done
 mkdir -p "$work/busybox-bin"
 for applet in grep cat rm mktemp timeout; do ln -s "$(command -v busybox)" "$work/busybox-bin/$applet"; done
+# copy_shell <dash|busybox> <script>: sets run to the command line that runs the script under that
+# shell, and path to the PATH it runs on, BusyBox's applets first under BusyBox's sh.
+copy_shell() {
+  if [ "$1" = dash ]; then
+    run=(dash "$2") path=$PATH
+  else
+    run=(busybox sh "$2") path="$work/busybox-bin:$PATH"
+  fi
+}
 for (( n = 1; n <= copies; n++ )); do
   where=$(cat "$work/copies/$n.where")
   check "$where: its retry() is the first copy's, word for word" \
@@ -1323,11 +1344,7 @@ for (( n = 1; n <= copies; n++ )); do
     printf 'retry 5 "the stand-in" "$1" "$2" "$3"\n'
   } > "$work/copy.sh"
   for shell in dash busybox; do
-    if [ "$shell" = dash ]; then
-      run=(dash "$work/copy.sh") path=$PATH
-    else
-      run=(busybox sh "$work/copy.sh") path="$work/busybox-bin:$PATH"
-    fi
+    copy_shell "$shell" "$work/copy.sh"
     wrong='' began=$(date +%s)
     for sample in "${samples[@]}"; do
       : > "$work/answering.count"
@@ -1364,11 +1381,7 @@ where=$(cat "$work/copies/1.where")
   printf 'retry 1 "the TERM-ignoring tool" python3 "$1" "$2" "an argument with spaces" ""\n'
 } > "$work/kill-copy.sh"
 for shell in dash busybox; do
-  if [ "$shell" = dash ]; then
-    run=(dash "$work/kill-copy.sh") path=$PATH
-  else
-    run=(busybox sh "$work/kill-copy.sh") path="$work/busybox-bin:$PATH"
-  fi
+  copy_shell "$shell" "$work/kill-copy.sh"
   rm -f "$work/ignores-term.count"
   inline_status=0
   began=$(date +%s)
@@ -1378,13 +1391,13 @@ for shell in dash busybox; do
   attempts=$(grep -c . "$work/ignores-term.count" || true)
   echo "  measured (inline retry() under $shell): ${took}s, exit $inline_status, $attempts attempts"
   check "$where under $shell: the bound plus five-second kill grace ends attempt 1, the call taking 6 to 9 s" \
-    "$([ "$took" -ge 6 ] && [ "$took" -le 9 ] && echo true || echo false)"
+    "$(in_grace_window "$took")"
   check "$where under $shell: it prints that attempt 1 failed" \
-    "$(grep -qx 'retry: the TERM-ignoring tool: attempt 1 of 5 failed' "$work/kill-copy.err" && echo true || echo false)"
+    "$(contains "$(cat "$work/kill-copy.err")" '^retry: the TERM-ignoring tool: attempt 1 of 5 failed$')"
   check "$where under $shell: attempt 2 runs, and no third" "$(is "$attempts" 2)"
   check "$where under $shell: retry returns attempt 2's 0" "$(is "$inline_status" 0)"
   check "$where under $shell: the TERM-ignoring process is no longer alive" \
-    "$(kill -0 "$(head -n 1 "$work/ignores-term.count")" 2> /dev/null && echo false || echo true)"
+    "$(gone "$work/ignores-term.count")"
 done
 
 # The worker image's notices reads and mise download, each a curl through its RUN's own retry():
@@ -1694,11 +1707,7 @@ for (( n = 1; n <= tool_copies; n++ )); do
     printf 'retry 5 "the stand-in" "$1" "$2" "$3"\n'
   } > "$work/tool-copy.sh"
   for shell in dash busybox; do
-    if [ "$shell" = dash ]; then
-      run=(dash "$work/tool-copy.sh") path=$PATH
-    else
-      run=(busybox sh "$work/tool-copy.sh") path="$work/busybox-bin:$PATH"
-    fi
+    copy_shell "$shell" "$work/tool-copy.sh"
     for sample in "$answers/$tool"-*.stderr; do
       : > "$work/answering.count"
       set +e

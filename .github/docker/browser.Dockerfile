@@ -137,9 +137,8 @@ ARG RUNNER_UID=1001
 # they never reach the pushed image.
 # Its three fetches retry in the one inline loop every network RUN of this repository's
 # Dockerfiles opens with (packages/daemon/docker/worker.Dockerfile describes it above its first
-# copy, THE INLINE retry(): TERM at an attempt's bound, KILL five seconds later), on the bounds
-# packages/daemon/docker/worker.Dockerfile writes: 120 s for the signing key, one small file, and
-# for the index read, 300 s for the package set, and the
+# copy, THE INLINE retry()), on the bounds packages/daemon/docker/worker.Dockerfile writes: 120 s
+# for the signing key, one small file, and for the index read, 300 s for the package set, and the
 # index read carries apt's error-mode option, so a failed index fails the attempt rather than
 # warning past it. Its `permanent` pattern holds curl's and apt-get's answers no retry changes, so
 # a 404 of the key or of a package ends the RUN at that attempt. The key's URL and the

@@ -74,6 +74,6 @@ runs:
         tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner
         rm -f "$archive"
         omp="$dir/bin/omp"
-        "$dir/bin/omp" --version
+        "$omp" --version
         echo "installed $pin (sha256 $got) in $(( $(date +%s) - started ))s"
         echo "LEGION_TEST_OMP=$omp" >> "$GITHUB_ENV"

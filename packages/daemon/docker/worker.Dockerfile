@@ -824,8 +824,7 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # the ARG block): Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update. The base image's digest is the pin.
 # The fetch retries on the file's canonical loop, five attempts, the fifth starting 150 s after the
-# first; this base's busybox carries the `timeout`, its `-k` too, with which the loop sends an
-# attempt TERM at its bound and KILL five seconds later. 420 s an
+# first; this base's busybox carries the `timeout` the loop runs, its `-k` too. 420 s an
 # attempt is this file's two apt bounds together, 120 s for an index read and 300 s for a package
 # set, because under `--no-cache` this one call is both: each attempt reads Alpine's index from
 # its CDN again and then fetches git's packages, so a retry also retries the index read.
@@ -1400,9 +1399,8 @@ RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]
 # CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
 # The stage's three fetching RUNs retry on the file's canonical loop, five attempts, the fifth
-# starting 150 s after the first; the base's busybox carries the `timeout`, its `-k` too, with
-# which the loop sends an attempt TERM at its bound and KILL five seconds later. The `apk add`
-# takes 420 s an attempt, as go-base's does and for its reason: under
+# starting 150 s after the first; the base's busybox carries the `timeout` the loop runs, its `-k`
+# too. The `apk add` takes 420 s an attempt, as go-base's does and for its reason: under
 # `--no-cache` each attempt reads Alpine's index again and then fetches the packages. Each of the
 # three downloads, musl's release and Ubuntu's two source files, tries its addresses in turn,
 # each through the loop at 65 s an attempt, curl's own 60-second --max-time and 5 s more, and the

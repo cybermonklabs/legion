@@ -159,7 +159,7 @@ fi
 
 # Whether this run's group is the front of the queue: true when the queue's branch is at the
 # group's base, so no group stands in front of it, and when GitHub refuses that read at every
-# attempt, which leaves the post as it was before this read existed.
+# attempt, so the failing ci-ok goes up all the same.
 # selector_failed=true means the selector could not answer which targets the change reaches.
 # Every job started whole, but the run cannot pass.
 selector_failed=$(jq -r '.outputs.selector_failed // ""' <<<"$CHANGES")

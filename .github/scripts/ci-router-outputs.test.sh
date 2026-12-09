@@ -998,7 +998,7 @@ check "it wrongly turns the sites lane on" "$(is "$(hand_run_of "$got")" "true:t
 
 echo "case: a sites output that excludes only images-main fails the images case"
 broken=$(copy_with "$work/hand-run-sites-no-images" ci.yaml "$sites_text" \
-  "download_retry_sites: \${{ steps.scope.outputs.every_job && inputs.download-retry && inputs.download-retry-scope != 'images-main' && 'true' || inputs.download-retry && inputs.download-retry-scope != 'images-main' && 'true' || 'false' }}")
+  "${sites_text//"== 'all'"/"!= 'images-main'"}")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature \
   --input download-retry=true --input download-retry-scope=images)
 check "it wrongly turns the sites lane on for images" "$(is "$(hand_run_of "$got")" "true:true:true")"

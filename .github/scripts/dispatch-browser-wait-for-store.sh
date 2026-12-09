@@ -22,9 +22,6 @@
 # server", whose working directory is the repository's root.
 set -eu
 
-# Every address here is written out at its call rather than held in a variable. This is a
-# readiness poll of a process the step before this one started and no download, and the loopback
-# address at each call shows it.
 # s3 <seconds> <what> <curl argument>...: one request to the store, bounded by seconds.
 s3() {
   seconds=$1 what=$2

@@ -76,9 +76,8 @@ COPY docs/site/package.json docs/site/package.json
 # dependency the root lockfile pins for the four workspaces the filters below name, tens of
 # megabytes of tarballs, so an attempt gets 600 s. Each network RUN of this file opens with the
 # inline retry() packages/daemon/docker/worker.Dockerfile describes above its first copy (THE
-# INLINE retry(): TERM at an attempt's bound, KILL five seconds later), with its own `permanent`
-# pattern for the tools it runs: Bun's here, apk's for git, go's for the module downloads,
-# apt-get's for the runtime's packages.
+# INLINE retry()), with its own `permanent` pattern for the tools it runs: Bun's here, apk's for
+# git, go's for the module downloads, apt-get's for the runtime's packages.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -122,8 +121,7 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # version pin: Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update, and the base image's digest is the pin.
 # The fetch retries on this file's canonical loop, five attempts, the fifth starting 150 s after
-# the first; this base's busybox carries the `timeout`, its `-k` too, with which the loop sends an
-# attempt TERM at its bound and KILL five seconds later. 420 s an
+# the first; this base's busybox carries the `timeout` the loop runs, its `-k` too. 420 s an
 # attempt, as the go-base stage of packages/daemon/docker/worker.Dockerfile gives its own
 # `apk add`: under `--no-cache` each attempt reads Alpine's index from its CDN again and then
 # fetches git's packages, so a retry also retries the index read.

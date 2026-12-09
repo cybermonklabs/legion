@@ -1155,8 +1155,6 @@ shorten_ladder() {
 # It goes through $GITHUB_ENV rather than a step `env:` map because GitHub refuses a map that
 # holds two spellings of one name, and the workflow would then not start at all.
 # Off a runner there is no $GITHUB_ENV, and the lines are printed and written nowhere.
-# Each line is written with its name spelled out, so every variable this hands the later steps
-# reads off this function as literal text.
 fault_env() {
   local proxy=$1
   if [ -n "${GITHUB_ENV:-}" ]; then

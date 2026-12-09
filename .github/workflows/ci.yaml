@@ -1217,7 +1217,7 @@ jobs:
       - merge-window-image
     if: ${{ always() }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 189 # main's. Verdict 830 s -> 14, then hold 10555 s -> 176 or reconcile 1300 s -> 22: each its own arithmetic, inside 189 less 10 s of other work (.github/ci-notes/ci.md#the-ci-ok-jobs-budget).
+    timeout-minutes: 189 # main's; its verdict, hold and reconcile steps' arithmetic: .github/ci-notes/ci.md#the-ci-ok-jobs-budget
     env:
       JOB_TIMEOUT_MINUTES: 189
     permissions:
