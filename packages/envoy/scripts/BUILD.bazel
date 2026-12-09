@@ -744,10 +744,3 @@ exports_files(
         ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD"),
     ]
 ]
-
-# The process-registration test runs this script's read-only registration-check mode.
-# keep
-exports_files(
-    ["excerpt-writes.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
-)
