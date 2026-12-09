@@ -127,7 +127,7 @@ DECLARATION=.github/ci/service-containers.yaml
 # The approved test-isolation spec version that names each exception's route (rule 7), by the
 # content hash Dispatch gives that version: the public tree names no deployment issue, and the
 # services pilot's record holds the version's link.
-APPROVED=sha256:e3510418e0797d42ad86c8856c30aeffea75e7261ba96ac68a5bf0fbf1b110cc
+APPROVED=sha256:4e25c8d470638bac2df339604aab48e3e84a95567bc4d29f885d4bf6fd5b7b5b
 NATS_URLS='LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL'
 PG_URLS='LEGION_TEST_PG_DSN DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL'
 PG_STAT_URL=DISPATCH_PG_STAT_DATABASE_URL

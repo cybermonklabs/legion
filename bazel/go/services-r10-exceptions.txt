@@ -2,7 +2,6 @@
 # service and takes no service URL from the job, by the approved test-isolation spec version that
 # the hash names (bazel/services-inventory.sh's APPROVED holds the same hash). One a line, fields
 # separated by a space: <label> docker-subject <the content hash of that spec version>.
-//packages/envoy/infra/core:core_image_health_test docker-subject sha256:e3510418e0797d42ad86c8856c30aeffea75e7261ba96ac68a5bf0fbf1b110cc
-//packages/envoy/infra/host:host_test docker-subject sha256:e3510418e0797d42ad86c8856c30aeffea75e7261ba96ac68a5bf0fbf1b110cc
-//packages/envoy/internal/smoke:smoke_test docker-subject sha256:e3510418e0797d42ad86c8856c30aeffea75e7261ba96ac68a5bf0fbf1b110cc
-//packages/envoy/internal/testpg:testpg_test docker-subject sha256:e3510418e0797d42ad86c8856c30aeffea75e7261ba96ac68a5bf0fbf1b110cc
+//packages/envoy/infra/core:core_image_health_test docker-subject sha256:4e25c8d470638bac2df339604aab48e3e84a95567bc4d29f885d4bf6fd5b7b5b
+//packages/envoy/infra/host:host_test docker-subject sha256:4e25c8d470638bac2df339604aab48e3e84a95567bc4d29f885d4bf6fd5b7b5b
+//packages/envoy/internal/smoke:smoke_test docker-subject sha256:4e25c8d470638bac2df339604aab48e3e84a95567bc4d29f885d4bf6fd5b7b5b

@@ -3,7 +3,6 @@
 The daemon's Go tests use the server `LEGION_TEST_PG_DSN` names.
 Under Bazel, a PostgreSQL member owns `//bazel/postgres:server` through its target's `services`.
 Its exact label, service and measured bar in `bazel/go/services-kept.txt` can instead keep it on a job server.
-The image-subject test `//packages/envoy/internal/testpg:testpg_test` instead uses the actual CI image under `bazel/go/services-r10-exceptions.txt` and takes no job service URL.
 The target-owned server comes from the checksum-pinned PostgreSQL 18.7 archive with pgvector and `pg_textsearch` 1.5.1 in `bazel/postgres`, not a job image.
 A waiting Go target reads its job's server until the pilot's bar permits its move.
 A target that owns another service but retains Postgres declares, for example, `services = ["seaweedfs"]` and `job_services = ["postgres"]`.
