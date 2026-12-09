@@ -285,38 +285,50 @@ type replayLag struct {
 func (lag replayLag) LogValue() slog.Value {
 	var buffer [4]slog.Attr
 	attrs := buffer[:0]
-	if lag.events.counted {
+	if lag.events.measure != lagUnknown {
 		attrs = append(attrs, slog.Int("events", lag.events.n))
 	}
-	attrs = append(attrs, slog.String("events_measure", lag.events.measure()))
-	if lag.bytes.counted {
+	attrs = append(attrs, slog.String("events_measure", lag.events.measure.String()))
+	if lag.bytes.measure != lagUnknown {
 		attrs = append(attrs, slog.Int("bytes", lag.bytes.n))
 	}
-	attrs = append(attrs, slog.String("bytes_measure", lag.bytes.measure()))
+	attrs = append(attrs, slog.String("bytes_measure", lag.bytes.measure.String()))
 	return slog.GroupValue(attrs...)
 }
 
-// lagCount is one count of a replayLag: n, which is exact or, with atLeast, a lower bound. The
-// zero value is a count nobody took, which logs as unknown rather than as 0.
+// lagCount is one count of a replayLag: n, and how far n is known (measure). The zero value is a
+// count nobody took, which logs as unknown rather than as 0.
 type lagCount struct {
 	n       int
-	counted bool
-	atLeast bool
+	measure lagMeasure
 }
 
 // lagExactly and lagAtLeast are a count of n that is exact and one that is only a lower bound.
-func lagExactly(n int) lagCount { return lagCount{n: n, counted: true} }
-func lagAtLeast(n int) lagCount { return lagCount{n: n, counted: true, atLeast: true} }
+func lagExactly(n int) lagCount { return lagCount{n: n, measure: lagExact} }
+func lagAtLeast(n int) lagCount { return lagCount{n: n, measure: lagLowerBound} }
 
-// measure is how far c is known: exact, at_least, or unknown for a count nobody took.
-func (c lagCount) measure() string {
-	switch {
-	case !c.counted:
-		return "unknown"
-	case c.atLeast:
+// lagMeasure is how far a lagCount is known. It is one value of three, so a count is exact, a
+// lower bound or not taken, and never a lower bound nobody took.
+type lagMeasure uint8
+
+const (
+	// lagUnknown, the zero value, is a count nobody took, which logs no number.
+	lagUnknown lagMeasure = iota
+	// lagExact is the whole count.
+	lagExact
+	// lagLowerBound is a lower bound, where a read stopped just past its bound.
+	lagLowerBound
+)
+
+// String is the measure as a line logs it: unknown, exact or at_least.
+func (m lagMeasure) String() string {
+	switch m {
+	case lagExact:
+		return "exact"
+	case lagLowerBound:
 		return "at_least"
 	}
-	return "exact"
+	return "unknown"
 }
 
 // resolveEventReplay answers a subscription whose relay subscription began at the cursor the relay
@@ -438,9 +450,9 @@ func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySub
 		switch {
 		case err != nil:
 			end.reason = "could not read the event log"
-		case caughtUp.lag.events.atLeast:
+		case caughtUp.lag.events.measure == lagLowerBound:
 			end.reason = "past the replay's event bound"
-		case caughtUp.lag.bytes.atLeast:
+		case caughtUp.lag.bytes.measure == lagLowerBound:
 			end.reason = "past the replay's byte bound"
 		case !caughtUp.complete:
 			// A resume above the log's head: the log was reset since the subscription sent after.

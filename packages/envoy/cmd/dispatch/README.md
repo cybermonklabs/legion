@@ -8391,7 +8391,8 @@ Each item below names a path with its method and identity, then its purpose.
   Each drop of an events subscription, each catch-up after a drop, and each `ended` frame of an events subscription logs one line:
   `dispatch: the event relay dropped an events subscription that fell behind` at the drop, `dispatch: an events subscription caught up from the event log after a relay drop` once the events it caught up are queued for the socket, `dispatch: an events subscription stopped before it queued its catch-up` when the socket or the subscription ends first, and `dispatch: an events subscription ended as behind` at each `ended` frame.
   A read that fails before the feed starts also warns `dispatch: an events subscription could not …; it ends, and its page subscribes again` before the retry's wait that comes ahead of its `ended` frame.
-  Each line names the subscription (`sub`) and `after`, the id it holds every event through, which a subscription that named no since and has not started lacks.
+  That warning carries only the read's `error`, and the `ended` line logged after it carries the rest.
+  Each line of a drop, a catch-up or an `ended` frame names the subscription (`sub`) and `after`, the id it holds every event through, which a subscription that named no since and has not started lacks.
   A line whose catch-up or replay read the relay's cursor also names that cursor as `through`, so the gap it counted is `(after, through]`.
   The group `lag` holds what the reads counted of that gap: `lag.events`, its events, and `lag.bytes`, the bytes of their encodings, which are the bytes its event frames carry.
   Beside each, `lag.events_measure` or `lag.bytes_measure` says how far it is known.
