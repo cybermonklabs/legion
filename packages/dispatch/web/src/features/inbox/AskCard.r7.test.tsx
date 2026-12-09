@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -14,13 +15,7 @@ import type {
 } from "../../api/types";
 import { AskBody } from "../ask-body/AskBody";
 import { markdownText } from "../ask-body/ask-text";
-import {
-  answerAsk,
-  createReply,
-  declineAsk,
-  getAskThread,
-  rewriteAsk,
-} from "../ask-body/ask-writes";
+import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -576,9 +571,7 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
 /** The still-supported direct-body contract, without resurrecting a deleted Dashboard wrapper. */
 function DirectBody({ ask }: { ask: Ask }) {
   const form = useAskAnswerForm({
-    answer: answerAsk,
     ask,
-    createReply,
     getAskThread,
     readThread: false,
   });
@@ -586,7 +579,6 @@ function DirectBody({ ask }: { ask: Ask }) {
     <AskBody
       agentNames="live"
       ask={ask}
-      decline={declineAsk}
       documentLink
       form={form}
       frame="card"
@@ -629,17 +621,14 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
   const ask = openAsk();
+  const answerAsk = answerAskAnswers().mockImplementation((_id, input) => {
+    sent.push(input);
+    // Never answered: the row reads what was sent, not what the card does after.
+    return Promise.withResolvers<Ask>().promise;
+  });
   const { view } = renderCard(
     <KeymapProvider>
-      <AskCard
-        answerAsk={(_id, input) => {
-          sent.push(input);
-          // Never answered: the row reads what was sent, not what the card does after.
-          return Promise.withResolvers<Ask>().promise;
-        }}
-        ask={ask}
-        initialThread={thread(ask)}
-      />
+      <AskCard ask={ask} initialThread={thread(ask)} />
     </KeymapProvider>
   );
   try {
@@ -676,6 +665,7 @@ test("the card's send key sends nothing while a picture pasted into the answer u
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    answerAsk.mockRestore();
   }
 });
 
@@ -693,21 +683,18 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
   const ask = answeredAsk();
+  const answerAsk = answerAskAnswers().mockImplementation((_id, input) => {
+    saved.push(input);
+    // Never answered: the row reads what was sent, not what the card does after.
+    return Promise.withResolvers<Ask>().promise;
+  });
+  const createComment = answerIssueComments().mockImplementation((_issue, input) => {
+    replied.push(input);
+    return Promise.withResolvers<Comment>().promise;
+  });
   const { view } = renderCard(
     <KeymapProvider>
-      <AskCard
-        answerAsk={(_id, input) => {
-          saved.push(input);
-          // Never answered: the row reads what was sent, not what the card does after.
-          return Promise.withResolvers<Ask>().promise;
-        }}
-        ask={ask}
-        createReply={(_issue, input) => {
-          replied.push(input);
-          return Promise.withResolvers<Comment>().promise;
-        }}
-        initialThread={thread(ask)}
-      />
+      <AskCard ask={ask} initialThread={thread(ask)} />
     </KeymapProvider>
   );
   try {
@@ -742,5 +729,7 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    answerAsk.mockRestore();
+    createComment.mockRestore();
   }
 });

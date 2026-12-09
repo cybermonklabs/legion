@@ -1566,7 +1566,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "connected",
       "Connecting to the document…",
       "The document could not load",
-      "offline · 2 edits saved in this browser, not sent yet.",
+      "offline · 2 edits saved in this browser, not confirmed by Dispatch yet.",
     ],
   ],
   [mountNamed("ProofDocument, two open decisions and a block's references"), ["Should we ship?"]],
@@ -2944,7 +2944,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         "connected",
         "Connecting to the document…",
         "The document could not load",
-        "offline · 2 edits saved in this browser, not sent yet.",
+        "offline · 2 edits saved in this browser, not confirmed by Dispatch yet.",
       ]);
     }
   );
@@ -3502,7 +3502,7 @@ test("inside NoTooltips the words come from the page's word list and carry their
       expectMarks(view.container, [
         ["connected", "author-text"],
         ["The document could not load", "author-text"],
-        ["2 edits saved in this browser, not sent yet.", "author-text"],
+        ["2 edits saved in this browser, not confirmed by Dispatch yet.", "author-text"],
       ]);
     }
   );

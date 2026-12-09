@@ -22,7 +22,13 @@ import { COMPOSER_WORDS, DISCARD_DRAFT_LABEL, OFFER_LABELS } from "../conversati
 import { MODE_LABELS, TITLES_JOINER } from "../conversation/delivery";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS } from "../conversation/send-words";
 import { SHARED_CONTROL_LABELS } from "../issue/shared-page-words";
-import { STOP_TRYING_LABEL, STOPPING_LABEL, STOPPING_REASON } from "../writes/write-words";
+import {
+  notSentText,
+  SEND_KIND_WORDS,
+  STOP_TRYING_LABEL,
+  STOPPING_LABEL,
+  STOPPING_REASON,
+} from "../writes/write-words";
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
 
@@ -97,6 +103,16 @@ export const ADDRESS_FALLBACK_WORDS = freeze({
  */
 export const CURRENT_POINT = "location" as const;
 
+/** The box's one-sentence moved-send warning, split around the original address.
+ *  Its kind comes from `SEND_KIND_WORDS`.
+ *  A new write can repeat that unconfirmed send. */
+function movedAnswer({ noun }: { readonly noun: string }) {
+  return {
+    after: ", and a new write here can repeat it.",
+    before: `Dispatch has not confirmed this ${noun} sent `,
+  };
+}
+
 /**
  * What the box at the foot of the outline says in answer to the reader's act (root R22): each
  * answer one sentence, in the page's own words where the composer every other surface draws
@@ -106,7 +122,9 @@ export const CURRENT_POINT = "location" as const;
  * why Send refuses a draft (`send_refusals`), the warning of a plain mode (`delivery.plain`),
  * the presses' commands and the joiner of the sessions a notice names (`commands`,
  * `titles_joiner`), the words an address is said in - its prepositions, and a reply's -
- * (`address`), and why Stop trying takes no second press (`stopping_reason`).
+ * (`address`), why Stop trying takes no second press (`stopping_reason`), and what a send a
+ * reload interrupted before any request of it went out says (`stopped.interrupted`), the
+ * sentence every write surface says of one (`notSentText`).
  * `IssueComposer.tsx` hands the rest to the box (`OutlineLook.answers`):
  *
  * - `deleted_reply`: Send's refusal of a reply to a post deleted since, by its kind, with where
@@ -118,7 +136,9 @@ export const CURRENT_POINT = "location" as const;
  *   (`unsupported`), with the modes they take `instead`;
  * - `refused`: a send Dispatch refused, by its code, and `other` for any other code, a failure to
  *   reach Dispatch and a send it did not answer in time; each says the words are kept;
- * - `stopped`: a send that ended without Dispatch's verdict, by how it ended;
+ * - `stopped`: a send that ended without Dispatch's verdict, by how it ended, and for a reload
+ *   that interrupted it before any request of it went out (`interrupted`) and for one the reader
+ *   carried to another address (`moved`), by whether it is a comment or a message;
  * - `upload`: a file uploading into the draft that the reader stopped, that Dispatch refused by
  *   its code, or that ended any other way;
  * - `elsewhere`: Send's refusal of a refused draft written for another place than the box shows;
@@ -240,15 +260,16 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   stopped: {
     expired:
       "Dispatch has not confirmed this message and no longer holds its key, so a Retry sends it anew and may deliver it a second time.",
+    // The box says the not-sent sentence alone, in one sentence as each of its answers is, and not
+    // the retry sentence every other surface says after it: nothing of such a send went out, so
+    // there is no first copy for that sentence to speak of.
     interrupted: {
-      after:
-        " hours of the first try delivers it at most once, while a later one may deliver it twice.",
-      before: "This page closed before Dispatch confirmed this message, and a Retry within ",
+      comment: notSentText(SEND_KIND_WORDS.comment.what),
+      message: notSentText(SEND_KIND_WORDS.message.what),
     },
     moved: {
-      after:
-        ", so it may have been delivered there, and sending it from here is a new message that may be delivered a second time.",
-      before: "Dispatch has not confirmed this message, sent ",
+      comment: movedAnswer(SEND_KIND_WORDS.comment),
+      message: movedAnswer(SEND_KIND_WORDS.message),
     },
     unconfirmed: {
       after:

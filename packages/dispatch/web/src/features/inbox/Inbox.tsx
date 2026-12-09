@@ -134,6 +134,8 @@ import {
   quoteSelection,
 } from "../threads/quote-reply";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
+import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
 import { AskCard } from "./AskCard";
 import { askOwnerPath, inboxAskOwner } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -147,7 +149,7 @@ import { formatAskAge } from "./ask-age";
 import { ASK_CARD, inAskCardHead, outsideAskCard } from "./ask-card";
 import { ASKING_BACK_SELECTOR, askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
-import { useInboxWrites } from "./ask-writes";
+import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, RowDismissContext } from "./DismissControl";
@@ -596,23 +598,115 @@ function ShortRowFrame({
 }
 
 /** What a short row says of a write the column made for its row - an answer, a decline, a
- *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), else
- *  that it is out (`out`), else nothing. */
+ *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
+ *  `alert`; else Dispatch's refusal of the column's own Retry of a kept write of the row, which
+ *  the Inbox holds with the ask (`held`), in Dispatch's words (`refusedRetryNote`), as the row's
+ *  one `alert` where the hold announces it there (`HeldRetryRefusal.alert`) and as plain text
+ *  otherwise; else that it is out (`out`); else nothing. */
 function RowWriteNote({
+  held,
   out,
   refusal,
 }: {
+  held?: HeldRetryRefusal;
   out: string | undefined;
   refusal: string | undefined;
 }): ReactNode {
-  if (refusal !== undefined) {
+  const message = refusal ?? (held === undefined ? undefined : refusedRetryNote(held.refused));
+  if (message !== undefined) {
     return (
       <div className="pl-6">
-        <QueryError message={refusal} />
+        <QueryError alert={refusal !== undefined || held?.alert === "row"} message={message} />
       </div>
     );
   }
   return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
+}
+
+/** What an ask row says of the reader's writes while its card is not selected: the same holds,
+ *  controls and refusal announcements beside the desktop column and below a phone row. Every
+ *  control is drawn in `InAskRowContext`, so a refused Retry assigned to the row is announced
+ *  there once, and later displays stay plain text (`AskRetryRefusals`). */
+function AskRowWriteNotes({
+  ask,
+  ordinal,
+  selected,
+  viewer,
+}: Pick<InboxRowProps, "ordinal"> & {
+  ask: InboxRow;
+  selected: boolean;
+  viewer: string;
+}): ReactNode {
+  const { name } = useControlName(ask, ordinal);
+  const snoozes = useInboxWrites(AskSnoozeContext);
+  const snooze = useAskSnooze(ask.id);
+  const assign = useAskAssign(ask.id);
+  const handOns = useInboxWrites(AskHandOnWritesContext);
+  const handOn = handOns.of(ask);
+  const answers = useInboxWrites(AskAnswerWritesContext);
+  const answer = answers.of(ask.id);
+  const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
+  const clarifications = useInboxWrites(AskClarificationWritesContext);
+  const clarification = clarifications.of(ask.id);
+  const snoozeRefused = useHeldRefusalOf(snoozes.retries, ask.id);
+  const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
+  const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
+  const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
+  return (
+    <>
+      {/* The opened item's head draws Snooze and Assign to me. While another item is selected,
+          the row draws them only for an out or refused press, or a kept snooze's refused Retry,
+          which the hold announces here only when it chose no surface outside the row. */}
+      {selected || !(snooze.pending || snooze.failed || snoozeRefused !== undefined) ? null : (
+        <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
+          <SnoozeControl
+            askId={ask.id}
+            label={name}
+            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+          />
+        </div>
+      )}
+      {selected || ask.issue_key === null || !(assign.pending || assign.failed) ? null : (
+        <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
+          <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
+        </div>
+      )}
+      {/* The card's hand-on is a control here too; its answer (including Approve), decline and
+          question back are notes. A held refusal is the row's one alert only while the hold
+          assigns it here; drawing the card again ends that announcement, not the refusal. */}
+      {selected || !(handOn.pending || handOn.failed || handOnRefused !== undefined) ? null : (
+        <div className="pl-6">
+          <AskHandOn ask={ask} assignee={ask.issue?.assignee ?? null} />
+        </div>
+      )}
+      {selected ? null : (
+        <>
+          <RowWriteNote
+            held={answerRefused}
+            out={answer.isPending ? "Answering…" : undefined}
+            refusal={
+              answer.error === null
+                ? undefined
+                : answerFailure({
+                    approval: ask.kind === "approval",
+                    error: answer.error,
+                    method: answer.method,
+                  }).message
+            }
+          />
+          <RowWriteNote
+            out={decline.isPending ? "Declining…" : undefined}
+            refusal={decline.error === null ? undefined : declineRefusal(decline.error)}
+          />
+          <RowWriteNote
+            held={clarificationRefused}
+            out={clarification.isPending ? "Asking back…" : undefined}
+            refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
+          />
+        </>
+      )}
+    </>
+  );
 }
 
 /** An open question on the Inbox page beside the reading column: its first line, how long it
@@ -637,13 +731,6 @@ function AskShortRow({
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
   }): ReactNode {
-  const { name } = useControlName(ask, ordinal);
-  const snooze = useAskSnooze(ask.id);
-  const assign = useAskAssign(ask.id);
-  const handOn = useInboxWrites(AskHandOnWritesContext).of(ask);
-  const answer = useInboxWrites(AskAnswerWritesContext).of(ask.id);
-  const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
-  const clarification = useInboxWrites(AskClarificationWritesContext).of(ask.id);
   const owner = inboxAskOwner(ask);
   return (
     <ShortRowFrame
@@ -696,62 +783,29 @@ function AskShortRow({
         )
       }
     >
-      {/* The column's head draws the Snooze and the Assign to me of the question the column
-          shows, and a short row draws neither of its own. A snooze or an Assign to me of this
-          ask can be out or failed while the column shows another question: the reader moved the
-          selection after pressing it in the head. The row draws the control then, so its
-          `Snoozing…` or `Assigning…`, its refusal and its Retry stay on the row they are
-          about. */}
-      {selected || !(snooze.pending || snooze.failed) ? null : (
-        <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
-          <SnoozeControl
-            askId={ask.id}
-            label={name}
-            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-          />
-        </div>
-      )}
-      {selected || ask.issue_key === null || !(assign.pending || assign.failed) ? null : (
-        <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
-          <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
-        </div>
-      )}
-      {/* The same for the column's card, which draws the hand-on, the answer, the decline and
-          the question back of the question the column shows: each can be out or failed while
-          the column shows another question. The row draws the hand-on control then, with its
-          `Handing on…`, its refusal and its Retry, and a line for an answer, a decline or a
-          question back, which says it is out or why it failed. That Retry is the card's, once
-          the column shows the question again. */}
-      {selected || !(handOn.pending || handOn.failed) ? null : (
-        <div className="pl-6">
-          <AskHandOn ask={ask} assignee={ask.issue?.assignee ?? null} />
-        </div>
-      )}
-      {selected ? null : (
-        <>
-          <RowWriteNote
-            out={answer.isPending ? "Answering…" : undefined}
-            refusal={
-              answer.error === null
-                ? undefined
-                : answerFailure({
-                    approval: ask.kind === "approval",
-                    error: answer.error,
-                    method: answer.method,
-                  }).message
-            }
-          />
-          <RowWriteNote
-            out={decline.isPending ? "Declining…" : undefined}
-            refusal={decline.error === null ? undefined : declineRefusal(decline.error)}
-          />
-          <RowWriteNote
-            out={clarification.isPending ? "Asking back…" : undefined}
-            refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
-          />
-        </>
-      )}
+      <AskRowWriteNotes ask={ask} ordinal={ordinal} selected={selected} viewer={viewer} />
     </ShortRowFrame>
+  );
+}
+
+/** A kept Reply's refusal belongs to its ask thread's row while its card is not selected.
+ *  Both row layouts read the same hold and use the same one-alert rule as an ask's row. */
+function ThreadRowWriteNote({
+  selected,
+  thread,
+}: {
+  selected: boolean;
+  thread: MyReplyRow;
+}): ReactNode {
+  const replies = useInboxWrites(AskReplyWritesContext);
+  const reply = replies.of(thread.thread_id);
+  const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
+  return selected || thread.kind !== "ask" ? null : (
+    <RowWriteNote
+      held={replyRefused}
+      out={reply.isPending ? "Replying…" : undefined}
+      refusal={reply.error === null ? undefined : replyRefusal(reply)}
+    />
   );
 }
 
@@ -780,11 +834,6 @@ function ThreadShortRow({
     handled?: Handled;
     thread: MyReplyRow;
   }): ReactNode {
-  // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
-  // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
-  // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
-  // thread again.
-  const reply = useInboxWrites(AskReplyWritesContext).of(thread.thread_id);
   // The view of handled items gives its rows their Move to Inbox (spec R9, R15); the waiting
   // list's rows hold no Dismiss, the open thread's head does.
   const restoring = (useContext(RowDismissContext)?.show ?? "inbox") !== "inbox";
@@ -820,12 +869,7 @@ function ThreadShortRow({
       }
       unread={thread.unread}
     >
-      {selected || thread.kind !== "ask" ? null : (
-        <RowWriteNote
-          out={reply.isPending ? "Replying…" : undefined}
-          refusal={reply.error === null ? undefined : replyRefusal(reply)}
-        />
-      )}
+      <ThreadRowWriteNote selected={selected} thread={thread} />
     </ShortRowFrame>
   );
 }
@@ -4416,17 +4460,22 @@ function InboxBody({
   );
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back
   // where they were, and the page says so here, because the control that sent it was on a row
-  // this write had already taken off the page - and that the row they were reading left their
-  // Inbox. A sibling of the header rather than part of it, so the reading view below the split
-  // width, which hides the header with the list, still shows both where the reader is: a Dismiss
-  // pressed in the view's head is refused there. The selection bar stands over the list on its
-  // own (`selectionBar`), so `h` with rows marked reaches its Snooze from the view as well.
+  // this write had already taken off the page - a dismiss of this view a reload ended without
+  // Dispatch's verdict, said here for the same reason, with Retry and Discard, and that the row
+  // they were reading left their Inbox. A sibling of the header rather than part of it, so the
+  // reading view below the split width, which hides the header with the list, still shows both
+  // where the reader is: a Dismiss pressed in the view's head is refused there. The selection bar
+  // stands over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze
+  // from the view as well.
   const notices = (
     <>
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
           {dismissWrite.refusal}
         </p>
+      )}
+      {dismissWrite.kept === undefined ? null : (
+        <KeptNoteNotice data-inbox-dismiss-kept="" kept={dismissWrite.kept} />
       )}
       {/* In Done, a read that failed says which, with Retry, over the other read's rows (the
           panels design, 8). */}
@@ -4744,19 +4793,28 @@ function InboxBody({
     if (phonePage) {
       if (row.kind === "ask") {
         return (
-          <PhoneAskRow
-            ask={row.ask}
-            group={bandKey}
-            key={id}
-            marked={rowMarked}
-            onMark={markRow}
-            onRelease={onRelease}
-            onSelect={selectRow}
-            ordinal={ordinal}
-            row={row}
-            section={section}
-            selected={selected}
-          />
+          <InAskRowContext key={id} value>
+            <PhoneAskRow
+              ask={row.ask}
+              group={bandKey}
+              marked={rowMarked}
+              onMark={markRow}
+              onRelease={onRelease}
+              onSelect={selectRow}
+              ordinal={ordinal}
+              row={row}
+              section={section}
+              selected={selected}
+              writeNotes={
+                <AskRowWriteNotes
+                  ask={row.ask}
+                  ordinal={ordinal}
+                  selected={selected}
+                  viewer={viewer}
+                />
+              }
+            />
+          </InAskRowContext>
         );
       }
       if (row.kind === "answered") {
@@ -4791,26 +4849,32 @@ function InboxBody({
           section={section}
           selected={selected}
           thread={row.thread}
+          writeNotes={<ThreadRowWriteNote selected={selected} thread={row.thread} />}
         />
       );
     }
     if (row.kind === "ask") {
+      // Every control a question's short row draws for its ask is drawn in the row
+      // (`InAskRowContext`): a refusal the Inbox holds of a Retry the column pressed is the row's
+      // to announce where, when the refusal came, the column drew for its subject neither the
+      // surface that pressed it nor a head or card drawn for the ask again.
       return (
-        <AskShortRow
-          ask={row.ask}
-          group={bandKey}
-          key={id}
-          marked={rowMarked}
-          onMark={markRow}
-          onRelease={onRelease}
-          onSelect={selectRow}
-          ordinal={ordinal}
-          row={row}
-          section={section}
-          selected={selected}
-          tapOpensRow={mode !== "cards"}
-          viewer={viewer}
-        />
+        <InAskRowContext key={id} value>
+          <AskShortRow
+            ask={row.ask}
+            group={bandKey}
+            marked={rowMarked}
+            onMark={markRow}
+            onRelease={onRelease}
+            onSelect={selectRow}
+            ordinal={ordinal}
+            row={row}
+            section={section}
+            selected={selected}
+            tapOpensRow={mode !== "cards"}
+            viewer={viewer}
+          />
+        </InAskRowContext>
       );
     }
     if (row.kind === "answered") {

@@ -19,7 +19,6 @@ type AskThreadDisclosureProps = Pick<
   AskThreadProps,
   | "ask"
   | "thread"
-  | "createReply"
   | "answerBox"
   | "answerControls"
   | "onOrderChange"
@@ -37,7 +36,6 @@ export function AskThreadDisclosure({
   thread,
   answerBox,
   answerControls,
-  createReply,
   uploadOwner,
   markNewest,
   currentReplyId,
@@ -132,12 +130,7 @@ export function AskThreadDisclosure({
       </button>
       {composerOpen ? (
         <div className="mt-2" id={composerId}>
-          <AskReplyComposer
-            ask={ask}
-            createReply={createReply}
-            quoteKey={quote?.key}
-            uploadOwner={uploadOwner}
-          />
+          <AskReplyComposer ask={ask} quoteKey={quote?.key} uploadOwner={uploadOwner} />
         </div>
       ) : null}
     </>

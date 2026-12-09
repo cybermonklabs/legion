@@ -11,10 +11,9 @@ import {
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -25,7 +24,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
-  inboxQuery,
   inboxThreadsQuery,
   myAnswersQuery,
   myRepliesCountQuery,
@@ -33,19 +31,12 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type {
-  DispatchEvent,
-  InboxRow,
-  IssueDetails,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
+import type { DispatchEvent, InboxRow, MyReplyRow } from "../../api/types";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { Inbox } from "./Inbox";
+import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { PHONE_LAYOUT_WIDTH, setWindowWidth } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -80,8 +71,6 @@ afterAll(() => {
  *  at, which every row of it shares. */
 const SEEN = { version: replyRow("c1").version };
 
-const AS_OF = "2026-10-12T02:00:00Z";
-
 /** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
@@ -90,34 +79,17 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
-  return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
-}
-
 /** A client holding everything the Inbox reads, with `asks` open and `rows` in the Inbox's own
- *  thread read. The refetch a landed press triggers is answered from the same rows. */
+ *  thread read (`seedInbox`). The refetch a landed press triggers is answered from the same
+ *  rows. */
 function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
-  restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
-  restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
-  // The reading column reads the issue behind the thread row it is on, with that issue's
-  // comments and subscribers: answered here, since no test of this file asserts them.
-  restores.push(
-    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
-  );
-  restores.push(spyOn(api, "listComments").mockResolvedValue([]));
-  restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue([]));
   const client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(inboxQuery().queryKey, [...asks]);
-  client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
-  client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
-  return client;
+  return seedInbox(client, rows, asks, restores);
 }
 
 /** Seeds the Dismissed view's thread page and an empty answers read, so only dismissed threads
@@ -131,18 +103,6 @@ function seedDismissed(client: QueryClient, rows: readonly MyReplyRow[]): void {
     pageParams: [0],
     pages: [{ limit: 50, offset: 0, rows: [], total: 0 }],
   });
-}
-
-function renderInbox(client: QueryClient, address = "/"): void {
-  render(
-    <MemoryRouter initialEntries={[address]}>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <Inbox />
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
 }
 
 function rowIds(): string[] {

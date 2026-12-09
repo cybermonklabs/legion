@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
+import { answerIssueComments } from "../../../__tests__/send-answers";
 import { ApiError, api } from "../../../api/client";
 import type {
   Actor,
@@ -2217,7 +2218,7 @@ test("a decision the reader sent a Change on says so, leaves the review list and
   const user = userEvent.setup();
   const whole = wholeIssue();
   const sent = changeOf("second", "2026-11-16T09:00:00Z", "Name the read, please.");
-  const create = spyOn(api, "createComment").mockResolvedValue(sent as never);
+  const create = answerIssueComments().mockResolvedValue(sent as never);
   const list = spyOn(api, "listComments").mockResolvedValue([sent] as never);
   const markdown = decisionsText(whole.made);
   const text = spyOn(api, "getArtifactText").mockImplementation(

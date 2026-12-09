@@ -96,6 +96,7 @@ import {
   ASK_SNOOZE_WORDS,
   ASK_THREAD_WORDS,
 } from "../ask-body/ask-body-words";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { BLOCKED_BY_REFUSAL_WORDS } from "../issue/blocked-by-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import {
@@ -106,6 +107,7 @@ import {
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
+import { notSentText } from "../writes/write-words";
 import {
   freeze,
   HELP_LINES,
@@ -769,6 +771,16 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   /** What a decision's Change form says when Dispatch refused its send, whatever the server
    *  answered: the reader's words stay in the field, to send again (`DecisionActions.tsx`). */
   change_not_sent: "Could not send the change.",
+  /** What a decision's Change says once it ended without Dispatch's verdict after its request
+   *  went out - the reader stopped it, or a reload ended it - in the page's one sentence: it may
+   *  have been posted, and Send makes a new comment of it, since a Change's Retry is a new
+   *  comment (`DecisionActions.tsx`). */
+  change_not_confirmed:
+    "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
+  /** What a decision's Change a reload ended before any request of it went out says: it was not
+   *  sent, the sentence every write surface says of one (`notSentText`), and no sentence of what
+   *  Retry does after it, as the box at the foot of the outline says its own. */
+  change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   /** What Left on a row of the Decisions list says, and so does the key that zooms out, since
    *  the list has no level above its rows: the outline's own report for those keys speaks of
    *  the whole issue, which the list is not (`decisions-filter/DecisionsFilterBody.tsx`). */

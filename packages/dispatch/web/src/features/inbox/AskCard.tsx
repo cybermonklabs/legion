@@ -1,15 +1,7 @@
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRead,
-  Comment,
-  CreateCommentInput,
-  OpenAskOwner,
-} from "../../api/types";
+import type { AskRead, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
@@ -19,14 +11,7 @@ import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
-import {
-  type AskAnswered,
-  answerAsk,
-  createReply,
-  declineAsk,
-  getAskThread,
-  rewriteAsk,
-} from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
@@ -69,9 +54,7 @@ export interface AskCardProps {
    *  hosts draw the issue's line and its controls; every other host draws the head without them,
    *  since the page it stands on names the issue already. */
   head?: AskCardHead;
-  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
-  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
-  /** Reply-thread fetch/write seams for tests; default to the real API. */
+  /** The thread read's seam for tests; defaults to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
   initialThread?: AskRead;
@@ -81,11 +64,6 @@ export interface AskCardProps {
    *  (`useAskAnswerForm`'s `initiallySelected`): the new issue page's row hands on a pick the
    *  reader made on the row before Answer opened the card. */
   initialSelected?: readonly string[];
-  createReply?: (
-    issueKey: string,
-    input: CreateCommentInput,
-    bounds: WriteBounds
-  ) => Promise<Comment>;
   /** Whether an approval ask's label also links its document and version. Default `true`: the
    *  Inbox, the drawer and the Conversation name it. The margin passes `false` — the reader is
    *  already on that document, so the link would point at the page under it. */
@@ -169,9 +147,6 @@ export function AskCard({
   variant = "full",
   frame = "card",
   head = { issueLine: false },
-  answerAsk: answer = answerAsk,
-  createReply: reply = createReply,
-  declineAsk: decline = declineAsk,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -192,9 +167,7 @@ export function AskCard({
   record,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
-    answer,
     ask,
-    createReply: reply,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
@@ -339,7 +312,6 @@ export function AskCard({
           answerBox={box}
           answerControls={controls}
           ask={currentAsk}
-          createReply={reply}
           currentReplyId={currentReplyId}
           markNewest={answerIsNewest ? undefined : markNewest}
           onOrderChange={setThreadOrder}
@@ -356,7 +328,6 @@ export function AskCard({
         answerBox={box}
         answerControls={controls}
         ask={currentAsk}
-        createReply={reply}
         currentReplyId={currentReplyId}
         markNewest={answerIsNewest ? undefined : markNewest}
         onOrderChange={setThreadOrder}
@@ -383,7 +354,6 @@ export function AskCard({
       approvalState={approvalState}
       artifactSlug={artifactSlug}
       ask={ask}
-      decline={decline}
       documentLink={documentLink}
       documentPanel={documentPanel}
       form={form}

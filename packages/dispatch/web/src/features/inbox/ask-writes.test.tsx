@@ -9,9 +9,12 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { answerAskAnswers } from "../../__tests__/send-answers";
+import { answerAskRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
+import { answerAskInput } from "./answer-ask";
 import { type AskPress, useAskWrites } from "./ask-writes";
 import { issueAsk } from "./inbox-fixture";
 import {
@@ -68,36 +71,25 @@ interface Seen {
   writes?: OutstandingAnswerWrites;
 }
 
-/** The Inbox's answers, with a surface drawn for `ASK` while `drawn`, whose write answers when
- *  `answered` settles. */
-function Answers({
-  answered,
-  drawn,
-  seen,
-}: {
-  answered: Promise<Ask>;
-  drawn: boolean;
-  seen: Seen;
-}): ReactNode {
+/** The Inbox's answers, with a surface drawn for `ASK` while `drawn`. Its write goes out as the
+ *  answer's request, which the case answers on its route (`answerAskAnswers`). */
+function Answers({ drawn, seen }: { drawn: boolean; seen: Seen }): ReactNode {
   const writes = useOutstandingAnswerWrites();
   seen.writes = writes;
-  return drawn ? <AnswerSurface answered={answered} seen={seen} writes={writes} /> : null;
+  return drawn ? <AnswerSurface seen={seen} writes={writes} /> : null;
 }
 
 /** A surface drawn for `ASK` in the Inbox's answers (`useInboxAnswerWrite`). */
 function AnswerSurface({
-  answered,
   seen,
   writes,
 }: {
-  answered: Promise<Ask>;
   seen: Seen;
   writes: OutstandingAnswerWrites;
 }): ReactNode {
   const write = useInboxAnswerWrite(writes, ASK.id, {
     label: () => "Answer",
-    method: "POST",
-    write: () => answered,
+    request: (press: AskPress) => answerAskRequest(press.ask.id, answerAskInput(press.ask, [], "")),
   });
   seen.press = write?.mutate;
   return null;
@@ -107,17 +99,18 @@ function AnswerSurface({
 // landed answer stays while one is drawn. The last card drawn for the ask going lets it go.
 test("a landed answer stays while a surface is drawn for its ask, and goes with the last one", async () => {
   const seen: Seen = {};
-  const answered = Promise.resolve(ASK);
+  const answered = answerAskAnswers().mockResolvedValue(ASK);
   const wrapper = signedIn();
-  const view = render(<Answers answered={answered} drawn seen={seen} />, { wrapper });
+  const view = render(<Answers drawn seen={seen} />, { wrapper });
   try {
     act(() => seen.press?.({ ask: ASK }));
     await waitFor(() => expect(seen.writes?.of(ASK.id).isSuccess).toBe(true));
-    view.rerender(<Answers answered={answered} drawn={false} seen={seen} />);
+    view.rerender(<Answers drawn={false} seen={seen} />);
     await waitFor(() => expect(seen.writes?.of(ASK.id).submittedAt).toBe(0));
     expect(seen.writes?.of(ASK.id).isSuccess).toBe(false);
   } finally {
     view.unmount();
+    answered.mockRestore();
   }
 });
 
@@ -126,12 +119,13 @@ test("a landed answer stays while a surface is drawn for its ask, and goes with 
 test("an answer that lands with no surface drawn for its ask leaves no entry behind", async () => {
   const seen: Seen = {};
   const answer = Promise.withResolvers<Ask>();
+  const answered = answerAskAnswers().mockReturnValue(answer.promise);
   const wrapper = signedIn();
-  const view = render(<Answers answered={answer.promise} drawn seen={seen} />, { wrapper });
+  const view = render(<Answers drawn seen={seen} />, { wrapper });
   try {
     act(() => seen.press?.({ ask: ASK }));
     expect(seen.writes?.of(ASK.id).isPending).toBe(true);
-    view.rerender(<Answers answered={answer.promise} drawn={false} seen={seen} />);
+    view.rerender(<Answers drawn={false} seen={seen} />);
     expect(seen.writes?.of(ASK.id).isPending).toBe(true);
     await act(async () => {
       answer.resolve(ASK);
@@ -141,6 +135,7 @@ test("an answer that lands with no surface drawn for its ask leaves no entry beh
     expect(seen.writes?.of(ASK.id).submittedAt).toBe(0);
   } finally {
     view.unmount();
+    answered.mockRestore();
   }
 });
 
@@ -150,8 +145,9 @@ test("an answer that lands with no surface drawn for its ask leaves no entry beh
 test("an answer that lands lets go of the column's hold on its ask", async () => {
   const seen: Seen = {};
   const answer = Promise.withResolvers<Ask>();
+  const answered = answerAskAnswers().mockReturnValue(answer.promise);
   const wrapper = signedIn();
-  const view = render(<Answers answered={answer.promise} drawn seen={seen} />, { wrapper });
+  const view = render(<Answers drawn seen={seen} />, { wrapper });
   try {
     act(() => seen.press?.({ ask: ASK }));
     expect(answerOutstanding(ASK.id)).toBe(true);
@@ -163,6 +159,7 @@ test("an answer that lands lets go of the column's hold on its ask", async () =>
     expect(answerOutstanding(ASK.id)).toBe(false);
   } finally {
     view.unmount();
+    answered.mockRestore();
   }
 });
 
@@ -171,8 +168,9 @@ test("an answer that lands lets go of the column's hold on its ask", async () =>
 test("forgetting an answer that is still out keeps the column's hold on its ask", async () => {
   const seen: Seen = {};
   const answer = Promise.withResolvers<Ask>();
+  const answered = answerAskAnswers().mockReturnValue(answer.promise);
   const wrapper = signedIn();
-  const view = render(<Answers answered={answer.promise} drawn seen={seen} />, { wrapper });
+  const view = render(<Answers drawn seen={seen} />, { wrapper });
   try {
     act(() => seen.press?.({ ask: ASK }));
     act(() => seen.writes?.forget(ASK.id));
@@ -184,6 +182,7 @@ test("forgetting an answer that is still out keeps the column's hold on its ask"
       await answer.promise;
     });
     view.unmount();
+    answered.mockRestore();
   }
 });
 
@@ -191,11 +190,15 @@ test("forgetting an answer that is still out keeps the column's hold on its ask"
 // made - nothing goes out, so nothing holds the column on the ask either.
 test("a retry with no failed press to make again leaves the column's hold off", () => {
   const seen: Seen = {};
-  const answered = Promise.resolve(ASK);
+  const answered = answerAskAnswers().mockResolvedValue(ASK);
   const wrapper = signedIn();
-  const view = render(<Answers answered={answered} drawn seen={seen} />, { wrapper });
+  const view = render(<Answers drawn seen={seen} />, { wrapper });
   const surface: PressSurface = {
-    current: { label: () => "Answer", method: "POST", write: () => answered },
+    current: {
+      label: () => "Answer",
+      request: (press: AskPress) =>
+        answerAskRequest(press.ask.id, answerAskInput(press.ask, [], "")),
+    },
   };
   try {
     act(() => seen.writes?.retry(ASK.id, surface));
@@ -203,23 +206,25 @@ test("a retry with no failed press to make again leaves the column's hold off", 
     expect(seen.writes?.of(ASK.id).isPending).toBe(false);
   } finally {
     view.unmount();
+    answered.mockRestore();
   }
 });
 
 test("switching answer surfaces keeps the write state without handing its payload to a different scope", async () => {
   const result = Promise.withResolvers<Ask>();
+  const answered = answerAskAnswers().mockReturnValue(result.promise);
   const landed: string[] = [];
   const seen: { write: OutstandingAnswerWrite<AskPress> | undefined } = { write: undefined };
 
   function Surface({ scope, writes }: { scope: string; writes: OutstandingAnswerWrites }) {
     seen.write = useInboxAnswerWrite(writes, ASK.id, {
       label: () => "Answer",
-      method: "POST",
       onSuccess: () => {
         landed.push(scope);
       },
+      request: (press: AskPress) =>
+        answerAskRequest(press.ask.id, answerAskInput(press.ask, [], "")),
       scope,
-      write: () => result.promise,
     });
     return null;
   }
@@ -243,5 +248,6 @@ test("switching answer surfaces keeps the write state without handing its payloa
   } finally {
     view.unmount();
     result.resolve(ASK);
+    answered.mockRestore();
   }
 });

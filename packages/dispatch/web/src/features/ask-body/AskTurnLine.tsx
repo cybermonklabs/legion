@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
 import type { Actor, Ask } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import {
   pageMutedText,
@@ -13,6 +12,7 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";
 import { Timestamp } from "../refs/Timestamp";
+import { HandOnOutcome } from "./AskHandOn";
 import { AskAgent } from "./ask-agent";
 import { ASK_CARD_WORDS, ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
@@ -33,7 +33,8 @@ const ON_PAGE = {
  * or that of a person the reader's question waits on who is not the reader, and "Handing on…"
  * while a hand-on is out. Who last handed the question on, and when, stands beside it: the stored
  * pair, which a hand-on back to the issue's assignee writes too. Under the line, a hand-on that
- * failed says why, with its Retry.
+ * failed says why, with its Retry, and a hand-on of this ask a reload ended without Dispatch's
+ * verdict says so, with Retry and Discard (`AskHandOnWrite.kept`), as `AskHandOn` says it.
  */
 export function AskTurnLine({
   agentNames,
@@ -112,15 +113,7 @@ export function AskTurnLine({
           ) : null}
         </p>
       )}
-      {handOn.failed ? (
-        <div className="mt-3" {...marks?.authorText}>
-          <QueryError
-            message={handOn.error ?? ASK_HAND_ON_WORDS.failed}
-            onRetry={handOn.retry}
-            retrying={handOn.pending}
-          />
-        </div>
-      ) : null}
+      <HandOnOutcome className="mt-3" marks={marks} write={handOn} />
     </>
   );
 }

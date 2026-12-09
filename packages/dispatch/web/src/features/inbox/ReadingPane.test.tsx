@@ -15,6 +15,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -1085,7 +1086,7 @@ test("on a phone the item shows no approval state when the second read fails, bu
 
 test("on a phone the item keeps its waiting state while an edited approval is read again", async () => {
   const refusal = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(refusal.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(refusal.promise);
   const ask = twoDocumentApproval();
   const getAsk = mockAskReads([ask]);
   const spec = Promise.withResolvers<Artifact>();
@@ -1159,7 +1160,7 @@ test("an approval of two documents answers the ask at the revision shown", async
   await warmMarkdownRenderer();
   const ask = twoDocumentApproval();
   // The server answers with the whole ask, recorded: the card draws its record from it.
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...ask,
     answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
     state: "answered",
@@ -1222,7 +1223,7 @@ test("an Inbox approval refreshes the project document list and reference card",
   // The card answers the open request itself, so Dispatch hands it back the whole ask, recorded,
   // and the card draws its record from it (`useAskAnswerForm`'s `justAnswered`), as the row
   // above reads it.
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...ask,
     answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
     state: "answered",
@@ -1259,7 +1260,7 @@ test("a form refusal is shown once when the lead document has an older copy of t
   const words = "Verification is missing a check for the approval rule.";
   // Dispatch's `SPEC_FORM` body holds the refusal apart from its next step (`refusal`), which the
   // card shows with a next step of its own (`useAskAnswerForm`'s `answerFailure`).
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+  const answerAsk = answerAskAnswers().mockRejectedValue(
     new ApiError(409, { code: "SPEC_FORM", error: words, refusal: words })
   );
   const ask = twoDocumentApproval();
@@ -1303,15 +1304,16 @@ test("a form refusal is shown once when the lead document has an older copy of t
 });
 
 test("a stopped approval says it may have been recorded", async () => {
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new SendStoppedError());
+  const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(
-      "Dispatch has not confirmed your approval: it may have been recorded. Pressing Approve again sends a new approval."
+    expect(alert.querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed your approval: it may have been recorded. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be recorded twice."
     );
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.queryByText("Could not send your approval.")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -1321,7 +1323,7 @@ test("a stopped approval says it may have been recorded", async () => {
 
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
   // The approval's refresh reads the open document's version again: it answers the seeded text.
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
@@ -1343,6 +1345,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     });
     await act(async () => answer.resolve(recorded));
     await waitFor(() => expect(answered).toContain(ask.id));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(answerAsk).toHaveBeenCalledTimes(1);
     // The approval's refresh reads the open document's version again some time after the answer
     // lands; the row waits for that read and for every read to settle before the stubs go, so
@@ -1364,7 +1367,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
 // below stands for that machine.
 test("an approval pane's document reads ask nothing the test does not answer", async () => {
   const answer = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
   const ask = twoDocumentApproval();
   // The card answers the open request itself, so Dispatch hands it back the whole ask, recorded,
   // and the card draws its record from it (`useAskAnswerForm`'s `justAnswered`, as the row above
@@ -1394,7 +1397,7 @@ test("an approval pane's document reads ask nothing the test does not answer", a
 
 test("a whole-request approval stays pending when the reader leaves its pane and comes back", async () => {
   const answer = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
   const ask = twoDocumentApproval();
   const next = approvalAsk(undefined, SECOND_REQUEST);
   const { answered, client, rerender, view } = renderPane({
@@ -2227,7 +2230,7 @@ test("a question in no document is today's card", async () => {
 test("the head's Snooze writes through the list's snooze writes, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
   const held = Promise.withResolvers<AskSnooze>();
-  const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(() => held.promise);
+  const snoozeAsk = answerAskSnoozes().mockImplementation(() => held.promise);
   const { snoozesOut, view } = renderPane({ ask: issueAsk() });
 
   try {
@@ -2252,7 +2255,7 @@ test("the column's card hands on through the list's hand-on writes, so the list 
     issue: { assignee: "bob", key: "CORE-1", title: "Bob's issue" },
   });
   const held = Promise.withResolvers<InboxRow>();
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => held.promise);
+  const handAskTo = answerAskHandOns().mockImplementation(() => held.promise);
   // The picker reads the people as it opens, bob among them.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
@@ -3303,7 +3306,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     question: "Which format?",
   });
   const getAsk = mockAskReads([first, next]);
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+  const answerAsk = answerAskAnswers().mockRejectedValue(
     new ApiError(400, { error: "Dispatch refused this answer." })
   );
   const user = userEvent.setup();

@@ -17,6 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { myAnswersQuery } from "../../api/queries";
 import type {
@@ -553,7 +554,7 @@ test("the record's Change answer opens the card's seeded form; after Save the re
       changed ? askRead(after, [shipAnswer, holdAnswer]) : askRead(before, [shipAnswer])
   );
   const sent: AnswerAskInput[] = [];
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async (_id, input) => {
+  const answerAsk = answerAskAnswers().mockImplementation(async (_id, input) => {
     sent.push(input);
     changed = true;
     return after;
@@ -627,7 +628,7 @@ test.each(["Cancel", "Save answer"] as const)(
           ? askRead(after, [shipAnswer, holdAnswer])
           : askRead(answeredAsk(shipAnswer), [shipAnswer])
     );
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+    const answerAsk = answerAskAnswers().mockImplementation(async () => {
       changed = true;
       return after;
     });

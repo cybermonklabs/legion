@@ -3,9 +3,9 @@ import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
+import type { AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
 import { dsControlBox, dsGhostControlStart } from "../../components/design-controls";
 import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
@@ -52,7 +52,10 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { LateStatus } from "../writes/LateStatus";
+import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskAsker } from "./AskAsker";
@@ -105,16 +108,16 @@ type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
 /** Whether the form's answer box takes a Quote reply: an open question's, and
  *  an answered one's while the reader changes the answer, while neither its answer nor its
- *  question back is out. A decision block's, like every other text inside a document, takes
- *  none. The body's own question and options quote into it, and so do the texts its caller draws
- *  around it, its thread's replies (`AskBodyProps.quote`). */
+ *  question back is out (`answerOut`, `questionBackOut`). A decision block's, like every other
+ *  text inside a document, takes none. The body's own question and options quote into it, and so
+ *  do the texts its caller draws around it, its thread's replies (`AskBodyProps.quote`). */
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
     form.completed === null &&
     form.displayedAsk.state !== "resolved" &&
     frame !== "block" &&
-    !form.mutation.isPending &&
-    !form.clarification.isPending
+    !form.answerOut &&
+    !form.questionBackOut
   );
 }
 
@@ -127,7 +130,7 @@ export interface AskBodyProps {
    *  assignee, which no read of the ask does; what the body draws is the form's fresher
    *  `displayedAsk`. */
   ask: OwnedAsk;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
+
   /** Whether an approval ask's label also links its document and version
    *  (`AskCardProps.documentLink`). */
   documentLink: boolean;
@@ -274,7 +277,7 @@ export function AskBody({
   approvalState,
   artifactSlug,
   ask,
-  decline,
+
   documentLink,
   documentPanel,
   form,
@@ -300,12 +303,12 @@ export function AskBody({
   const {
     answerFailure,
     answerFieldId,
+    answerOut,
     answerPlaceholder,
     answerRefusal,
     answers,
     answerText,
     answerWith,
-    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -323,6 +326,7 @@ export function AskBody({
     mutation,
     onFormAttached,
     otherSelected,
+    questionBackOut,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired,
@@ -437,7 +441,6 @@ export function AskBody({
   const menu = useAskCardMenu({
     answerFieldRef,
     assignee: ask.issue?.assignee ?? null,
-    decline,
     form,
     formRef,
     marks,
@@ -463,7 +466,7 @@ export function AskBody({
     : ON_PAGE.action;
   const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
   const answerBusy =
-    refusing && answerWriting
+    refusing && answerOut
       ? changing
         ? ASK_FORM_WORDS.saving
         : ASK_FORM_WORDS.answering
@@ -485,7 +488,7 @@ export function AskBody({
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex items-center gap-2">
         <RefusableButton
           busy={
-            refusing && answerWriting
+            refusing && answerOut
               ? ASK_FORM_WORDS.answering
               : uploading
                 ? ASK_FORM_WORDS.answer_anyway
@@ -518,7 +521,7 @@ export function AskBody({
           type="button"
           {...marks?.pageChrome}
         >
-          {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
+          {questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
         </button>
       </fieldset>
     ) : (
@@ -539,7 +542,7 @@ export function AskBody({
         ) : menu.askingBack ? null : (
           <RefusableButton
             busy={
-              clarification.isPending
+              questionBackOut
                 ? ASK_FORM_WORDS.sending
                 : uploading
                   ? ASK_FORM_WORDS.ask_back
@@ -627,7 +630,7 @@ export function AskBody({
             line under the box, which the pick that asks for the reason shows at once
             (`shownAtOnce`). */}
         <RefusableButton
-          busy={refusing && answerWriting ? ASK_FORM_WORDS.sending : undefined}
+          busy={refusing && answerOut ? ASK_FORM_WORDS.sending : undefined}
           form={answerFormId}
           held={refusing}
           look="card"
@@ -646,14 +649,14 @@ export function AskBody({
         {/* The note box's third send, quiet and first in the row, with Approve the one filled
             control at its end: it posts what the box holds as a plain reply on the request and
             approves nothing, through the write a question back makes
-            (`useAskAnswerForm`'s `clarification`, the same `postAskComment` the reply box under
+            (`useAskAnswerForm`'s `clarification`, the same `askCommentRequest` the reply box under
             a settled ask sends). The open request draws one box (the accepted root R37), and
             before this send a reader with a question about the request could only approve or
             ask for changes to say it (step 9's review, fix 6; INFRA-6758's architect,
             2026-12-03). It refuses an empty box with its reason, as the sends beside it do. */}
         <RefusableButton
           busy={
-            clarification.isPending
+            questionBackOut
               ? ASK_APPROVAL_WORDS.replying
               : uploading
                 ? ASK_APPROVAL_WORDS.reply
@@ -708,7 +711,7 @@ export function AskBody({
               type="button"
               {...marks?.pageChrome}
             >
-              {refusing && answerWriting ? ASK_APPROVAL_WORDS.approving : optionWords(option)}
+              {refusing && answerOut ? ASK_APPROVAL_WORDS.approving : optionWords(option)}
             </button>
           )
         )}
@@ -793,6 +796,39 @@ export function AskBody({
     </>
   );
 
+  // What the late and kept notes call the answer and what it does once it lands: an approval
+  // request's in the request's own words, as the reading column's Approve said them before the
+  // card answered requests (`ASK_APPROVAL_WORDS.stopped`), and every other ask's as an answer.
+  const answerWords = isApproval
+    ? {
+        done: ASK_APPROVAL_WORDS.stopped.done,
+        late: ASK_APPROVAL_WORDS.stopped.late,
+        what: ASK_APPROVAL_WORDS.stopped.what,
+      }
+    : {
+        done: ASK_FORM_WORDS.stopped.answer_done,
+        late: ASK_FORM_WORDS.stopped.answer_late,
+        what: ASK_FORM_WORDS.stopped.answer,
+      };
+
+  // A question back a reload ended without Dispatch's verdict, which the form takes up from
+  // Pending changes while it is drawn for its ask (`clarification.kept`): not sent, or not
+  // confirmed, with Retry under its own key and Discard. It is a comment on the ask, which the ask
+  // takes whether or not it has closed since, so the record below the form offers the same.
+  const keptClarification =
+    clarification.kept === undefined ? null : (
+      <KeptWriteNotice
+        alert={clarification.kept.alert}
+        message={keptNote(
+          clarification.kept,
+          ASK_FORM_WORDS.stopped.clarification,
+          ASK_FORM_WORDS.stopped.clarification_done
+        )}
+        onDiscard={clarification.kept.discard}
+        onRetry={clarification.kept.retry}
+      />
+    );
+
   if (completed !== null) {
     return (
       <>
@@ -820,23 +856,31 @@ export function AskBody({
             why={ASK_CARD_WORDS.unsent_answer}
           />
         )}
-        {answerFailure === null ? null : (
+        {answerFailure !== null ? (
           <QueryError
             message={
               // This branch offers no Retry: the question has closed, so an answer the reader
               // stopped is said with what the body shows in place of its form.
               mutation.error instanceof SendStoppedError
-                ? stoppedWriteNote(
-                    ASK_FORM_WORDS.stopped.answer,
-                    ASK_FORM_WORDS.stopped.answer_done,
-                    {
-                      anew: ASK_FORM_WORDS.stopped.closed,
-                    }
-                  )
+                ? stoppedWriteNote(answerWords.what, answerWords.done, {
+                    anew: ASK_FORM_WORDS.stopped.closed,
+                    stopped: mutation.error,
+                  })
                 : answerFailure.message
             }
           />
+        ) : mutation.kept === undefined ? null : (
+          <KeptWriteNotice
+            alert={mutation.kept.alert}
+            className="mt-3"
+            message={stoppedWriteNote(answerWords.what, answerWords.done, {
+              anew: ASK_FORM_WORDS.stopped.closed,
+              stopped: mutation.kept.refusal,
+            })}
+            onDiscard={mutation.kept.discard}
+          />
         )}
+        {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
         {/* The document the card holds stands under the record as it stands under an open
             question (the design's Part 2, 9.6 row 3): a decision block's ask keeps its document
             on the screen once it is answered, which is where its Reply thread reads it
@@ -962,18 +1006,37 @@ export function AskBody({
           ref={setSendsInto}
         />
       </div>
-      {answerFailure === null ? null : (
+      {mutation.late === undefined ? null : (
+        <LateStatus
+          live={mutation.late.live}
+          marks={marks?.pageChrome}
+          onStop={mutation.stop}
+          stopping={mutation.late.stopping}
+          text={answerWords.late}
+          tone={tooltips ? textSecondaryOnSurface : pageMutedText}
+        />
+      )}
+      {answerFailure !== null ? (
         <QueryError
           message={answerFailure.message}
           onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
-          retrying={mutation.isPending}
+          retrying={answerOut}
+        />
+      ) : mutation.kept === undefined ? null : (
+        <KeptWriteNotice
+          alert={mutation.kept.alert}
+          message={keptNote(mutation.kept, answerWords.what, answerWords.done)}
+          onDiscard={mutation.kept.discard}
+          onRetry={mutation.kept.retry}
         />
       )}
-      {clarification.error === null ? null : (
+      {clarification.error === null ? (
+        keptClarification
+      ) : (
         <QueryError
           message={clarificationFailure(clarification)}
           onRetry={() => submitGuard.retryLast(clarification)}
-          retrying={clarification.isPending}
+          retrying={questionBackOut}
         />
       )}
     </>

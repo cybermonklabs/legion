@@ -591,7 +591,7 @@ export function referencedArtifact(route: DispatchReferenceRoute): ReferencedArt
  *  which is its file name, and an issue and its spec by the issue's title. A reference that
  *  names a document is titled by that document alone: one its issue does not hold has no title,
  *  never its issue's, which would name a node the reference does not name. The issue page
- *  publishes a whole document's name by this rule (`issue-page/tree-drafts.ts`'s
+ *  publishes a whole document's name by this rule (`issue-page/target-naming.ts`'s
  *  `treeContext`), so a line its batched read feeds names the document as a link to it does. */
 export function issueOrDocumentTitle(
   route: DispatchReferenceRoute | undefined,

@@ -18,6 +18,7 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
 import {
+  answerAskAnswers,
   answerAskSnoozes,
   answerInboxDismisses,
   answerIssuePatches,
@@ -173,7 +174,7 @@ test("below the split width an answer given in the reading view reads the next r
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async (id, input) => {
+  const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
     const asked = id === first.id ? first : second;
     served = served.filter((row) => row.id !== id);
     return {

@@ -21,6 +21,7 @@ import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { UNNAMED_AGENT } from "../refs/AgentName";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
+import { stillSendingText } from "../writes/write-words";
 
 /** The card's own words, around the body: its name for a screen reader, the state its head
  *  names once an ask is settled, the box that keeps an answer the reader could not send, the
@@ -117,6 +118,15 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
    *  reason (the design's Part 2, 9.2 row 10d). */
   send_changes: "Send request for changes",
   show_diff: "Show diff",
+  /** What a late, stopped or kept answer of an approval request says of it, in the request's own
+   *  words (`stillSendingText`, `stoppedNote`, `keptNote`): the card's Approve and request for
+   *  changes are the request's answer, which the reading column's Approve said this way before
+   *  the card answered requests there. */
+  stopped: Object.freeze({
+    done: "recorded",
+    late: stillSendingText("approval", "recorded"),
+    what: "your approval",
+  } as const),
   /** Between the document's name and its number: "Spec, version 3". */
   version: "version",
 } as const);
@@ -173,11 +183,12 @@ export const ASK_FORM_WORDS = Object.freeze({
   save_answer: "Save answer",
   saving: "Saving…",
   sending: "Sending…",
-  /** What a stopped write says of the answer and the question back (`stoppedNote`), and of an
-   *  answer stopped as the question closed. */
+  /** What a late or stopped write says of the answer and the question back (`stillSendingText`,
+   *  `stoppedNote`), and of an answer stopped as the question closed. */
   stopped: Object.freeze({
     answer: "your answer",
     answer_done: "saved",
+    answer_late: stillSendingText("answer", "saved"),
     closed: "The question has closed, and the record above shows how.",
     clarification: "your clarification",
     clarification_done: "sent",
@@ -213,6 +224,8 @@ export const ASK_MENU_WORDS = Object.freeze({
   /** Why Define cannot run: no words of the question are selected. */
   define_refused: "Select words in the question first",
   hand_on: "Hand this question to…",
+  /** Why Hand this question to… cannot run: a hand-on of the question is out. */
+  hand_on_refused: "The question is being handed on",
   rewrite: "Rewrite",
   /** Why Rewrite cannot run: one is running. */
   rewrite_refused: "A rewrite is running",
