@@ -166,10 +166,11 @@ runs:
           # job's PATH, where a later step whose `if:` is `always()` would find them.
           rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
           mkdir -p "$HOME/.bun/bin"
-          # The fetch's own destination, so the 107 MB binary is written once and not three
-          # times. The trust boundary is where it was: .github/scripts/ci-tools.sh verifies the
-          # digest before it moves the bytes to this path, and removes its own temporary on
-          # every path that refuses, so nothing unverified is ever at this name.
+          # The fetch's own destination: .github/scripts/ci-tools.sh writes the 107 MB binary
+          # once under RUNNER_TEMP and moves it here, which copies it a second time only where
+          # RUNNER_TEMP is another filesystem than this one. The helper verifies the digest
+          # before it moves the bytes to this path, and removes its own temporary on every path
+          # that refuses, so nothing unverified is ever at this name.
           ci_tools_fetch_fallback "$row" "$HOME/.bun/bin/bun"
           chmod 0755 "$HOME/.bun/bin/bun"
           # The bunx link again, which the fetch does not make: it writes the bun alone, and

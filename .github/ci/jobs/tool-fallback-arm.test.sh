@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The existing arm64 live-fetch carrier. Its own corruption and nowhere cases are Conftest's on
+# The arm64 live-fetch carrier. Its own corruption and nowhere cases are Conftest's on
 # the real model route; it makes no x86 corruption, nowhere or final-state claim.
 # Native binaries drive standard Go readings after the real composite steps.
 set -euo pipefail
@@ -31,7 +31,7 @@ uses --id healthy-bazel --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" 
 reading TestInstalledTool healthy-bazel
 uses --id healthy-models --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-model-tools java=false
 reading TestModelAssignments healthy-models
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 uses --id healthy-java-models --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-model-tools java=true
 reading TestModelAssignments healthy-java-models
 
@@ -67,23 +67,22 @@ reading TestSourceRefusal fallback-bazel
 
 # Conftest's real route on this row is install-model-tools, whose prepare-conftest.sh refuses
 # before any model install. Each case starts from an empty prerequisite cache.
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 CONFTEST_AT=$(now)
 uses --id arm-nowhere-conftest --continue-on-error --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$dead" .github/actions/install-model-tools java=false
 reading TestNowhereInstalls arm-nowhere-conftest --env "CONFTEST=$(outcome arm-nowhere-conftest)" --env "CONFTEST_AT=$CONFTEST_AT"
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 corrupt_action arm-conftest-primary conftest-aarch64 --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 corrupt_action arm-conftest-second-source conftest-aarch64 --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
 : > "$work/corrupt"
 
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 uses --id fallback-models --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
 reading TestModelAssignments fallback-models
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 uses --id fallback-java-models --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=true
 reading TestModelAssignments fallback-java-models
 reading TestModelConsumers consumers --env "CI_TOOLS_GHCR_BASE=$ghcr"
 reading TestModelConcurrentPublication concurrent
-export http_proxy='' https_proxy='' HTTP_PROXY='' HTTPS_PROXY=''
 printf 'tool-fallback-arm: real healthy, alternate, Conftest refusal and model readings completed\n'

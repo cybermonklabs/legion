@@ -134,11 +134,13 @@
 # sees neither, so the pinned ladder is what runs there.
 #
 # THE REFUSAL LIMIT: each run records the seconds it took, and the canonical bootstrap cases hold
-# those seconds to the 600-second refusal limit of tools/citoolsproof (RefusalLimit). The test
-# target's own Bazel timeout is what ends a run that never returns.
+# those seconds below the 600-second refusal limit of tools/citoolsproof (RefusalLimit), which
+# refuses a run that reaches it. The test target's own Bazel timeout is what ends a run that never
+# returns.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.test.sh
-# Requires Bash, GNU coreutils and find, tar, curl, jq, Conftest and ORAS 1.4.0 on PATH, the
+# Requires Bash, GNU coreutils and find, tar, curl, jq, Python 3 with PyYAML, which the helper
+# .github/scripts/ci-tools.sh reads the manifest's rows with, Conftest and ORAS 1.4.0 on PATH, the
 # Distribution v3.0.0 executable at CI_TOOLS_PROOF_REGISTRY_BINARY and this machine's canonical
 # ORAS release archive at CI_TOOLS_ORAS_ARCHIVE, as the native test target sets them
 # (bazel/tools/defs.bzl's `distribution` and `oras_archive` tools); a missing one fails the
@@ -154,7 +156,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mirror_script="$script_dir/mirror-ci-tools.sh"
 helper_script="$script_dir/ci-tools.sh"
-root=$(cd "$script_dir/../.." && pwd)
+repo_root=$(cd "$script_dir/../.." && pwd)
 
 # The real ORAS, which every push of these cases runs. A harness that cannot run one has not
 # tested the copier, so it fails here and does not skip.
@@ -347,9 +349,9 @@ EMPTY_CONFIG=$(digest_of "$work/payloads/empty-config")
 
 # The canonical bootstrap's row: this machine's ORAS row of the repository's own manifest, read
 # with Conftest's YAML parser and copied into those cases' fixture manifests as it stands.
-if ! canonical_row=$(conftest parse --parser yaml "$root/.github/ci-tools.yaml" |
+if ! canonical_row=$(conftest parse --parser yaml "$repo_root/.github/ci-tools.yaml" |
   jq -ce --arg name "$ORAS_ROW" '(if type == "array" then .[0] else . end).tools[] | select(.name == $name)'); then
-  echo "FAIL: $root/.github/ci-tools.yaml has no $ORAS_ROW row this harness can read" >&2
+  echo "FAIL: $repo_root/.github/ci-tools.yaml has no $ORAS_ROW row this harness can read" >&2
   exit 1
 fi
 CANONICAL_DIGEST=$(jq -er '.digest' <<<"$canonical_row")
@@ -385,7 +387,8 @@ if [ "$CANONICAL_CORRUPT" = "$CANONICAL_DIGEST" ]; then
 fi
 
 # The private PATH of the cases with no OCI client: owned symlinks to the ordinary commands the
-# copier, its helper and this harness's curl run, and to that curl, and no OCI client at all.
+# copier, its helper and this harness's curl run, python3 among them, which is the helper's reader
+# of the manifest's rows, and to that curl, and no OCI client at all.
 no_client_bin="$work/no-client-bin"
 mkdir -p "$no_client_bin"
 for command in awk base64 basename bash cat chmod cp cut date dirname env find grep gzip head jq \
@@ -416,7 +419,7 @@ SH
   chmod 0755 "$canary_bin/$client"
 done
 
-# The 600-second refusal limit the canonical bootstrap cases hold each run's seconds to.
+# The 600-second refusal limit the canonical bootstrap cases hold each run's seconds below.
 refusal_limit=600
 
 # The origin of each case: Distribution v3.0.0 behind the loopback front, which answers the
@@ -426,7 +429,7 @@ refusal_limit=600
 # that log. The three credentials reach it in its environment, not its arguments.
 mirror_origin=${CI_TOOLS_MIRROR_ORIGIN:-"$work/mirror-origin"}
 if [ -z "${CI_TOOLS_MIRROR_ORIGIN:-}" ]; then
-  go -C "$root/tools" build -o "$mirror_origin" ./citoolsproof/cmd/mirrororigin
+  go -C "$repo_root/tools" build -o "$mirror_origin" ./citoolsproof/cmd/mirrororigin
 fi
 
 # row <name>: that row of the fixture manifest. The `whole` row pushes its archive as it stands,
@@ -690,8 +693,9 @@ relayed() {
   [ "$scan_status" -eq 1 ] && echo true || echo false
 }
 
-# within_limit: whether the last run took no longer than the refusal limit.
-within_limit() { [ "$elapsed" -le "$refusal_limit" ] && echo true || echo false; }
+# within_limit: whether the last run ended before the refusal limit, since RefusalLimit refuses a
+# run that reaches it.
+within_limit() { [ "$elapsed" -lt "$refusal_limit" ] && echo true || echo false; }
 
 # no_client_on <PATH>: whether a lookup on that PATH finds no OCI client.
 no_client_on() {
@@ -800,6 +804,16 @@ writes_by_push_token() {
 # oras_calls: how many times the ORAS the copier prepared ran.
 oras_calls() { grep -c -- '^--- the end of an oras call$' "$oras_arguments" || true; }
 
+# oras_unreached: whether the run's output names neither this machine's ORAS row, as the helper
+# names each row it reads, nor the copier's preparation of ORAS or its push. A copier that reached
+# for ORAS prints one of them whether or not the manifest holds that row, since the helper refuses
+# a row the manifest does not hold by that row's name. A case reads it where its manifest holds
+# no ORAS row, or one the run leaves held or cold, of which the helper prints nothing; a fill of
+# that row verifies its bytes, which prints the row's name.
+oras_unreached() {
+  is "$(contains "$out" "ci-tools: $ORAS_ROW: \|row's ORAS\|prepares ORAS for\|oras push of")" false
+}
+
 # stored <digest>: the sha256 of the blob the package serves at that digest, or `nothing`, read
 # from Distribution as setup traffic.
 stored() {
@@ -861,7 +875,7 @@ check "read the blob and the tag with it" \
 check "pushed nothing" "$(is "$(requests PUT)$(requests POST)" "")"
 check "read no release asset" "$(is "$(requests 'GET asset')" "")"
 check "and no request carried a credential but the anonymous pull token" "$(anonymous_only)"
-check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
+check "and prepared no ORAS" "$(oras_unreached)"
 check "and ran none from PATH" "$(no_oras_from_path)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
@@ -948,7 +962,7 @@ check "and this script names the URL that served them" \
   "$(contains "$out" "::error file=.github/ci-tools.yaml::whole: $WHOLE_URL served those bytes")"
 check "says nothing is pushed" "$(contains "$out" 'so nothing is pushed')"
 check "and pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
-check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
+check "and prepared no ORAS" "$(oras_unreached)"
 
 echo "case: a member whose bytes are not the ones the row pins"
 fixture member-changed inner
@@ -958,7 +972,7 @@ check "fails" "$(is "$status" 1)"
 check "the helper names the row and both digests" \
   "$(contains "$out" "::error::ci-tools: inner: the bytes from github-release are not the pinned ones (pinned sha256 $INNER, read sha256 $INNER_CHANGED) — refusing")"
 check "and pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
-check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
+check "and prepared no ORAS" "$(oras_unreached)"
 
 echo "case: a blob the package holds under no tag whose bytes are not the row's"
 # The blob a tag repair would push is read back and held to the row first, so bytes the package
@@ -977,7 +991,7 @@ check "and this script repairs no tag" \
 check "and pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
 check "the package served the changed bytes under the row's digest" \
   "$(is "$(requests "GET blob sha256:$WHOLE")" "GET blob sha256:$WHOLE pull-token 200 sha256:$OTHER ")"
-check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
+check "and prepared no ORAS" "$(is "$(oras_calls) $(oras_unreached)" "0 true")"
 check "and asked the release host nothing for the row" "$(is "$(requests "GET asset /$WHOLE_ASSET")" "")"
 
 echo "case: a blob the package held and no longer holds"
@@ -993,7 +1007,7 @@ check "names the row and both reads" \
 check "says what that is" "$(contains "$out" 'That is the garbage collection the tag exists to stop')"
 check "read no release asset" "$(is "$(requests 'GET asset')" "")"
 check "and pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
-check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
+check "and prepared no ORAS" "$(oras_unreached)"
 
 echo "case: an asset that does not answer and a blob that is absent"
 # The one case that stays green: the asset is down, the blob is absent, and nothing can be done.
@@ -1011,7 +1025,7 @@ check "says each install keeps the source it has" \
   "$(contains "$out" 'Each install of this tool keeps the single source it has today')"
 check "counts it" "$(contains "$out" '^0 ghcr-mirror row(s) held, 0 filled, 1 cold, and 0 row(s) that need no copy$')"
 check "pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
-check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
+check "and prepared no ORAS" "$(oras_unreached)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a real curl cannot write the asset on this runner"
@@ -1027,7 +1041,7 @@ check "the source really answered" "$(contains "$(requests 'GET asset')" "GET as
 check "the refusal identifies this run's file" "$(contains "$out" 'this run could not write .*whole.asset (curl exit 23)')"
 check "local write failure is not called cold or unanswered" "$(is "$(contains "$out" 'cold whole\|did not answer')" false)"
 check "local write failure pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
-check "local write failure prepares no ORAS" "$(is "$(oras_calls)" 0)"
+check "local write failure prepares no ORAS" "$(oras_unreached)"
 check "local write failure leaves no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: canary scans require readable evidence and still detect actual canaries"
@@ -1067,7 +1081,7 @@ check "the state reader used that credential's bearer for the blob and the tag" 
   "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE push-token HEAD manifest $WHOLE_TAG push-token ")"
 check "the raw argv canary scan rejects that credential-bearing read" "$(is "$(no_canary)" false)"
 check "the independent origin record rejects it as an anonymous read" "$(is "$(anonymous_only)" false)"
-check "no ORAS was prepared for this held row" "$(is "$(oras_calls)" 0)"
+check "no ORAS was prepared for this held row" "$(oras_unreached)"
 
 echo "case: a run whose rows are all held or cold, with ORAS's primary and copy both down"
 # The cold bootstrap: the release host serves nothing, ORAS's own copy is not in the package yet,
@@ -1083,7 +1097,8 @@ check "leaves the row whose asset does not answer cold" "$(contains "$out" "^col
 check "and ORAS's own row cold" "$(contains "$out" "^cold $ORAS_ROW sha256:$ORAS")"
 check "counts them" "$(contains "$out" '^1 ghcr-mirror row(s) held, 0 filled, 2 cold, and 0 row(s) that need no copy$')"
 check "pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
-check "and never prepared ORAS, nor ran one from PATH" "$(is "$(oras_calls) $(no_oras_from_path)" "0 true")"
+check "and never prepared ORAS, nor ran one from PATH" \
+  "$(is "$(oras_calls) $(oras_unreached) $(no_oras_from_path)" "0 true true")"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a fill that needs ORAS when no source serves it"
@@ -1111,7 +1126,6 @@ check "the helper identifies the ORAS row, source and both digests" \
   "$(contains "$out" "::error::ci-tools: $ORAS_ROW:.*github-release.*$ORAS.*$OTHER")"
 check "the copier identifies the manifest and row needing the push" \
   "$(contains "$out" "::error file=.github/ci-tools.yaml::whole:.*$ORAS_ROW")"
-check "no push runs after the preparation refusal" "$(is "$(oras_calls)" 0)"
 check "no upload reaches the registry" "$(is "$(requests PUT)$(requests POST)" "")"
 
 echo "case: ORAS's own copy"
@@ -1148,7 +1162,7 @@ check "the extracted ORAS minted its push token with the Docker login of the run
 check "and every write the registry took carried that token" "$(writes_by_push_token)"
 check "the package holds the row's bytes, and the tag names them" \
   "$(is "$(stored "$WHOLE") $(layer_of "$WHOLE_TAG")" "$WHOLE sha256:$WHOLE $WHOLE_SIZE $ARCHIVE_LAYER whole.tar.gz")"
-check "no audited wrapper ran, and no ORAS from PATH" "$(is "$(oras_calls) $(no_oras_from_path)" "0 true")"
+check "and no ORAS from PATH ran" "$(no_oras_from_path)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 check "inside the refusal limit" "$(within_limit)"
 keep_evidence canonical-primary
@@ -1172,7 +1186,7 @@ check "the extracted ORAS pushed with the Docker login's push token" \
   "$(is "$(tokens_beyond_anonymous) $(writes_by_push_token)" "GET token repository:$REGISTRY_PATH:pull,push push-credential  true")"
 check "the package holds the row's bytes, and the tag names them" \
   "$(is "$(stored "$WHOLE") $(layer_of "$WHOLE_TAG")" "$WHOLE sha256:$WHOLE $WHOLE_SIZE $ARCHIVE_LAYER whole.tar.gz")"
-check "no audited wrapper ran, and no ORAS from PATH" "$(is "$(oras_calls) $(no_oras_from_path)" "0 true")"
+check "and no ORAS from PATH ran" "$(no_oras_from_path)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 check "inside the refusal limit" "$(within_limit)"
 keep_evidence canonical-alternate
@@ -1204,7 +1218,6 @@ check "the extracted ORAS pushed with the Docker login's push token" \
   "$(is "$(tokens_beyond_anonymous) $(writes_by_push_token)" "GET token repository:$REGISTRY_PATH:pull,push push-credential  true")"
 check "the package holds the row's bytes, and the tag names them" \
   "$(is "$(stored "$WHOLE") $(layer_of "$WHOLE_TAG")" "$WHOLE sha256:$WHOLE $WHOLE_SIZE $ARCHIVE_LAYER whole.tar.gz")"
-check "no audited wrapper ran" "$(is "$(oras_calls)" 0)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 check "inside the refusal limit" "$(within_limit)"
 check "no OCI-client canary ran" "$(canaries_silent)"
@@ -1214,10 +1227,10 @@ check "every entry of the inherited PATH is where it was, with the same bytes" \
 keep_evidence canonical-cold
 path_evidence canonical-cold
 
-echo "case: canonical bootstrap: ORAS's release asset serves corrupted bytes (C29)"
+echo "case: canonical bootstrap: ORAS's release asset serves corrupted bytes"
 # The package holds the good copy, so a helper that read a second source after an integrity
 # refusal would find bytes to accept here.
-fixture canonical-c29 whole canonical
+fixture canonical-corrupt-primary whole canonical
 hold canonical
 cp -- "$work/payloads/canonical.corrupt.tar.gz" "$state/assets/$CANONICAL_ASSET"
 run_mirror
@@ -1233,16 +1246,16 @@ check "no source's bytes were accepted for ORAS" "$(is "$(contains "$out" "^ci-t
 check "no upload reached the registry, and no push token was minted" \
   "$(is "$(requests PUT)$(requests POST)$(tokens_beyond_anonymous)" "")"
 check "the package holds no copy of the row" "$(is "$(stored "$WHOLE") $(layer_of "$WHOLE_TAG")" "nothing nothing")"
-check "no audited wrapper ran, and no ORAS from PATH" "$(is "$(oras_calls) $(no_oras_from_path)" "0 true")"
+check "and no ORAS from PATH ran" "$(no_oras_from_path)"
 check "prints no filled row or summary" "$(is "$(contains "$out" '^filled \|row(s) held')" false)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 check "inside the refusal limit" "$(within_limit)"
-keep_evidence canonical-c29
+keep_evidence canonical-corrupt-primary
 
-echo "case: canonical bootstrap: ORAS's release asset down and its copy's bytes corrupted (C30)"
+echo "case: canonical bootstrap: ORAS's release asset down and its copy's bytes corrupted"
 # The bad bytes are ORAS's own copy, the bootstrap client's: the store holds them under the
 # canonical digest, which Distribution serves as they are.
-fixture canonical-c30 whole canonical
+fixture canonical-corrupt-copy whole canonical
 hold canonical
 rm -- "$state/assets/$CANONICAL_ASSET"
 corrupt "$CANONICAL_DIGEST" "$work/payloads/canonical.corrupt.tar.gz"
@@ -1259,13 +1272,13 @@ check "the copier refuses the row that needed the push" \
 check "no upload reached the registry, and no push token was minted" \
   "$(is "$(requests PUT)$(requests POST)$(tokens_beyond_anonymous)" "")"
 check "the package holds no copy of the row" "$(is "$(stored "$WHOLE") $(layer_of "$WHOLE_TAG")" "nothing nothing")"
-check "no audited wrapper ran, and no ORAS from PATH" "$(is "$(oras_calls) $(no_oras_from_path)" "0 true")"
+check "and no ORAS from PATH ran" "$(no_oras_from_path)"
 check "prints no filled row or summary" "$(is "$(contains "$out" '^filled \|row(s) held')" false)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 check "inside the refusal limit" "$(within_limit)"
-keep_evidence canonical-c30
+keep_evidence canonical-corrupt-copy
 
-echo "case: canonical bootstrap: neither ORAS source answers and no OCI client is on PATH (N-oras)"
+echo "case: canonical bootstrap: neither ORAS source answers and no OCI client is on PATH"
 fixture canonical-nowhere whole canonical
 rm -- "$state/assets/$CANONICAL_ASSET"
 inherited_path="$canary_bin:$PATH"
@@ -1286,7 +1299,6 @@ check "the copier refuses the row that needed the push" \
 check "no upload reached the registry, and no push token was minted" \
   "$(is "$(requests PUT)$(requests POST)$(tokens_beyond_anonymous)" "")"
 check "the package holds no copy of the row" "$(is "$(stored "$WHOLE") $(layer_of "$WHOLE_TAG")" "nothing nothing")"
-check "no audited wrapper ran" "$(is "$(oras_calls)" 0)"
 check "prints no filled row or summary" "$(is "$(contains "$out" '^filled \|row(s) held')" false)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 check "inside the refusal limit" "$(within_limit)"

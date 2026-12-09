@@ -13,19 +13,28 @@ if [ -e "$out" ] || [ -L "$out" ]; then
   printf 'registry probe output already exists: %s\n' "$out" >&2
   exit 1
 fi
-case "$(uname -m)" in
-  x86_64) bootstrap=oras ;;
-  aarch64 | arm64) bootstrap=oras-aarch64 ;;
-  *) printf 'registry probe requires x86_64 or aarch64\n' >&2; exit 1 ;;
-esac
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# JSON is also YAML and preserves the canonical fields without a second parser.
-# Only the fixture bootstrap's second source changes, so it cannot write a tag.
-set -o noclobber
-if ! { exec 3>"$out"; }; then
-  printf 'registry probe output already exists: %s\n' "$out" >&2
+# The fetch helper, for the one mapping of a machine to its ORAS row the copier reads too.
+# shellcheck source=.github/scripts/ci-tools.sh
+. "$script_dir/ci-tools.sh"
+if ! bootstrap=$(ci_tools_oras_row); then
+  printf 'registry probe requires x86_64 or aarch64\n' >&2
   exit 1
 fi
+# The check above refuses any path that is there, a FIFO among them, which noclobber would open;
+# noclobber refuses a regular file that appears between that check and the open. Any other
+# failure of the open is the shell's own, which it prints.
+set -o noclobber
+if ! { exec 3>"$out"; }; then
+  if [ -e "$out" ] || [ -L "$out" ]; then
+    printf 'registry probe output already exists: %s\n' "$out" >&2
+  else
+    printf 'registry probe cannot create its output %s, for the reason the line above gives\n' "$out" >&2
+  fi
+  exit 1
+fi
+# JSON is also YAML and preserves the canonical fields without a second parser.
+# Only the fixture bootstrap's second source changes, so it cannot write a tag.
 if "${CI_TOOLS_CONFTEST:-conftest}" parse --parser yaml "$script_dir/../ci-tools.yaml" |
   jq -e --arg name "probe-$1-$2" --arg bootstrap "$bootstrap" '
     def row($name): [.tools[] | select(.name == $name)] |

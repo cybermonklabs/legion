@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared plain-step composition for the two existing live carriers. Go testing owns readings.
+# Shared plain-step composition for the two live-fetch carriers. Go testing owns readings.
 # Source this file from the copied runfiles root before an action changes PATH.
 for variable in CI_TOOLS_WORKFLOW_TEST CI_TOOLS_ORIGIN CI_TOOLS_FAULT_PROXY CI_TOOLS_MODELS CI_COMPOSITE; do
   value=${!variable:?the carrier requires this declared executable}
@@ -63,7 +63,7 @@ carrier_end() {
 }
 
 # Copy only public metadata and the named steps' contract files, never a temporary tree.
-# The token remains in its existing grant file; grep reads it without putting it in argv/output.
+# The token stays in its grant file; grep reads it without putting it in argv/output.
 carrier_copy() {
   local source=$1 relative=$2 result
   if [ ! -f "$source" ] || [ -L "$source" ]; then
@@ -110,18 +110,18 @@ carrier_export() {
 }
 
 carrier_origin() {
-  local record pid
+  local record pid fields record_pid
   : > "$work/corrupt"
   coproc CI_TOOLS_ORIGIN_PIPE { exec "$CI_TOOLS_ORIGIN" -payload "$work/payload" \
     -control "$work/corrupt" -log "$work/origin.jsonl" 2> "$work/origin.stderr"; }
   pid=$CI_TOOLS_ORIGIN_PIPE_PID
   printf '%s\n' "$pid" > "$work/origin.pid"
   IFS= read -r -t 30 -u "${CI_TOOLS_ORIGIN_PIPE[0]}" record
-  [ "$(jq -er '.pid' <<< "$record")" = "$pid" ]
-  github=$(jq -er '.github' <<< "$record")
-  ghcr=$(jq -er '.ghcr' <<< "$record")
-  npm=$(jq -er '.npm' <<< "$record")
-  url=$(jq -er '.url' <<< "$record")
+  # One read of the record. The unit separator is no blank, so an empty field stays a field.
+  fields=$(jq -er '[.pid, .github, .ghcr, .npm, .url] | select(all(.[]; . != null and . != false)) |
+    map(tostring) | join("\u001f")' <<< "$record")
+  IFS=$'\x1f' read -r record_pid github ghcr npm url <<< "$fields"
+  [ "$record_pid" = "$pid" ]
   printf 'origin: github=%s ghcr=%s npm=%s url=%s\n' "$github" "$ghcr" "$npm" "$url"
   printf '%s\n' "$record" > "$work/origin.ready.json"
 }
@@ -153,6 +153,12 @@ carrier_curl() {
 # Only job-owned directories are removed. The declared support Conftest stays separate.
 clear_mise() {
   rm -rf -- "$MISE_DATA_DIR" "$MISE_CACHE_DIR"
+}
+
+# The model install's tools and its verified prerequisite cache, so the next install of
+# install-model-tools starts from neither.
+clear_model_tools() {
+  rm -rf -- "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
 }
 
 # corrupt_action <id> <row> <uses options and action>: one real action invocation, under the

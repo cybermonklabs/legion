@@ -18,16 +18,16 @@
 #   two: a local write error, which curl answers with exit 23 where it could not write the file
 #   it was handed, and a file this run could not make or move — a temporary file mktemp would
 #   not make, a destination ci_tools_extract cannot open, the write of a member that failed,
-#   and the staging file beside a destination, or its copy or its final move. No second address
-#   cures a file this runner will not let a fetch write, so a fetch that meets one refuses there
-#   and then and names no service.
+#   and the staging file beside a destination, the move into it or its final move. No second
+#   address cures a file this runner will not let a fetch write, so a fetch that meets one
+#   refuses there and then and names no service.
 #
 # WHAT A REFUSAL OF THIS FILE CLAIMS: IT PROVES THE CAUSE IT CAN PROVE AND CLAIMS NOTHING ABOUT
 # THE REST. One rule for the file, written here because a reader of any function below meets
 # it here, and three causes a function below can prove:
 #
 #   A LOCAL WRITE FAULT OF THIS RUN, which curl's own exit 23 proves, and a failed mktemp, open,
-#   write, copy or move of this run's own file proves the same way: the sentence names this run
+#   write or move of this run's own file proves the same way: the sentence names this run
 #   and that file and says nothing whatever of any source or of the bytes one serves. The shape
 #   a runner meets is a destination that opens and fills part way through the write, which is
 #   ENOSPC: curl spends whatever of the ladder it retries it on and answers with that same 23.
@@ -54,11 +54,11 @@
 # the exit status never runs a half-written or unverified file, and one that does not check it
 # finds nothing new to run. A caller that must not run an older file it left there removes it
 # before the call, as .github/actions/setup-bun does.
-# The bytes reach the destination by one rename inside the destination's own directory: a
-# staging file there takes a copy of the verified bytes, is held to the digest again, and is
-# moved over the destination. RUNNER_TEMP, where every fetch writes first, may be another
-# filesystem than the destination's, and a move across two filesystems is a copy that a reader
-# can find half done.
+# The bytes reach the destination by one rename inside the destination's own directory: the
+# verified bytes are moved to a staging file there, which is held to the digest again and moved
+# over the destination. RUNNER_TEMP, where every fetch writes first, may be another filesystem
+# than the destination's, and a move across two filesystems is a copy that a reader can find half
+# done, so that copy is made at the staging name, which no reader opens.
 # Those six words are the whole vocabulary of a source, and a row writes one of them on each of
 # its two sides, in `primary_source` and in `second_source`, so a line, a refusal and the
 # manifest say one word for one source. A call site takes the word from the row with
@@ -104,16 +104,16 @@
 # store an install can fetch a tool from, so no row or `second_source:` may name it.
 #
 # THIS FILE IS SOURCED, NEVER EXECUTED. It defines functions, declares the empty cache those
-# functions keep a read manifest row in, reads nothing and fetches nothing at load, and it is
-# not executable (0644). It carries no `set -euo pipefail`, because that would change the shell of
-# the caller that sourced it; each function is written to be safe on its own, under a caller that
-# has errexit, nounset and pipefail on, as a GitHub `run:` step does, and under one that has none
-# of them.
+# functions keep a read manifest row in and the retry ladder every fetch is made under, reads
+# nothing and fetches nothing at load, and it is not executable (0644). It carries no
+# `set -euo pipefail`, because that would change the shell of the caller that sourced it; each
+# function is written to be safe on its own, under a caller that has errexit, nounset and
+# pipefail on, as a GitHub `run:` step does, and under one that has none of them.
 #
 #   source "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
 #   ci_tools_fetch crane "$RUNNER_TEMP/go-containerregistry_Linux_x86_64.tar.gz"
 #
-# THE PUBLIC FUNCTIONS.
+# THE PUBLIC FUNCTIONS, AND THE ONE PUBLIC VALUE.
 #
 #   ci_tools_field <row> <field>          one field of that row of the manifest, a row of
 #                                         `tools:` or of `pins:`, and the manifest's own
@@ -129,6 +129,10 @@
 #   ci_tools_rows [<second source>]       every row's name, in the manifest's own order, and
 #                                         only the rows whose second source is that word where
 #                                         the argument is given.
+#   ci_tools_oras_row                     this machine's ORAS row, `oras` on x86_64 and
+#                                         `oras-aarch64` on aarch64, printed; nothing and a
+#                                         non-zero status on any other machine, so the caller
+#                                         says what it cannot do there.
 #   ci_tools_github_url <url>             that URL with the CI_TOOLS_GITHUB_BASE seam in place
 #                                         of its https://github.com prefix.
 #   ci_tools_curl <file> <max_time>
@@ -143,17 +147,16 @@
 #                                         the suffix of the address it came from rather than by
 #                                         its own path: a `.whl` or a `.zip` with `unzip -p` and
 #                                         anything else with `tar -xO`, which reads gzip and xz
-#                                         alike. It is the one place this repository takes a
-#                                         member out of an archive: the npm fetch, both member
-#                                         fields below and .github/scripts/mirror-ci-tools.sh
-#                                         read theirs with it, and tools/citoolsproof takes the
-#                                         row's pinned member out of the archive it staged with
-#                                         ci_tools_fetch_primary rather than fetching that
-#                                         archive a second time.
+#                                         alike. The npm fetch, both member fields below and
+#                                         .github/scripts/mirror-ci-tools.sh read theirs with
+#                                         it. tools/citoolsproof stages a row's primary archive
+#                                         with ci_tools_fetch_primary and reads the pinned
+#                                         member out of it with a Go reader of its own
+#                                         (payload.go's BuildPayloadTree).
 #   ci_tools_blob_url <row>               that row's blob in the package `registry:` names: the
 #                                         address a ghcr-mirror row's second source is read
 #                                         from, and the one .github/scripts/mirror-ci-tools.sh
-#                                         writes and reads back.
+#                                         reads back after ORAS pushes the blob.
 #   ci_tools_registry                     the package `registry:` names, printed, for the one
 #                                         line a run writes about which package it read.
 #   ci_tools_registry_url                 the registry API address of that package,
@@ -186,6 +189,13 @@
 #                                         names <source>. It is what an action calls to hold an
 #                                         installed binary to its row, so it leaves the file where
 #                                         it is, whichever way it answers.
+#   ci_tools_conftest_verdict <report>
+#     <namespace> <status> <variable>     whether a Conftest `test --output json` report of
+#                                         that namespace and Conftest's exit status are a pass
+#                                         or a domain denial, with the report's count of
+#                                         failures in <variable>. .github/scripts/check-ci-tools.sh
+#                                         and .github/actions/install-model-tools/install.sh
+#                                         gate on it.
 #   ci_tools_fetch <row> <dest>           the primary first, then the second source — and no
 #                                         second source after a local write fault of this run,
 #                                         which no other address cures. Where the row names a
@@ -202,6 +212,11 @@
 #                                         third party fetches: setup-bun fetches Bun's zip and
 #                                         mise fetches jj's tarball, so there is no primary here
 #                                         to try.
+#   ci_tools_write_error                  23, curl's CURLE_WRITE_ERROR: the status every fetch
+#                                         above answers a local write fault of this run with. A
+#                                         caller of ci_tools_curl reads it to tell that fault
+#                                         from a source that did not answer, as
+#                                         .github/scripts/mirror-ci-tools.sh does.
 #
 # THE FIELDS OF A ROW THOSE FETCHES READ, beyond the `digest` and the `max_time` every row
 # carries:
@@ -233,7 +248,10 @@
 #                      above, before the row's own `digest` is checked, so the digest answers
 #                      for the member and the archive reaches no destination. "" where unused.
 #
-# THE FIVE SEAMS, each read with a default, so a CI job sets none of them:
+# THE FIVE SEAMS, each read with a default. A CI job sets CI_TOOLS_MANIFEST alone, and to another
+# file than the default's only in ci.yaml's changes job, which hands
+# .github/scripts/mirror-ci-tools.sh, a script that sources this file, the registry probe's
+# manifest on a run dispatched with `registry-probe`. No job sets the other four:
 #
 #   CI_TOOLS_MANIFEST      the manifest. Default: the ci-tools.yaml beside this file's directory,
 #                          resolved from ${BASH_SOURCE[0]}, so a composite action that sources
@@ -278,8 +296,10 @@ ci_tools__error() {
 # ci_tools__curl_report below writes the one sentence for it and hands this number back, and
 # every other local write fault of a fetch answers with this same number, a temporary file this
 # run could not make and a member it could not write among them, so ci_tools_fetch,
-# ci_tools__second_source and ci_tools_fetch_primary read it to refuse whatever made it.
-ci_tools__write_error=23
+# ci_tools__second_source and ci_tools_fetch_primary read it to refuse whatever made it. It is
+# public because .github/scripts/mirror-ci-tools.sh fetches an asset with ci_tools_curl and tells
+# this fault from an asset that did not answer by this same number.
+ci_tools_write_error=23
 
 # What a source fetch below answers where the source served bytes and what had to come out of
 # them did not: the member its archive was asked for. The bytes arrived, so the caller reads no
@@ -509,10 +529,28 @@ PY
   [ -z "$names" ] || printf '%s\n' "$names"
 }
 
+# ci_tools_oras_row: the row of the manifest that holds ORAS for this machine, printed: `oras` on
+# x86_64 and `oras-aarch64` on aarch64. On any other machine it prints nothing and returns 1, so
+# each caller says what it cannot do there. .github/scripts/mirror-ci-tools.sh prepares the ORAS
+# it pushes with from that row, and .github/scripts/registry-probe-manifest.sh writes that row
+# into the probe's manifest, so the copier and the probe read one mapping.
+# shellcheck disable=SC2120 # Sourced API: both callers pass no argument; this guard rejects extras.
+ci_tools_oras_row() {
+  if [ "$#" -ne 0 ]; then
+    ci_tools__error "ci_tools_oras_row takes no argument, and this call gave $#"
+    return 1
+  fi
+  case "$(uname -m)" in
+    x86_64) printf 'oras\n' ;;
+    aarch64 | arm64) printf 'oras-aarch64\n' ;;
+    *) return 1 ;;
+  esac
+}
+
 # ci_tools__hold <row> <file> <source> <digest> <what that digest is of>: holds <file> to that
 # digest, saying nothing where it holds and refusing where it does not. ci_tools__verify_as
 # answers a row's own `digest` with it and ci_tools__primary_open its `primary_digest`.
-# ci_tools__place separately rechecks this run's staging copy, with a local-failure diagnostic
+# ci_tools__place separately rechecks this run's staging file, with a local-failure diagnostic
 # rather than a refusal of the source's bytes.
 # The fifth argument is the prose saying what the digest is of, which the refusal names. It is
 # empty where the digest is of the bytes themselves, which is every row's own `digest`, and the
@@ -557,17 +595,56 @@ ci_tools_verify() {
   ci_tools__verify_as "$row" "$file" "$source" "$want" ''
 }
 
+# ci_tools_conftest_verdict <report> <namespace> <status> <variable>: what a Conftest
+# `test --output json` report and the exit status of the Conftest that wrote it say together, for
+# the two gates that run Conftest and refuse on what it says: .github/scripts/check-ci-tools.sh
+# and .github/actions/install-model-tools/install.sh. Each gate writes its own refusals.
+# Conftest omits an empty warnings or failures array, so the report is held to the shape Conftest
+# writes rather than to a summary of it: an array of at least one result, each of <namespace>,
+# whose successes counter is a whole number, whose failures and warnings are messages and which
+# carries no exception, with at least one rule evaluated across them. The report's count of
+# failures goes into <variable>.
+# It returns 0 where the two agree on a verdict: status 0 with no failure is a pass, and status 1
+# with at least one is a domain denial. It returns 1 where the report is not such a report, and 2
+# where the status is any other, whatever the report holds; each is an evaluation failure.
+ci_tools_conftest_verdict() {
+  if [ "$#" -ne 4 ]; then
+    ci_tools__error "ci_tools_conftest_verdict takes a report, a namespace, a status and a variable, and this call gave $#"
+    return 1
+  fi
+  local __report=$1 __namespace=$2 __status=$3 __variable=$4 __failures
+  jq -e --arg namespace "$__namespace" '
+    type == "array" and length > 0 and
+    all(.[]; type == "object" and .namespace == $namespace and
+      (.successes | type == "number" and . >= 0 and floor == .) and
+      (.failures == null or (.failures | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
+      (.warnings == null or (.warnings | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
+      (.exceptions == null or (.exceptions | type == "array" and length == 0))) and
+    ([.[] | .successes + ((.failures // [])|length) + ((.warnings // [])|length)] | add) > 0
+  ' "$__report" > /dev/null 2>&1 || return 1
+  __failures=$(jq '[.[].failures[]?] | length' "$__report") || return 1
+  printf -v "$__variable" '%s' "$__failures"
+  if { [ "$__status" -eq 0 ] && [ "$__failures" -eq 0 ]; } ||
+    { [ "$__status" -eq 1 ] && [ "$__failures" -gt 0 ]; }; then
+    return 0
+  fi
+  return 2
+}
+
 ci_tools__tempfile() {
   local row=$1 directory
   directory=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
   mktemp "$directory/ci-tools-${row//[^A-Za-z0-9._-]/-}.XXXXXX"
 }
 
-# ci_tools_curl <file> <max_time> <url> [curl argument…]: the one fetch this file makes of a
-# request that carries no credential, and the one .github/scripts/mirror-ci-tools.sh makes for
-# the asset it copies, so the bytes a copy is filled with are fetched under the ladder an install
-# reads them under. A request that carries one goes through ci_tools__curl_held below, this same
-# ladder less `-L`.
+# ci_tools_curl <file> <max_time> <url> [curl argument…]: the fetch of a release asset and of an
+# address a second source writes, following redirects, and the one
+# .github/scripts/mirror-ci-tools.sh makes for the asset it copies, so the bytes a copy is filled
+# with are fetched under the ladder an install reads them under. It carries no credential and
+# reads curl's configuration file as curl does. Every request to a registry or its store puts
+# `-q` first instead and reads none, for the reason ci_tools__curl_held gives: the token and blob
+# GETs go through ci_tools__curl_held and the store's GET through ci_tools__curl_store below,
+# under this same ladder, and ci_tools_registry_head's HEADs make one attempt each.
 # `--fail` is what keeps a 504's body out of <file>, `--retry 7 --retry-all-errors` rides out a
 # flap of the service, and `--max-time` bounds one attempt, so a hung attempt becomes the exit
 # code that sends the caller to the second source. Exit 23 is the one exit that sends it
@@ -581,18 +658,17 @@ ci_tools__tempfile() {
 # ladder — eight attempts of `--max-time` 60 s plus a back-off of 1, 2, 4, 8, 16, 32 and 64 s —
 # which is about ten minutes for one row, while many jobs of .github/workflows/ci.yaml carry
 # `timeout-minutes: 10`.
-# Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it buys almost
-# nothing: the back-off alone reaches the minute, so the ladder is one attempt shorter.
-# This issue's tester measured both shapes at the manifest's `max_time` of 60. Against a source
-# that refuses at once, as a 504 does, the bound makes 7 attempts. Their back-off is
-# 1+2+4+8+16+32, so that ladder costs 63 s. Without the bound the same source makes 8 attempts,
-# which is that back-off plus 64 s, or 127 s. The 63 s was measured twice. One such ladder
-# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408 of
-# .github/workflows/ci.yaml the two kinds of step are apart by a factor of two: seven of the
-# eight negative controls each drive two ladders, because their primary meets the fault and
-# their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
-# installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, which carry mise's own 10 s). So 126 s is two ladders and not one.
+# Against a source that answers 504 at once, it buys almost nothing: the back-off alone reaches
+# the minute, so the ladder is one attempt shorter.
+# Measured at the manifest's `max_time` of 60, against a source that refuses at once, as a 504
+# does, the bound makes 7 attempts. Their back-off is 1+2+4+8+16+32, so that ladder costs 63 s.
+# Without the bound the same source makes 8 attempts, which is that back-off plus 64 s, or 127 s.
+# The 63 s was measured twice. One such ladder against a port that refuses at once took 1m3.064s
+# and exited 7. And in a run of the tool fallback job the two kinds of step are apart by a factor
+# of two: seven of the eight negative controls each drive two ladders, because their primary
+# meets the fault and their second source is a dead port, and measured 126 to 127 s, while seven
+# of the head's own installs and seven of the second-source cases each drive one and measured 63
+# to 65 s (73 s and 72 s for jj, which carry mise's own 10 s). So 126 s is two ladders and not one.
 # The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
 # through this function: its negative control drives one ladder, against the dead port, after
 # that action's own failed download, and measured 104 s, while its head install and its
@@ -601,18 +677,24 @@ ci_tools__tempfile() {
 # bound costs about ten minutes. So a row's primary costs about one minute before the second
 # source is read against a source that refuses at once, and about two minutes against a host
 # that hangs. Both are inside every ci.yaml budget.
+# ci_tools__ladder: those retry flags, which every fetch of this file hands curl after its own
+# `-fsSL` or `-fsS` and before its `--max-time`, so no two fetches can drift apart on them.
+declare -ga ci_tools__ladder=(--retry 7 --retry-all-errors --retry-max-time 60)
+
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
-  curl -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" "$@" "$url"
+  curl -fsSL "${ci_tools__ladder[@]}" --max-time "$max_time" -o "$file" "$@" "$url"
 }
 
-# Store reads use the same retry ladder without reading ~/.curlrc. Keep this separate from
-# ci_tools_curl: release assets and other URL sources retain their existing curl behavior.
+# ci_tools__curl_store <file> <max_time> <url> [curl argument…]: ci_tools_curl for the request
+# that reads the store a registry's redirect names, which carries no credential: the same ladder
+# and `-L`, with `-q` first, so no curl configuration file sends that store a header or a
+# credential this run never gave it.
 ci_tools__curl_store() {
   local file=$1 max_time=$2 url=$3
   shift 3
-  curl -q -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" "$@" "$url"
+  curl -q -fsSL "${ci_tools__ladder[@]}" --max-time "$max_time" -o "$file" "$@" "$url"
 }
 
 # ci_tools__curl_held <file> <max_time> <url> [curl argument…]: ci_tools_curl for a request whose
@@ -623,7 +705,7 @@ ci_tools__curl_store() {
 # host, port or scheme, but a fetch that leans on it still hands the other origin a request,
 # takes that origin's answer as the package's, and is only as safe as the curl a runner has.
 # It writes `<status> <redirect address>` on standard output, the address empty where the answer
-# is no redirect. `--fail` makes a 4xx or 5xx curl exit 22 as before, so exit 0 is a 2xx or a 3xx,
+# is no redirect. `--fail` makes a 4xx or 5xx curl exit 22, so exit 0 is a 2xx or a 3xx,
 # and a 3xx is one answer, which no `--retry` repeats. The caller reads that line: the token
 # request refuses a redirect, and the blob request follows it in a request handed no credential.
 # A line that names a redirect is printed through ci_tools__redirect_target, which keeps the
@@ -635,7 +717,7 @@ ci_tools__curl_store() {
 ci_tools__curl_held() {
   local file=$1 max_time=$2 url=$3
   shift 3
-  curl -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" \
+  curl -q -fsS "${ci_tools__ladder[@]}" --max-time "$max_time" -o "$file" \
     -w '%{http_code} %{redirect_url}' "$@" "$url"
 }
 
@@ -687,10 +769,10 @@ ci_tools__store_address() {
 # and nothing here says why.
 ci_tools__curl_report() {
   local status=$1 file=$2 otherwise=$3
-  if [ "$status" -eq "$ci_tools__write_error" ]; then
+  if [ "$status" -eq "$ci_tools_write_error" ]; then
     printf 'this run could not write %s (curl exit %s), which says nothing about any source or the bytes it serves\n' \
       "$file" "$status"
-    return "$ci_tools__write_error"
+    return "$ci_tools_write_error"
   fi
   printf '%s\n' "$otherwise"
   return 1
@@ -732,14 +814,17 @@ ci_tools__seamed_url() {
 # them under. ci_tools_fetch_primary names the primary's own digest instead, because the archive
 # it places is not the file that row's `digest` is of.
 # The verified bytes are published by a rename inside <dest>'s own directory and by nothing
-# else: a staging file beside <dest>, made with mktemp, takes a copy of them, is held to the
-# digest a second time, since that copy is bytes of its own, and `mv -T` puts it over <dest>.
-# RUNNER_TEMP may be another filesystem than <dest>'s, where a `mv` onto <dest> is a copy a
-# reader can find half done, and `-T` refuses a <dest> that is a directory rather than putting
-# the file inside it. A staging file this run cannot make, a copy it cannot write and a move it
-# cannot make are refused as faults of this run, which name the source that served the pinned
-# bytes and claim nothing against it, and each removes the staging file, so nothing new is at
-# <dest> or beside it. A file at <dest> before the call stays as it was on every refusal.
+# else: <file> is moved over a staging file beside <dest>, made with mktemp, which is held to the
+# digest a second time, and `mv -T` puts that staging file over <dest>. RUNNER_TEMP may be
+# another filesystem than <dest>'s, where a move is a copy a reader can find half done: the first
+# move makes that copy at the staging name, which no reader opens, and the second hash reads the
+# bytes it wrote. `-T` refuses a <dest> that is a directory rather than putting the file inside
+# it. <file> is a mktemp of this run as the staging file is, and a move keeps a file's mode on
+# either filesystem, so <dest> takes the mode mktemp gives a new file. A staging file this run
+# cannot make, a move into it this run cannot make and a move onto <dest> it cannot make are
+# refused as faults of this run, which name the source that served the pinned bytes and claim
+# nothing against it, and each removes the staging file, so nothing new is at <dest> or beside
+# it. A file at <dest> before the call stays as it was on every refusal.
 ci_tools__place() {
   local row=$1 file=$2 dest=$3 source=$4 digest=${5:-} of=${6:-} stage read_back
   if [ -z "$digest" ] && ! ci_tools__read digest "$row" digest; then
@@ -755,17 +840,16 @@ ci_tools__place() {
     ci_tools__error "$row: $source served the pinned bytes, and this run could not make a staging file beside $dest to publish them through, which says nothing about $source — refusing"
     return 1
   fi
-  if ! cp -- "$file" "$stage"; then
+  if ! mv -fT -- "$file" "$stage"; then
     rm -f -- "$file" "$stage"
-    ci_tools__error "$row: $source served the pinned bytes, and this run could not copy them to its staging file $stage beside $dest, which says nothing about $source — refusing"
+    ci_tools__error "$row: $source served the pinned bytes, and this run could not move them to its staging file $stage beside $dest, which says nothing about $source — refusing"
     return 1
   fi
-  rm -f -- "$file"
   read_back=$(sha256sum < "$stage") || read_back=''
   read_back=${read_back%% *}
   if [ "$read_back" != "$digest" ]; then
     rm -f -- "$stage"
-    ci_tools__error "$row: $source served the pinned bytes, and the copy this run made of them at $stage beside $dest is not those bytes (read sha256 ${read_back:-of nothing}), which is a fault of this run and says nothing about $source — refusing"
+    ci_tools__error "$row: $source served the pinned bytes, and what this run moved to its staging file $stage beside $dest is not those bytes (read sha256 ${read_back:-of nothing}), which is a fault of this run and says nothing about $source — refusing"
     return 1
   fi
   if ! mv -fT -- "$stage" "$dest"; then
@@ -821,7 +905,7 @@ ci_tools__ghcr_token() {
   ci_tools__ghcr "$registry" base path
   token_file=$(ci_tools__tempfile ghcr-token) || {
     printf 'this run could not make a temporary file for the pull token, which says nothing about any source\n'
-    return "$ci_tools__write_error"
+    return "$ci_tools_write_error"
   }
   url="$base/token?service=ghcr.io&scope=repository:$path:pull"
   answer=$(ci_tools__curl_held "$token_file" "$max_time" "$url") || status=$?
@@ -1030,7 +1114,7 @@ ci_tools__fetch_npm() {
   ci_tools__read member "$row" npm_member || return 1
   tarball=$(ci_tools__tempfile "$row-npm") || {
     printf 'this run could not make a temporary file for the package tarball, which says nothing about any source\n'
-    return "$ci_tools__write_error"
+    return "$ci_tools_write_error"
   }
   # npm serves a scoped package's tarball under the package name without its scope.
   url="$base/$package/-/${package##*/}-$version.tgz"
@@ -1056,7 +1140,7 @@ ci_tools__take_member() {
   rm -f -- "$archive"
   [ "$status" -ne 0 ] || return 0
   printf '%s\n' "$report"
-  if [ "$status" -eq "$ci_tools__write_error" ]; then
+  if [ "$status" -eq "$ci_tools_write_error" ]; then
     return "$status"
   fi
   return "$ci_tools__served_refused"
@@ -1095,11 +1179,12 @@ ci_tools__take_member() {
 # same exit 2 — one changed byte breaks the gzip framing — so the tar arm never names a cause and
 # quotes what tar said. Nothing unverified is installed in any of them: this returns non-zero and
 # the caller places nothing.
-# It is public because tools/citoolsproof takes a row's pinned member out of the archive
-# ci_tools_fetch_primary staged for it, rather than fetching that archive a second time through
-# ci_tools_fetch, and .github/scripts/mirror-ci-tools.sh takes a row's `mirror_member` out of the
-# asset it fetched, and a second extractor in either would be a second rule for how an archive is
-# read.
+# It is public because .github/scripts/mirror-ci-tools.sh takes a row's `mirror_member` out of the
+# asset it fetched, and the oras executable out of its ORAS row's verified archive, with it: a
+# second extractor there would be a second rule for how an archive is read. tools/citoolsproof
+# reads the member of a primary archive it staged with a Go reader of its own (payload_layout.go's
+# payloadOpenMember), which picks the format by the archive's first bytes rather than by the
+# address.
 ci_tools_extract() {
   local archive=$1 member=$2 destination=$3 url=$4 name said statuses status=0
   # The one failure of this run either arm can prove before a byte of the archive is read: a
@@ -1108,7 +1193,7 @@ ci_tools_extract() {
   if ! : > "$destination"; then
     printf 'this run cannot write %s, so %s was never read for %s, and nothing here is a statement about the bytes that address served\n' \
       "$destination" "$url" "$member"
-    return "$ci_tools__write_error"
+    return "$ci_tools_write_error"
   fi
   # The suffix is read off the address with no query and no fragment, which PyPI writes.
   name=${url%%\?*}
@@ -1130,7 +1215,7 @@ ci_tools_extract() {
         rm -f -- "$destination"
         printf 'this run could not write %s with what unzip took out of the archive at %s for %s (cat exit %s: %s), which says nothing about the bytes that address served\n' \
           "$destination" "$url" "$member" "${statuses#* }" "$said"
-        return "$ci_tools__write_error"
+        return "$ci_tools_write_error"
       fi
       status=${statuses% *}
       if [ "$status" -eq 11 ]; then
@@ -1198,7 +1283,7 @@ ci_tools__fetch_address() {
   if [ -n "$member" ]; then
     archive=$(ci_tools__tempfile "$row-archive") || {
       printf 'this run could not make a temporary file for the archive at %s, which says nothing about any source\n' "$url"
-      return "$ci_tools__write_error"
+      return "$ci_tools_write_error"
     }
     target=$archive
   fi
@@ -1287,7 +1372,7 @@ ci_tools__second_source() {
   if [ "$status" -ne 0 ]; then
     rm -f -- "$file"
     [ -n "$report" ] || report="the fetch failed (exit $status)"
-    if [ "$status" -eq "$ci_tools__write_error" ]; then
+    if [ "$status" -eq "$ci_tools_write_error" ]; then
       ci_tools__error "$row: $report — refusing"
       return 1
     fi
@@ -1420,7 +1505,7 @@ ci_tools_fetch() {
   fi
   rm -f -- "$file"
   [ -n "$report" ] || report="the fetch failed (exit $status)"
-  if [ "$status" -eq "$ci_tools__write_error" ]; then
+  if [ "$status" -eq "$ci_tools_write_error" ]; then
     # This run is what failed, so the refusal names no service, and this fetch stops here.
     ci_tools__error "$row: $report — refusing"
     return 1
@@ -1461,7 +1546,7 @@ ci_tools_fetch_primary() {
   if [ "$status" -ne 0 ]; then
     rm -f -- "$file"
     [ -n "$report" ] || report="the fetch failed (exit $status)"
-    if [ "$status" -eq "$ci_tools__write_error" ]; then
+    if [ "$status" -eq "$ci_tools_write_error" ]; then
       ci_tools__error "$row: $report — refusing"
       return 1
     fi

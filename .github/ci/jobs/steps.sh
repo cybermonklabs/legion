@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # The steps of a GitHub Actions job, run in a shell harness as the runner runs them: the library
-# the tool fallback proofs source (.github/ci/jobs/tool-fallback.test.sh and
-# tool-fallback-arm.test.sh), each of which runs the steps its old job ran, from the root of a copy
-# of its target's files (bazel/sh/harness.sh).
+# the tool fallback carriers source (.github/ci/jobs/tool-fallback.test.sh and
+# tool-fallback-arm.test.sh), each of which runs real composite actions as a job's steps, from the
+# root of a copy of its target's files (bazel/sh/harness.sh).
 #
 #   job_start <job id>
 #       The job's own environment: RUNNER_TEMP, an empty directory under $TEST_TMPDIR (or under a
@@ -32,14 +32,14 @@
 #   STEP_STARTED[id]      UTC start mark of that process
 #   STEP_FINISHED[id]     UTC end mark of that process
 #   STEP_STATUSES[id]     its actual process status, apart from its Actions outcome
-#   now                    the whole number of seconds since the epoch, as the old jobs' mark
-#                          steps wrote it before each install with nowhere to go
+#   now                    the whole number of seconds since the epoch, the mark a carrier takes
+#                          before each install with nowhere to go
 #
-# The job's end, on every exit, success or not: it stops and waits for the rig's origin and
+# The job's end, on every exit, success or not: it stops and waits for the carrier's origin and
 # fault proxy, using only their recorded PIDs after checking that their current command lines
-# still name this job's own rig directory. A live PID whose command line names none is read
-# again for up to half a second before the job's end leaves it alone, since a server inside its
-# exec shows such a command line for a moment.
+# still name this job's own proof directory ($RUNNER_TEMP/ci-tools-proof). A live PID whose
+# command line names none is read again for up to half a second before the job's end leaves it
+# alone, since a server inside its exec shows such a command line for a moment.
 
 declare -gA STEP_OUTPUTS=() STEP_OUTCOMES=() STEP_LOGS=() STEP_STARTED=() STEP_FINISHED=() STEP_STATUSES=()
 
@@ -57,11 +57,11 @@ job_start() {
 }
 
 # A recorded PID may already have exited. Never signal a reused PID belonging to another job.
-# A server's command line names no rig path for a moment between its fork and its exec, and reads
-# empty, or part old and part new, while an exec runs. So one sample that names none is no proof
-# that the PID is another job's: a live PID is read up to ten times, 0.05 s apart, before it is
-# refused. A PID with no /proc entry is refused at once, and one that names the rig is owned at
-# the first read that shows it.
+# A server's command line names no proof-directory path for a moment between its fork and its
+# exec, and reads empty, or part old and part new, while an exec runs. So one sample that names
+# none is no proof that the PID is another job's: a live PID is read up to ten times, 0.05 s
+# apart, before it is refused. A PID with no /proc entry is refused at once, and one that names
+# the proof directory is owned at the first read that shows it.
 _job_owns_server() {
   local pid=$1 argument samples=10
   [[ $pid =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 1
@@ -89,7 +89,7 @@ job_end() {
     fi
   done
   for pid in "${owned[@]}"; do
-    # The rig's children may have been reparented when its step ended. wait
+    # A server may have been reparented when the step that started it ended. wait
     # reaps a child we own; otherwise wait for this exact process to disappear.
     wait "$pid" 2>/dev/null || true
     while _job_owns_server "$pid"; do sleep 0.05; done

@@ -32,6 +32,10 @@
 # go-release-notices.sh's one-argument run of all 28 build/notices operations in order and
 # the declared license checker's refusals; for
 # `release-push.sh no-credential`, the build job's tripwire; for
+# `release-push.sh leak-engine`, which prepares and probes the leak guard's
+# pinned engine with no credential, keeps its verified archive in RUNNER_TEMP
+# under GITHUB_ACTIONS, and refuses a probe the engine fails and a missing
+# rule file; for
 # `release-push.sh fold-notes`, `fold-check` and `fold-orphans`, the changelog
 # fragments; and for
 # release.yaml's worker_image_release step, which reads the checked-out worker image inputs.
@@ -1619,12 +1623,12 @@ touch "$GH_TEST_DIR/downloaded-scanner"
 cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
 CURL
 chmod +x "$work/bin/curl"
-# Drive the new verb through this same archive fixture, with no replacement engine path.
+# Drive leak-engine through this same archive fixture, with no replacement engine path.
 rc=0
 out=$(GITHUB_ACTIONS=true RUNNER_TEMP="$work/engine-runner" RELEASE_PUSH_LEAK_ENGINE='' \
   GH_TEST_DIR="$work" PATH="$work/bin:$PATH" "$scanner_script" leak-engine 2>&1) || rc=$?
 check "leak-engine downloads and probes the pinned fixture engine" "$(is "$rc" 0)"
-check "leaves the verified cache for record to read" \
+check "leaves the verified archive in RUNNER_TEMP for the install proof to read" \
   "$(is "$(cmp -s "$work/scanner.tar.gz" "$work/engine-runner/release-push-gitleaks-$scanner_digest.tar.gz" && echo yes)" yes)"
 rc=0
 out=$(GITHUB_ACTIONS=true RUNNER_TEMP="$work/engine-runner" RELEASE_PUSH_LEAK_ENGINE='' \

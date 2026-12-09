@@ -95,23 +95,14 @@ pairing_status=0
   cd -- "$root"
   "$CI_TOOLS_CONFTEST" test --combine --no-color --show-builtin-errors --output json \
     --namespace ci_tools.pairing --policy rules/conftest/quint-pairing .github/ci-tools.yaml
-) > "$pairing_work/verdict.json" 2> "$pairing_work/stderr" || pairing_status=$?
-cat -- "$pairing_work/stderr" >&2
-if ! jq -e '
-  type == "array" and length > 0 and
-  all(.[]; type == "object" and .namespace == "ci_tools.pairing" and
-    (.successes | type == "number" and . >= 0 and floor == .) and
-    (.failures == null or (.failures | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
-    (.warnings == null or (.warnings | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
-    (.exceptions == null or (.exceptions | type == "array" and length == 0))) and
-  ([.[] | .successes + ((.failures // [])|length) + ((.warnings // [])|length)] | add) > 0
-' "$pairing_work/verdict.json" > /dev/null 2>&1; then
+) > "$pairing_work/verdict.json" || pairing_status=$?
+verdict=0 pairing_problems=0
+ci_tools_conftest_verdict "$pairing_work/verdict.json" ci_tools.pairing "$pairing_status" pairing_problems || verdict=$?
+if [[ $verdict == 1 ]]; then
   printf 'install-model-tools: pairing evaluation failed (status %s): unreadable input/policy, malformed report, wrong ci_tools.pairing namespace, builtin error or zero evaluated rules\n' "$pairing_status" >&2
   exit 1
 fi
-pairing_problems=$(jq '[.[].failures[]?] | length' "$pairing_work/verdict.json")
-if [[ ( $pairing_status != 0 && ! ( $pairing_status == 1 && $pairing_problems -gt 0 ) ) ||
-      ( $pairing_status == 0 && $pairing_problems -gt 0 ) ]]; then
+if [[ $verdict != 0 ]]; then
   printf 'install-model-tools: pairing evaluation failed with process status %s, not a domain denial\n' "$pairing_status" >&2
   exit 1
 fi
@@ -146,8 +137,16 @@ install_row() (
     printf 'install-model-tools: %s %s sha256 %s: %s\n' "$row" "$version" "$digest" "$1" >&2
   }
   dest=$(realpath -m -- "$dest")
-  if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
-    log_install 'existing-install, already installed; nothing to install'
+  # A destination whose marker holds this row's digest and whose files are all there is reused
+  # as it stands, and the log says so.
+  reusable() {
+    if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
+      log_install 'existing-install, already installed; nothing to install'
+      return 0
+    fi
+    return 1
+  }
+  if reusable; then
     return 0
   fi
 
@@ -185,8 +184,7 @@ install_row() (
     log_install "flock exited $lock_status on publication lock $lock"
     return 1
   fi
-  if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
-    log_install 'existing-install, already installed; nothing to install'
+  if reusable; then
     return 0
   fi
   stage=$(mktemp -d "${dest%/*}/.$row.XXXXXX")

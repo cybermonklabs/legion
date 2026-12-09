@@ -21,18 +21,20 @@
 # out, and ci_tools_fetch_primary leaves the archive the primary served rather than that member.
 # Verified bytes reach the destination by a rename beside it: a destination that was there is
 # replaced, or left as it was where the fetch refuses; a directory this run cannot write into,
-# a staging copy it cannot write or that is not the bytes, and a final move it cannot make are
-# each refused and read no other source; and a fetch whose RUNNER_TEMP is on another filesystem
-# than its destination still writes that destination by a rename on its own filesystem, as one
-# whose RUNNER_TEMP and destination names hold a backslash and a line break still publishes the
-# pinned bytes. A token answer with no token reads no blob. It also runs the repository's own
-# .github/ci-tools.yaml through the helper, so a row this file cannot parse fails here rather than
-# in a job.
+# a move into the staging file it cannot make, a staging file that is not the bytes, and a final
+# move it cannot make are each refused and read no other source; and a fetch whose RUNNER_TEMP is
+# on another filesystem than its destination still writes that destination by a rename on its
+# own filesystem, as one whose RUNNER_TEMP and destination names hold a backslash and a line
+# break still publishes the pinned bytes. A token answer with no token reads no blob. It also
+# runs the repository's own .github/ci-tools.yaml through the helper, so a row this file cannot
+# parse fails here rather than in a job.
 # Separate TLS token, registry and store origins exercise real user curl configuration. An
 # unisolated request proves that the configuration changes headers and follows redirects;
-# token and registry requests remain isolated, and store GET/HEAD requests carry no bearer.
-# Store reads refuse untrusted certificates and redirects outside their allowed protocols.
-# These TLS fixtures require Go to build their standard-library server and jq to read receipts.
+# token and registry requests read no such configuration, and store GET/HEAD requests carry no
+# bearer. Store reads refuse untrusted certificates and redirects outside their allowed protocols.
+# The TLS origins are the command tools/citoolsproof/cmd/tlsorigin, which CI_TOOLS_TLS_ORIGIN
+# names, as the native test target sets it; without it, the harness builds that command with Go
+# (tools/go.mod). jq reads the origins' receipts.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks, serving a directory this file builds: `github/…` for the release asset,
@@ -71,19 +73,20 @@
 # (`-H @-`), and the ghcr-mirror case below holds it to that.
 #
 # THE MKTEMP ON THESE CASES' PATH: the cases of a file this run cannot make or write must name
-# that file, and it is a mktemp the helper makes, under RUNNER_TEMP for a fetch and beside the
-# destination for the staging file of its publication. Those cases put an mktemp of their own
-# beside that curl, inert until a case writes the control file it reads. The control file names
-# one template, the one ci_tools__tempfile or the publication writes for a row, and a target, and
+# that file, and it is a mktemp the helper makes under RUNNER_TEMP for a fetch. Those cases put an
+# mktemp of their own beside that curl, inert until a case writes the control file it reads. The
+# control file names one template, the one ci_tools__tempfile writes for a row, and a target, and
 # the stand-in answers that template with a symlink to that target — to a directory, which curl
-# cannot open, or to /dev/full, which curl and cp open and cannot fill — or, for the target
-# `fail`, refuses as mktemp refuses a directory it cannot write. Every other call it is handed, in
-# that case and in every other, is the real mktemp.
+# cannot open, or to /dev/full, which curl opens and cannot fill — or, for the target `fail`,
+# refuses as mktemp refuses a directory it cannot write. Every other call it is handed, in that
+# case and in every other, is the real mktemp.
 #
-# THE cp AND mv ON THESE CASES' PATH are inert the same way: while its control file exists, the
-# cp changes the first byte of the copy it made, which is a staging copy that is not the bytes it
-# was made from, and the mv writes down, for each move, the filesystem of the file it moves, the
-# filesystem of the directory it moves it into, and the name it moves it to.
+# THE mv ON THESE CASES' PATH is inert the same way. While its record file exists, it writes
+# down, for each move, the filesystem of the file it moves, the filesystem of the directory it
+# moves it into, and the name it moves it to. While its control file holds `fail` or `corrupt`, a
+# move onto a staging file of the publication, a name that starts `.ci-tools-`, fails as a full
+# disk fails it, or is made and then has the first byte of what it wrote changed, which is a
+# staging file that is not the bytes it was moved from. It makes every other move as mv does.
 #
 # Set CI_TOOLS_TEST_EVIDENCE_DIR to retain fixture fetch calls' sanitized route logs and
 # destination state before a later case changes them. The real-manifest read-only helper calls
@@ -116,6 +119,15 @@ trap cleanup EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+
+# The TLS origins' command, tools/citoolsproof/cmd/tlsorigin: the one CI_TOOLS_TLS_ORIGIN names,
+# made absolute before any case changes directory, and where it names none, one this harness
+# builds with Go.
+tls_origin=${CI_TOOLS_TLS_ORIGIN:-"$work/tls-origin"}
+[[ $tls_origin == /* ]] || tls_origin=$PWD/$tls_origin
+if [ -z "${CI_TOOLS_TLS_ORIGIN:-}" ]; then
+  go -C "$repository/tools" build -o "$tls_origin" ./citoolsproof/cmd/tlsorigin
+fi
 
 REGISTRY=ghcr.io/example/fixture/ci
 REGISTRY_PATH=example/fixture/ci
@@ -190,27 +202,32 @@ exec "$real_mktemp" "\$@"
 SH
 chmod 0755 "$work/bin/mktemp"
 
-# The cp and the mv those cases run. Each reads its last two arguments as the file and where it
-# goes, which is how the helper calls both.
-cp_control="$work/cp-control"
+# The mv those cases run. It reads its last two arguments as the file and where it goes, which is
+# how the helper calls it.
+mv_control="$work/mv-control"
 mv_record="$work/mv-record"
-real_cp=$(command -v cp)
 real_mv=$(command -v mv)
-cat > "$work/bin/cp" <<SH
-#!/usr/bin/env bash
-"$real_cp" "\$@" || exit
-if [ -e "$cp_control" ]; then
-  printf 'X' | dd of="\${@: -1}" bs=1 seek=0 conv=notrunc status=none
-fi
-SH
 cat > "$work/bin/mv" <<SH
 #!/usr/bin/env bash
 if [ -e "$mv_record" ]; then
   printf '%s %s %s\n' "\$(stat -c %d -- "\${@: -2:1}")" "\$(stat -c %d -- "\$(dirname -- "\${@: -1}")")" "\${@: -1}" >> "$mv_record"
 fi
-exec "$real_mv" "\$@"
+fault=''
+if [ -s "$mv_control" ]; then
+  case \${@: -1} in
+    */.ci-tools-*) read -r fault < "$mv_control" ;;
+  esac
+fi
+if [ "\$fault" = fail ]; then
+  echo "mv: cannot move '\${@: -2:1}' to '\${@: -1}': No space left on device" >&2
+  exit 1
+fi
+"$real_mv" "\$@" || exit
+if [ "\$fault" = corrupt ]; then
+  printf 'X' | dd of="\${@: -1}" bs=1 seek=0 conv=notrunc status=none
+fi
 SH
-chmod 0755 "$work/bin/cp" "$work/bin/mv"
+chmod 0755 "$work/bin/mv"
 
 printf 'the bytes a release asset would hold\n' > "$work/payloads/tarred"
 printf 'jj, the binary inside a release tarball\n' > "$work/payloads/jjlike"
@@ -653,14 +670,6 @@ origin() {
   base="http://127.0.0.1:$(cat "$work/origins/$name/port")"
 }
 
-# run <function> <argument…>: the helper, sourced into a shell with errexit, nounset and pipefail
-# on, as a GitHub `run:` step has. Sets `out` to the combined output and `status` to the exit
-# code. Not a subshell, so both survive the call.
-# Every origin here is http, so the run sets CI_TOOLS_REDIRECT_HTTP=1, the helper's one way to
-# follow a redirect to an http store; no workflow and no action sets it, so production follows
-# https alone. A case that sets `redirect_http=` runs without it. A case that sets `curl_home` to a
-# directory runs with that directory as HOME, CURL_HOME and XDG_CONFIG_HOME, which is where curl
-# looks for a .curlrc. A case that sets `run_temp` runs with that directory as RUNNER_TEMP.
 evidence_run=0
 # retain_evidence <function> <argument…>: observations only, never a second verdict.
 retain_evidence() {
@@ -707,6 +716,14 @@ retain_evidence() {
   fi
 }
 
+# run <function> <argument…>: the helper, sourced into a shell with errexit, nounset and pipefail
+# on, as a GitHub `run:` step has. Sets `out` to the combined output and `status` to the exit
+# code. Not a subshell, so both survive the call.
+# Every origin here is http, so the run sets CI_TOOLS_REDIRECT_HTTP=1, the helper's one way to
+# follow a redirect to an http store; no workflow and no action sets it, so production follows
+# https alone. A case that sets `redirect_http=` runs without it. A case that sets `curl_home` to a
+# directory runs with that directory as HOME, CURL_HOME and XDG_CONFIG_HOME, which is where curl
+# looks for a .curlrc. A case that sets `run_temp` runs with that directory as RUNNER_TEMP.
 redirect_http=1
 curl_home=""
 run_temp=""
@@ -731,15 +748,13 @@ run() {
 
 # run_with_mktemp <template> <target> <function> <argument…>: that run, with the stand-in mktemp
 # answering that one template with that target. run_with_temp <row> is the template of a
-# temporary file the fetch of that row makes under RUNNER_TEMP, and run_with_stage <row> is the
-# template of the staging file its publication makes beside the destination.
+# temporary file the fetch of that row makes under RUNNER_TEMP.
 run_with_mktemp() {
   printf '%s %s\n' "$1" "$2" > "$mktemp_control"
   run "${@:3}"
   rm -f -- "$mktemp_control"
 }
 run_with_temp() { run_with_mktemp "ci-tools-$1" "${@:2}"; }
-run_with_stage() { run_with_mktemp ".ci-tools-$1" "${@:2}"; }
 
 # staging_files <directory>: the staging files the publication left in that directory.
 staging_files() { find "$1" -maxdepth 1 -name '.ci-tools-*' | sort; }
@@ -760,22 +775,24 @@ nothing_at() { [ -e "$1" ] && echo false || echo true; }
 
 temporary_files() { find "$runner_temp" -mindepth 1 | sort; }
 
-# What `recorded_ladder` writes in place of the tenth argument, which is the file this run's own
+# What `recorded_ladder` writes in place of the argument that names the file this run's own
 # mktemp named. That one word is the only word of the record this file cannot write down, since
 # it is another on every run; every other word is pinned by the helper, the manifest or the seam.
 RECORDED_TEMPORARY_FILE='<the temporary file this run named>'
 
-# recorded_ladder: every argument the stand-in curl was handed by the call that ran last, one per
-# line, with the tenth replaced by that placeholder. The whole record is held, and so is its
-# length, which is what catches a word appended anywhere, after the URL included: curl reads the
-# last word on --retry-max-time, so one appended word there takes the bound off every fetch this
-# repository makes. It is read inside `is` and never printed, so a credential that ever reached
-# an argument would still reach no log line through this test.
+# recorded_ladder [<position>]: every argument the stand-in curl was handed by the call that ran
+# last, one per line, with the one at <position> replaced by that placeholder: the tenth by
+# default, where ci_tools_curl names its file, and the eleventh for a call that puts `-q` first.
+# The whole record is held, and so is its length, which is what catches a word appended anywhere,
+# after the URL included: curl reads the last word on --retry-max-time, so one appended word there
+# takes the bound off every fetch this repository makes. It is read inside `is` and never
+# printed, so a credential that ever reached an argument would still reach no log line through
+# this test.
 recorded_ladder() {
-  local argument number=0
+  local argument number=0 position=${1:-10}
   while IFS= read -r argument; do
     number=$((number + 1))
-    [ "$number" -ne 10 ] || argument=$RECORDED_TEMPORARY_FILE
+    [ "$number" -ne "$position" ] || argument=$RECORDED_TEMPORARY_FILE
     printf '%s\n' "$argument"
   done < "$curl_arguments"
 }
@@ -891,6 +908,12 @@ check "the blob request carried the pull token to the package" \
   "$(is "$(grep -F "$blob_path " "$log.auth")" "$blob_path Bearer fixture-token")"
 check "the store was asked for the blob once, with no Authorization header" \
   "$(is "$(cat "$store_log.auth")" "$blob_path none")"
+# The record is of the call that ran last, so it is the store request's own only while it holds
+# that request's URL: read that first, as the case above does.
+check "the last call curl was handed is the store request" \
+  "$(is "$(grep -cxF "$store_base$blob_path" "$curl_arguments" || true)" 1)"
+check "by a call handed -q, the pinned ladder, the protocols it may use and the store's address alone" \
+  "$(is "$(recorded_ladder 11)" "$({ printf '%s\n' -q; pinned_ladder "$bound"; printf '%s\n' "$RECORDED_TEMPORARY_FILE" --proto =http,https "$store_base$blob_path"; })")"
 check "and the store process arguments contain no bearer" \
   "$(is "$(grep -c fixture-token "$curl_arguments" || true)" 0)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
@@ -972,90 +995,14 @@ check "the other origin was asked nothing" "$(is "$(cat "$elsewhere_log")" "")"
 
 echo "case: real .curlrc isolation across TLS token, registry and store origins"
 mkdir -p "$work/tls" "$work/tls-bin"
-cat > "$work/tls/origins.go" <<'GO'
-package main
-
-import (
-	"encoding/json"
-	"encoding/pem"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"sync"
-)
-
-func main() {
-	root := os.Args[1]
-	body, err := os.ReadFile(os.Args[2])
-	if err != nil { panic(err) }
-	var mu sync.Mutex
-	record := func(origin string, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		log, err := os.OpenFile(filepath.Join(root, origin+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil { panic(err) }
-		defer log.Close()
-		auth := "other"
-		switch r.Header.Get("Authorization") {
-		case "": auth = "none"
-		case "Bearer fixture-token": auth = "expected-bearer"
-		}
-		if err := json.NewEncoder(log).Encode(map[string]string{
-			"method": r.Method, "path": r.URL.Path, "authorization": auth,
-			"curlrc_header": r.Header.Get("X-Curlrc-Control"),
-		}); err != nil { panic(err) }
-	}
-	downgrade := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		record("downgrade", r)
-		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
-		if r.Method != http.MethodHead { _, _ = w.Write(body) }
-	}))
-	defer downgrade.Close()
-	store := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		record("store", r)
-		if r.URL.Path == "/downgrade" {
-			http.Redirect(w, r, downgrade.URL+"/blob", http.StatusTemporaryRedirect)
-			return
-		}
-		if r.Header.Get("X-Curlrc-Control") != "" {
-			w.WriteHeader(http.StatusTeapot)
-			return
-		}
-		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
-		if r.Method != http.MethodHead { _, _ = w.Write(body) }
-	}))
-	defer store.Close()
-	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		record("registry", r)
-		target := store.URL+"/blob"
-		if override, err := os.ReadFile(filepath.Join(root, "redirect-target")); err == nil { target = string(override) }
-		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
-	}))
-	defer registry.Close()
-	token := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		record("token", r)
-		if r.URL.Path == "/redirect" {
-			http.Redirect(w, r, store.URL+"/token", http.StatusFound)
-			return
-		}
-		_, _ = fmt.Fprintln(w, `{"token":"fixture-token"}`)
-	}))
-	defer token.Close()
-	if err := os.WriteFile(filepath.Join(root, "ca.pem"),
-		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: store.Certificate().Raw}), 0600); err != nil { panic(err) }
-	endpoints, err := json.Marshal(map[string]string{"token": token.URL, "registry": registry.URL, "store": store.URL})
-	if err != nil { panic(err) }
-	if err := os.WriteFile(filepath.Join(root, "endpoints.json"), endpoints, 0600); err != nil { panic(err) }
-	select {}
-}
-GO
-GOCACHE="${TEST_TMPDIR:-$work}/gocache" go build -o "$work/tls/origins" "$work/tls/origins.go"
-"$work/tls/origins" "$work/tls" "$work/payloads/tarred" > "$work/tls/stdout" 2> "$work/tls/stderr" &
-servers+=("$!")
+"$tls_origin" "$work/tls" "$work/payloads/tarred" > "$work/tls/stdout" 2> "$work/tls/stderr" &
+tls_pid=$!
+servers+=("$tls_pid")
+# Bounded, and over at once where the origin is gone: one that ended before it wrote its
+# endpoints fails here with what it printed.
 for ((attempt = 0; attempt < 100; attempt++)); do
   [[ ! -s "$work/tls/endpoints.json" ]] || break
+  kill -0 "$tls_pid" 2> /dev/null || break
   sleep 0.1
 done
 [[ -s "$work/tls/endpoints.json" ]] || { cat "$work/tls/stderr" >&2; exit 1; }
@@ -1236,6 +1183,10 @@ check "the package was asked again with the token" \
   "$(is "$(tail -n 1 "$log.auth")" "$blob_path Bearer fixture-token")"
 check "the store was asked once, with no Authorization header" \
   "$(is "$(cat "$store_log.auth")" "$blob_path none")"
+check "the last call curl was handed is the store HEAD" \
+  "$(is "$(grep -cxF "$store_base$blob_path" "$curl_arguments" || true)" 1)"
+check "by a call handed -q, the protocols it may use and the store's address, and no header" \
+  "$(is "$(cat "$curl_arguments")" "$(printf '%s\n' -q -sS --proto =http,https -o /dev/null -D "$work/head-headers" -w '%{http_code}' -I -L "$store_base$blob_path")")"
 check "and the store HEAD process arguments contain no bearer" \
   "$(is "$(grep -c fixture-token "$curl_arguments" || true)" 0)"
 check "and the headers file holds the store's answer, the blob's own length" \
@@ -1905,9 +1856,10 @@ echo "case: the publication beside the destination"
 # Verified bytes reach the destination by a rename beside it and by nothing else. A destination
 # that was there is replaced by the verified bytes and nothing is left beside it; one that was
 # there is left as it was where the fetch refuses, since removing it is the caller's; and a
-# directory this run cannot make a file in, a staging copy it cannot write, a staging copy that
-# is not the bytes and a move onto a destination that cannot take a file each refuse as this
-# run's fault, read no second source and leave nothing new at the destination or beside it.
+# directory this run cannot make a file in, a move into the staging file it cannot make, a
+# staging file that is not the bytes and a move onto a destination that cannot take a file each
+# refuse as this run's fault, read no second source and leave nothing new at the destination or
+# beside it.
 origin publication
 mkdir -p "$work/dest/publication"
 dest="$work/dest/publication/tarred"
@@ -1925,19 +1877,22 @@ check "and the destination is as the caller left it" \
 check "and nothing is left beside it" "$(is "$(staging_files "$work/dest/publication")" "")"
 cp "$work/payloads/tarred" "$root/$ASSET_PATH"
 rm -f -- "$dest"
-run_with_stage tarred /dev/full ci_tools_fetch tarred "$dest"
-check "a staging copy this run cannot write: the fetch fails" "$(is "$status" 1)"
-check "naming the source that served and this run's copy" \
-  "$(contains "$out" "^::error::ci-tools: tarred: github-release served the pinned bytes, and this run could not copy them to its staging file $mktemp_answer beside $dest, which says nothing about github-release — refusing$")"
-check "and reads no second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
-check "and nothing is at the destination" "$(nothing_at "$dest")"
-check "and no temporary file is left" "$(is "$(temporary_files)" "")"
-: > "$cp_control"
+printf 'fail\n' > "$mv_control"
 run ci_tools_fetch tarred "$dest"
-rm -f -- "$cp_control"
-check "a staging copy that is not the bytes: the fetch fails" "$(is "$status" 1)"
-check "naming this run's copy as what is not the bytes, and nothing against the source" \
-  "$(contains "$out" "^::error::ci-tools: tarred: github-release served the pinned bytes, and the copy this run made of them at $work/dest/publication/.ci-tools-tarred.[A-Za-z0-9]* beside $dest is not those bytes (read sha256 [0-9a-f]*), which is a fault of this run and says nothing about github-release — refusing$")"
+rm -f -- "$mv_control"
+check "a move into the staging file this run cannot make: the fetch fails" "$(is "$status" 1)"
+check "naming the source that served and this run's staging file" \
+  "$(contains "$out" "^::error::ci-tools: tarred: github-release served the pinned bytes, and this run could not move them to its staging file $work/dest/publication/.ci-tools-tarred.[A-Za-z0-9]* beside $dest, which says nothing about github-release — refusing$")"
+check "and reads no second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+check "and nothing is at the destination, nor beside it" \
+  "$(is "$(nothing_at "$dest") $(staging_files "$work/dest/publication")" "true ")"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+printf 'corrupt\n' > "$mv_control"
+run ci_tools_fetch tarred "$dest"
+rm -f -- "$mv_control"
+check "a staging file that is not the bytes: the fetch fails" "$(is "$status" 1)"
+check "naming what this run moved to its staging file as what is not the bytes, and nothing against the source" \
+  "$(contains "$out" "^::error::ci-tools: tarred: github-release served the pinned bytes, and what this run moved to its staging file $work/dest/publication/.ci-tools-tarred.[A-Za-z0-9]* beside $dest is not those bytes (read sha256 [0-9a-f]*), which is a fault of this run and says nothing about github-release — refusing$")"
 check "and reads no second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
 check "and nothing is at the destination, nor beside it" \
   "$(is "$(nothing_at "$dest") $(staging_files "$work/dest/publication")" "true ")"
@@ -1972,7 +1927,6 @@ echo "case: a RUNNER_TEMP on another filesystem than the destination"
 # copy a reader can find half done, so the destination must be written by a rename on its own.
 # /dev/shm is a tmpfs wherever this harness has met it, which is another filesystem than this
 # harness's own directory.
-other_temp=''
 if [ -d /dev/shm ] && [ -w /dev/shm ]; then
   other_temp=$(mktemp -d /dev/shm/ci-tools-test.XXXXXX)
 fi
@@ -2000,7 +1954,7 @@ fi
 echo "case: a RUNNER_TEMP and a destination whose names hold a backslash and a line break"
 # GNU sha256sum starts its line with `\` where a file name it is handed holds either, so a digest
 # read off that line is no digest of the bytes. The check of the fetched file under RUNNER_TEMP
-# and the check of the staging copy beside the destination each meet such a name here, and the
+# and the check of the staging file beside the destination each meet such a name here, and the
 # pinned bytes must pass both. cmp, which compares the bytes and reads no name, says what the
 # destination holds.
 origin escaped-names

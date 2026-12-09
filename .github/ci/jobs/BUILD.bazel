@@ -246,13 +246,10 @@ filegroup(
     testonly = True,
     srcs = [
         ":action_install_model_tools",
-        ":ci_tools",
         "//:.bun-version",
-        "//:.github/private-names.toml",
         "//:MODULE.bazel",
         "//.github/scripts:release-push.sh",
         "//.github/scripts:tool-fallback-carrier.sh",
-        "//rules/conftest/quint-pairing:policy",
     ],
 )
 
@@ -844,8 +841,9 @@ job_steps_test(
 # run. CI_COMPOSITE_GITHUB_TOKEN_FILE is the one constant path of the job token that ci-composite
 # reads when install-jj's step reads github.token for mise: the key holds this path and never the
 # token. The shard jobs of .github/workflows/ci.yaml write the token there before Bazel runs the
-# entry's tests. It is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its
-# own. Off CI the file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
+# entry's tests. Both targets are tagged `exclusive` and `no-sandbox`, because they change host
+# tools with sudo, so each reads the file at that constant path as the job wrote it. Off CI the
+# file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
 # absent token fails the install. GITHUB_REPOSITORY is github.repository, which ci-composite reads
 # from it as the runner's own job context, and which setup-bazel's decide step needs: a constant,
 # this repository, so the key is the same in every run, where Bazel would pass no runner's value
@@ -886,6 +884,7 @@ harness_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":ci_tools_proof",
+        "//:.github/private-names.toml",
         "//.github/scripts:tool-fallback-package-blobs.sh",
         "//tools/cmd/ci-composite",
     ] + _TOOL_FALLBACK_PROGRAMS,

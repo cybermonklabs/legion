@@ -10,7 +10,7 @@ if [[ $# != 1 || -z ${1:-} || $1 == --* || $1 == *$'\n'* || $1 == *$'\r'* ]]; th
   printf 'Usage: %s <private-prerequisite-cache>\n' "$0" >&2
   exit 2
 fi
-fail() { printf 'prepare-model-conftest: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'prepare-conftest: %s\n' "$*" >&2; exit 1; }
 [[ $(uname -s) == Linux ]] || fail 'Linux is required'
 case $(uname -m) in
   x86_64) row=conftest ;;

@@ -1189,6 +1189,7 @@ filegroup(
         "//tools/citoolsproof/cmd/faultproxy:all_files",
         "//tools/citoolsproof/cmd/mirrororigin:all_files",
         "//tools/citoolsproof/cmd/origin:all_files",
+        "//tools/citoolsproof/cmd/tlsorigin:all_files",
         "//tools/cmd/ci-composite:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",

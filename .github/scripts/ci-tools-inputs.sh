@@ -29,7 +29,7 @@ cp -- "$work/scan.expected" "$work/scan.read" || fail '.github: copying original
 
 # Declaring pointers stay beside required paths until reads have succeeded. Strip the same
 # Unicode blanks that the schema and policy refuse in names; do not rewrite an original path.
-jq --arg worker "$worker" --argjson bazel_present "$bazel_present" '
+jq --arg manifest "$manifest" --arg worker "$worker" --argjson bazel_present "$bazel_present" '
   def stripped: gsub("^[\t-\r\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$"; "");
   [{path:".bun-version",declaration:"Bun pin"},
    {path:$worker,declaration:"worker pins"},
@@ -40,7 +40,7 @@ jq --arg worker "$worker" --argjson bazel_present "$bazel_present" '
       {path:"packages/envoy/loadtest/cluster/render-nats.sh",declaration:"helm row"} else empty end]
   + [(.no_second_source // []) | to_entries[] | select(.value | type == "object") |
       select(.value.pinned_in | type == "string") |
-      {path:(.value.pinned_in | stripped),declaration:(".github/ci-tools.yaml /no_second_source/" + (.key|tostring) + "/pinned_in")}]
+      {path:(.value.pinned_in | stripped),declaration:($manifest + " /no_second_source/" + (.key|tostring) + "/pinned_in")}]
   | if any(.[]; .path == "" or (.path | contains("\u0000"))) then error("invalid required filename in pinned_in") else . end
 ' "$work/manifest.json" > "$work/required.json" || fail "$manifest: jq could not extract required pinned_in paths"
 jq -j '.[] | .path, "\u0000", .declaration, "\u0000"' "$work/required.json" > "$work/required.records" || fail "$manifest: jq could not write required filename records"

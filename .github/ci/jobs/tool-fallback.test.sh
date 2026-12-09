@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The existing x86-64 live-fetch carrier. Native programs supply proof, origin and models.
+# The x86-64 live-fetch carrier. Native programs supply proof, origin and models.
 # Real composite actions run through steps.sh. Go testing reads their actual outputs and windows.
-# The source/case map and remaining integration obligations are in ci-job-tool-fallback.md.
+# .github/ci-notes/ci-job-tool-fallback.md says which cases each carrier runs (Real product cases).
 set -euo pipefail
 shopt -s inherit_errexit
 [ "$(uname -m)" = x86_64 ] || { echo 'tool-fallback needs x86_64' >&2; exit 1; }
@@ -28,14 +28,16 @@ carrier_origin
 carrier_curl
 reading TestCurlStandIn host-only
 
-# Gitleaks retains the real credential-free release-guard entry and its checksum refusal.
-step --id healthy-gitleaks --timeout "$bound" -- env -u RELEASE_PUSH_LEAK_ENGINE bash .github/scripts/release-push.sh leak-engine
+# Gitleaks runs the real credential-free release-guard entry and its checksum refusal.
+# release-push.sh keeps its verified archive in RUNNER_TEMP only where GITHUB_ACTIONS is true,
+# which a run off CI does not set, so both steps set it as a runner does.
+step --id healthy-gitleaks --timeout "$bound" --env GITHUB_ACTIONS=true -- env -u RELEASE_PUSH_LEAK_ENGINE bash .github/scripts/release-push.sh leak-engine
 reading TestSingleSourceInstall healthy-gitleaks
 gitleaks_digest=$("$CI_TOOLS_CONFTEST" parse --parser yaml .github/ci-tools.yaml | jq -er '.no_second_source[] | select(.url | contains("/gitleaks/")) | .digest')
 gitleaks_cache="$RUNNER_TEMP/release-push-gitleaks-$gitleaks_digest.tar.gz"
 mv -- "$gitleaks_cache" "$work/gitleaks-kept.tar.gz"
 printf 'no_second_source:gitleaks\n' > "$work/single-corrupt"
-step --id gitleaks-checksum --continue-on-error --timeout "$bound" -- env -u RELEASE_PUSH_LEAK_ENGINE bash .github/scripts/release-push.sh leak-engine
+step --id gitleaks-checksum --continue-on-error --timeout "$bound" --env GITHUB_ACTIONS=true -- env -u RELEASE_PUSH_LEAK_ENGINE bash .github/scripts/release-push.sh leak-engine
 reading TestSingleSourceInstall gitleaks-checksum
 rm -f "$work/single-corrupt"
 mv -- "$work/gitleaks-kept.tar.gz" "$gitleaks_cache"
@@ -54,7 +56,7 @@ rm -f "$work/cpuinfo-mounted" "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
 
 uses --id healthy-models --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-model-tools java=false
 reading TestModelAssignments healthy-models
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 uses --id healthy-java-models --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-model-tools java=true
 reading TestModelAssignments healthy-java-models
 
@@ -126,20 +128,20 @@ reading TestInstalledTool head-omp
 
 # Conftest's real route is install-model-tools, whose prepare-conftest.sh refuses before any model
 # install. Each case starts from an empty prerequisite cache, so no verified archive serves it.
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 CONFTEST_AT=$(now)
 uses --id nowhere-conftest "${nowhere[@]}" --env "CI_TOOLS_GHCR_BASE=$dead" .github/actions/install-model-tools java=false
 reading TestNowhereInstalls nowhere-conftest --env "CONFTEST=$(outcome nowhere-conftest)" --env "CONFTEST_AT=$CONFTEST_AT"
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 corrupt_action conftest-primary conftest --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 corrupt_action conftest-second-source conftest --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
 : > "$work/corrupt"
 
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 uses --id fallback-models --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=false
 reading TestModelAssignments fallback-models
-rm -rf "$RUNNER_TEMP/model-tools" "$RUNNER_TEMP/model-tools-prerequisites"
+clear_model_tools
 uses --id fallback-java-models --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-model-tools java=true
 reading TestModelAssignments fallback-java-models
 reading TestModelConsumers consumers --env "CI_TOOLS_GHCR_BASE=$ghcr"
@@ -178,5 +180,4 @@ corrupt_action omp-primary omp --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TO
 corrupt_action omp-second-source omp --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-omp
 : > "$work/corrupt"
 reading TestFinalInstalledTools after-the-refusals
-export http_proxy='' https_proxy='' HTTP_PROXY='' HTTPS_PROXY=''
 printf 'tool-fallback: real caller readings completed; retain curl.log for direct retry evidence\n'

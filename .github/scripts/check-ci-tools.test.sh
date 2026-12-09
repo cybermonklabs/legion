@@ -11,13 +11,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
-for tool in conftest jq base64 find cp tar sha256sum; do
+for tool in conftest jq find cp tar sha256sum; do
   command -v "$tool" > /dev/null || { echo "FAIL: prepare $tool before running this harness" >&2; exit 1; }
 done
 model_tools=.github/actions/install-model-tools
 TOOL=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-# Six independent base rows keep installer mutation indices stable; no checker fixture is read.
+# Six independent base rows keep installer mutation indices stable.
 baseline="$work/baseline"
 mkdir -p "$baseline/.github"
 jq -n --arg digest "$TOOL" '{
@@ -65,7 +65,8 @@ pairing_faults=(
 real_conftest=$(command -v conftest)
 denial_report='[{"namespace":"ci_tools.pairing","successes":4,"failures":[{"msg":"forged denial"}]}]'
 
-# N-callers: healthy real policy first, then independent prerequisite and policy failures.
+# The installer cases: the healthy real policy first, then independent prerequisite and policy
+# failures.
 installer_fixture() {
   local root
   root=$(quint_fixture "$1")
@@ -104,7 +105,7 @@ installer_refuses() {
   check "$label makes no model download" "$(is "$(holds "$err" unexpected-model-download)" false)"
 }
 
-echo 'case: N-callers — verified preparation, warm reuse and caller-relative destination'
+echo 'case: verified preparation, warm reuse and caller-relative destination'
 root=$(installer_fixture installer-green)
 warm_installer "$root"
 mkdir "$root/archive"

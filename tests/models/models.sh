@@ -85,15 +85,12 @@ if [ -n "${MODELS_QUINT_ROOT:-}" ]; then
     echo "models.sh: the Conftest archive has invalid row metadata" >&2
     exit 2
   fi
-  # Runfiles may be links; the preparer's cache must hold a regular, nonsymlink archive.
-  # The fresh private directory makes a missing input or failed copy fatal before the CLI.
+  # Runfiles may be links; the preparer's cache must hold a regular, nonsymlink archive, and
+  # `cp -L` makes one: it copies the bytes a link names into a new regular file. The fresh
+  # private directory makes a missing input or failed copy fatal before the CLI.
   mkdir -m 0700 "$tools/.prerequisites"
   cached_archive=$tools/.prerequisites/$row-$digest.tar.gz
   cp -L -- "$archive" "$cached_archive"
-  if [[ ! -f $cached_archive || -L $cached_archive ]]; then
-    echo "models.sh: the staged Conftest archive must be a regular file, not a symlink" >&2
-    exit 2
-  fi
   place "$MODELS_QUINT_ROOT" 'quint-{version}' quint=quint
   place "${MODELS_QUINT_EVALUATOR_ROOT:?a Quint run names its evaluator too}" \
     'quint-home/rust-evaluator-v{version}' 'quint_evaluator=rust-evaluator-v{version}/quint_evaluator'

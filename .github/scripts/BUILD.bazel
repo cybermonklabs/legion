@@ -251,8 +251,9 @@ harness_test(
     ],
 )
 
-# Job test: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a case
-# reads this repository's own tool list.
+# Job test: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches, and the TLS
+# token, registry and store origins are //tools/citoolsproof/cmd/tlsorigin; a case reads this
+# repository's own tool list.
 harness_test(
     name = "ci_tools_test",
     src = "ci-tools.test.sh",
@@ -260,8 +261,9 @@ harness_test(
         "ci-tools.sh",
         "test-lib.sh",
         "//:.github/ci-tools.yaml",
+        "//tools/citoolsproof/cmd/tlsorigin",
     ],
-    tools = ["go"],
+    env = {"CI_TOOLS_TLS_ORIGIN": "$(rootpath //tools/citoolsproof/cmd/tlsorigin)"},
 )
 
 # Job test: the tool copy filler, against a real Distribution v3.0.0 behind the loopback front of
@@ -1810,13 +1812,11 @@ exports_files(
     ],
 )
 
-# The controlled registry observer and its existing plain shard step generate the owned probe.
+# The registry probe's manifest writer, which //tools/citoolsproof:citoolsproof_registry_test
+# runs.
 exports_files(
     ["registry-probe-manifest.sh"],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//tools/citoolsproof:__pkg__",
-    ],
+    visibility = ["//tools/citoolsproof:__pkg__"],
 )
 
 # The scripts a job's steps run and the files they read, which the step targets of

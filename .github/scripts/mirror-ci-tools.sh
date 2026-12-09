@@ -46,10 +46,10 @@
 # ORAS IS PREPARED AT THE FIRST ROW THAT NEEDS A PUSH, AND NEVER BEFORE.
 # A run whose rows are all held or cold pushes nothing and fetches no ORAS, so an outage that
 # holds ORAS's own release asset too cannot turn such a run red. At the first fill or tag repair
-# this run reads ORAS's row of the manifest for this machine, `oras` on x86_64 and
-# `oras-aarch64` on aarch64, with `ci_tools_fetch`, the primary and then the copy under the
-# helper's one rule, takes the `oras` executable alone out of that verified archive with
-# `ci_tools_extract` into this run's work directory, and runs it from there. No ORAS on PATH is
+# this run reads ORAS's row of the manifest for this machine (`ci_tools_oras_row`), `oras` on
+# x86_64 and `oras-aarch64` on aarch64, with `ci_tools_fetch`, the primary and then the copy
+# under the helper's one rule, takes the `oras` executable alone out of that verified archive
+# with `ci_tools_extract` into this run's work directory, and runs it from there. No ORAS on PATH is
 # read. ORAS's own copy is filled the way every other row's is, from its primary with the ORAS
 # that primary serves, so nothing here waits on itself. A preparation that fails refuses the row
 # that needed the push, after every row before it has been reported.
@@ -63,7 +63,8 @@
 # with `ci_tools_verify`, names the package with `ci_tools_registry`, addresses that package with
 # `ci_tools_registry_url` and the row's blob in it with `ci_tools_blob_url`, reads it with
 # `ci_tools_registry_head` under the token of `ci_tools_ghcr_token`, reads a blob it holds with
-# `ci_tools_fetch_fallback`, and fetches ORAS with `ci_tools_fetch`.
+# `ci_tools_fetch_fallback`, and fetches ORAS with `ci_tools_fetch` from the row
+# `ci_tools_oras_row` names.
 # What is this script's own is what no install does: the state of the copy — `held`, `filled` or
 # `cold` — the push, the read-back, and the refusal of a blob the package held and no longer
 # holds.
@@ -129,8 +130,10 @@
 # 2026-12-07). `--force` is ORAS's documented walk of the destination's graph before it tags the
 # root, which uploads what is missing.
 #
-# THE THREE SEAMS, each read with a default, so a CI job sets none of them. They are
-# .github/scripts/ci-tools.sh's own names, so one reader learns one set:
+# THE THREE SEAMS, each read with a default. They are .github/scripts/ci-tools.sh's own names, so
+# one reader learns one set. ci.yaml's changes job sets CI_TOOLS_MANIFEST alone: to the registry
+# probe's manifest on a run dispatched with `registry-probe`, and empty, which reads the default,
+# on every other run.
 #
 #   CI_TOOLS_MANIFEST     the manifest. Default .github/ci-tools.yaml, relative to the repository
 #                         root this script cd's to.
@@ -214,9 +217,10 @@ fi
 reference="$base_host/$package_path"
 
 # The read token: the helper's one token request, the anonymous `pull` an install makes, since
-# the package is public to read. Every read below carries it, on curl's standard input from
+# the package is public to read. Every HEAD below carries it, on curl's standard input from
 # printf, a shell builtin, so it is in no process's command line, and with the first request of
-# each read alone.
+# each HEAD alone. The helper's fetches of a blob, the one whose tag this run repairs and ORAS's
+# copy, each ask for an anonymous pull token of their own, as an install's fetch does.
 if ! token=$(ci_tools_ghcr_token); then
   error "the registry would not answer a pull token request for $registry ($token), so this run reads nothing and fills nothing."
   exit 1
@@ -244,14 +248,10 @@ oras=''
 prepare_oras() {
   local name=$1 oras_row archive="$work/oras-archive" report
   [ -z "$oras" ] || return 0
-  case "$(uname -m)" in
-    x86_64) oras_row=oras ;;
-    aarch64 | arm64) oras_row='oras-aarch64' ;;
-    *)
-      error "$name: this row needs a push, and this run prepares ORAS for an x86_64 or an aarch64 runner alone, which this $(uname -m) runner is not. Nothing is pushed."
-      exit 1
-      ;;
-  esac
+  if ! oras_row=$(ci_tools_oras_row); then
+    error "$name: this row needs a push, and this run prepares ORAS for an x86_64 or an aarch64 runner alone, which this $(uname -m) runner is not. Nothing is pushed."
+    exit 1
+  fi
   if ! ci_tools_fetch "$oras_row" "$archive"; then
     error "$name: this row needs a push, and preparation of the $oras_row row's ORAS failed, as the refusal above says. Every row before this one is reported above; nothing is pushed for this one."
     exit 1
@@ -289,6 +289,7 @@ for name in $rows; do
   # The row's own second source word, read with the one reader of it. A read that fails stops
   # this run: a row whose word that reader refuses is a row nothing here can call copied,
   # filled or in need of no copy.
+  # Read in this shell first, so the command substitutions below inherit the row cache.
   ci_tools_source_name "$name" second > /dev/null
   second=$(ci_tools_source_name "$name" second)
   if [ "$second" != ghcr-mirror ]; then
@@ -371,8 +372,8 @@ for name in $rows; do
   status=0
   ci_tools_curl "$asset" "$max_time" "$(ci_tools_github_url "$from")" || status=$?
   if [ "$status" -ne 0 ]; then
-    # shellcheck disable=SC2154 # ci-tools.sh defines the shared curl write-error status.
-    if [ "$status" -eq "$ci_tools__write_error" ]; then
+    # shellcheck disable=SC2154 # ci-tools.sh defines ci_tools_write_error, curl's write-error status.
+    if [ "$status" -eq "$ci_tools_write_error" ]; then
       error "$name: this run could not write $asset (curl exit $status), so nothing is pushed. This is a local write failure, not an unavailable source."
       exit 1
     fi

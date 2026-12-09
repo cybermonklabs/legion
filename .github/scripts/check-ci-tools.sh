@@ -29,7 +29,9 @@
 #
 # Conftest status 0 with no failures passes; status 1 with failures is a domain denial.
 # Engine, read, malformed-report and zero-rule failures are evaluation failures.
-# The expected main namespace must evaluate at least one rule.
+# The expected main namespace must evaluate at least one rule. ci_tools_conftest_verdict of
+# .github/scripts/ci-tools.sh, which this gate sources from the tree it checks, holds the report
+# and the status to that rule, as the model installer's pairing gate does.
 # Run from anywhere: bash .github/scripts/check-ci-tools.sh [--jv <executable>] [--conftest <executable>]
 # With no option it runs the jv and conftest that PATH names. An option names the executable to
 # run instead, as //.github/scripts:check_ci_tools passes the configured executables of its jv
@@ -53,6 +55,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 cd "$(dirname "$0")/../.."
+# shellcheck source=.github/scripts/ci-tools.sh
+source .github/scripts/ci-tools.sh
 for tool in jv conftest jq base64; do
   [[ ! ${given[$tool]+set} ]] || continue
   command -v "$tool" > /dev/null || { printf 'check-ci-tools: missing required tool: %s\n' "$tool" >&2; exit 1; }
@@ -84,17 +88,12 @@ policy_status=0
   "$CI_TOOLS" packages/daemon/docker/worker.Dockerfile \
   > "$work/verdict.json" 2> "$work/conftest.stderr" || policy_status=$?
 
-# Conftest omits empty warnings/failures arrays. Require the expected namespace, valid standard
-# counters/messages and a positive evaluated count, not a custom summary sentence or count.
-if ! jq -e '
-  type == "array" and length > 0 and
-  all(.[]; type == "object" and .namespace == "main" and
-    (.successes | type == "number" and . >= 0 and floor == .) and
-    (.failures == null or (.failures | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
-    (.warnings == null or (.warnings | type == "array" and all(.[]; type == "object" and (.msg | type == "string")))) and
-    (.exceptions == null or (.exceptions | type == "array" and length == 0))) and
-  ([.[] | .successes + ((.failures // [])|length) + ((.warnings // [])|length)] | add) > 0
-' "$work/verdict.json" > /dev/null 2>&1; then
+# Conftest omits empty warnings/failures arrays, so ci_tools_conftest_verdict holds the report to
+# the expected namespace, valid standard counters/messages and a positive evaluated count, not a
+# custom summary sentence or count, and the status to a pass or a domain denial.
+verdict=0 problems=0
+ci_tools_conftest_verdict "$work/verdict.json" main "$policy_status" problems || verdict=$?
+if [[ $verdict == 1 ]]; then
   printf '::error file=%s::conftest evaluation failed (status %s): malformed report, wrong main namespace, builtin error or zero evaluated rules\n' "$POLICY" "$policy_status" >&2
   cat "$work/conftest.stderr" >&2
   # parse_config errors have no filename argument. Preserve required source identities beside
@@ -102,9 +101,7 @@ if ! jq -e '
   jq -r '.[] | "\(.path) (\(.declaration)): required input in this failed evaluation"' "$work/required.json" >&2
   exit 1
 fi
-problems=$(jq '[.[].failures[]?] | length' "$work/verdict.json")
-if [[ ( $policy_status != 0 && ! ( $policy_status == 1 && $problems -gt 0 ) ) ||
-      ( $policy_status == 0 && $problems -gt 0 ) ]]; then
+if [[ $verdict != 0 ]]; then
   printf '::error file=%s::conftest evaluation failed: process status %s with %s reported failure(s) is not a domain denial\n' "$POLICY" "$policy_status" "$problems" >&2
   cat "$work/conftest.stderr" >&2
   exit 1
