@@ -340,7 +340,11 @@ func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 	judge := record.JudgeActor(judgeModel)
 	for name, judgeFirst := range map[string]bool{"the judge first": true, "the person after the hand-over": false} {
 		t.Run(name, func(t *testing.T) {
-			m, enr, key := newJudgeFixture(t)
+			// Both cases ask for DEEL_API_KEY alone, so it alone gets newJudgeFixture's judge tag;
+			// the judge hook is that fixture's too.
+			m, enr, key, _ := newFixture(t)
+			policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "")
+			m.Judge = func(PendingRequest) {}
 			req := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the key", 600, "DEEL_API_KEY")
 			verdict := map[string]any{"verdict": "grant"}
 

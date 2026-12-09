@@ -259,7 +259,9 @@ func TestContractAReLoginReplacesTheKeptLogin(t *testing.T) {
 // enrollment and renews it; the new login keeps working.
 func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
-	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour))
+	// The helper reads the rig's operator file (startContractHelper), and both logins are decided
+	// over JSON, so the rig builds no page and mints no listener token.
+	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour), ciphertest.WithoutPageOrListener())
 	first := cr.login(t)
 	reg := cr.registerOnFake(t, 10)
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {

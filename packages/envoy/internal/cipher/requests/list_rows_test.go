@@ -223,9 +223,13 @@ var listsUnderTest = []listUnderTest{
 
 // stalledRowsFirst makes, on list, one row whose reason names TEAM-1 and then stalled rows whose
 // reasons name SLOW-1, newer and so read first. The stalled rows' pods and request objects are
-// made on the test goroutine, and their rows at most 8 at once. It points m at a fresh client of a
-// Dispatch that holds every question about SLOW until the question's context ends (stallFor with
-// no hold), and answers the stand-in, the TEAM row's id and the stalled rows' ids.
+// made on the test goroutine, and their rows at most 8 at once. It wraps m's client of Dispatch,
+// which the caller's fixture made fresh (newProjectFixture), in a stand-in that holds every
+// question about SLOW until the question's context ends (stallFor with no hold), and answers the
+// stand-in, the TEAM row's id and the stalled rows' ids. The rows' creates leave that client's
+// cache empty: their pods name no person (restrictedPerson asks nothing) and their secrets carry
+// no project tag (collectProjectFacts asks nothing), so the list's first question about TEAM or
+// SLOW is its own.
 func stalledRowsFirst(t *testing.T, m *Machine, list listUnderTest, stalled int) (*stallFor, string, []string) {
 	t.Helper()
 	team := list.row(t, m, "rows-team", teamProject+"-1: rotate the deploy key")
@@ -246,7 +250,6 @@ func stalledRowsFirst(t *testing.T, m *Machine, list listUnderTest, stalled int)
 	if err := creating.Wait(); err != nil {
 		t.Fatalf("a row whose reason names SLOW-1: %v", err)
 	}
-	answerFrom(t, m, dispatchRows(publicTeam))
 	stall := &stallFor{inner: m.Projects, project: stalledProject, hold: 0, arrived: make(chan struct{}, 1)}
 	m.Projects = stall
 	return stall, team, slow
