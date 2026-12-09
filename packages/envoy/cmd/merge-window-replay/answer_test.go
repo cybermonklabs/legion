@@ -312,6 +312,20 @@ func TestAnswerAnswersTheListingFamily(t *testing.T) {
 	assertAnswerCounts(t, summary, answerSummary{
 		Repo: "o/r", ConflictQuestions: 1, ListingQuestions: 2, Answered: 3, Batches: 2, OutputBytes: int64(len(data)),
 	})
+	// A file that holds only the listing family is answered too, with the same answers.
+	only := questions
+	only.Bases = nil
+	onlyPath, onlyOut := filepath.Join(dir, "listing-only.json"), filepath.Join(dir, "listing-only-answers.json")
+	if err := mergewindowreplay.WriteQuestionFile(onlyPath, only); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runAnswerCommand(t, "--questions", onlyPath, "--git", clone, "--out", onlyOut, "--parallel", "1"); err != nil {
+		t.Fatalf("answer refused a file that holds only listing questions: %v\nstderr=%s", err, stderr)
+	}
+	gotOnly, err := mergewindowreplay.ReadAnswerFile(onlyOut, questions.Repo)
+	if err != nil || len(gotOnly.Conflicts) != 0 || !reflect.DeepEqual(gotOnly.Listing, got.Listing) {
+		t.Fatalf("the answers to a listing-only file are %+v, %v; want no conflict answer and the listing answers %+v", gotOnly, err, got.Listing)
+	}
 }
 
 func TestAnswerKeepsAndCountsErrorAnswers(t *testing.T) {

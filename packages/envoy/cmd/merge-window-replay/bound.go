@@ -279,6 +279,9 @@ func parseOrigin(raw string) (string, error) {
 	return "https://" + u.Host, nil
 }
 
+// runBound measures the workers' warm and cold throughput over the questions of a questions
+// file's Bases, its last base the target and its first the warm base. It keeps its meaning for the
+// entry-base family: it reads Bases alone, ignores Listing, and refuses a file that holds no Bases.
 func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Writer) error {
 	fs := flag.NewFlagSet("bound", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -334,6 +337,9 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		return fmt.Errorf("bound: %w", err)
 	}
 
+	if len(needed.Bases) == 0 {
+		return errors.New("bound: the questions file holds no Bases, and bound reads them and ignores Listing")
+	}
 	var warmBase *neededBase
 	targetBase := needed.Bases[len(needed.Bases)-1]
 	if len(needed.Bases) >= 2 {

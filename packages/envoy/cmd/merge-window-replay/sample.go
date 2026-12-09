@@ -45,6 +45,9 @@ type sampleOutput struct {
 	ElapsedSeconds      float64 `json:"elapsed_seconds"`
 }
 
+// runSample compares the changed and unchanged conflict workers on a seeded sample of the
+// questions of the last of a questions file's Bases. It keeps its meaning for the entry-base
+// family: it reads Bases alone, ignores Listing, and refuses a file that holds no Bases.
 func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.Writer) error {
 	fs := flag.NewFlagSet("sample", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -96,6 +99,9 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 		return fmt.Errorf("sample: %w", err)
 	}
 
+	if len(needed.Bases) == 0 {
+		return errors.New("sample: the questions file holds no Bases, and sample reads the last of them and ignores Listing")
+	}
 	baseEntry := needed.Bases[len(needed.Bases)-1]
 	if len(baseEntry.Questions) == 0 {
 		return errors.New("sample: the target base (the questions file's last base) holds no question")

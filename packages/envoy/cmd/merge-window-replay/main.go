@@ -15,8 +15,9 @@
 //
 // A questions file holds two families of conflict questions: the entry-base questions
 // (Bases) and the merge lister's (Listing). commits names the commits of both and answer
-// answers both; sample and bound keep their meaning for the entry-base family, read Bases
-// alone and ignore Listing.
+// answers both, each taking a file that holds only Listing; sample and bound keep their
+// meaning for the entry-base family, read Bases alone, ignore Listing and refuse a file
+// that holds no Bases.
 package main
 
 import (

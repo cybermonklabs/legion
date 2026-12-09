@@ -66,11 +66,24 @@ func listingRule(t *testing.T, listing []bridge.BaseAnswer) *Rule {
 // repository's merge list.
 func listingOf(t *testing.T, r *Rule, in bridge.SnapshotInput, e bridge.Evaluation, m int, issue string) sim.ListingReport {
 	t.Helper()
-	r.list(ruleInput(in, e, nil), mergeRecord(m, issue), []sim.QueueEntry{mergeEntry(m, issue)}, ruleNow)
+	return listingWith(t, r, in, e, mergeRecord(m, issue), mergeEntry(m, issue))
+}
+
+// listingWith runs the lister over entry at in, judged e, with record, and answers the
+// repository's merge list.
+func listingWith(t *testing.T, r *Rule, in bridge.SnapshotInput, e bridge.Evaluation, record *window.Repository, entry sim.QueueEntry) sim.ListingReport {
+	t.Helper()
+	r.list(ruleInput(in, e, nil), record, []sim.QueueEntry{entry}, ruleNow)
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
 	return r.QuestionReports()[0].Listing
+}
+
+// onCommits makes record's merge one by the squash commit squash, whose parent is parent.
+func onCommits(record *window.Repository, parent, squash string) {
+	record.BaseCommits[1].SHA, record.BaseCommits[2].SHA = parent, squash
+	record.PullRequests[0].MergeCommit, record.PullRequests[0].QueueStays[0].MergeCommit = squash, squash
 }
 
 // counts is a listing's counts, its questions and merges left out.
@@ -189,11 +202,12 @@ func TestAPairOfAHeadNotReadyOrNotAboveIsExcludedAndAsksNothing(t *testing.T) {
 	conflicting := readyPull(1, "ACME-1")
 	conflicting.Conflicting = true
 	for _, row := range []struct {
-		name string
-		in   bridge.SnapshotInput
+		name   string
+		in     bridge.SnapshotInput
+		reason string
 	}{
-		{"a head GitHub answers conflicts with its base branch", ruleRepo(conflicting, readyPull(2, "ACME-2"))},
-		{"a head below the merge on the board", ruleRepo(readyPull(3, "ACME-3"), readyPull(2, "ACME-2"))},
+		{"a head GitHub answers conflicts with its base branch", ruleRepo(conflicting, readyPull(2, "ACME-2")), listNotReady},
+		{"a head below the merge on the board", ruleRepo(readyPull(3, "ACME-3"), readyPull(2, "ACME-2")), listNotAbove},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -207,6 +221,9 @@ func TestAPairOfAHeadNotReadyOrNotAboveIsExcludedAndAsksNothing(t *testing.T) {
 			}
 			if l.Asked != 0 || l.Distinct != 0 {
 				t.Errorf("an excluded pair asked %d questions (%d distinct); want none", l.Asked, l.Distinct)
+			}
+			if want := []sim.ListingGap{{Reason: row.reason, Count: 1}}; !reflect.DeepEqual(l.ExcludedBy, want) {
+				t.Errorf("excluded by %+v; want %+v", l.ExcludedBy, want)
 			}
 		})
 	}
@@ -361,5 +378,210 @@ func TestARecordedWindowsMergeListLeavesEveryPairExcludedOrUnjudged(t *testing.T
 	}
 	if want := []sim.ListingGap{{Reason: gapState, Count: 3}}; !reflect.DeepEqual(l.Unjudged, want) {
 		t.Errorf("unjudged %+v; want %+v", l.Unjudged, want)
+	}
+}
+
+// The lister reads each merge from the record, from the rivals scenario, where #2's merge after
+// which #1 no longer lands is listed, each row changing one fact:
+//
+//   - a stay that did not merge makes no pair;
+//   - a merge with no merge commit leaves its pair unjudged, and a stay's merge commit stands in
+//     for the pull request's;
+//   - the parent is the commit before the squash among the base commits of the merge's base
+//     branch: a commit of another branch between them is skipped, and none before the squash, a
+//     squash on another branch, an untimed squash or parent, and a squash the record names as
+//     another pull request's merge leave the parent unread;
+//   - a recorded Git gap on the head covers both questions;
+//   - a stay already in the queue at the replay's first moment, or an entry the run read at another
+//     moment than its recorded one, leaves every pair of the merge unjudged;
+//   - a head the record shows merged at or before the merge is excluded, one merged after it is not,
+//     and one merged while the merge's own time is not recorded is unjudged.
+func TestTheListerReadsTheRecordOfEachMerge(t *testing.T) {
+	t.Parallel()
+	listed := counts{considered: 1, qualified: 1, answered: 1, clean: 1, listed: 1}
+	unread := counts{considered: 1, qualified: 1, unjudged: 1}
+	open := counts{considered: 1, unjudged: 1}
+	headMerged := func(at time.Time) func(*window.Repository, *sim.QueueEntry, *Rule) {
+		return func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) {
+			record.PullRequests = append(record.PullRequests, window.PullRequest{Number: 1, Issue: "ACME-1", Base: "main", Merged: at, MergeCommit: "own1"})
+		}
+	}
+	for _, row := range []struct {
+		name             string
+		change           func(*window.Repository, *sim.QueueEntry, *Rule)
+		want             counts
+		unjudged, reason string
+	}{
+		{"as recorded", func(*window.Repository, *sim.QueueEntry, *Rule) {}, listed, "", ""},
+		{"a stay that did not merge", func(_ *window.Repository, entry *sim.QueueEntry, _ *Rule) { entry.RecordedMerged = false }, counts{}, "", ""},
+		{"no merge commit", func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) {
+			record.PullRequests[0].MergeCommit, record.PullRequests[0].QueueStays[0].MergeCommit = "", ""
+		}, unread, listNoSquash, ""},
+		{"the stay's merge commit where the pull request names none", func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) {
+			record.PullRequests[0].MergeCommit = ""
+		}, listed, "", ""},
+		{"a commit of another branch before the squash", func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) {
+			record.BaseCommits = slices.Insert(record.BaseCommits, 2, window.BaseCommit{SHA: "release1", At: ruleNow, Branch: "release"})
+		}, listed, "", ""},
+		{"no commit before the squash", func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) {
+			record.BaseCommits = record.BaseCommits[2:]
+		}, unread, listNoParent, ""},
+		{"the squash on another branch", func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) {
+			record.BaseCommits[2].Branch = "release"
+		}, unread, listNoParent, ""},
+		{"an untimed squash", func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) { record.BaseCommits[2].At = time.Time{} }, unread, listNoParent, ""},
+		{"an untimed parent", func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) { record.BaseCommits[1].At = time.Time{} }, unread, listNoParent, ""},
+		{"a squash the record names another pull request's merge", func(record *window.Repository, _ *sim.QueueEntry, _ *Rule) {
+			record.BaseCommits[2].PR = 9
+		}, unread, listNoParent, ""},
+		{"a recorded Git gap on the head", func(_ *window.Repository, _ *sim.QueueEntry, r *Rule) {
+			r.gaps = map[string]*gaps{"acme/rules": {commits: map[string]bool{"head1": true}}}
+		}, unread, listCovered, ""},
+		{"a stay standing before the replay's first moment", func(_ *window.Repository, entry *sim.QueueEntry, r *Rule) {
+			r.from, entry.RecordedEntered = ruleNow, ruleNow.Add(-time.Hour)
+		}, open, listBeforeReplay, ""},
+		{"an entry the run read at another moment than its recorded one", func(_ *window.Repository, entry *sim.QueueEntry, _ *Rule) {
+			entry.RecordedEntered = ruleNow.Add(-time.Minute)
+		}, open, listMovedEntry, ""},
+		{"a head merged before the merge", headMerged(ruleNow.Add(30 * time.Minute)), counts{considered: 1, excluded: 1}, "", listHeadMerged},
+		{"a head merged at the merge", headMerged(ruleNow.Add(time.Hour)), counts{considered: 1, excluded: 1}, "", listHeadMerged},
+		{"a head merged after the merge", headMerged(ruleNow.Add(2 * time.Hour)), listed, "", ""},
+		{"a head merged while the merge's time is not recorded", func(record *window.Repository, entry *sim.QueueEntry, r *Rule) {
+			record.PullRequests[0].Merged, record.PullRequests[0].QueueStays[0].Exited = time.Time{}, time.Time{}
+			headMerged(ruleNow)(record, entry, r)
+		}, open, listNoMergeTime, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			in, e, _ := rivals(t)
+			r := listingRule(t, []bridge.BaseAnswer{answerAt("parent", "head1", bridge.VerdictClean), answerAt("squash", "head1", bridge.VerdictChangeConflictsBase)})
+			record, entry := mergeRecord(2, "ACME-2"), mergeEntry(2, "ACME-2")
+			row.change(record, &entry, r)
+			l := listingWith(t, r, in, e, record, entry)
+			if got := countsOf(l); got != row.want || l.Complete != (row.unjudged == "") {
+				t.Fatalf("listing counts %+v, complete %t; want %+v, complete %t", got, l.Complete, row.want, row.unjudged == "")
+			}
+			wantUnjudged, wantExcluded := []sim.ListingGap{}, []sim.ListingGap{}
+			if row.unjudged != "" {
+				wantUnjudged = []sim.ListingGap{{Reason: row.unjudged, Count: 1}}
+			}
+			if row.reason != "" {
+				wantExcluded = []sim.ListingGap{{Reason: row.reason, Count: 1}}
+			}
+			if !reflect.DeepEqual(l.Unjudged, wantUnjudged) || !reflect.DeepEqual(l.ExcludedBy, wantExcluded) {
+				t.Errorf("unjudged %+v, excluded by %+v; want %+v and %+v", l.Unjudged, l.ExcludedBy, wantUnjudged, wantExcluded)
+			}
+			if row.want.listed == 1 && (l.Merges[0].Parent != "parent" || l.Merges[0].Squash != "squash" || l.Merges[0].Merged != momentText(ruleNow.Add(time.Hour))) {
+				t.Errorf("listed merge %+v; want the squash on its parent, merged an hour after its entry", l.Merges[0])
+			}
+		})
+	}
+}
+
+// A qualified pair whose head is not read, a queued #1 at no head, stays unjudged.
+func TestAPairWhoseHeadIsNotReadIsUnjudged(t *testing.T) {
+	t.Parallel()
+	held := queuedPull(1, "ACME-1")
+	moveHead(&held, "")
+	held.QueueHead = ""
+	in := ruleRepo(held, readyPull(2, "ACME-2"))
+	l := listingOf(t, listingRule(t, []bridge.BaseAnswer{}), in, bridge.Evaluation{}, 2, "ACME-2")
+	if got := countsOf(l); got != (counts{considered: 1, qualified: 1, unjudged: 1}) || l.Asked != 0 {
+		t.Fatalf("listing counts %+v, %d asked; want one qualified pair unjudged, none asked", got, l.Asked)
+	}
+	if want := []sim.ListingGap{{Reason: listNoHead, Count: 1}}; !reflect.DeepEqual(l.Unjudged, want) {
+		t.Errorf("unjudged %+v; want %+v", l.Unjudged, want)
+	}
+}
+
+// A captured clone answers the listing questions through the executor the entry-base questions
+// use: #1 at protected, ready and above #2 at clean, lands on base, the parent of #2's squash
+// commit conflicting, and not on conflicting, which edits the file protected edits. The merge is
+// listed, and listing it again asks nothing more: the memo holds the two answers alone.
+func TestTheListerAsksTheListingQuestionsOfACapturedClone(t *testing.T) {
+	t.Parallel()
+	source, base, protected, conflicting, clean := capturedRepo(t)
+	r := &Rule{books: map[string]*questionBook{repository: newQuestionBook()}}
+	if err := r.ConfigureGitDirs(map[string]string{repository: source}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	held, merging := readyPull(1, "ACME-1"), readyPull(2, "ACME-2")
+	moveHead(&held, protected)
+	moveHead(&merging, clean)
+	in := ruleRepo(held, merging)
+	in.Repo = repository
+	record := mergeRecord(2, "ACME-2")
+	onCommits(record, base, conflicting)
+	for range 2 {
+		r.list(ruleInput(in, bridge.Evaluation{}, nil), record, []sim.QueueEntry{mergeEntry(2, "ACME-2")}, ruleNow)
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+	}
+	l := r.QuestionReports()[0].Listing
+	if got := countsOf(l); got != (counts{considered: 2, qualified: 2, answered: 2, clean: 2, listed: 2}) {
+		t.Fatalf("listing counts %+v; want the merge listed at each of the two steps", got)
+	}
+	if m := l.Merges[0]; m.Parent != base || m.Squash != conflicting || m.HeadSHA != protected {
+		t.Errorf("listed merge %+v; want protected's head on base before conflicting", m)
+	}
+	if l.Asked != 4 || l.Distinct != 2 || len(r.readers[repository].conflicts) != 2 {
+		t.Errorf("%d listing questions asked, %d distinct, %d answers held; want 4, 2 and 2", l.Asked, l.Distinct, len(r.readers[repository].conflicts))
+	}
+}
+
+// Not parallel: it lowers the bound on a questions file's entries, which every recorded book reads.
+// A recorded repository keeps at most one file's entries of every family together: two entry-base
+// questions fill a bound of two, and a listing question past it refuses the run, naming the bound.
+func TestARecordedQuestionsFileHoldsAtMostOneFilesEntries(t *testing.T) {
+	defer func(bound int) { fileBound = bound }(fileBound)
+	fileBound = 2
+	book := newQuestionBook()
+	book.file, book.bases = &bridge.QuestionFile{Repo: "acme/rules"}, map[string]int{}
+	if err := book.count("base0", true, []bridge.Question{{Head: "head1", Protected: "head2"}, {Head: "head2", Protected: "head1"}}, nil, false); err != nil {
+		t.Fatalf("two questions, a whole file at the bound, were refused: %v", err)
+	}
+	err := book.countListing("parent", bridge.Question{Head: "head1", Protected: "head1"})
+	for _, text := range []string{"at most 2 questions of every family together", "acme/rules", "the most one file holds"} {
+		if err == nil || !strings.Contains(err.Error(), text) {
+			t.Fatalf("a question past the file's bound: %v; want a refusal naming %q", err, text)
+		}
+	}
+	if len(book.file.Listing) != 0 {
+		t.Errorf("the refused question was kept: %+v", book.file.Listing)
+	}
+}
+
+// Not parallel: it lowers the bound on distinct questions, which every book reads. Past it the
+// entry-base family's distinct set stops growing, so a listing question it lists too may count as
+// no overlap: the overlap is then reported as a lower bound, and only then.
+func TestTheOverlapOfACappedCountIsALowerBound(t *testing.T) {
+	defer func(bound int) { distinctBound = bound }(distinctBound)
+	distinctBound = 1
+	listed := bridge.Question{Head: "head1", Protected: "head1"}
+	capped := newQuestionBook()
+	if err := capped.count("parent", true, []bridge.Question{{Head: "head2", Protected: "head1"}, listed}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := capped.countListing("parent", listed); err != nil {
+		t.Fatal(err)
+	}
+	if l := capped.listing.report(capped.conflictsCapped); l.Overlap != 0 || !l.OverlapCapped {
+		t.Errorf("a capped entry-base count reports overlap %d, capped %t; want 0, a lower bound", l.Overlap, l.OverlapCapped)
+	}
+	whole := newQuestionBook()
+	if err := whole.count("parent", true, []bridge.Question{listed}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := whole.countListing("parent", listed); err != nil {
+		t.Fatal(err)
+	}
+	if l := whole.listing.report(whole.conflictsCapped); l.Overlap != 1 || l.OverlapCapped {
+		t.Errorf("uncapped counts report overlap %d, capped %t; want 1, exact", l.Overlap, l.OverlapCapped)
 	}
 }

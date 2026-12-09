@@ -239,6 +239,27 @@ func TestLegionSimRunPrintsTheMergeListOfARecordedWindow(t *testing.T) {
 	}
 }
 
+// The text report prints a merge list whole: its counts, each exclusion and each unjudged reason
+// with its count, and an overlap that a capped distinct count leaves a lower bound says so.
+func TestListingLinesPrintTheExclusionsAndALowerBoundOverlap(t *testing.T) {
+	t.Parallel()
+	text := strings.Join(listingLines(sim.QuestionReport{Repo: "acme/repo-1", Listing: sim.ListingReport{
+		Considered: 4, Excluded: 2, ExcludedBy: []sim.ListingGap{{Reason: "the head had merged at or before the merge", Count: 2}},
+		Qualified: 2, Unjudged: []sim.ListingGap{{Reason: "no Git answer", Count: 2}},
+		Asked: 4, Distinct: 3, Overlap: 1, OverlapCapped: true, Merges: []sim.ListedMerge{}, Bound: sim.MaxListedMerges,
+	}}), "\n")
+	for _, want := range []string{
+		"listing acme/repo-1: 4 pairs considered, 2 excluded, 2 qualified, 2 unjudged, 0 answered, 0 clean before the merge, 0 listed (bound 10000), complete: no",
+		"  listing questions acme/repo-1: 4 listed (3 distinct), 1, at least: counting stopped at the bound, of them also entry-base questions",
+		"  listing excluded: 2, the head had merged at or before the merge",
+		"  listing unjudged: 2, no Git answer",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("listing lines omitted %q:\n%s", want, text)
+		}
+	}
+}
+
 // judgingRule is a merge rule that lets no entry into a queue and reports a judgement that holds
 // one rule break, as a rule judge that found one does (sim.RuleJudge).
 type judgingRule struct{}

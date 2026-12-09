@@ -89,21 +89,25 @@ const MaxListedMerges = 10000
 
 // ListingReport is one repository's historical merge list: at the queue entry of each pull request
 // M whose recorded stay ended in a merge, each other pull request H of that moment's snapshot is a
-// pair (Considered). A pair qualifies where the rule judge reads H ready and M strictly below H by
-// the spec's effective delivery rank (Qualified), and is excluded where it reads H not ready or M
-// not below H (Excluded), which asks Git nothing. A pair whose readiness or rank the facts leave
-// open, or whose two Git answers are not both read, is unjudged under its reason (Unjudged), never
-// excluded and never listed. Each qualified pair asks Git two questions, whether H's head lands on
-// the base just before M's merge (the parent of M's squash commit) and on the squash commit itself:
-// Answered counts the pairs whose two answers were read, Clean those of them whose head landed
-// before the merge, and Listed those of them whose head no longer lands after it, each kept whole in
-// Merges. Complete is true only where no pair is unjudged. Asked counts the listing questions
-// listed, a question listed at several pairs counted at each, Distinct the different ones, capped
-// as the entry-base count is (DistinctCapped), and Overlap the distinct listing questions the
-// entry-base family lists too. Bound is MaxListedMerges.
+// pair (Considered). A pair is excluded, which asks Git nothing, where the record shows H merged at
+// or before M's merge, or where the rule judge reads H not ready or M not strictly below H by the
+// spec's effective delivery rank (Excluded, and ExcludedBy by reason). It qualifies where the rule
+// judge reads H ready and M below H (Qualified). A pair whose readiness or rank the facts leave
+// open, read at a moment that is not M's recorded entry, or whose two Git answers are not both
+// read, is unjudged under its reason (Unjudged), never excluded and never listed. Each qualified
+// pair asks Git two questions, whether H's head lands on the base just before M's merge (the parent
+// of M's squash commit) and on the squash commit itself: Answered counts the pairs whose two
+// answers were read, Clean those of them whose head landed before the merge, and Listed those of
+// them whose head no longer lands after it, each kept whole in Merges. Complete is true only where
+// no pair is unjudged. Asked counts the listing questions listed, a question listed at several
+// pairs counted at each, Distinct the different ones, capped as the entry-base count is
+// (DistinctCapped), and Overlap the distinct listing questions the entry-base family lists too, a
+// lower bound where either family's distinct count stopped growing (OverlapCapped). Bound is
+// MaxListedMerges.
 type ListingReport struct {
 	Considered     int           `json:"considered"`
 	Excluded       int           `json:"excluded"`
+	ExcludedBy     []ListingGap  `json:"excludedBy"`
 	Qualified      int           `json:"qualified"`
 	Unjudged       []ListingGap  `json:"unjudged"`
 	Answered       int           `json:"answered"`
@@ -114,11 +118,13 @@ type ListingReport struct {
 	Distinct       int           `json:"distinct"`
 	DistinctCapped bool          `json:"distinctCapped"`
 	Overlap        int           `json:"overlap"`
+	OverlapCapped  bool          `json:"overlapCapped"`
 	Merges         []ListedMerge `json:"merges"`
 	Bound          int           `json:"bound"`
 }
 
-// ListingGap counts the pairs of a merge list one kind of missing fact, Reason, left unjudged.
+// ListingGap counts the pairs of a merge list one kind of fact, Reason, excluded, or one kind of
+// missing fact left unjudged.
 type ListingGap struct {
 	Reason string `json:"reason"`
 	Count  int    `json:"count"`

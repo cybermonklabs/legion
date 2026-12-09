@@ -291,7 +291,7 @@ func (r *Rule) QuestionReports() []sim.QuestionReport {
 			Distinct: len(b.conflicts), DistinctCapped: b.conflictsCapped, Covered: b.covered,
 			Unanswered: b.unanswered, MaxPerStep: b.maxPerStep, CarryAsked: b.carryAsked,
 			CarryDistinct: len(b.carries), CarryDistinctCapped: b.carriesCapped,
-			Listing: b.listing.report(),
+			Listing: b.listing.report(b.conflictsCapped),
 		})
 	}
 	return reports
@@ -589,10 +589,13 @@ const (
 )
 
 // distinctBound and recordBound are distinctQuestionBound and recordedQuestionBound, which a
-// test lowers.
+// test lowers. fileBound is bridge.MaxFileEntries, the most questions of every family together one
+// questions file holds, which a test lowers too: each family's own bound alone would let a run keep
+// more than WriteQuestionFile writes.
 var (
 	distinctBound = distinctQuestionBound
 	recordBound   = recordedQuestionBound
+	fileBound     = bridge.MaxFileEntries
 )
 
 // questionBook is one observed repository's account of the Git questions its judgements listed
@@ -712,6 +715,9 @@ func (b *questionBook) keepConflict(base string, q bridge.Question) error {
 	if b.keptConflicts >= recordBound {
 		return b.pastRecordBound("conflict")
 	}
+	if err := b.fileFull(); err != nil {
+		return err
+	}
 	at, held := b.bases[base]
 	if !held {
 		at = len(b.file.Bases)
@@ -728,6 +734,9 @@ func (b *questionBook) keepCarry(carry bridge.CarryQuestion) error {
 	if b.keptCarries >= recordBound {
 		return b.pastRecordBound("carry")
 	}
+	if err := b.fileFull(); err != nil {
+		return err
+	}
 	b.file.Carries = append(b.file.Carries, bridge.BaseCarry{Base: carry.Base, From: carry.Pair.From, To: carry.Pair.To})
 	b.keptCarries++
 	return nil
@@ -737,6 +746,17 @@ func (b *questionBook) keepCarry(carry bridge.CarryQuestion) error {
 func (b *questionBook) pastRecordBound(kind string) error {
 	return fmt.Errorf("recorded-window keeps at most %d distinct %s questions of %s for its questions file, and the run plans more: "+
 		"a file that lost some would leave them unanswered unseen", recordBound, kind, b.file.Repo)
+}
+
+// fileFull refuses one more question of any family for the recorded file where it holds fileBound
+// questions of every family together already: WriteQuestionFile would refuse the whole file, so
+// the run fails now, naming the bound, rather than once the run has ended.
+func (b *questionBook) fileFull() error {
+	if b.keptConflicts+b.keptCarries+b.listing.kept < fileBound {
+		return nil
+	}
+	return fmt.Errorf("recorded-window keeps at most %d questions of every family together for the questions file of %s, the most one file holds, "+
+		"and the run plans more: a file that lost some would leave them unanswered unseen", fileBound, b.file.Repo)
 }
 
 // settle counts, of one step's conflict questions listed at base, those unknown covers, and of

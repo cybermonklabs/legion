@@ -321,8 +321,9 @@ func questionsLine(q sim.QuestionReport) string {
 
 // listingLines is one repository's merge list as the text output prints it, whole: its counts and
 // whether it is complete, its own family of Git questions apart from the entry-base family's, each
-// reason it left pairs unjudged with their count, and each listed merge with the window's verdict
-// of the merge at its queue entry.
+// reason it excluded pairs or left them unjudged with their count, and each listed merge with the
+// window's verdict of the merge at its queue entry. An overlap that a capped distinct count makes a
+// lower bound says so.
 func listingLines(q sim.QuestionReport) []string {
 	l := q.Listing
 	unjudged := 0
@@ -333,11 +334,18 @@ func listingLines(q sim.QuestionReport) []string {
 	if l.Complete {
 		complete = "yes"
 	}
+	overlap := strconv.Itoa(l.Overlap)
+	if l.OverlapCapped {
+		overlap += ", at least: counting stopped at the bound,"
+	}
 	lines := []string{
 		fmt.Sprintf("listing %s: %d pairs considered, %d excluded, %d qualified, %d unjudged, %d answered, %d clean before the merge, %d listed (bound %d), complete: %s",
 			q.Repo, l.Considered, l.Excluded, l.Qualified, unjudged, l.Answered, l.Clean, l.Listed, l.Bound, complete),
-		fmt.Sprintf("  listing questions %s: %d listed (%s), %d of them also entry-base questions",
-			q.Repo, l.Asked, distinctText(l.Distinct, l.DistinctCapped), l.Overlap),
+		fmt.Sprintf("  listing questions %s: %d listed (%s), %s of them also entry-base questions",
+			q.Repo, l.Asked, distinctText(l.Distinct, l.DistinctCapped), overlap),
+	}
+	for _, gap := range l.ExcludedBy {
+		lines = append(lines, fmt.Sprintf("  listing excluded: %d, %s", gap.Count, gap.Reason))
 	}
 	for _, gap := range l.Unjudged {
 		lines = append(lines, fmt.Sprintf("  listing unjudged: %d, %s", gap.Count, gap.Reason))

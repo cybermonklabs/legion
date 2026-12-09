@@ -194,6 +194,53 @@ func TestCommitsNamesBothFamilies(t *testing.T) {
 	}
 }
 
+// A questions file that holds only the merge lister's family (Listing) is one commits takes, and
+// one sample and bound, which read the last of its Bases, refuse before they open any clone. A file
+// of neither family is refused by all three.
+func TestAListingOnlyFileIsTakenByCommitsAndRefusedBySampleAndBound(t *testing.T) {
+	t.Parallel()
+
+	shaParent, shaSquash, shaHead := strings.Repeat("4", 40), strings.Repeat("5", 40), strings.Repeat("6", 40)
+	listed := conflicts.Question{Head: shaHead, Protected: shaHead}
+	listingOnly := writeQuestionsPlain(t, neededSet{
+		Repo:    "o/r",
+		Listing: []neededBase{{Base: shaParent, Questions: []conflicts.Question{listed}}, {Base: shaSquash, Questions: []conflicts.Question{listed}}},
+	})
+	outPath := filepath.Join(t.TempDir(), "mwr-commits")
+	var stdout, stderr bytes.Buffer
+	log := slog.New(logging.NewCloudHandler(&stderr))
+	if err := run(t.Context(), []string{"commits", "--questions", listingOnly, "--out", outPath}, log, &stdout); err != nil {
+		t.Fatalf("commits refused a file that holds only listing questions: %v", err)
+	}
+	gotBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read commits output: %v", err)
+	}
+	if want := shaParent + "\n" + shaSquash + "\n" + shaHead + "\n"; string(gotBytes) != want {
+		t.Fatalf("commits output = %q, want %q", string(gotBytes), want)
+	}
+
+	empty := writeQuestionsPlain(t, neededSet{Repo: "o/r"})
+	dir := t.TempDir()
+	for _, row := range []struct {
+		questions, says string
+	}{
+		{listingOnly, "holds no Bases"},
+		{empty, "contains no bases"},
+	} {
+		for _, mode := range []string{"sample", "bound"} {
+			args := []string{mode, "--git", dir, "--questions", row.questions, "--out", filepath.Join(dir, mode+".json")}
+			if err := run(t.Context(), args, log, &stdout); err == nil || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("%s over %s: %v; want a refusal saying %q", mode, row.questions, err, row.says)
+			}
+		}
+	}
+	err = run(t.Context(), []string{"commits", "--questions", empty, "--out", filepath.Join(dir, "commits")}, log, &stdout)
+	if err == nil || !strings.Contains(err.Error(), "contains no bases") {
+		t.Errorf("commits over a file of no question: %v; want a refusal", err)
+	}
+}
+
 func TestCommitsHelp(t *testing.T) {
 	t.Parallel()
 

@@ -44,8 +44,9 @@ func isFullSHA(s string) bool {
 
 // loadQuestions reads a plain or gzipped JSON file in replay.Needed shape and
 // validates its repository name and every commit SHA of Bases and Listing without
-// echoing any SHA in returned errors. A file with no Bases is refused, whatever its
-// Listing holds: sample and bound read the last of its Bases.
+// echoing any SHA in returned errors. It refuses a file that holds neither Bases nor
+// Listing, and takes one that holds only Listing, which commits names; sample and
+// bound read the last of its Bases and refuse a file with none themselves.
 func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" {
 		if err := conflicts.CheckRepo(repoFlag); err != nil {
@@ -91,7 +92,7 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" && repoFlag != needed.Repo {
 		return neededSet{}, 0, fmt.Errorf("--repo %q does not match questions repo %q", repoFlag, needed.Repo)
 	}
-	if len(needed.Bases) == 0 {
+	if len(needed.Bases) == 0 && len(needed.Listing) == 0 {
 		return neededSet{}, 0, errors.New("questions file contains no bases")
 	}
 
