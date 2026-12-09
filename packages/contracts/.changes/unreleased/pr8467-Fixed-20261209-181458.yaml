@@ -4,4 +4,4 @@ body: |-
   branch's recorded required checks do not include `merge-window`, even if a cap is configured.
 time: 2026-12-09T18:14:58Z
 custom:
-    Issue: merge-window-cap-required
+    Issue: pr8467
