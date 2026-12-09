@@ -6,16 +6,16 @@ import (
 	"time"
 )
 
-// A stored version with a matching renderer stamp serves its bytes without rendering its tree.
-// Renderer version 4 stored a paragraph holding x, a hard break and inline HTML <div> without
-// indenting the HTML. A renderer that indents that HTML must use a different stamp, or reads
-// with and without blocks answer different texts for the same document token.
+// A stored version with a matching renderer stamp serves its bytes without rendering its tree. A
+// rendering stamped 4 can hold a paragraph of x, a hard break and inline HTML <div> with the HTML
+// at its line's start, where this build writes it four columns in (pmdoc.RendererVersion). The test
+// seeds such a row, and the reads with and without blocks must answer one text for one document
+// token.
 func TestATextReadOfAVersionAnEarlierRendererWroteUnderTheSameStampAnswersOneText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedSettledDocument(t, service, artifactID, "x\\\n    <div>\n")
-	// 4 is the renderer version legion-envoy-v35.149.0 stamped this rendering with.
 	const earlierRendering = "x\\\n<div>\n"
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update artifact_versions set markdown = $2, renderer_version = 4 where artifact_id = $1
