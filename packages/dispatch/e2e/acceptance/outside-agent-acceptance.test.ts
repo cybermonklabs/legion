@@ -440,6 +440,87 @@ printf '%s\\n' "$peer_problem"
       rowGuard("short")
     );
   }
+
+  /* peer_prompt_draw_s comes from the environment, and peer_start puts it into `$(( ))`, where bash
+   * evaluates a value as an expression: a subscript runs its command substitution, and a value
+   * that is no number makes the assignment fail and leaves the deadline of an earlier wait. Only
+   * digits are taken; any other value gives the 10 s bound. The pane never draws the prompt, so
+   * the start ends at the bound it took, and the verdict names that bound. */
+  for (const draw of ["a[$(echo ran >injected)]", "10s"]) {
+    test(
+      `a peer_prompt_draw_s of ${JSON.stringify(draw)} runs nothing and the start ends at the 10 s bound`,
+      async () => {
+        const bin = textToolPath(scratch);
+        const work = scratch("peer-draw");
+        script(
+          join(bin, "tmux"),
+          `#!/usr/bin/env bash
+case $3 in
+  new-session) ;;
+  capture-pane)
+    if [ ! -e typed ]; then echo outside-e2e-peer-example; exit; fi
+    cat "$fixtures/peer-pane-before.txt"
+    ;;
+  send-keys)
+    case $6 in
+      -l) : >typed ;;
+      Enter) : >entered ;;
+      *) exit 70 ;;
+    esac
+    ;;
+  *) exit 70 ;;
+esac
+`
+        );
+        script(join(bin, "bun"), "#!/bin/sh\nprintf '%s\\n' '{\"at_dir\":\"example-peer\"}'\n");
+        const run = await runBounded({
+          argv: [
+            "bash",
+            "-c",
+            `. "$here/outside-agent-lib.sh"
+. "$here/outside-agent-peer.sh"
+work=$PWD nonce=example project=EXAMPLE peer_kind=omp peer_problem='' background=''
+peer_tmux="$work/peer-tmux.sock" peer_sessions="$work/sessions" peer_plugin="$work"
+peer_vars=("PATH=$PATH") probe_env=("PATH=$PATH")
+say() { :; }
+omp_clear_screens() { :; }
+peer_watch() { :; }
+peer_prompt_draw_s=$draw
+peer_start
+wait
+printf '%s\\n' "$peer_problem"
+`,
+          ],
+          bound: "short",
+          cwd: work,
+          env: {
+            ...noInput(),
+            PATH: bin,
+            here: acceptance,
+            fixtures: join(acceptance, "fixtures"),
+            draw,
+            OUTSIDE_LISTENER_URL: "http://127.0.0.1:1",
+          },
+          from: import.meta.url,
+        });
+        expect({
+          code: run.code,
+          stdout: run.stdout,
+          stderr: run.stderr,
+          ran: existsSync(join(work, "injected")),
+          entered: existsSync(join(work, "entered")),
+        }).toEqual({
+          code: 0,
+          stdout: "the peer's Oh My Pi TUI did not draw the typed prompt within 10 s\n",
+          stderr: "",
+          ran: false,
+          entered: false,
+        });
+      },
+      // The row's bash child, a bounded child under the short bound.
+      rowGuard("short")
+    );
+  }
 });
 
 /* The shapes a leg starts its background children in, and the shared `reap` and `stop_child` that
