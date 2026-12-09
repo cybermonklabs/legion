@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The three rows of this file hold the relation dispatch://INFRA-1574 put in the place of the
-// fixed ten-minute intake handler limit: the limit one fact's handling runs under is derived from
-// the acknowledgement window that bounds each of that fact's reads, so a deployment which widens
+// The three rows of this file hold the relation between the intake handler limit and the
+// acknowledgement window: the limit one fact's handling runs under is derived from
+// the window that bounds each of that fact's reads, so a deployment which widens
 // worker_rpc_timeout_seconds widens the limit with it, instead of leaving a review's three
 // bounded reads to fill a limit that never moved. The relation is worth a test of its own because
 // nothing in the daemon refuses a configuration that breaks it: a window wide enough for the
@@ -147,7 +147,6 @@ var otherFactBoundedReads = map[string]string{
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
 // name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
 var consumerSpecNotReads = map[string]string{
-	"Now":        "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
 	"RankWatch":  "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
 	"WakeOutbox": "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
 }

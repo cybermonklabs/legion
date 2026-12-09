@@ -175,12 +175,11 @@ func settlementEnvelope(t *testing.T, id string, payload map[string]any) []byte 
 // transactions, and AckWait bounds the one read a settlement's handling makes before any of them,
 // whether its pull request is recorded (recordedPullRequest, which cuts the read at AckWait). On
 // the unrecorded row's pool, new to the row, that read is the pool's first and opens its first
-// connection. Any fixed window loses that race on a machine slow enough: at consumerSpec's 200 ms
-// a loaded runner's connection outran it, and at one minute a connection made in 61 s did, under
-// a -timeout of 4 minutes, so the read was cut, the delivery naked and the row's verdict was the
-// machine's. The window is what is left of the test binary's deadline less 30 s
-// (testwait.Remaining), so a read however slow is waited out. A window is a span from each read's
-// start, though, and a row hands several messages to the consumer one after another: after a read
+// connection. Any fixed window can cut that connection on a machine slow enough, making the
+// delivery nak and the row's verdict depend on the machine. The window is what is left of the
+// test binary's deadline less 30 s (testwait.Remaining), so a read however slow is waited out. A
+// window is a span from each read's start, though, and a row hands several messages to the consumer
+// one after another: after a read
 // that took most of it, the next read's window would run past the binary's deadline. So the
 // handlings also run under the returned context, whose deadline is that same moment, the
 // binary's deadline less 30 s, fixed when the spec is made: only a read that never answers is
@@ -214,9 +213,6 @@ func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpe
 // snapshot the payload gives, by which the listener's line that published the settlement is
 // found. The same settlement delivered three times writes the one line, and is acknowledged each
 // time; another refused settlement, under an event id of its own, writes a line of its own.
-//
-// Negative control: at ac57d598 the decoder answers such a settlement with no fact and no reason,
-// and the consumer acknowledges it with no line.
 func TestAConsumedSettlementTheDecoderRefusesLogsOneLine(t *testing.T) {
 	t.Parallel()
 	logs := &lockedBuffer{}
@@ -263,14 +259,14 @@ func TestAConsumedSettlementTheDecoderRefusesLogsOneLine(t *testing.T) {
 // settlement delivered three times writes the one line and takes no transaction each time;
 // another settlement of the same head, at a new generation, writes a line of its own.
 //
-// Negative control: at ac57d598 such a settlement is acknowledged with a DEBUG line alone.
+// Without the INFO line, a settlement acknowledged with a DEBUG line alone fails this row.
 func TestAConsumedSettlementOfAnUnrecordedPullRequestLogsOneLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	locks := &factLocks{}
 	traced := pool.Config().Copy()
 	traced.ConnConfig.Tracer = locks
-	counted, err := pgxpool.NewWithConfig(context.Background(), traced)
+	counted, err := pgxpool.NewWithConfig(requestContext(t), traced)
 	if err != nil {
 		t.Fatalf("open the counted pool: %v", err)
 	}

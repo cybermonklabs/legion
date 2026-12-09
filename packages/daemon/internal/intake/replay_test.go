@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -31,7 +32,7 @@ var replayNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 func replaySpec(t *testing.T, logs *lockedBuffer) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
-	spec.Now = func() time.Time { return replayNow }
+	spec.Clock = clocktest.New(replayNow)
 	return spec
 }
 
