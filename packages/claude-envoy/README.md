@@ -413,6 +413,25 @@ and does not register.
   plugin's tool; the Envoy tools are asked about as usual. The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
 
+### Codex conversation frames
+
+`tests/codex-conversation-kinds.test.ts` feeds the real rollout reader and publisher the committed
+rollout and inbox fixtures, then compares every frame's kind, order and sender live and after replay.
+Run that file alone from this package:
+
+```sh
+bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
+CODEX_KIND_BASELINE_ROOT=/absolute/path/to/merge-base-checkout \
+  bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
+```
+
+The optional selector loads that checkout's reader, publisher and dependencies, without mocking
+modules or changing the expected rows or fixture.
+An older `transcriptEvents` reader reads each line independently; it has no reader-side inbox API.
+The harness reports that limitation for each inbox-fed read and does not simulate the old server's
+`expect` and `delivered` callbacks, so those failures alone do not prove an old server's sender tags.
+The selector refuses a simultaneous `UPDATE_CODEX_FRAMES=1`, which would overwrite the head fixture.
+
 ### Native Codex checks
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a

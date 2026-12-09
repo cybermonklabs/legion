@@ -16,7 +16,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexDeliveries,
@@ -28,8 +27,10 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
-import { transcriptReader } from "../src/codex/codex-transcript"
 import { FakeNats } from "./channel-session-harness"
+// The reader and stream under test: this checkout's, or those of the checkout that
+// CODEX_KIND_BASELINE_ROOT names (./codex-kinds-host).
+import { startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
 
 const SESSION = "codex-conversation-kinds"
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
