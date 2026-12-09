@@ -386,7 +386,7 @@ exports_files(
     ],
 )
 
-# Job browser-image: the build of its step "Build and push" (.github/workflows/browser-image.yaml),
+# Job browser-image: the build of its step "Build and push" (.github/workflows/ci-image-build.yaml),
 # its image target, in this package because .github/docker is the build's whole context
 # and ci_images.recipe_sha256 hashes every file of it, so a BUILD.bazel there would move the
 # published row's recipe. Its data are the context, whose one file is the Dockerfile; the
