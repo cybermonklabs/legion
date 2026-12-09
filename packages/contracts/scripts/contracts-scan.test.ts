@@ -1225,6 +1225,231 @@ describe("runtime builders and schema literals", () => {
     ]);
   });
 
+  test("batches modules under one configuration without sharing a sibling's path mappings", () => {
+    const node =
+      "export interface Node { optional(): Node; nullable(): Node; describe(text: string): Node }";
+    const options = { noLib: true, types: [] };
+    const source = lines(
+      'import { schema } from "../shared";',
+      "export const fields = { wa: schema.string(), wb: schema.string() };"
+    );
+    const found = scan(
+      {
+        "a/tsconfig.json": JSON.stringify({
+          compilerOptions: { ...options, paths: { "@fixture/api": ["../schema-api"] } },
+        }),
+        "a/first.ts": source,
+        "a/second.ts": source,
+        "b/tsconfig.json": JSON.stringify({
+          compilerOptions: { ...options, paths: { "@fixture/api": ["../plain-api"] } },
+        }),
+        "b/first.ts": source,
+        "b/second.ts": source,
+        "schema-api.ts": lines(node, "export interface SchemaApi { string(): Node }"),
+        "plain-api.ts": "export interface SchemaApi { string(): string }",
+        "shared.ts": lines(
+          'import type { SchemaApi } from "@fixture/api";',
+          "export declare const schema: SchemaApi;"
+        ),
+      },
+      { requirements: [["wa", "wb"]] }
+    );
+    expect(found.failures).toEqual([]);
+    expect(
+      found.declarations.map(({ path, symbol, members }) => ({ path, symbol, members }))
+    ).toEqual([
+      { path: "a/first.ts", symbol: "fields/literal", members: ["wa", "wb"] },
+      { path: "a/second.ts", symbol: "fields/literal", members: ["wa", "wb"] },
+    ]);
+  });
+
+  test("does not leak transitive scripts or global and module augmentations between batch roots", () => {
+    const found = scan(
+      {
+        "tsconfig.json": JSON.stringify({ compilerOptions: { noLib: true, types: [] } }),
+        "schema.ts": lines(
+          "export interface Node { optional(): Node; nullable(): Node; describe(text: string): Node }",
+          "export declare const schema: { string(): Node };",
+          "export interface Extra { value: string }",
+          "export declare const extra: Extra;"
+        ),
+        "augment.ts": lines(
+          'import type { Node } from "./schema";',
+          "declare global { const injected: { string(): Node }; }",
+          'declare module "./schema" { interface Extra { string(): Node } }'
+        ),
+        "relay.ts": 'import "./augment";\nexport {};',
+        "script.ts": lines(
+          "interface ScriptNode { optional(): ScriptNode; nullable(): ScriptNode; describe(text: string): ScriptNode }",
+          "declare const scripted: { string(): ScriptNode };",
+          "const own = { wa: scripted.string(), wb: scripted.string() };"
+        ),
+        "a-imports.ts": lines(
+          'import "./relay";',
+          'import { extra } from "./schema";',
+          "export const global = { wa: injected.string(), wb: injected.string() };",
+          "export const augmented = { wa: extra.string(), wb: extra.string() };"
+        ),
+        "b-references.ts": lines(
+          '/// <reference path="./script.ts" />',
+          "export const referenced = { wa: scripted.string(), wb: scripted.string() };"
+        ),
+        "c-clean.ts": lines(
+          'import { schema, extra } from "./schema";',
+          "export const ordinary = { wa: schema.string(), wb: schema.string() };",
+          "export const leakedGlobal = { wa: injected.string(), wb: injected.string() };",
+          "export const leakedModule = { wa: extra.string(), wb: extra.string() };",
+          "export const leakedScript = { wa: scripted.string(), wb: scripted.string() };"
+        ),
+      },
+      { requirements: [["wa", "wb"]] }
+    );
+    expect(found.failures).toEqual([]);
+    expect(found.declarations.map(({ path, symbol }) => [path, symbol])).toEqual([
+      ["a-imports.ts", "global/literal"],
+      ["a-imports.ts", "augmented/literal"],
+      ["b-references.ts", "referenced/literal"],
+      ["c-clean.ts", "ordinary/literal"],
+      ["script.ts", "own/literal"],
+    ]);
+  });
+
+  test("combines a pre-filtered imported literal through imports, re-exports and path aliases", () => {
+    const caller = (from: string) =>
+      lines(
+        `import { build } from "${from}";`,
+        'import { fields } from "./fields";',
+        "export const result = build(fields);"
+      );
+    const found = scan(
+      {
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            types: [],
+            paths: { "@fixture/builder": ["./builder.ts"] },
+          },
+        }),
+        "builder.ts":
+          header +
+          "export function build(shape: z.ZodRawShape) { return z.object({ op: z.string(), ...shape }); }",
+        "fields.ts":
+          header +
+          lines(
+            "const text = () => z.string();",
+            "export const fields = { wa: text(), wb: text().optional() };"
+          ),
+        "relay.ts": 'export * from "./builder";',
+        "a-direct.ts": caller("./builder"),
+        "b-relayed.ts": caller("./relay"),
+        "c-mapped.ts": caller("@fixture/builder"),
+        "d-unrelated.ts":
+          header +
+          lines(
+            "function build(shape: z.ZodRawShape) { return shape; }",
+            "build({ wa: z.string(), wb: z.string() });"
+          ),
+      },
+      { requirements: [["op", "wa", "wb"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(
+      found.declarations
+        .filter((one) => one.category === "ts-builder-call")
+        .map(({ path, members, optionalMembers, unresolved }) => ({
+          path,
+          members,
+          optionalMembers,
+          unresolved,
+        }))
+    ).toEqual(
+      ["a-direct.ts", "b-relayed.ts", "c-mapped.ts"].map((path) => ({
+        path,
+        members: ["op", "wa", "wb"],
+        optionalMembers: ["wb"],
+        unresolved: undefined,
+      }))
+    );
+    expect(found.declarations.filter((one) => one.category === "ts-schema-literal")).toEqual([]);
+  });
+
+  test("checks spreads and computed keys even when their ordinary keys fail the requirements", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "declare function opaque(): Record<string, z.ZodType>;",
+            "const unknown = { own: z.string(), ...opaque() };",
+            "function dynamic(shape: z.ZodRawShape, key: string) {",
+            " const spread = { own: z.string(), ...shape };",
+            " const computed = { own: z.string(), [key]: z.string() };",
+            "}"
+          ),
+      },
+      { requirements: [["missing", "members"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(
+      found.declarations.map(({ symbol, members, builder, unresolved }) => ({
+        symbol,
+        members,
+        builder: builder !== undefined,
+        unresolved: unresolved !== undefined,
+      }))
+    ).toEqual([
+      { symbol: "unknown/literal", members: ["own"], builder: false, unresolved: true },
+      { symbol: "spread/literal", members: ["own"], builder: true, unresolved: false },
+      { symbol: "computed/literal", members: ["own"], builder: true, unresolved: false },
+    ]);
+  });
+
+  test("keeps silent schema literals in the occurrence numbering of reported siblings", () => {
+    const text = "export const fields = [{ wa: text() }, { wa: text(), wb: text().optional() }];";
+    const found = scan(
+      { "a.ts": header + lines("const text = () => z.string();", text) },
+      { requirements: [["wa", "wb"]] },
+      true
+    );
+    expect(found.declarations).toEqual([
+      expect.objectContaining({
+        symbol: "fields/literal",
+        members: ["wa", "wb"],
+        optionalMembers: ["wb"],
+        occurrence: 2,
+        at: `${text}#2`,
+      }),
+    ]);
+  });
+
+  test("keeps callers of a script template reachable through a reference directive", () => {
+    const found = scan(
+      {
+        "builder.ts": lines(
+          'declare const z: typeof import("zod");',
+          'function build(shape: import("zod").ZodRawShape) {',
+          " return z.object({ op: z.string(), ...shape });",
+          "}"
+        ),
+        "caller.ts": lines(
+          '/// <reference path="./builder.ts" />',
+          header.trim(),
+          "build({ wa: z.string() });"
+        ),
+      },
+      { requirements: [["op", "wa"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(found.declarations.filter((one) => one.category === "ts-builder-call")).toEqual([
+      expect.objectContaining({ path: "caller.ts", members: ["op", "wa"] }),
+    ]);
+  });
+
   test("counts a direct z.object shape once and keeps literal locators stable across line moves", () => {
     const source =
       header +

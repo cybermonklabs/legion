@@ -1,9 +1,15 @@
 kind: Changed
 body: |-
-  The TypeScript copy scan of `bun run contracts:check` still builds one type-checker program for
-  each file and its import closure. A program now takes the source files that the preceding program
-  of the same configuration parsed and bound, and parses only the rest. Each program caches its
-  module resolutions. Compiler reuse does not change the scan's results.
+  The TypeScript copy scan of `bun run contracts:check` groups files by `tsconfig.json` and
+  reuses parsed sources and module resolutions within each configuration. Up to 64 external
+  modules share a program and checker when their import closures add no global effects.
+  Scripts, ambient augmentations and files without a configuration keep single-root programs.
+  Each chunk releases its program and checker. Moving to the next configuration releases
+  the preceding configuration's compiler state. The scan discovers builder templates before
+  checking reachable callers and filters plain literals by required member names. Imported
+  caller literals, spreads, computed keys and stable locators retain their checks.
+  The `contracts / check` job runs its command test files with `--parallel=4` on the existing
+  runner, with no timeout change.
 
   Workspace imports use the most specific matching export pattern: the longest prefix before
   `*`, then the longest key. Exact exports still win; a selected `null` export blocks the import

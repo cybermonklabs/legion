@@ -60,7 +60,11 @@ The identity of a synthetic builder call includes the printer-normalized call, b
 An optional schema value still declares its member; optionality is retained without strengthening the member-containment rule.
 The checker reads spreading literals property by property, never trusts an inferred type that lost a spread's index signature, and still refuses every unresolved non-builder.
 Pinned zod constructor chains are read from their lexical imports when syntax proves their schema values.
-Other candidates use the type checker, with one file and its import closure per program, and the preceding program released before a replacement is built.
+Other candidates use the type checker, grouped by each file's nearest `tsconfig.json`.
+Up to 64 external modules share a program and checker only when their combined import closure adds no global effects beyond the configuration's common libraries and automatic types.
+Scripts, augmenting modules, files without a configuration and unsafe import closures use single-root programs.
+Programs of one configuration reuse parsed sources and module resolutions, including cached resolutions of installed libraries.
+The scan releases each program and checker before the next chunk, and releases each configuration's compiler state before starting the next configuration.
 The tolerant delivery shapes retain their keys through a mapped return type; the helper's emitted JavaScript is unchanged.
 
 The check prints each match with its rule, entry, schema, file, symbol, first line and category.

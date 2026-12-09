@@ -258,11 +258,13 @@ type Binding =
 type ExportTarget = { local: number } | { module: string; name: string };
 
 /** What the scan keeps of a file once its tree is gone. */
-interface FileScan {
+interface FileScan extends FileLinks {
   path: string;
   bindings: Binding[];
   exports: Map<string, ExportTarget>;
   stars: string[];
+  externalModule: boolean;
+  ambientAugmentation: boolean;
 }
 
 /** A declaration or a zod object of a file, as the first pass leaves it for the second. */
@@ -285,6 +287,9 @@ interface LiteralSite {
   at: Range;
   candidate: Pending;
   members?: LiteralMembers;
+  /** Where the syntax leaves `members` unknown: the literal's member names, where it has no
+   * spread and no computed name, so that the type checker can read no other name in it. */
+  staticKeys?: string[];
 }
 
 interface CallSite {
@@ -534,6 +539,25 @@ function possibleSchemaLiteral(node: ts.ObjectLiteralExpression): boolean {
   );
 }
 
+/** The member names of an object literal of named members alone, where the syntax gives each
+ * one: undefined where any member is a spread, has a computed name, or is a method or setter. */
+function staticKeys(node: ts.ObjectLiteralExpression): string[] | undefined {
+  const keys: string[] = [];
+  for (const property of node.properties) {
+    if (
+      !ts.isPropertyAssignment(property) &&
+      !ts.isShorthandPropertyAssignment(property) &&
+      !ts.isGetAccessorDeclaration(property)
+    )
+      return undefined;
+    if (ts.isComputedPropertyName(property.name)) return undefined;
+    const key = keyText(property.name);
+    if (key === undefined) return undefined;
+    keys.push(key);
+  }
+  return keys;
+}
+
 class FileReader {
   readonly scan: FileScan;
   private readonly scopes = new Map<ts.Node, Map<string, number>>();
@@ -551,7 +575,18 @@ class FileReader {
     private readonly request: { names: Set<string>; structural?: boolean },
     path = source.fileName
   ) {
-    this.scan = { path, bindings: [], exports: new Map(), stars: [] };
+    this.scan = {
+      path,
+      bindings: [],
+      exports: new Map(),
+      stars: [],
+      externalModule: ts.isExternalModule(source),
+      ambientAugmentation: addsGlobals(source),
+      modules: [],
+      paths: [],
+      types: [],
+      libraries: false,
+    };
     this.lineStarts = source.getLineStarts();
   }
 
@@ -669,6 +704,7 @@ class FileReader {
       ts.forEachChild(node, visit);
     };
     visit(this.source);
+    Object.assign(this.scan, fileLinks(this.source));
     for (const { id, init } of values) {
       const binding = this.scan.bindings[id];
       if (binding?.kind === "value" && init !== undefined) binding.ir = this.ir(init, 0);
@@ -981,12 +1017,15 @@ class FileReader {
         this.request.structural &&
         ts.isObjectLiteralExpression(node) &&
         possibleSchemaLiteral(node)
-      )
+      ) {
+        const members = this.syntaxMembers(node);
         this.literalSites.push({
           at: [node.getStart(this.source), node.end],
           candidate: this.structuralCandidate(node, "ts-schema-literal", "literal"),
-          members: this.syntaxMembers(node),
+          members,
+          staticKeys: members === undefined ? staticKeys(node) : undefined,
         });
+      }
       ts.forEachChild(node, walk);
     };
     walk(this.source);
@@ -1267,14 +1306,31 @@ type Value =
 /** What the type checker says of the expression of `file` at `at`, where the scan cannot read it
  * from the syntax: the names of the shape its type is ("names"), of the shape its type's `shape`
  * property is ("shape"), or its one literal property name ("key"); undefined where the type
- * gives no finite answer. */
+ * gives no finite answer. `inspect` visits each of `files`, and each caller `reach` selects. */
 type TypeReader = ((
   file: string,
   at: Range,
   want: "names" | "shape" | "key"
 ) => string[] | undefined) & {
-  inspect(file: string, visit: (source: ts.SourceFile, checker: ts.TypeChecker) => void): void;
+  inspect(files: readonly string[], visit: Visit, reach?: Reach): void;
 };
+
+/** A visit of one file, with its source and the checker of a program that reads it as the
+ * program of that file and its import closure would; `reached` says whether `reach` selected
+ * the file. */
+type Visit = (
+  file: string,
+  source: ts.SourceFile,
+  checker: ts.TypeChecker,
+  reached: boolean
+) => void;
+
+/** The callers `inspect` visits beside its files: each of `callers` whose program can hold a
+ * file named in `targets` (absolute file names), and every one where `targets` is undefined. */
+interface Reach {
+  callers: readonly string[];
+  targets?: ReadonlySet<string>;
+}
 
 const unknown = (why: string, missing = false): Value => ({ t: "unknown", why, missing });
 
@@ -1716,18 +1772,196 @@ function optionsFor(
   };
 }
 
-/** Each checker starts from one file and its import closure, never all candidates of a package.
- * A reader serves one root and holds one program at a time. A replacement drops the preceding
- * program and checker before it is built. Where both read the same configuration, the host hands
- * the replacement each source file the preceding build parsed, when the compiler asks for that
- * name with the same language version and module format and does not ask for a new file. It
- * parses only the other files. A file the new closure does not take is released with the
- * preceding program, and a program of another configuration takes no file of it. Each program
- * caches its own module resolutions, as the compiler does where no resolver is supplied. The
- * reader keeps no earlier program or checker, and no type or symbol a query read from one.
- * The parsed and bound files it hands on, with the symbols their binding made, are the one
- * exception. */
-function typeReader(root: string): TypeReader {
+/** What a file names of other files, which a program that holds it may hold for it: each module
+ * it imports, re-exports, augments or declares, in any syntax and in type positions too, with the
+ * JSX runtime each of its pragmas names; each `/// <reference path>`; and each
+ * `/// <reference types>`. */
+interface FileLinks {
+  modules: string[];
+  paths: string[];
+  types: string[];
+  libraries: boolean;
+}
+
+/** The module a node names, where it imports, re-exports, augments or declares one, or calls
+ * `import` or `require` with it. */
+function namedModule(node: ts.Node): ts.Node | undefined {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return node.moduleSpecifier;
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference))
+    return node.moduleReference.expression;
+  if (ts.isModuleDeclaration(node)) return node.name;
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
+    return node.argument.literal;
+  if (!ts.isCallExpression(node)) return undefined;
+  const imported = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+  const required = ts.isIdentifier(node.expression) && node.expression.text === "require";
+  return imported || required ? node.arguments[0] : undefined;
+}
+
+/** The links of a file the first pass parsed, read from its whole tree. */
+function fileLinks(source: ts.SourceFile): FileLinks {
+  const modules = new Set<string>();
+  const visit = (node: ts.Node) => {
+    const named = namedModule(node);
+    if (named !== undefined && ts.isStringLiteralLike(named)) modules.add(named.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  // A JSX pragma names a runtime the compiler imports into its file.
+  for (const [, pragma, value] of source.text.matchAll(/@jsx(ImportSource|Runtime)\s+(\S+)/g)) {
+    const base = pragma === "ImportSource" ? value : "react";
+    modules.add(`${base}/jsx-runtime`);
+    modules.add(`${base}/jsx-dev-runtime`);
+  }
+  return {
+    modules: [...modules],
+    paths: source.referencedFiles.map(({ fileName }) => fileName),
+    types: source.typeReferenceDirectives.map(({ fileName }) => fileName),
+    libraries: source.libReferenceDirectives.length > 0,
+  };
+}
+
+/** Whether `source` changes what the other files of its program see: a script, whose
+ * declarations are global; a module that augments the global scope or another module, or that
+ * declares a UMD global; or a file that drops the default library. A JSON module declares no
+ * global. */
+function addsGlobals(source: ts.SourceFile): boolean {
+  if (source.fileName.endsWith(".json")) return false;
+  if (source.hasNoDefaultLib || !ts.isExternalModule(source)) return true;
+  return source.statements.some((statement) => {
+    if (ts.isNamespaceExportDeclaration(statement)) return true;
+    if (!ts.isModuleDeclaration(statement)) return false;
+    const global = (statement.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
+    return global || ts.isStringLiteral(statement.name);
+  });
+}
+
+/** The roots that share one program and checker at most, which bounds what one checker holds. */
+const ROOTS_PER_PROGRAM = 64;
+
+/** The file the scan's own installed libraries resolve from. */
+const INSTALLED_FROM = resolve(import.meta.dir, "../../../__contractscan__.ts");
+
+const JAVASCRIPT_FILE = /\.[cm]?jsx?$/;
+
+/** The modes a `/// <reference types>` can resolve in. */
+const RESOLUTION_MODES: readonly ts.ResolutionMode[] = [
+  undefined,
+  ts.ModuleKind.ESNext,
+  ts.ModuleKind.CommonJS,
+];
+
+/** One configuration's compiler state, which all of its programs share. */
+interface Compiler {
+  config: string;
+  options: ts.CompilerOptions;
+  host: ts.CompilerHost;
+  /** The module `name` names from the file `from`, as the configuration's programs resolve it. */
+  resolve(name: string, from: string): ts.ResolvedModuleFull | undefined;
+  program(roots: readonly string[]): ts.Program;
+  /** The files every program of the configuration holds, whatever its roots: the default
+   * library and the automatic type packages, with the files they import. */
+  baseline(): ReadonlySet<string>;
+  /** Whether any transitive dependency adds globals beyond those every program already has. */
+  hasGlobalEffects(program: ts.Program): boolean;
+}
+
+function createCompiler(root: string, config: string, options: ts.CompilerOptions): Compiler {
+  const sources = new Map<string, ts.SourceFile>();
+  const host = ts.createCompilerHost(options);
+  const parse = host.getSourceFile.bind(host);
+  // The one root of the program that holds only what every program of the configuration holds.
+  // A declaration root introduces no implicit JSX runtime or runtime-helper imports.
+  const base = join(root, posix.dirname(config || "tsconfig.json"), "__contractscan_empty__");
+  let empty = `${base}.d.ts`;
+  for (let suffix = 1; ts.sys.fileExists(empty); suffix++) empty = `${base}${suffix}.d.ts`;
+  host.getSourceFile = (fileName, request, onError, fresh) => {
+    if (fileName === empty) return ts.createSourceFile(fileName, "export {};\n", request);
+    const key = host.getCanonicalFileName(fileName);
+    const version = typeof request === "object" ? request.languageVersion : request;
+    const format = typeof request === "object" ? request.impliedNodeFormat : undefined;
+    let source = fresh ? undefined : sources.get(key);
+    if (
+      source === undefined ||
+      source.languageVersion !== version ||
+      source.impliedNodeFormat !== format
+    ) {
+      source = parse(fileName, request, onError, fresh);
+      if (source !== undefined) sources.set(key, source);
+    }
+    return source;
+  };
+  const resolutions = ts.createModuleResolutionCache(
+    host.getCurrentDirectory(),
+    host.getCanonicalFileName,
+    options
+  );
+  const installed = new Map<string, ts.ResolvedModuleFull | undefined>();
+  const resolveModule = (name: string, from: string): ts.ResolvedModuleFull | undefined => {
+    const local = ts.resolveModuleName(name, from, options, host, resolutions).resolvedModule;
+    if (local !== undefined || name.startsWith(".")) return local;
+    // Immutable snapshots keep repository imports in the snapshot, but use the command's
+    // pinned installed libraries. Never substitute a live workspace source for old source.
+    // This resolution starts from one fixed file, so its answer depends on the name alone.
+    if (!installed.has(name)) {
+      const found = ts.resolveModuleName(name, INSTALLED_FROM, options, ts.sys).resolvedModule;
+      installed.set(name, found?.resolvedFileName.includes("/node_modules/") ? found : undefined);
+    }
+    return installed.get(name);
+  };
+  host.getModuleResolutionCache = () => resolutions;
+  host.resolveModuleNames = (names, from) => names.map((name) => resolveModule(name, from));
+  let baseline: Set<string> | undefined;
+  const everywhere = (): ReadonlySet<string> => {
+    if (baseline === undefined) {
+      const program = ts.createProgram({ rootNames: [empty], options, host });
+      baseline = new Set();
+      for (const source of program.getSourceFiles()) {
+        if (source.fileName !== empty) baseline.add(source.fileName);
+      }
+    }
+    return baseline;
+  };
+  return {
+    config,
+    options,
+    host,
+    resolve: resolveModule,
+    program(roots) {
+      const rootNames = roots.map((file) => join(root, file));
+      return ts.createProgram({ rootNames, options, host });
+    },
+    baseline: everywhere,
+    hasGlobalEffects(program) {
+      const held = everywhere();
+      return program
+        .getSourceFiles()
+        .some((source) => !held.has(source.fileName) && addsGlobals(source));
+    },
+  };
+}
+
+/** The active inspection program, or one built for a query outside its roots. */
+interface Held {
+  compiler: Compiler;
+  program: ts.Program;
+  roots: ReadonlySet<string>;
+}
+
+/** A reader visits one configuration at a time. Its programs share parsed and bound sources,
+ * one module resolution cache, and the fixed installed-library fallback cache. The host reuses
+ * a source only for the same language version and module format, and never on a fresh request.
+ * Up to ROOTS_PER_PROGRAM external modules share one program and checker. The entire import
+ * closure is checked before batching: a script or augmentation beyond the common libraries and
+ * automatic types forces single-root programs, so it cannot affect another root's answers.
+ * Scripts, augmenting modules and files without a tsconfig.json also run alone. Each chunk's
+ * program and checker are released before the next. Queries outside the active roots use
+ * their own file's configuration, never another configuration's compiler state. */
+function typeReader(
+  root: string,
+  scans: ReadonlyMap<string, FileScan>,
+  modules: Modules
+): TypeReader {
   const parsedConfigurations = new Map<string, ts.CompilerOptions>();
   const configurations = new Map<string, { config: string; options: ts.CompilerOptions }>();
   const configFor = (file: string) => {
@@ -1738,55 +1972,23 @@ function typeReader(root: string): TypeReader {
     }
     return found;
   };
-  let current:
-    | { key: string; program: ts.Program; sources: Map<string, ts.SourceFile> }
-    | undefined;
+  /** The compiler state of the configuration the reader visits. */
+  let current: Compiler | undefined;
+  /** The program whose roots `inspect` visits, and the one `read` last built outside it. */
+  let visiting: Held | undefined;
+  let side: Held | undefined;
+  const holds = (held: Held, config: string, file: string): boolean =>
+    held.compiler.config === config && held.roots.has(file);
   const programFor = (file: string): ts.Program => {
     const { config, options } = configFor(file);
-    if (current?.key === config && current.program.getSourceFile(join(root, file)) !== undefined)
-      return current.program;
-    let lent = current?.key === config ? current.sources : undefined;
-    current = undefined;
-    const sources = new Map<string, ts.SourceFile>();
-    const host = ts.createCompilerHost(options);
-    const parse = host.getSourceFile.bind(host);
-    host.getSourceFile = (fileName, request, onError, fresh) => {
-      const key = host.getCanonicalFileName(fileName);
-      const version = typeof request === "object" ? request.languageVersion : request;
-      const format = typeof request === "object" ? request.impliedNodeFormat : undefined;
-      let source = fresh ? undefined : lent?.get(key);
-      if (
-        source === undefined ||
-        source.languageVersion !== version ||
-        source.impliedNodeFormat !== format
-      )
-        source = parse(fileName, request, onError, fresh);
-      if (source !== undefined) sources.set(key, source);
-      return source;
-    };
-    const resolutions = ts.createModuleResolutionCache(
-      host.getCurrentDirectory(),
-      host.getCanonicalFileName,
-      options
-    );
-    host.getModuleResolutionCache = () => resolutions;
-    host.resolveModuleNames = (names, from) =>
-      names.map((name) => {
-        const local = ts.resolveModuleName(name, from, options, host, resolutions).resolvedModule;
-        if (local !== undefined || name.startsWith(".")) return local;
-        // Immutable snapshots keep repository imports in the snapshot, but use the command's
-        // pinned installed libraries. Never substitute a live workspace source for old source.
-        const installed = ts.resolveModuleName(
-          name,
-          resolve(import.meta.dir, "../../../__contractscan__.ts"),
-          options,
-          ts.sys
-        ).resolvedModule;
-        return installed?.resolvedFileName.includes("/node_modules/") ? installed : undefined;
-      });
-    const program = ts.createProgram({ rootNames: [join(root, file)], options, host });
-    lent = undefined;
-    current = { key: config, program, sources };
+    if (visiting !== undefined && holds(visiting, config, file)) return visiting.program;
+    if (side !== undefined && holds(side, config, file)) return side.program;
+    let owner = current?.config === config ? current : undefined;
+    if (owner === undefined && side?.compiler.config === config) owner = side.compiler;
+    side = undefined;
+    owner ??= createCompiler(root, config, options);
+    const program = owner.program([file]);
+    side = { compiler: owner, program, roots: new Set([file]) };
     return program;
   };
   const read = (file: string, at: Range, want: "names" | "shape" | "key") => {
@@ -1804,13 +2006,197 @@ function typeReader(root: string): TypeReader {
       ? undefined
       : shapeNames(checker, checker.getTypeOfSymbolAtLocation(shape, node), node);
   };
-  return Object.assign(read, {
-    inspect(file: string, visit: (source: ts.SourceFile, checker: ts.TypeChecker) => void) {
-      const program = programFor(file);
-      const source = program.getSourceFile(join(root, file));
-      if (source !== undefined) visit(source, program.getTypeChecker());
-    },
-  });
+  const realpaths = new Map<string, string>();
+  const real = (file: string): string => {
+    let found = realpaths.get(file);
+    if (found === undefined) {
+      found = ts.sys.realpath?.(file) ?? file;
+      realpaths.set(file, found);
+    }
+    return found;
+  };
+  // Reuse pass 1's module links. Other TypeScript dependencies need their complete syntax too:
+  // a token preprocessor can miss namespace re-exports. Unknown JavaScript/JSDoc links keep
+  // their callers eligible instead of allowing the pruning pass to hide a template.
+  const otherLinks = new Map<string, FileLinks | undefined>();
+  const linksOf = (file: string): FileLinks | undefined => {
+    const scanned = scans.get(posix.relative(root, file));
+    if (scanned !== undefined) return scanned;
+    if (otherLinks.has(file)) return otherLinks.get(file);
+    const text = JAVASCRIPT_FILE.test(file) ? undefined : ts.sys.readFile(file);
+    const source =
+      text === undefined ? undefined : ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+    const found = source === undefined ? undefined : fileLinks(source);
+    otherLinks.set(file, found);
+    return found;
+  };
+  /** The files a program of `state` that holds `file` may hold for it, a superset of what the
+   * compiler loads for it: undefined where the scan cannot tell. */
+  const dependencies = (state: Compiler, file: string): string[] | undefined => {
+    const named = linksOf(file);
+    // Library directives may load program-wide replacements. Keep such callers eligible.
+    if (named === undefined || named.libraries) return undefined;
+    const { options, host } = state;
+    const specifiers = [...named.modules];
+    // The compiler's implicit imports, which it adds to each file that is no declaration file.
+    if (!/\.d\.[cm]?ts$|\.json$/.test(file)) {
+      if (options.importHelpers) specifiers.push("tslib");
+      const jsx = options.jsx === ts.JsxEmit.ReactJSX || options.jsx === ts.JsxEmit.ReactJSXDev;
+      if (jsx || options.jsxImportSource !== undefined) {
+        const base = options.jsxImportSource ?? "react";
+        specifiers.push(`${base}/jsx-runtime`, `${base}/jsx-dev-runtime`);
+      }
+    }
+    const found = new Set<string>();
+    for (const name of specifiers) {
+      const own = modules.resolve(posix.relative(root, file), name);
+      if (own !== undefined) found.add(join(root, own));
+      const target = state.resolve(name, file);
+      if (target !== undefined) found.add(target.resolvedFileName);
+      else {
+        const mapped = Object.keys(options.paths ?? {}).some((pattern) => {
+          const star = pattern.indexOf("*");
+          return star < 0
+            ? name === pattern
+            : name.startsWith(pattern.slice(0, star)) && name.endsWith(pattern.slice(star + 1));
+        });
+        if (
+          modules.isOwn(name) ||
+          name.startsWith("@legion/") ||
+          name.startsWith("#") ||
+          options.baseUrl !== undefined ||
+          mapped
+        )
+          return undefined;
+      }
+    }
+    for (const path of named.paths) {
+      const base = posix.resolve(posix.dirname(file), path);
+      for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.d.ts`]) {
+        if (ts.sys.fileExists(candidate)) found.add(candidate);
+      }
+    }
+    for (const name of named.types) {
+      for (const mode of RESOLUTION_MODES) {
+        const target = ts.resolveTypeReferenceDirective(
+          name,
+          file,
+          options,
+          host,
+          undefined,
+          undefined,
+          mode
+        ).resolvedTypeReferenceDirective?.resolvedFileName;
+        if (target !== undefined) found.add(target);
+      }
+    }
+    return [...found];
+  };
+  /** The callers whose programs under `state` can hold a file of `targets`: every caller where
+   * every program of the configuration holds one, and otherwise each caller whose dependencies,
+   * followed from file to file, reach one, or reach a file whose dependencies the scan cannot
+   * tell. */
+  const reaching = (
+    state: Compiler,
+    callers: readonly string[],
+    targets: ReadonlySet<string>
+  ): Set<string> => {
+    const goals = new Set([...targets].map(real));
+    for (const file of targets) {
+      if (scans.get(posix.relative(root, file))?.externalModule !== true) return new Set(callers);
+    }
+    for (const file of state.baseline()) {
+      if (goals.has(real(file))) return new Set(callers);
+    }
+    const next = new Map<string, string[] | undefined>();
+    const stack = callers.map((file) => join(root, file));
+    for (let file = stack.pop(); file !== undefined; file = stack.pop()) {
+      if (next.has(file)) continue;
+      const found = dependencies(state, file);
+      next.set(file, found);
+      if (found !== undefined) stack.push(...found);
+    }
+    const back = new Map<string, string[]>();
+    const open: string[] = [];
+    for (const [file, found] of next) {
+      if (found === undefined || goals.has(real(file))) open.push(file);
+      for (const to of found ?? []) {
+        const from = back.get(to);
+        if (from === undefined) back.set(to, [file]);
+        else from.push(file);
+      }
+    }
+    const reached = new Set(open);
+    for (let file = open.pop(); file !== undefined; file = open.pop()) {
+      for (const from of back.get(file) ?? []) {
+        if (reached.has(from)) continue;
+        reached.add(from);
+        open.push(from);
+      }
+    }
+    return new Set(callers.filter((file) => reached.has(join(root, file))));
+  };
+  const inspect = (files: readonly string[], visit: Visit, reach?: Reach) => {
+    const wanted = new Set(files);
+    const callers = new Set(reach?.callers);
+    const groups = new Map<string, string[]>();
+    for (const file of new Set([...files, ...callers])) {
+      const { config } = configFor(file);
+      const group = groups.get(config);
+      if (group === undefined) groups.set(config, [file]);
+      else group.push(file);
+    }
+    // The configuration whose state the reader holds goes first, so it is built once.
+    const order = [...groups.keys()].sort();
+    const kept = current === undefined ? -1 : order.indexOf(current.config);
+    if (kept > 0) order.unshift(...order.splice(kept, 1));
+    for (const config of order) {
+      const members = (groups.get(config) as string[]).sort();
+      side = undefined;
+      if (current?.config !== config) {
+        current = undefined;
+        const { options } = configFor(members[0] as string);
+        current = createCompiler(root, config, options);
+      }
+      const state: Compiler = current;
+      const own = members.filter((file) => callers.has(file));
+      const targets = reach?.targets;
+      const reached = targets === undefined ? new Set(own) : reaching(state, own, targets);
+      const each = (program: ts.Program, roots: readonly string[]) => {
+        visiting = { compiler: state, program, roots: new Set(roots) };
+        const checker = program.getTypeChecker();
+        for (const file of roots) {
+          const source = program.getSourceFile(join(root, file));
+          if (source !== undefined) visit(file, source, checker, reached.has(file));
+        }
+        visiting = undefined;
+        side = undefined;
+      };
+      const share = (roots: readonly string[]) => {
+        let program: ts.Program | undefined = state.program(roots);
+        if (roots.length === 1 || !state.hasGlobalEffects(program)) {
+          each(program, roots);
+          return;
+        }
+        // An imported script or augmentation must not add globals to unrelated safe roots.
+        // Release the rejected batch before building any single-root replacement.
+        program = undefined;
+        for (const file of roots) each(state.program([file]), [file]);
+      };
+      const visited = members.filter((file) => wanted.has(file) || reached.has(file));
+      const alone = (file: string) => {
+        const scan = scans.get(file);
+        return config === "" || scan?.externalModule !== true || scan.ambientAugmentation;
+      };
+      const shared = visited.filter((file) => !alone(file));
+      for (let start = 0; start < shared.length; start += ROOTS_PER_PROGRAM) {
+        share(shared.slice(start, start + ROOTS_PER_PROGRAM));
+      }
+      for (const file of visited.filter(alone)) each(state.program([file]), [file]);
+    }
+    side = undefined;
+  };
+  return Object.assign(read, { inspect });
 }
 
 interface LiteralMembers {
@@ -2398,7 +2784,8 @@ function readRuntimeCandidates(
   evaluator: Evaluator,
   fallback: Evaluator,
   objects: Map<Pending, Value>,
-  pending: Pending[]
+  pending: Pending[],
+  satisfies: (keys: string[]) => boolean
 ): void {
   const templates = new Map<
     string,
@@ -2409,6 +2796,7 @@ function readRuntimeCandidates(
       canonical: string;
     }
   >();
+  const templateFiles = new Set<string>();
   const callers: {
     pending: Pending;
     functions: string[];
@@ -2429,14 +2817,40 @@ function readRuntimeCandidates(
   }
   const siteKey = (file: string, at: Range) => `${join(root, file)}\0${at[0]}:${at[1]}`;
   const allSites = new Map<string, LiteralSite>();
-  const questions = new Set(byFile.keys());
+  const questions = new Set<string>();
+  // Even an unreported schema literal participates in anonymous occurrence numbering. Keep
+  // checking a prunable site's siblings when that symbol can be reported, so its locators
+  // (including same-line #n suffixes) remain unchanged.
+  const reportable = new Set<string>();
+  for (const item of pending) {
+    if (item.anonymous) reportable.add(`${item.file.path}\0${item.decl.symbol}`);
+  }
+  for (const [file, found] of callSites) {
+    for (const call of found) reportable.add(`${file}\0${call.candidate.decl.symbol}`);
+  }
+  for (const [file, found] of sites) {
+    for (const site of found) {
+      if (directShapes.has(siteKey(file, site.at))) continue;
+      const keys = site.members?.keys ?? site.staticKeys;
+      if (keys === undefined || satisfies(keys))
+        reportable.add(`${file}\0${site.candidate.decl.symbol}`);
+    }
+  }
+  const skipped = new Set<LiteralSite>();
   for (const [file, found] of sites) {
     for (const site of found) {
       const key = siteKey(file, site.at);
       if (directShapes.has(key)) continue;
       allSites.set(key, site);
-      if (site.members === undefined) questions.add(file);
-      else {
+      if (site.members === undefined) {
+        if (
+          site.staticKeys !== undefined &&
+          !satisfies(site.staticKeys) &&
+          !reportable.has(`${file}\0${site.candidate.decl.symbol}`)
+        )
+          skipped.add(site);
+        else questions.add(file);
+      } else {
         site.candidate.decl.members = site.members.keys;
         site.candidate.decl.optionalMembers = site.members.optional;
         literals.set(key, site.candidate);
@@ -2457,15 +2871,11 @@ function readRuntimeCandidates(
         );
       })
     );
-    if (relevant.length > 0) {
-      calls.set(file, relevant);
-      questions.add(file);
-    }
+    if (relevant.length > 0) calls.set(file, relevant);
   }
-  const files = [...questions].sort();
-  for (const file of files) {
-    // Resolve each file's unknown constructions immediately before its candidate reads, so
-    // both phases share the current program rather than rebuilding every program a second time.
+  // Stage 1: resolve unknown constructions and discover every template before asking about
+  // callers. fallback.ir reads the file while its inspection program is active.
+  typed.inspect([...byFile.keys()], (file, source, checker) => {
     for (const item of byFile.get(file) ?? []) {
       if (item.construction === undefined) continue;
       const value = fallback.ir(item.construction, file);
@@ -2473,49 +2883,59 @@ function readRuntimeCandidates(
       const at = item.construction.k === "call" ? item.construction.args[0]?.at : undefined;
       if (value.t === "object" && at !== undefined) directShapes.add(siteKey(file, at));
     }
-    typed.inspect(file, (source, checker) => {
-      const reader = new FileReader(source, { names: new Set() }, file);
-      for (const item of byFile.get(file) ?? []) {
-        const value = objects.get(item);
-        if (value?.t !== "object" || !("unresolved" in value.members)) continue;
-        if (item.construction?.at === undefined) continue;
-        const node = nodeAt(source, item.construction.at);
-        if (
-          node === undefined ||
-          !ts.isCallExpression(node) ||
-          !ts.isPropertyAccessExpression(node.expression) ||
-          !["object", "strictObject"].includes(node.expression.name.text)
-        )
-          continue;
-        const argument = node.arguments[0];
-        if (argument === undefined || ts.isSpreadElement(argument)) continue;
-        const shape = strip(argument);
-        const origin = runtimeInput(checker, shape);
-        if (origin === undefined) continue;
-        const literal = literalOrigin(checker, shape);
-        const own = literal === undefined ? undefined : literalMembers(checker, literal, true);
-        if (literal !== undefined)
-          directShapes.add(
-            `${literal.getSourceFile().fileName}\0${literal.getStart()}:${literal.end}`
-          );
-        item.decl.builder = origin.reason;
-        item.decl.members = own?.keys ?? [];
-        item.decl.optionalMembers = own?.optional ?? [];
-        item.decl.unresolved = undefined;
-        const fn = containingFunction(node);
-        if (fn !== undefined && own !== undefined && own.keys.length > 0) {
-          const parameters = origin.parameters
-            .map((parameter) => fn.parameters.indexOf(parameter))
-            .filter((index) => index >= 0);
-          if (parameters.length > 0)
-            templates.set(functionKey(fn), {
-              own: own.keys,
-              optional: own.optional,
-              parameters,
-              canonical: canonicalText(node),
-            });
+    for (const item of byFile.get(file) ?? []) {
+      const value = objects.get(item);
+      if (value?.t !== "object" || !("unresolved" in value.members)) continue;
+      if (item.construction?.at === undefined) continue;
+      const node = nodeAt(source, item.construction.at);
+      if (
+        node === undefined ||
+        !ts.isCallExpression(node) ||
+        !ts.isPropertyAccessExpression(node.expression) ||
+        !["object", "strictObject"].includes(node.expression.name.text)
+      )
+        continue;
+      const argument = node.arguments[0];
+      if (argument === undefined || ts.isSpreadElement(argument)) continue;
+      const shape = strip(argument);
+      const origin = runtimeInput(checker, shape);
+      if (origin === undefined) continue;
+      const literal = literalOrigin(checker, shape);
+      const own = literal === undefined ? undefined : literalMembers(checker, literal, true);
+      if (literal !== undefined)
+        directShapes.add(
+          `${literal.getSourceFile().fileName}\0${literal.getStart()}:${literal.end}`
+        );
+      item.decl.builder = origin.reason;
+      item.decl.members = own?.keys ?? [];
+      item.decl.optionalMembers = own?.optional ?? [];
+      item.decl.unresolved = undefined;
+      const fn = containingFunction(node);
+      if (fn !== undefined && own !== undefined && own.keys.length > 0) {
+        const parameters = origin.parameters
+          .map((parameter) => fn.parameters.indexOf(parameter))
+          .filter((index) => index >= 0);
+        if (parameters.length > 0) {
+          templates.set(functionKey(fn), {
+            own: own.keys,
+            optional: own.optional,
+            parameters,
+            canonical: canonicalText(node),
+          });
+          templateFiles.add(fn.getSourceFile().fileName);
         }
       }
+    }
+  });
+  // Stage 2: only callers that can reach a template need a signature. Literal sites retain
+  // their own checks, and literalAt deliberately ignores the static-key pre-filter when a
+  // reachable caller supplies a literal from another file.
+  const reach =
+    templates.size === 0 ? undefined : { callers: [...calls.keys()], targets: templateFiles };
+  typed.inspect(
+    [...questions],
+    (file, source, checker, reached) => {
+      const reader = new FileReader(source, { names: new Set() }, file);
       const literalAt = (
         node: ts.ObjectLiteralExpression
       ): { literal: Pending; key: string } | undefined => {
@@ -2546,12 +2966,13 @@ function readRuntimeCandidates(
         return { literal, key };
       };
       for (const site of sites.get(file) ?? []) {
-        if (site.members !== undefined) continue;
+        if (site.members !== undefined || skipped.has(site)) continue;
         const node = nodeAt(source, site.at);
         if (node !== undefined && ts.isObjectLiteralExpression(node)) literalAt(node);
       }
       // Ask about callees only after syntax and bindings identify an actual literal argument.
       // Most calls and direct zod shapes never need a signature or even a checker program.
+      if (!reached) return;
       for (const call of calls.get(file) ?? []) {
         const at = nodeAt(source, call.at);
         const invoked =
@@ -2574,8 +2995,9 @@ function readRuntimeCandidates(
             arguments: arguments_,
           });
       }
-    });
-  }
+    },
+    reach
+  );
   const replaced = new Set<Pending>();
   for (const [key, literal] of literals) if (directShapes.has(key)) replaced.add(literal);
   for (const caller of callers) {
@@ -2696,9 +3118,19 @@ export function scanTypeScript(
     (value.t === "unknown" && value.missing);
   const unread = [...objects].filter(([, value]) => unknownMembers(value));
   if (unread.length > 0 || sites.size > 0) {
-    const queries = typeReader(root);
+    const queries = typeReader(root, scans, modules);
     const typed = new Evaluator(scans, modules, queries);
-    readRuntimeCandidates(root, queries, sites, callSites, evaluator, typed, objects, pending);
+    readRuntimeCandidates(
+      root,
+      queries,
+      sites,
+      callSites,
+      evaluator,
+      typed,
+      objects,
+      pending,
+      satisfies
+    );
   }
   // An anonymous call that builds no zod object is no declaration, so only the confirmed ones
   // count among the file's anonymous objects of a symbol.
