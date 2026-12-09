@@ -199,6 +199,7 @@ go_test(
         "held_answer_test.go",
         "inbox_prefix_test.go",
         "infra_stop_budget_test.go",
+        "intake_apart_test.go",
         "interest_key_refused_list_test.go",
         "interest_read_routes_test.go",
         "interest_read_socket_error_test.go",

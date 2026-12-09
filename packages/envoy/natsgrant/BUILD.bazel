@@ -21,6 +21,7 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "ci_store_writers_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",
