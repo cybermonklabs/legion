@@ -183,7 +183,7 @@ func checkTries(t *testing.T, s *signalledReceive, bound time.Duration) {
 
 // threadRecord is the file under /proc/self/task/<tid> where the kernel writes what that thread is
 // asleep in.
-var threadRecord = "syscall"
+const threadRecord = "syscall"
 
 var errNoThreadRecord = errors.New("the kernel keeps no record of what each thread of this process is asleep in (/proc/self/task/<tid>/syscall), as gVisor keeps none")
 

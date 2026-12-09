@@ -166,18 +166,17 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 	})
 }
 
-// fakeBrokerRig is a fake broker recording the last request it served, answering canned
-// status/body pairs keyed by "METHOD path".
+// fakeBrokerRig is a fake broker recording the last request it served, answering 200 with a
+// canned body keyed by "METHOD path".
 type fakeBrokerRig struct {
-	server        *httptest.Server
-	lastAuth      string
-	lastQuery     string
-	lastBody      string
-	calls         int
-	statusByRoute map[string]int
-	bodyByRoute   map[string]string
-	mu            sync.Mutex
-	relays        []credentialRelay
+	server      *httptest.Server
+	lastAuth    string
+	lastQuery   string
+	lastBody    string
+	calls       int
+	bodyByRoute map[string]string
+	mu          sync.Mutex
+	relays      []credentialRelay
 }
 
 // credentialRelay records one call the fake broker saw.
@@ -195,7 +194,7 @@ func (rig *fakeBrokerRig) relaysSince(before int) []credentialRelay {
 
 func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 	t.Helper()
-	rig := &fakeBrokerRig{statusByRoute: map[string]int{}, bodyByRoute: map[string]string{}}
+	rig := &fakeBrokerRig{bodyByRoute: map[string]string{}}
 	rig.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.calls++
 		rig.lastAuth = r.Header.Get("Authorization")
@@ -206,16 +205,12 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 		rig.mu.Lock()
 		rig.relays = append(rig.relays, credentialRelay{route: key, headers: r.Header.Clone()})
 		rig.mu.Unlock()
-		status, ok := rig.statusByRoute[key]
-		if !ok {
-			status = http.StatusOK
-		}
 		responseBody, ok := rig.bodyByRoute[key]
 		if !ok {
 			responseBody = `{"ok":true}`
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
+		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(responseBody))
 	}))
 	t.Cleanup(rig.server.Close)

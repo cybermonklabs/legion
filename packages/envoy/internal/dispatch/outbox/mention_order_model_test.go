@@ -44,10 +44,10 @@ import (
 //   - Order: when a copy reaches s1, no earlier event of T-1 is left that owes s1 a send under the
 //     routing then, that s1 has not taken on any subject, and that is not about to be recorded
 //     published (moModel.passed). Such an event reaches s1 after the copy on some path: s1 takes
-//     the comment before it, which the test checks by carrying each counterexample on until s1
-//     does. A write committed after the copy went may still make an earlier event reach s1 after
-//     the copy; that write is ordered after the copy, as a concurrent write is, and no rule can
-//     see it. A counterexample is in the window when an event it passed was last recorded by a
+//     the comment before it, which the test checks by carrying a scenario's first counterexample
+//     on until s1 does. A write committed after the copy went may still make an earlier event reach
+//     s1 after the copy; that write is ordered after the copy, as a concurrent write is, and no rule
+//     can see it. A counterexample is in the window when an event it passed was last recorded by a
 //     batch that read the owner before its last write (owed_seq below last_seq).
 //   - Liveness: from every state the search reaches, with the program run to its end and the
 //     outbox running fair batches - every send succeeding, the hold on a process of this build -

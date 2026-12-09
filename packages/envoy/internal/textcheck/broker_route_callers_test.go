@@ -219,10 +219,9 @@ var clientConstructions = []constructionRow{
 	{
 		file: "packages/envoy/internal/dispatch/api/server.go", constructor: "internal/dispatch/cipher's New",
 		tests: []namedTest{
-			goTest("packages/envoy/internal/dispatch/api", "TestACredentialRouteRelaysTheBrokersRetryAfter"),
 			goTest("packages/envoy/internal/dispatch/api", "TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter"),
 		},
-		why: "Dispatch's broker client, which relays the broker's answer to a person's page, on /api/v1 and /api/v2",
+		why: "Dispatch's broker client, which relays the broker's answer to a person's page, on /api/v2",
 	},
 }
 

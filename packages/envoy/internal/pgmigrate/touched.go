@@ -79,7 +79,7 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // comments, its string literals or the body of a function it defines, and a DO block's body as
 // statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
 // the repository's migrations use. What it reads from the text alone is part of the census's
-// reading, CensusTables, which every store's tests hold to what each of its migrations really
+// reading, CensusTables, which Dispatch's store tests hold to what each of its migrations really
 // locks (pgmigratetest.CheckTouchedTablesAgainstLocks), so a migration written in a form this
 // does not know (reindex, cluster, create policy … on, merge into) fails there and needs a
 // pattern here.

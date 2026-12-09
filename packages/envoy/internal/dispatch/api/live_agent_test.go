@@ -1004,8 +1004,7 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 	}
 }
 
-// GET /api/v1/agents/{session_id}/stream is gone; the test hook that feeds the in-memory relay
-// stays, since the browser suite's agent views read from it.
+// GET /api/v1/agents/{session_id}/stream is gone.
 func TestTheAgentStreamRouteIsGone(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()

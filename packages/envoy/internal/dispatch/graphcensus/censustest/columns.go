@@ -10,8 +10,8 @@ package censustest
 // what states it. A row's existence and these columns are what the row's node and its tuples
 // state - the node's address, when and by whom it was made, and each tuple's near end, kind, far
 // end, time and legacy_source_seq - so an insert, a delete and an update that sets one of them
-// restates the store, and the store writer's call path must hold it. Every other column - a
-// comment's body and its resolution, a block's excerpt - restates nothing the store holds.
+// restates the store. Every other column - a comment's body and its resolution, a block's excerpt -
+// restates nothing the store holds.
 //
 // The columns are keyed by their table, because one name says two things in two tables: a
 // comment's artifact_id is the artifact that owns it, and a block's and a block link's is the
@@ -41,8 +41,8 @@ var ProjectedColumns = map[string]map[string]string{
 		"author": "the comment's authored_by tuple, and its node, as its made_by",
 		// A comment's anchor is its anchored_to tuple, to the artifact the anchor's artifact_id
 		// key names (graphstore.CommentFacts). A jsonb_set of the anchor's other keys alone keeps
-		// that artifact and sets no projected column (api's anchorWrite); a write of the whole
-		// anchor, or of its artifact_id key, sets it.
+		// that artifact and sets no projected column; a write of the whole anchor, or of its
+		// artifact_id key, sets it.
 		"anchor": "the comment's anchored_to tuple",
 		// The artifact that owns the comment is the far end of its owned_by tuple, by that
 		// artifact's ref_key (graphstore.CommentFacts).

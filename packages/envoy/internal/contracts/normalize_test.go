@@ -753,10 +753,9 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 	}
 }
 
-// The listener reads GithubTopicKinds as where a repository name ends in a topic, so every token
-// Envoy publishes right after a repository's owner and name is one: the kind and parent kind of
-// every event the two tables name (an event they do not name is published nowhere), the mention,
-// push, workflow, default-branch workflow, job and checks topics, and every golden envelope's topic.
+// The listener reads GithubTopicKinds as where a repository name ends in a topic. This test reads
+// the mention, push, workflow, default-branch workflow, job and checks topics, and every golden
+// envelope's topic.
 func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 	t.Parallel()
 	topics := []string{

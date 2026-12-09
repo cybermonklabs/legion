@@ -1023,8 +1023,7 @@ implementer_start_read() {
     "$evidence/logs/daemon.log"
 }
 # write_step_models_agents DIR writes DIR/agents.json, the agents file step-models-check.sh reads
-# (scripts/e2e/docs/step-models-check.md, and stepModelsAgent in
-# packages/daemon/internal/daemon/step_models_live_test.go): a JSON object keyed by claim token,
+# (scripts/e2e/docs/step-models-check.md): a JSON object keyed by claim token,
 # each {"harness", "transcript", "setModel"}, for every claim `legion claims list` records with a
 # session file. Each transcript is copied into DIR as transcript-<token>.jsonl, which the file names
 # relative to DIR. The claims list names no backend, so the harness is read from the role: `claude`
@@ -1068,7 +1067,7 @@ write_step_models_agents() {
 # (scripts/e2e/step-models-check.sh, scripts/e2e/docs/step-models-check.md), with DIR/agents.json and the daemon's
 # log, twice: as it is, into $evidence/step-models-check.txt, and with --lower-one, its negative
 # control, into $evidence/step-models-check-lower-one.txt. Its Dispatch is the run's own, in the
-# shape the Go live proofs run the comparator in (handoff_records_live_test.go's cliShell and
+# shape the Go live proofs run the dispatch CLI in (handoff_records_live_test.go's cliShell and
 # plan_ratings_live_test.go's personsDispatchPATH): a `dispatch` first on its PATH that runs this
 # checkout's CLI under bun, the build that matches the scratch Dispatch; DISPATCH_URL the scratch
 # Dispatch; and DISPATCH_TOKEN_FILE the run's agent token, which the route of `dispatch steps`

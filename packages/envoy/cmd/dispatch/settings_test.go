@@ -696,11 +696,10 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a plan that puts
 // plan_role and a document that puts a check block carrying ci_repo, each of which its manifest
-// stages for the next version, into a document that holds none, unless
-// DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads but
-// cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting that
-// starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
-// environment and no log.
+// stages for the next version, into a document that holds none, with DISPATCH_TEST_CREATE_STAGED
+// unset: each is refused as an element the build reads but cannot write yet. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
+// so that it runs beside the other tests: it reads no process environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
 // manifest stages now that stand in a document by themselves: plan_role and check's ci_repo, the
@@ -708,9 +707,8 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 // when but the default before_merge, and a negative control), so the setting alone decides the
 // answer. It moves to the next staged element at the version that makes them creatable. The hook
 // on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
-// creates the decision block and plan_task's merges, so each process, with the setting or without
-// it, takes a document that puts a decision, and a plan that puts merges, into a document that
-// holds none.
+// creates the decision block and plan_task's merges, so the process takes a document that puts a
+// decision, and a plan that puts merges, into a document that holds none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

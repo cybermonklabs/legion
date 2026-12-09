@@ -19,13 +19,12 @@ import (
 )
 
 // capturedRequest snapshots what the client actually put on the wire, so a subtest can assert
-// on method, path (including querystring), the bearer header carrying Dispatch's ServiceAccount
-// token, and the body byte-for-byte.
+// on method, path (including querystring) and the bearer header carrying Dispatch's
+// ServiceAccount token.
 type capturedRequest struct {
 	Method  string
 	Path    string
 	Auth    string
-	Body    []byte
 	Browser []string
 }
 
@@ -47,14 +46,12 @@ func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httpt
 	t.Helper()
 	captured := &capturedRequest{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
+		if _, err := io.ReadAll(r.Body); err != nil {
 			t.Fatalf("read request body: %v", err)
 		}
 		captured.Method = r.Method
 		captured.Path = r.URL.RequestURI()
 		captured.Auth = r.Header.Get("Authorization")
-		captured.Body = body
 		captured.Browser = r.Header.Values(wire.HeaderApproverBrowser)
 		write(w)
 	}))

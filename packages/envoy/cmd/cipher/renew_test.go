@@ -434,13 +434,11 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 
 // TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff: AGENT_SECRETS_RENEW_TEST_SECOND is a
 // test's time unit for renew's loop. This package's tests are an ordinary build, which refuses it
-// as a usage error before it sends the broker anything, and never prints its value. A test's build
-// (renewTestSecondAllowed, which one row sets) takes a unit from 1ms to 1s for a pod's or a box's
-// renewal and refuses every other value, and --sign-in; and renewLoop on the model that unit
-// scales waits that model's backoffs, and a third of the lease read on its own clock. The settings
-// file refuses the setting naming it, while a key the file does not take stays unnamed.
+// as a usage error before it sends the broker anything, and never prints its value. renewLoop on a
+// scaled model waits that model's backoffs, and a third of the lease read on its own clock. The
+// settings file refuses the setting naming it, while a key the file does not take stays unnamed.
 func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv, main.renewalSession, main.writeClientConfig); it sets the package variables renewTestSecondAllowed and clientConfig (main.loadClientConfig).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv, main.renewalSession, main.writeClientConfig); it sets the package variable clientConfig (main.loadClientConfig).
 	const marker = "secret-marker"
 	t.Run("the ordinary build refuses it before it sends anything", func(t *testing.T) {
 		var requests atomic.Int64

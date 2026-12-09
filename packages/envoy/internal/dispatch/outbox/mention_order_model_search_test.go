@@ -13,9 +13,7 @@ import (
 
 type moCounterexample struct {
 	scenario moScenario
-	// comment is the comment's event id.
-	comment int
-	trace   []moStep
+	trace    []moStep
 	// after is the outbox carrying on from the copy, every send succeeding and no write made,
 	// until s1 takes an event the copy passed.
 	after    []moStep
@@ -125,7 +123,7 @@ func (m *moModel) explore() moResult {
 func (m *moModel) counterexample(path []moState) *moCounterexample {
 	verbose := *m
 	verbose.verbose = true
-	c := &moCounterexample{scenario: m.sc, comment: int(path[len(path)-1].c) + 1, inWindow: path[len(path)-1].inWindow}
+	c := &moCounterexample{scenario: m.sc, inWindow: path[len(path)-1].inWindow}
 	for i := 1; i < len(path); i++ {
 		var named moStep
 		verbose.successors(path[i-1], func(step moStep, next moState) {

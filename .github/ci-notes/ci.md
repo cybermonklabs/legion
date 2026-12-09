@@ -1119,8 +1119,9 @@ suite (dispatch://INFRA-1413, A4).
 ## Why the step-models chain is a job of its own
 
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
-own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two tests need Oh My
-Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
+own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its one test,
+TestStepModelsLive, needs Oh My Pi, Claude Code, a Postgres service and a NATS image, which no
+other daemon lane needs together.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
@@ -1128,7 +1129,7 @@ more reusable workflows, and that file is the nearest one. Both jobs run named t
 internal/daemon on the real Oh My Pi, off the go-daemon cache family
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
+Its step joins `-tags e2e` with `-run`, so it runs that test and none of internal/daemon's
 untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
 is that matrix's step "Test internal/daemon under the race detector", whose legs ci-ok reads
 through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).

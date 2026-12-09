@@ -32,11 +32,6 @@ func (k ProductionKind) BytesARow() float64 {
 	return float64(k.BodyBytes+k.SearchBytes) / float64(k.Rows)
 }
 
-// RowsAnIssue is the kind's rows for each issue of production (Production's issue items).
-func (k ProductionKind) RowsAnIssue() float64 {
-	return float64(k.Rows) / float64(Production[0].Items)
-}
-
 // Production is production's keyword table by kind, the issues first: 18,531 bytes an issue row,
 // 2,396 a comment row, 2,287 an ask row and 1,982 a message row.
 var Production = []ProductionKind{

@@ -232,9 +232,8 @@ func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*do
 // documentDeps is built with every setting the document service takes from boot filled in, and
 // its origins: serverURL, the canonical origin, then boot's served addresses and former addresses,
 // built by the constructor api.NewDeps builds the API's with (text.ServerOrigins), so the document
-// service and the API read one list and a server URL ending in `//` alike. The settings tests read
-// its answer, as they build the router through appContextOptions, so dropping a hand-off here
-// fails a case (TestDocumentDepsCarryEveryBootSetting, TestDocumentDepsReadLinksAsTheAPIDoes).
+// service and the API read one list and a server URL ending in `//` alike. The settings tests
+// read its origins (TestDocumentDepsReadLinksAsTheAPIDoes).
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
 	built.MarkWait = boot.MarkWait

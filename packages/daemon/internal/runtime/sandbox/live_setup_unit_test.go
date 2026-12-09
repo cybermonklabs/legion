@@ -575,8 +575,8 @@ type setupRig struct {
 
 const setupRigToken = "fake-installation-token"
 
-// setupRigOutageToken is a GitHub-token-shaped string the rig's outage errors carry, ghs_ and an
-// id before a JWT, so a test can see the control's recorded error never holds it (setupMarkerLeak).
+// setupRigOutageToken is a GitHub-token-shaped string the redaction and marker-leak tests use:
+// ghs_ and an id before a JWT.
 const setupRigOutageToken = "ghs_1234567_eyJhbGciOiJSUzI1NiJ9.eyJpbnN0YWxsYXRpb25faWQiOjF9.c2lnbmF0dXJl"
 
 // setupMarkerLeak is an error when a setup record carries a JWT, as setupRigOutageToken does. It

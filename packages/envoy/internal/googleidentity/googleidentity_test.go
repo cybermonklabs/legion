@@ -21,8 +21,7 @@ import (
 )
 
 // stubMetadata stands up a metadata server at a host GCE_METADATA_HOST names, answering handler.
-// It returns the requests it was asked, so a test reads back the path and the query the reader
-// sent.
+// It returns the requests it was asked, so a test reads back the query and headers the reader sent.
 func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
 	t.Helper()
 	var asked []*http.Request
@@ -35,9 +34,9 @@ func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
 	return &asked
 }
 
-// TestTokenAsksTheMetadataServerForAFullFormatIdentityToken: the reader asks the default service
-// account's identity path for the audience it was given, with format=full and the header Google
-// requires, and answers the token with no whitespace around it.
+// TestTokenAsksTheMetadataServerForAFullFormatIdentityToken: the reader asks for the audience it
+// was given, with format=full and the header Google requires, and answers the token with no
+// whitespace around it.
 func TestTokenAsksTheMetadataServerForAFullFormatIdentityToken(t *testing.T) {
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("header.payload.signature\n"))

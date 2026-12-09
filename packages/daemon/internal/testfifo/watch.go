@@ -91,11 +91,11 @@ func WatchBeside(start <-chan struct{}, paths ...string) (stop func() (string, e
 	}
 }
 
-// RequireWatch stops the test where no Watch can answer, under the daemon's rule for a test this
-// machine cannot run (packages/envoy/testskip's SkipOutsideCI): under GITHUB_ACTIONS it fails, since
-// CI's runners keep the record and a runner that keeps none is broken, never a green job with the
-// proof gone from it; anywhere else it skips, naming why. A kernel whose record cannot be read for
-// any other reason fails the test: then the row has no answer, not a clean one.
+// RequireWatch stops the test where no Watch can answer, under the repository's rule for a test
+// this machine cannot run (packages/envoy/testskip's SkipOutsideCI): under GITHUB_ACTIONS it
+// fails, since CI's runners keep the record and a runner that keeps none is broken, never a green
+// job with the proof gone from it; anywhere else it skips, naming why. A kernel whose record cannot
+// be read for any other reason fails the test: then the row has no answer, not a clean one.
 func RequireWatch(t testing.TB) {
 	t.Helper()
 	err := supported()

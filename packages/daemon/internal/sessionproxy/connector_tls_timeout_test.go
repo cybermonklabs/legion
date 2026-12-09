@@ -199,8 +199,7 @@ func dialWithAWriterToken(t *testing.T, iam http.RoundTripper, stsURL string) *w
 }
 
 // checkRecord holds what the records of d's clients wrote to one line naming legion, host and the
-// handshake timeout as its event, holding none of words, and the proxy's start to one start, of
-// the record's curl. what names the call the line is of.
+// handshake timeout as its event, holding none of words. what names the call the line is of.
 func (d *writerTokenDial) checkRecord(t *testing.T, what, host string, words ...string) {
 	t.Helper()
 	written := d.stderr.String()

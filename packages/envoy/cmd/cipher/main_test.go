@@ -965,9 +965,8 @@ func TestTopLevelHelpExitsZero(t *testing.T) {
 	}
 }
 
-// TestEveryFormAnswersHelp pins that each form usage lists answers -h with its own synopsis and
-// exit 0, flags or none, before it needs a broker, a key or a helper; the docs site's CLI
-// reference is built from these answers.
+// TestEveryFormAnswersHelp pins that each form usage lists answers -h with exit 0, flags or none,
+// before it needs a broker, a key or a helper.
 func TestEveryFormAnswersHelp(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

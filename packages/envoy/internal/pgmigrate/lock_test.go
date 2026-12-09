@@ -29,16 +29,10 @@ import (
 // which the census's tests pass as a migration's bound and expect where a migration sets none.
 var lockTimeoutSetting = Locking{}.timeoutSetting()
 
-// The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
-// seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
-// FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
-// IndexBuildLockTimeout, five minutes (300000ms), the runner's timers on the wall clock, and the
-// lock watch reading every 200 ms, a 25th of LockTimeout, and every 12 s on a build, a 25th of
-// IndexBuildLockTimeout, a ratio a Locking of its own keeps (20 ms at 500 ms). A Locking's own
-// Timeout leaves the build's bound at IndexBuildLockTimeout, and its own IndexBuildTimeout
-// leaves its Timeout. The attempts and the base pause between them are the same for every
-// Locking: three attempts, pausing 2 s after the first and 4 s after the second
-// (LockTimeoutRetryPause << (n-1)).
+// A Locking with Timeout 500 ms uses 500ms for lock_timeout and the first lock's timeout, and
+// derives a 20 ms lock-watch interval. Its Timeout leaves the index build's bound at 300000ms.
+// A Locking with IndexBuildTimeout 400 ms uses 400ms for the build's lock_timeout and leaves
+// its ordinary lock_timeout at 5000ms.
 func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Unix(0, 0).UTC())

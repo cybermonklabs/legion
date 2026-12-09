@@ -89,14 +89,13 @@ const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
 // no -parallel. Every test calls t.Parallel as its first statement but those that change something
 // the whole process shares, hold code to a wall-clock bound that tests beside them could use up,
 // or rewrite a fixture parallel tests read (each says which in a `Not parallel:` comment on its
-// first line); those run first, one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test
-// that does neither. The tests wait far more than they compute — on the git, jj and gh they
-// start, on this binary run again as `legion`, and on the wall-clock bounds some of them prove —
-// so one at a time the package kept about half of one of CI's four CPUs busy, and go test's
-// default of GOMAXPROCS would leave most of that idle. A -parallel on the command line still wins
-// only because TestMain sets this default before testwait.BinaryDeadline parses the command line
-// (flag.Parse): the set must stay above that call, or this default would replace a -parallel the
-// command line names.
+// first line); those run first, one at a time. The tests wait far more than they compute — on
+// the git, jj and gh they start, on this binary run again as `legion`, and on the wall-clock
+// bounds some of them prove — so one at a time the package kept about half of one of CI's four
+// CPUs busy, and go test's default of GOMAXPROCS would leave most of that idle. A -parallel on
+// the command line still wins only because TestMain sets this default before
+// testwait.BinaryDeadline parses the command line (flag.Parse): the set must stay above that
+// call, or this default would replace a -parallel the command line names.
 const cmdTestParallelism = 8
 
 // testJJWordBoundEnv names, to this package's test binary run as `legion` (TestMain), the bound
@@ -119,7 +118,7 @@ func TestMain(m *testing.M) {
 	// An operator's NATS nkey seed, either seed's _FILE pointer, or the daemon's service token's
 	// file (NATS_DAEMON_SERVICE_TOKEN_FILE) reaches no test here and no run of this binary as
 	// `legion`: a test that means to hand one over sets it itself. They are cleared before anything
-	// else, so the snapshot below records NATS_NKEY_SEED_FILE as absent (environment_test.go).
+	// else.
 	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
 		os.Unsetenv(name)
 	}

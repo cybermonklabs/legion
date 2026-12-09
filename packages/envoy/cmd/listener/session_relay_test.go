@@ -641,8 +641,7 @@ func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID stri
 // A frame the session holds unwritten (received and progress, no done, as a side question held
 // over a turn) does not delay the receipt of the frames after it, which are written and done. When
 // the session restarts mid-hold and registers with a new epoch, the relay restarts at the ack floor
-// and sends the held frame and those after it again, in stream order, and the session, deduping by
-// event id as a plugin's ledger does, shows each event once.
+// and sends the held frame and those after it again, in stream order.
 // The relay clock stays frozen, so no receipt deadline, pause or retry can free a relay that
 // waits for the held frame to finish before sending the later frames.
 func TestSessionConsumerHeldFrameDoesNotDelayLaterReceiptsAndSurvivesARestart(t *testing.T) {

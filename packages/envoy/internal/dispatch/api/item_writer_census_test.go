@@ -342,7 +342,7 @@ func requireEveryCursorFillDeclared(t *testing.T) {
 			"CursorFill.batch updates its fill's progress row by a table it names at run time, which no scan "+
 			"reads, so the guards admit it for the fills cursorFillTables declares alone. Name the table "+
 			"there once its progress row and the tables its recompute and last statements write are shown "+
-			"to be no item row (cursorFillException) and no projected table (runtimeTableSites).", strings.Join(undeclared, "\n\t"))
+			"to be no item row (cursorFillException) and no projected table.", strings.Join(undeclared, "\n\t"))
 	}
 	for _, table := range cursorFillTables {
 		if !declared[table] {

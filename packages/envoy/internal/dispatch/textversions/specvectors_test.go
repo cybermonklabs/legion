@@ -55,14 +55,13 @@ const sizeScale = 24
 const issueSweptShare = 0.656
 
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion fills a fixture of production's
-// shape (textversionstest.WriteProductionShape) with every row whole (FillToHorizon), holds it to
-// the production figures it stands for (textversionstest.Production), runs one whole sweep of the
-// pass (SweepToEnd), and reads the live bytes a row and an item of each kind before and after it,
-// with those of the issues' latest versions apart from their replaced ones. It fails, naming
-// search_text_versions and the kind, where the issue kind's bytes a row after the sweep pass
-// issueSweptShare of those it held whole, and where a post kind's live bytes after the sweep
-// differ from those before it. With specVectorsHeldSwitch set, the sweep is held and writes
-// nothing, and the issue kind fails its bound.
+// shape (textversionstest.WriteProductionShape) with every row whole (FillToHorizon), runs one
+// whole sweep of the pass (SweepToEnd), and reads the live bytes a row and an item of each kind
+// before and after it, with those of the issues' latest versions apart from their replaced ones.
+// It fails, naming search_text_versions and the kind, where the issue kind's bytes a row after
+// the sweep pass issueSweptShare of those it held whole, and where a post kind's live bytes after
+// the sweep differ from those before it. With specVectorsHeldSwitch set, the sweep is held and
+// writes nothing, and the issue kind fails its bound.
 func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T) {
 	t.Parallel()
 	began := time.Now()

@@ -63,8 +63,8 @@ import (
 
 // stepModelsAnswerDelay is what every stand-in of the chain waits before each answer, the same for
 // every request, as a model's own latency. A step's start read is made before its prompt reaches
-// the pane. So this puts the read more than the comparator's two seconds from the first response of
-// the turn that prompt starts.
+// the pane. So the first response of the turn that prompt starts ends at least this long after
+// the read.
 const stepModelsAnswerDelay = 3 * time.Second
 
 // stepModelsWaiting is the text a stand-in answers a turn it makes no call in, the tool's result
@@ -146,19 +146,17 @@ type stepModelsStandin struct {
 	token   claim.Token
 	harness runtime.Backend
 	// served is the model id every answer of this stand-in names, and asked the one a turn of its
-	// pane asks for. They are one model everywhere in the chain. Only the capture that measures
-	// what a transcript holds of a model that never answered serves another.
+	// pane asks for. They are one model everywhere in the chain.
 	served, asked string
 	// marker is what the prompt that starts a step carries: the pane's own phase in a task of the
-	// daemon's, or the capture's one prompt.
+	// daemon's.
 	marker string
 	// subagentLine is what only an Oh My Pi subagent's own system prompt holds
 	// (deepWorkerSystemLine), empty for a Claude Code pane, whose subagent's request carries
 	// stepModelsSubagentMarker instead.
 	subagentLine string
 	steps        []stepModelsStep
-	// events reaches the run's driver, nil for a capture, which no driver drives. stopped closes
-	// when the run ends, which lets a held answer go.
+	// events reaches the run's driver. stopped closes when the run ends, which lets a held answer go.
 	events  chan<- stepModelsEvent
 	stopped <-chan struct{}
 
@@ -287,7 +285,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		}
 	}
 	// The same wait before every answer, a model's own latency. So a read made before a prompt is
-	// more than the comparator's two seconds from the response that prompt earns.
+	// at least this wait from the response that prompt earns.
 	time.Sleep(stepModelsAnswerDelay)
 	served.ID = answer(w)
 	served.EndedAt = time.Now()
@@ -1236,7 +1234,7 @@ func (r *stepModelsLive) seed() {
 
 // boot starts the whole daemon over the local runtime. Its one log goes twice. It goes as text
 // where the package's other live proofs write theirs (liveProof.log, which LEGION_E2E_DAEMON_LOG
-// names). It also goes as JSON into daemon.jsonl of the evidence, the log the comparator reads, as
+// names). It also goes as JSON into daemon.jsonl of the evidence, the log readsOf reads, as
 // `legion start` writes its log (cmd/legion's start).
 func (r *stepModelsLive) boot() {
 	t := r.t
@@ -1501,8 +1499,8 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 
 // stopTask is the architect's stop of issue's task a once the claim whose step another fact ends
 // sits idle. The stop also waits until its stand-in has been quiet for three seconds: no request
-// held and no answer ended in that time. So the end read is more than the comparator's two seconds
-// from the claim's last response. That includes a turn its harness starts of its own after the
+// held and no answer ended in that time. So the end read comes at least stepModelsAnswerDelay
+// after the claim's last response. That includes a turn its harness starts of its own after the
 // step's turn. Claude Code starts one when its background subagent finishes, after the claim has
 // gone idle.
 func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
@@ -1661,7 +1659,7 @@ func stepModelsLineOf(lines []stepLine, role claim.Role, attempt int) (stepLine,
 }
 
 // stepModelsRead is one line of the daemon's JSON log for a read a step used (usedReadMessage),
-// by the keys the comparator reads.
+// by the keys readsOf reads.
 type stepModelsRead struct {
 	Msg        string    `json:"msg"`
 	Issue      string    `json:"issue"`
@@ -1677,9 +1675,8 @@ type stepModelsRead struct {
 }
 
 // readsOf is the start line and the end line of the daemon's log that line's record used. They are
-// joined as the comparator joins them: by issue, task, place, kind and start. Two starts are one
-// where they differ by less than a microsecond, since `dispatch steps` prints at most six fraction
-// digits.
+// joined by issue, task, place, kind and start. Two starts are one where they differ by less than a
+// microsecond, since `dispatch steps` prints at most six fraction digits.
 func (r *stepModelsLive) readsOf(issue *stepModelsIssue, line stepLine) (start, end stepModelsRead, err error) {
 	started, err := time.Parse(time.RFC3339Nano, line.started)
 	if err != nil {
@@ -1731,10 +1728,9 @@ func readStepModelsReads(path string) ([]stepModelsRead, error) {
 	return reads, nil
 }
 
-// stepModelsJSONLine is one line of a JSON-lines file, with its number from 1.
+// stepModelsJSONLine is one line of a JSON-lines file.
 type stepModelsJSONLine struct {
-	number int
-	text   []byte
+	text []byte
 }
 
 // readStepModelsJSONLines is each line of the file at path that is a JSON object.
@@ -1747,10 +1743,10 @@ func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	var lines []stepModelsJSONLine
-	for number := 1; scanner.Scan(); number++ {
+	for scanner.Scan() {
 		text := bytes.TrimSpace(scanner.Bytes())
 		if len(text) > 0 && text[0] == '{' && json.Valid(text) {
-			lines = append(lines, stepModelsJSONLine{number: number, text: bytes.Clone(text)})
+			lines = append(lines, stepModelsJSONLine{text: bytes.Clone(text)})
 		}
 	}
 	return lines, scanner.Err()

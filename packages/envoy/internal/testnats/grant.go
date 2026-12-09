@@ -11,8 +11,8 @@ import (
 )
 
 // MachinePlaceholder stands for the machine id in the grant fixtures: each fixture holds the grant
-// envoy-infra renders for the machine id MachinePlaceholder, and ListenerGrant and HostGrant put a
-// machine id in its place. It holds only letters and '_', which both spellings a grant writes a
+// envoy-infra renders for the machine id MachinePlaceholder, and ListenerGrant puts a machine id
+// in its place. It holds only letters and '_', which both spellings a grant writes a
 // machine id in leave as they are: the listener's names (bus.ListenerDurable, bus.ListenerQueue)
 // and the keys of the listener state bucket (bus.ListenerLeaseKey and the key families beside it),
 // which write '@' as "/40". So every subject of a fixture that names the machine holds it as it is,
@@ -37,9 +37,6 @@ const (
 
 //go:embed testdata/listener-permissions.json
 var listenerGrantFixture []byte
-
-//go:embed testdata/host-permissions.json
-var hostGrantFixture []byte
 
 // Grant is one NATS user's permissions as a grant fixture holds them, in the shape of a
 // nats-server user's permissions object.
@@ -69,13 +66,6 @@ func EncodeGrant(grant Grant) ([]byte, error) {
 func ListenerGrant(t testing.TB, machineID string) Grant {
 	t.Helper()
 	return fixtureGrant(t, ListenerGrantFixture, listenerGrantFixture, machineID)
-}
-
-// HostGrant is the grant of a host's one NATS user as machine machineID, which its listener and
-// every session on the host share (core.HostPermissions), read from its fixture.
-func HostGrant(t testing.TB, machineID string) Grant {
-	t.Helper()
-	return fixtureGrant(t, HostGrantFixture, hostGrantFixture, machineID)
 }
 
 func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Grant {

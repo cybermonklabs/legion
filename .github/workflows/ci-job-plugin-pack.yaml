@@ -48,8 +48,9 @@ name: CI job plugin-pack
 #     entry.
 # That job starts no database, no tmux, no uv and no container image.
 #
-# What the step-models-chain job runs is the two e2e-tagged tests of the same package, which
-# STEP_MODELS_CHAIN_TESTS names. What it holds is below its own `if:`.
+# What the step-models-chain job runs is the one e2e-tagged test of the same package,
+# TestStepModelsLive, which test_groups.bzl's STEP_MODELS_CHAIN names. What it holds is below its
+# own `if:`.
 #
 # Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -298,7 +299,7 @@ jobs:
           job: step-models-chain
           export-go-env: 'true'
 
-      # The two e2e-tagged tests of internal/daemon in
+      # The one e2e-tagged test of internal/daemon, TestStepModelsLive, in
       # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
         env:
@@ -316,8 +317,9 @@ jobs:
       - name: Fail where the step-models chain did not pass
         run: test -s "$RUNNER_TEMP/step-models-evidence/passed.txt"
 
-      # Whatever the result: both issues' records, the daemon's JSON log, the four claims'
-      # transcripts, the stand-ins' served lists, the comparator's whole output and the captures.
+      # Whatever the result: both issues' `dispatch steps` output (dispatch-steps-*.txt), the
+      # daemon's text and JSON logs (daemon.log, daemon.jsonl) and the stand-ins' served lists
+      # (standin-served.json).
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

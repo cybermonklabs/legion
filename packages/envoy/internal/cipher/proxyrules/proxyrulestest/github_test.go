@@ -120,12 +120,7 @@ func TestTheGitHubStandHasTheMinterRefuseAScopeThatLeavesMetadataOut(t *testing.
 }
 
 // TestTheGitHubStandHoldsThePermissionsItWasGiven: what an installation holds is what the minter
-// cuts a profile's permissions to (secrets' cut), so the installations listing names each owner's
-// own map of GitHubOptions.Permissions, and an owner with no entry holds standInGitHubPermissions.
-// The token route answers 422, as GitHub does, to a request naming a permission at a level past
-// what that owner's map holds, to one naming a permission the map does not name at all, and to
-// workflows at read, a level GitHub never gives it; it mints a request within the map, and each
-// owner's own map decides that owner's requests. Driven through the broker's own minter, a profile
+// cuts a profile's permissions to (secrets' cut). Driven through the broker's own minter, a profile
 // asking past the map is cut to it, and the release names what the cut left out.
 func TestTheGitHubStandHoldsThePermissionsItWasGiven(t *testing.T) {
 	acme := map[string]string{"contents": "read", "metadata": "read", "workflows": "write"}
@@ -237,8 +232,7 @@ func TestTheGitHubStandRefusesEveryTokenWhenItIsAskedTo(t *testing.T) {
 // probe that finds the repositories to be the refused part, which the broker's check makes by
 // asking again with fewer repositories (requests' narrowingCause). The permissions answer refuses
 // a request naming permissions, which every profile's token request does (secrets' cut), so it
-// refuses every scope the minter mints, of named repositories or of every one; and it mints a
-// request naming none, which only a caller other than the minter sends.
+// refuses every scope the minter mints, of named repositories or of every one.
 func TestTheGitHubStandRefusesOnePartOfATokenRequest(t *testing.T) {
 	value := gitHubAppValue(t)
 	refusedRepository := GitHubAnswer{Mode: GitHubTokensRefusedRepository, Repository: "proofs"}
