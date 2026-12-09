@@ -954,7 +954,7 @@ never happening: the one that adds each issue's repository (migration `0113`) ho
 until you clear the parent of an ancestor that still loads. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
-The release that moves live updates onto one WebSocket per tab and keys every write (INFRA-258)
+The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier
 server ignores a write's `Idempotency-Key`, so while both run a write whose answer was lost can be
 run once by each: the page and the `dispatch` command both retry such a write, and its retry can
@@ -976,13 +976,14 @@ writes that table, so every broadcast send fails while the rest of that version 
 before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
-From that release on, every page write that could otherwise happen twice carries an
-`Idempotency-Key`, and Dispatch keeps each key's answer for 24 hours, so a change tried again after
-a lost answer, a timeout or an outage is made once. `PUT`, `DELETE`, and the sign-out
-(`POST /auth/logout`) carry no key; the first two are already idempotent and sign-out cannot create
-content twice. The `dispatch` command keys every `POST` and `PATCH` it makes. A page that has not
-heard back keeps trying and says so, and a script that calls the API itself can send a key of its
-own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
+From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
+Dispatch keeps each key's answer for 24 hours, so a change tried again after a lost answer, a timeout or an outage is made once.
+`PUT`, `DELETE`, and the sign-out (`POST /auth/logout`) carry no key.
+The first two are already idempotent and sign-out cannot create content twice.
+The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
+The read-only `dispatch delivery-rank` and `dispatch next-issue` commands send unkeyed `POST`s.
+A page that has not heard back keeps trying and says so.
+A script that calls the API itself can send a key of its own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
 
 The release that lets a project import its components from several repositories (migration
 `0117`) is deployed the same way: stop every server of the earlier version, or scale it to zero,
@@ -1009,7 +1010,7 @@ release works against either while the release rolls.
 Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
-declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
+declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
 `GET /api/v2/delivery/measures`,
 `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
 `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and

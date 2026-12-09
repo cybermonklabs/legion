@@ -170,6 +170,7 @@ const validCalls = {
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
   dispatch_next_issue: { project: "CORE" },
+  dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
@@ -311,6 +312,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_search",
       "dispatch_related",
       "dispatch_next_issue",
+      "dispatch_delivery_rank",
       "dispatch_issues",
       "dispatch_project",
       "dispatch_projects",
@@ -370,6 +372,67 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ project: "CORE", json: "true" }).success).toBe(false);
     expect(schema.safeParse({ project: "CORE", priority: 0 }).success).toBe(false);
     expectNotAProjectKey(schema, [{ project: "" }, { project: "core" }]);
+  });
+
+  test("dispatch_delivery_rank checks the route's JSON body shape without checking rank semantics", () => {
+    const schema = schemaFor("dispatch_delivery_rank");
+    const body = { returned: [], starting: [] };
+    expect(schema.safeParse({ project: "CORE", body }).success).toBe(true);
+    expect(
+      schema.safeParse({
+        project: "CORE",
+        body: { ...body, holding: ["CORE-1"], waiting: ["CORE-2"] },
+      }).success
+    ).toBe(true);
+    // Dispatch, not the command, checks key spelling, duplicates, membership and bounds.
+    expect(
+      schema.safeParse({
+        project: "CORE",
+        body: { returned: ["not a key", "not a key"], starting: [], waiting: ["elsewhere"] },
+      }).success
+    ).toBe(true);
+    expect(schema.safeParse({ body: { issues: ["CORE-1", "OPS-2"] } }).success).toBe(true);
+    expect(schema.safeParse({ body: { issues: [] } }).success).toBe(true);
+    // The across-projects route also checks key spelling, duplicates and bounds itself.
+    expect(schema.safeParse({ body: { issues: ["not a key", "not a key"] } }).success).toBe(true);
+    for (const badBody of [
+      null,
+      [],
+      "{}",
+      {},
+      { returned: [] },
+      { starting: [] },
+      { returned: "CORE-1", starting: [] },
+      { returned: [1], starting: [] },
+      { ...body, holding: null },
+      { ...body, waiting: [false] },
+      { ...body, issues: ["CORE-1"] },
+      { ...body, misspelled: [] },
+    ]) {
+      expect(schema.safeParse({ project: "CORE", body: badBody }).success).toBe(false);
+    }
+    expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
+    expect(schema.safeParse({ body }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", body, issue: "CORE-1" }).success).toBe(false);
+    for (const badBody of [
+      {},
+      { returned: [], starting: [] },
+      { issues: ["CORE-1"], returned: [] },
+      { issues: ["CORE-1"], starting: [] },
+      { issues: ["CORE-1"], holding: [] },
+      { issues: ["CORE-1"], waiting: [] },
+      { issues: "CORE-1" },
+      { issues: [1] },
+      { issues: ["CORE-1", false] },
+      { issues: ["CORE-1"], misspelled: [] },
+    ]) {
+      expect(schema.safeParse({ body: badBody }).success, JSON.stringify(badBody)).toBe(false);
+    }
+    expect(schema.safeParse({}).success).toBe(false);
+    expectNotAProjectKey(schema, [
+      { project: "", body },
+      { project: "core", body },
+    ]);
   });
 
   test("dispatch_plans takes a project key, an optional since and until, and nothing else", () => {

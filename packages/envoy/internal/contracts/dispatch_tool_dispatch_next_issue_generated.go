@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_next_issue = dispatchToolEntry{
-	next: &tool_dispatch_issues,
+	next: &tool_dispatch_delivery_rank,
 	tool: DispatchTool{
 		Name:        "dispatch_next_issue",
 		Description: "List the project's todo issues in Dispatch's delivery-rank order, with the next issue first. Exclude issues with open asks or unfinished blocked_by links. This read needs no AskGate review or marker. json prints the complete rank answer. With no candidate, print a notice and exit 0. Dispatch refuses more than 2,000 candidates.",

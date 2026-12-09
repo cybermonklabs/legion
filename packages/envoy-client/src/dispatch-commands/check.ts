@@ -67,6 +67,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_search: true,
   dispatch_related: true,
   dispatch_next_issue: true,
+  dispatch_delivery_rank: true,
   dispatch_issues: true,
   dispatch_plans: true,
   dispatch_project: true,

@@ -24,6 +24,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import {
   artifactCommand,
@@ -174,6 +175,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
   dispatch_next_issue: acting(nextIssueCommand),
+  dispatch_delivery_rank: onSession(deliveryRankCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),

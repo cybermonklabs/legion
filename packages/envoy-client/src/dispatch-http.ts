@@ -37,9 +37,12 @@ import type {
   CreateProjectInput,
   CreateVersionInput,
   CredentialPendingResponse,
+  DeliveryRankDecision,
   DeliveryRankOrder,
   DeliveryRankOrderRequest,
   DeliveryRankOrderUnread,
+  DeliveryRankRequest,
+  DeliveryRankUnread,
   DeployInput,
   DeployResponse,
   DeploysResponse,
@@ -1618,7 +1621,7 @@ interface UnkeyedRequest {
   readonly writes: boolean;
 }
 
-/** Classify unkeyed requests at entry. Only the named rank POST is a read; a caller-written
+/** Classify unkeyed requests at entry. Both named rank POSTs are reads; a caller-written
  *  POST or PATCH (`sendRoute`) is a write regardless of its path. */
 const UNKEYED_REQUESTS = {
   GET: { method: "GET", writes: false },
@@ -1627,9 +1630,10 @@ const UNKEYED_REQUESTS = {
   PATCH: { method: "PATCH", writes: true },
   DELETE: { method: "DELETE", writes: true },
   deliveryRankAcross: { method: "POST", writes: false },
+  deliveryRank: { method: "POST", writes: false },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
-/** The entries `#json` sends: a GET, the read-only POST, or a PUT/DELETE write. Other POSTs
+/** The entries `#json` sends: a GET, the read-only POSTs, or a PUT/DELETE write. Other POSTs
  *  and PATCHes use `WriteMethod`. */
 type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, WriteMethod>;
 
@@ -2222,6 +2226,15 @@ export class DispatchClient {
     input: DeliveryRankOrderRequest
   ): Promise<DeliveryRankOrder | DeliveryRankOrderUnread> {
     return this.#json("deliveryRankAcross", ["api", "v1", "delivery-rank"], input);
+  }
+
+  /** `POST /api/v1/projects/{key}/delivery-rank`: a read-only computation declared `NoRequestKey`.
+   *  Unlike the related-item POST, it sends no key and requires no key echo. */
+  async deliveryRank(
+    project: string,
+    input: DeliveryRankRequest
+  ): Promise<DeliveryRankDecision | DeliveryRankUnread> {
+    return this.#json("deliveryRank", ["api", "v1", "projects", project, "delivery-rank"], input);
   }
 
   async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
@@ -3650,7 +3663,7 @@ export class DispatchClient {
    * A write's answer, read whole (`writeAnswer`), read by one rule before any caller can use it.
    * Dispatch's keyed layer names the call's key back on every answer it gives a keyed write
    * (`keyedWrites`, packages/envoy/internal/dispatch/api/request_keys.go, held by
-   * `TestEveryKeyedAnswerNamesItsKey`), on every `POST` and `PATCH` route of its table, and
+   * `TestEveryKeyedAnswerNamesItsKey`), on every keyed `POST` and `PATCH` route of its table, and
    * Dispatch answers a write's 2xx only after the write committed. So:
    * - a 2xx the table settles on (`applied`: it names this call's key back, and its body, read
    *   whole, is JSON or a status that carries none) is Dispatch's own: its row

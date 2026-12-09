@@ -2454,6 +2454,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   turnOffProvenSessions: "project-update",
   related: "related",
   deliveryRankAcross: "next-issue",
+  deliveryRank: "delivery-rank",
   // The route, and the older route where Dispatch has no route for the newer one.
   syncArchitectureSources: "architecture-sync",
   syncArchitectureSource: "architecture-sync",
