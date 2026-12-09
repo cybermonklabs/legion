@@ -52,7 +52,10 @@ _DISPATCH_FLOOR_DATA = [
 step_test(
     name = "dispatch_floor_test",
     timeout = "eternal",
-    command = ["bash", "scripts/e2e/dispatch-floor.sh"],
+    command = [
+        "bash",
+        "scripts/e2e/dispatch-floor.sh",
+    ],
     data = _DISPATCH_FLOOR_DATA,
     tags = [
         "no-cache",
@@ -65,7 +68,11 @@ step_test(
 step_test(
     name = "dispatch_floor_control_test",
     timeout = "eternal",
-    command = ["bash", "scripts/e2e/dispatch-floor.sh", "--negative-control"],
+    command = [
+        "bash",
+        "scripts/e2e/dispatch-floor.sh",
+        "--negative-control",
+    ],
     data = _DISPATCH_FLOOR_DATA,
     tags = [
         "no-cache",
