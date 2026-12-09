@@ -139,15 +139,20 @@ bun run docs:dev
 
 ## Development
 
-You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
-names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`, for the daemon's builds. `packages/envoy` has a workspace of its own
-(`packages/envoy/go.work`), so every go command run there selects the versions its own `go.mod`
-selects, as the Envoy image's build and the release builds do, and the daemon's requirements never
-raise them. `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
-publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
-root `package.json`.
+You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
+Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
+The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
+so each resolves the same version of every module it shares with another. Its `replace` holds
+`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
+(`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
+documentation site are Bun workspaces of the root `package.json`.
+
+For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
+the version CI uses: download the binary for your OS and architecture, make it executable on
+Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
+From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
 
 ```sh
 bun install                                                  # every workspace
@@ -163,6 +168,10 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
+bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
+bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
+bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
+bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
 go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
@@ -223,8 +232,8 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
-`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
+`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
@@ -269,9 +278,9 @@ skills, and `CONTRIBUTING.md` the pull request process. The documentation site's
 Apache License 2.0; see [LICENSE](LICENSE). Code copied from other projects keeps its own license in
 a `LICENSE` file beside it.
 
-Every artifact this repository ships — each release, and the documentation site, which the
-`.github/workflows/docs-pages.yaml` builds and deploys on a push to `main` whose change selects
-the `docs` build rather than on a release — carries the licenses of the third-party
+Every artifact this repository ships — each release, and the documentation site, which
+`.github/workflows/docs-pages.yaml` builds and deploys on each push to `main` rather than on a
+release — carries the licenses of the third-party
 code in it, written at build time from what the build included, and the build fails when a
 dependency's license cannot be determined:
 

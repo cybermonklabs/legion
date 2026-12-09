@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"math/bits"
 	"os"
@@ -22,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The parent selects the input and operation through the child's environment.
@@ -88,17 +88,20 @@ func countedTreeDigest(t *testing.T, tree *Node) string {
 			return
 		}
 		attrs := node.Attrs
-		if id, ok := attrs[BlockIDAttr].(string); ok && countedMintedBlockID.MatchString(id) {
-			number, seen := ids[id]
+		number := 0
+		if id := attrs.BlockID.value; attrs.BlockID.state == attrHeld && countedMintedBlockID.MatchString(id) {
+			var seen bool
+			number, seen = ids[id]
 			if !seen {
 				number = len(ids) + 1
 				ids[id] = number
 			}
-			attrs = maps.Clone(attrs)
-			attrs[BlockIDAttr] = number
+			attrs.BlockID = Attr[string]{}
 		}
-		// JSON puts attribute keys in sorted order. The child count makes the walk unambiguous.
-		if err := encode.Encode([5]any{node.Type, node.Text, attrs, node.Marks, len(node.Children)}); err != nil {
+		// Go-syntax formatting retains the typed values and sorts map keys without calling
+		// the production encoders. A separate slot keeps generated IDs distinct from literal IDs.
+		// The child count makes the walk unambiguous.
+		if err := encode.Encode([6]any{node.Type, node.Text, fmt.Sprintf("%#v", attrs), fmt.Sprintf("%#v", node.Marks), len(node.Children), number}); err != nil {
 			t.Fatal(err)
 		}
 		for _, child := range node.Children {
@@ -166,32 +169,48 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// countedCommand waits on the test's deadline and keeps the command's output with a failure.
-func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
+// countedCommand waits on the test's deadline and keeps the command's output with a failure. It
+// runs in dir, or in the test's own working directory when dir is empty.
+// Go writes module-download diagnostics to standard error, not to its package-data stream.
+func countedCommand(t *testing.T, what string, env []string, dir, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	// A subprocess of go can inherit these descriptors. A file lets the wait end
+	// A subprocess of go can inherit these descriptors. Files let the wait end
 	// when go exits, even if such a subprocess still holds them.
-	log, err := os.Create(filepath.Join(t.TempDir(), "output"))
+	scratch := t.TempDir()
+	stdout, err := os.Create(filepath.Join(scratch, "stdout"))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	defer log.Close()
+	defer stdout.Close()
+	stderr, err := os.Create(filepath.Join(scratch, "stderr"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	defer stderr.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(cmd.Environ(), env...)
 	}
-	cmd.Stdout, cmd.Stderr = log, log
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	runErr := cmd.Run()
-	out, err := os.ReadFile(log.Name())
+	out, err := os.ReadFile(stdout.Name())
 	if err != nil {
-		return nil, fmt.Errorf("%s: read command output: %w", what, err)
+		return nil, fmt.Errorf("%s: read the command's standard output: %w", what, err)
+	}
+	diagnostics, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		return nil, fmt.Errorf("%s: read the command's standard error: %w", what, err)
+	}
+	if len(diagnostics) != 0 {
+		_, _ = os.Stderr.Write(diagnostics)
 	}
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("testwait: %s: gave up waiting for %s at the test's deadline: %w\n%s", t.Name(), what, ctx.Err(), out)
+		return nil, fmt.Errorf("testwait: %s: gave up waiting for %s at the test's deadline: %w\n%s%s", t.Name(), what, ctx.Err(), out, diagnostics)
 	}
 	if runErr != nil {
-		return nil, fmt.Errorf("%s: %w\n%s", what, runErr, out)
+		return nil, fmt.Errorf("%s: %w\n%s%s", what, runErr, out, diagnostics)
 	}
 	return out, nil
 }
@@ -200,7 +219,13 @@ func countedCommand(t *testing.T, what string, env []string, binary string, args
 // -race=false overrides GOFLAGS, including when cgo is disabled.
 func buildCounted(t *testing.T) error {
 	t.Helper()
-	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
+	// go runs in the checkout's copy of this package: under Bazel the test's working directory is
+	// its runfiles tree, which holds no module (testcheckout).
+	checkout, err := testcheckout.Find()
+	if err != nil {
+		return err
+	}
+	listed, err := countedCommand(t, "list the packages to count", nil, checkout, "go", "list", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
@@ -234,7 +259,7 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, "go", "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-race=false",
 		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
 		return err
 	}
@@ -265,7 +290,7 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 	if profile != "" {
 		args = append(args, "-test.coverprofile="+profile)
 	}
-	output, err := countedCommand(t, what, env, binary, args...)
+	output, err := countedCommand(t, what, env, "", binary, args...)
 	if err != nil {
 		return countedMeasurement{}, err
 	}

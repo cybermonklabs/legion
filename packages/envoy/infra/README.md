@@ -387,10 +387,17 @@ stands for the path it is declared at. The pod runs under the ServiceAccount
 dropped, and with `priorityClassName` it names the class. Its one container, `listener`, runs
 `<l>.image` at `<l>.cpu` and `<l>.memory` (`500m` and `1Gi`
 by default). With a seed, the NATS seed is mounted read-only at `/var/run/secrets/envoy/nats-seed`,
-from the consumer's Secret by reference. With `<l>.natsAudience` the pod mounts no Secret: its one
-volume, `nats-token`, projects one token of `<n>-listener` for `<l>.natsAudience`, with
+from the consumer's Secret by reference, with `defaultMode: 0440`, and the pod's `fsGroup` is 999,
+the group the listener runs as: the kubelet gives the Secret's file to root and to group 999, so
+the file is root's with mode `0440`, the listener reads it through its group, others cannot, and
+nobody can write it. That is the mount a seed reader that checks the file's mode accepts for a
+non-root reader of a root-owned file: readable by its group, closed to group write and to others.
+The pod then also runs `seed-stat`, an init container that prints the file's type, owner, group
+and mode before the listener starts ([What a mounted seed shows](#what-a-mounted-seed-shows)).
+With `<l>.natsAudience` the pod mounts no Secret and runs no `seed-stat`: its one volume,
+`nats-token`, projects one token of `<n>-listener` for `<l>.natsAudience`, with
 `expirationSeconds: 3600`, read-only at `/var/run/secrets/envoy/nats-token`, and the kubelet
-rewrites it before it lapses (below).
+rewrites it before it lapses (below), and its pod sets no `fsGroup`.
 
 A listener that requires a credential, one declared as `listener` or given `clientNamespaces`, must
 run `legion-envoy-v30.32.0` or later. That release is the first whose listener reads
@@ -935,8 +942,8 @@ no `<hostname>-tailnet-auth-key` or `<hostname>-tailnet-tls` Secret, neither the
 RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two Deployments
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
-`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_AGENT_TOKEN` and `DISPATCH_SIGNING_KEY`
-alone, since the mode takes no sign-in input.
+`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and, unless `sharedAgentToken`
+is `false`, `DISPATCH_AGENT_TOKEN`, and nothing else, since the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
 a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret adds
@@ -1403,6 +1410,14 @@ Each refusal names `trustedProxyRanges` and the entry's index, and `clusterOnly`
 Unset, it renders nothing, and Dispatch trusts no proxy.
 An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
+`conversationFrameOrigins`, unset by default, lists the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), such as a dashboard that shows that page in a panel.
+It renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, the entries comma-joined in the order given with one trailing slash trimmed, in every mode that runs the app, right after `DISPATCH_TRUSTED_PROXY_RANGES`, or after the last of Dispatch's address settings where no range renders.
+That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_CONVERSATION_FRAME_ORIGINS`).
+Each entry is an `https` origin written as a browser writes it, on a host of none of Dispatch's own addresses (the canonical address, the front door's name, `servedOrigins` and `formerOrigins`, compared by name at any port), as Dispatch refuses to start on any other.
+Each refusal names `conversationFrameOrigins` and the entry's index, and `clusterOnly` refuses the input.
+Unset, it renders nothing, and the conversation page carries no frame protection, as before the input existed.
+An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, and sends no frame protection on any page.
+
 `loadBalancerSourceRanges` and `networkEndpointGroupName`, unset by default, describe the entrance that serves `publicOrigin` without the tailnet group, and each needs `publicOrigin`.
 Beside the tailnet group or in the sandbox each is refused,
 naming it. `loadBalancerSourceRanges` is the CIDRs the entrance reaches the app's pods from, which
@@ -1728,6 +1743,22 @@ server refuses at its boot; each refusal is a `core.InputError` naming `signingK
 and the position and generation it refuses. Rotating the key is three applies of this input,
 under [The pods](#the-pods).
 
+`sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
+`<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,
+the app's `envoy-dispatch` container reads and the `agentToken` output carries. `false` declares
+no random password `<hostname>-agent-token`, puts no `DISPATCH_AGENT_TOKEN` in the Secret
+`<hostname>-dispatch` or in any container, and makes the output `agentToken` the empty string, so
+Dispatch accepts no shared agent token and every caller presents a credential of its own: a
+personal token, a service-account token, a broker-issued token or a signed-in person's cookie.
+Unset or `true`, the component renders exactly what it rendered before the input existed. On a
+stack that has applied, turning it `false` deletes `<hostname>-agent-token` and rolls the app's
+pods, and an agent that still sends the former token gets `401`, as any unknown bearer does;
+turning it back generates a new token rather than the former one. An `envoyImage` whose
+`envoy-dispatch` still requires `DISPATCH_AGENT_TOKEN`, one built before the Dispatch release that
+makes the setting optional (its `envoy-dispatch settings` marks the setting required), refuses to
+start with the input `false`, so the app's pods never start: set it `false` only with an
+`envoyImage` that carries that release. `clusterOnly` refuses the input by name.
+
 `appCpu` and `appMemory` size the app Deployment's `envoy-dispatch` container, and `proxyCpu` and
 `proxyMemory` its `cloud-sql-proxy` sidecar: plain Kubernetes quantities (`2`, `1500m`; `8Gi`,
 `6144Mi`), each rendered as both its request and its limit. `appCpu` and `appMemory` are 1 CPU and
@@ -1807,7 +1838,7 @@ template does.
 `parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
 `DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
 Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it:
-`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges`.
+`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges` and `DISPATCH_CONVERSATION_FRAME_ORIGINS` with `conversationFrameOrigins`.
 With it Dispatch refuses a write that leaves a parent's status out of line with
 its children's, and at boot it runs the one-time fix of the parents and children that break the
 rule. The fix runs once per database, so turning the input off and on again runs nothing: a
@@ -2098,6 +2129,7 @@ tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
+a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
@@ -2268,32 +2300,42 @@ the listener dial `natsUrl` in their own cluster, and the front door serves the 
 alone.
 
 The app pod runs `envoy-dispatch` with the Cloud SQL Auth Proxy native sidecar, which listens only
-on `127.0.0.1:5432` with `--private-ip`. The listener pod runs `envoy-listener` alone, bound to
-`0.0.0.0:9020` rather than to loopback, so its API demands a bearer. It verifies the app's own
-projected service-account token: `ENVOY_OIDC_ISSUER` is the cluster's issuer (the
-`serviceAccountIssuer` output), `ENVOY_OIDC_AUDIENCE` the listener's own URL,
+on `127.0.0.1:5432` with `--private-ip`. The listener pod runs `envoy-listener` as its one
+container, bound to `0.0.0.0:9020` rather than to loopback, so its API demands a bearer. It
+verifies the app's own projected service-account token: `ENVOY_OIDC_ISSUER` is the cluster's
+issuer (the `serviceAccountIssuer` output), `ENVOY_OIDC_AUDIENCE` the listener's own URL,
 `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`, and `ENVOY_OIDC_ACCOUNTS` and
 `ENVOY_DISPATCH_PRINCIPAL` both `system:serviceaccount:<namespace>:<hostname>`, so that branch
-admits the app's account alone, and a send's role mark (the role a message for a `role:` route is
-sent for) is taken from that account alone. The app pod mounts that token, minted by the kubelet
-for the listener's URL with `expirationSeconds: 3600` and rewritten before it expires, read-only at
-`/var/run/secrets/envoy-listener/token`, which `ENVOY_ACCOUNT_TOKEN_FILE` names and Dispatch reads
-at every listener call. The component also generates a shared bearer, keeps it in the Secret
-`<hostname>-listener`, and gives it to the listener as `ENVOY_API_TOKEN` and to `envoy-dispatch`
-as `ENVOY_TOKEN`, which Dispatch presents only on a call with no role mark that the listener refused
-`401` on the account token twice: a listener of the release before this one verifies no account
-token, and the app does not wait for the listener's rollout (in the SOCKS5 mode the listener waits
-for the front door, which the app must come back without), so while both roll a new app pod can
-reach an old listener pod, and such a call is made again on the shared token rather than refused. A
-send for a `role:` route is never made on it: one an old listener refuses fails its attempt, which
-the delivery records. The listener runs as machine `<hostname>`, so the hub's user for this deployment
-sets `dispatchMachineId` to the component's `hostname`, or, with `natsAudience`, the broker's two
+admits the app's account alone, and every send's source `dispatch` and a send's role mark (the
+role a message for a `role:` route is sent for) are taken from that account alone. The app pod
+mounts that token, minted by the kubelet for the listener's URL with `expirationSeconds: 3600` and
+rewritten before it expires, read-only at `/var/run/secrets/envoy-listener/token`, which
+`ENVOY_ACCOUNT_TOKEN_FILE` names and Dispatch reads at every listener call. The component also
+generates a shared bearer, keeps it in the Secret `<hostname>-listener`, and gives it to the
+listener as `ENVOY_API_TOKEN` and to `envoy-dispatch` as `ENVOY_TOKEN`, which Dispatch presents
+only on a read or an unsubscribe that the listener refused `401` on the account token twice: a
+listener of the release before this one verifies no account token, and the app does not wait for
+the listener's rollout (in the SOCKS5 mode the listener waits for the front door, which the app
+must come back without), so while both roll a new app pod can reach an old listener pod, and such
+a call is made again on the shared token rather than refused. No send is ever made on it: one an
+old listener refuses fails its attempt, which the delivery records. The listener runs as machine
+`<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
+`hostname`, or, with `natsAudience`, the broker's two
 `dispatch/<hostname>/*` entries name it ([Inputs](#inputs-1)). Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
-outside Pulumi state. With `natsAudience` each mounts in its place the projected token of its own
+outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
+the component sets only the fields the add-on's documentation names: the volume's driver,
+`readOnly` and SecretProviderClass, and the class's `resourceName` and `path`. It sets no mode, file
+permission or group for the seed, since the managed add-on documents none, and the kubelet applies
+no `fsGroup` of its own to a read-only CSI volume (Kubernetes v1.36.5,
+`pkg/volume/csi/csi_mounter.go`, `supportsFSGroup`), so the file's owner, group and mode are
+whatever the managed driver gives, which nothing here measures. With the seed each pod runs
+`seed-stat` first, the app's before the proxy, which prints those attributes before
+`envoy-dispatch` or `envoy-listener` starts ([What a mounted seed shows](#what-a-mounted-seed-shows)).
+With `natsAudience` each mounts in its place the projected token of its own
 pod's ServiceAccount for that audience, `expirationSeconds: 3600`, rewritten by the kubelet before
 it lapses, read-only at `/var/run/secrets/envoy/nats-token`, which `NATS_SERVICE_TOKEN_FILE` names,
-and there is no seed. With
+and there is no seed and no `seed-stat`. With
 `agentSecretsUrl` set, the `envoy-dispatch` container alone also mounts its projected
 ServiceAccount token, read-only, at `/var/run/secrets/dispatch/agent-secrets-account-token`; with
 `azureEmbedKeySecret`, the Azure key at `/var/run/secrets/azure-embed/key`; with the keyless
@@ -2438,7 +2480,9 @@ an unchanged Secret never rolls a pod. The listener's bearer, `ENVOY_API_TOKEN` 
 `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update, and until both have, a call from the app to a
 listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
-output, so a consumer that hands it to its agents passes them the new value too.
+output, so a consumer that hands it to its agents passes them the new value too. With
+`sharedAgentToken: false` there is no such value: no Secret and no container carries
+`DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
 `<hostname>-tailnet-tls` carries no checksum: a renewed certificate rolls no pod.
 
 `DISPATCH_SIGNING_KEY` rotates by a roll too, but the variable holds a key set rather than one
@@ -2508,8 +2552,10 @@ Before an image update, run two of its subcommands against the database, neither
 `envoy-dispatch versions`, which says what its next boot would do with each recorded version and
 exits 1 where a version would be refused or has no file in that image. Each reaches the database
 as the app does, so run it in a one-off pod built from the app's own pod template: its account,
-its one init container (the Cloud SQL Auth Proxy sidecar), and `DATABASE_URL` as the app's
-container reads it. Run it with a login that may create pods in `<namespace>`, `IMG` the image by
+its Cloud SQL Auth Proxy sidecar, the init container `cloud-sql-proxy`, and `DATABASE_URL` as the
+app's container reads it. The one-off pod mounts none of the app's volumes, so it takes that init
+container alone and not the seeded app's `seed-stat`, which mounts the seed. Run it with a login
+that may create pods in `<namespace>`, `IMG` the image by
 its digest, and `RUN` either subcommand. The pod gets a name of its own (`generateName`), so a pod
 an earlier run left is never read as this one; nothing runs after a failed create; and once the
 pod exists, its logs and its exit code are printed and it is deleted:
@@ -2522,7 +2568,7 @@ P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IM
      metadata: {generateName: ("dispatch-" + $run + "-"), namespace: .metadata.namespace},
      spec: {serviceAccountName: $app.serviceAccountName, restartPolicy: "Never",
        activeDeadlineSeconds: 600, securityContext: $app.securityContext,
-       initContainers: $app.initContainers,
+       initContainers: [$app.initContainers[] | select(.name == "cloud-sql-proxy")],
        containers: [$app.containers[] | select(.name == "envoy-dispatch")
          | {name: $run, image: $img, command: ["/usr/local/bin/envoy-dispatch", $run],
             securityContext, env: [.env[] | select(.name == "DATABASE_URL")]}]}}' |
@@ -4382,6 +4428,67 @@ Viewer (`roles/secretmanager.viewer`) holds `check`'s permissions, `verify` also
 Manager Secret Accessor (`roles/secretmanager.secretAccessor`), and `generate` needs both and Secret
 Manager Secret Version Adder (`roles/secretmanager.secretVersionAdder`).
 
+### What a mounted seed shows
+
+Every pod of this module that mounts an nkey user seed as a file runs `seed-stat` first: the
+session listener of `gcp:ClusteredNatsHub` with a seed, and the app and the listener of
+`gcp:Dispatch` without `natsAudience`. A pod in the token mode mounts no seed and runs none.
+`seed-stat` is an init container that runs once, to its end, before the pod's other containers,
+the app's Cloud SQL Auth Proxy sidecar included. It takes from the container that reads the seed
+(`listener`, `envoy-dispatch` or `envoy-listener`) its image, by the digest the component deploys,
+its `resources` and its `securityContext` where it has one, so it runs as that reader's uid and
+groups and adds no image of its own. It mounts the seed's volume alone, read-only, where the
+reader mounts it, and sets nothing else: no environment, no probe and no `restartPolicy`. As the
+hub listener's pod renders it:
+
+```yaml
+initContainers:
+  - name: seed-stat
+    image: <the reader's image, by its digest>
+    command:
+      - /bin/sh
+      - -c
+      - |-
+        printf 'seed-stat reader uid=%s groups=%s\n' "$(id -u)" "$(id -G)"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' "$path" 2>/dev/null || printf 'seed-stat path=%s stat=failed\n' "$path"; done; exit 0
+      - seed-stat
+      - /var/run/secrets/envoy/nats-seed
+    resources: <the reader's resources>
+    securityContext: <the reader's securityContext; the Dispatch readers have none>
+    volumeMounts:
+      - name: nats-seed
+        mountPath: /var/run/secrets/envoy
+        readOnly: true
+```
+
+The command replaces the image's entrypoint. `/bin/sh` runs the one line with `seed-stat` as `$0`
+and each seed path as an argument after it, so a pod that mounts more seed files names each one
+there. The line reads no file's content, sets no shell option, and ends in `exit 0` whatever `stat`
+answers, so the container always succeeds and never holds its pod. It needs `sh`, `stat` and `id`,
+which the envoy image's last stage, `debian:bookworm-slim`, holds. It prints one line for itself and
+one for each path, the file read through the Secret volume's symlink to its target (`stat -L`):
+
+```text
+seed-stat reader uid=<uid> groups=<gid> <gid> …
+seed-stat path=<path> type=<file type> uid=<uid> gid=<gid> mode=<octal mode>
+seed-stat path=<path> stat=failed
+```
+
+The type is GNU `stat`'s `%F`, such as `regular file`, and can hold a space; the mode is `%a`,
+octal with no leading zero, such as `440`. The last form is a path it could not stat. Read the
+lines with `kubectl -n <namespace> logs <pod> -c seed-stat`, or in Cloud Logging under the
+container name `seed-stat`.
+
+`seed-stat` reports and decides nothing: the reader's own check of the file decides whether it
+starts. On the hub listener's Secret route, Kubernetes' source (v1.36.5,
+`pkg/volume/secret/secret.go` and `pkg/volume/volume_linux.go`, `changeFilePermission`) gives the
+file to root and to the pod's `fsGroup`, 999, and adds read for owner and group to its mode, which
+`defaultMode: 0440` already holds, so the seed's line should read
+`type=regular file uid=0 gid=999 mode=440` for a reader of uid 999 in group 999: a root-owned seed
+its non-root reader reads through its group, closed to group write and to others, the mount a reader
+that holds such a file to the mask `0027` accepts. This module renders that mount and does not
+measure it. On Dispatch's CSI route the component sets no mode, file permission or group
+([The pods](#the-pods)), and the line is the only record of what the managed driver gives.
+
 ## NATS authorization
 
 `core.Authorization` is a NATS server's nkey authorization: the users it knows by public key, what
@@ -4812,7 +4919,16 @@ user, so the deny covers that caller too, except on the two listeners whose user
 lane: the listener beside `envoy-dispatch`, which shares Dispatch's user, and the webhook listener.
 No grant can refuse that caller there, so the route refuses a topic under `notifications.dispatch.`
 or `notifications.github.` on every listener: it answers `400` naming the lane and publishes
-nothing.
+nothing. No grant reads an envelope's `source` either, and a session shows a message under source
+`dispatch` or `github` as that publisher's own, so the listener's routes refuse those sources on
+every topic: `/v1/messages/publish` answers `400` naming `source`, but for Dispatch's delivery of
+a post (`dispatch_post`) from Dispatch's own principal; `/v1/messages/send` answers `400` naming
+`source` for `github` and takes `dispatch` from the principal `ENVOY_DISPATCH_PRINCIPAL` names
+alone, answering every other caller `403` naming `source`. A Dispatch whose own listener names no
+`ENVOY_DISPATCH_PRINCIPAL`, or that presents no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or
+`ENVOY_ACCOUNT_GOOGLE_AUDIENCE`), therefore sends no direct message through the listener's send
+route. A message to a session that no store of the listener knows still goes, since Dispatch
+publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
 
 The deny alone does not stop a session on a shared host user from posing as Dispatch or as
 GitHub. The base entries keep the stream's create and update,
@@ -5778,8 +5894,8 @@ calls too), and its grant adds none of those calls, so the server refuses it the
 ## Changing the module
 
 `AGENTS.md` in this directory gives the rules every change and every component follows. Run each
-go command from `packages/envoy/infra`, whose own `go.work` binds this module and `packages/envoy`;
-`./...` from `packages/envoy` does not reach this module.
+go command from `packages/envoy/infra`, which the root `go.work` binds with the repository's other
+Go modules; `./...` from `packages/envoy` does not reach this module.
 
 ```bash
 gofmt -l .
