@@ -81,7 +81,7 @@ COPY --from=go-toolchain /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
-    && go version && gofmt -l /dev/null
+    && go version && printf 'package main\n' | gofmt
 # The root workspace is the module selector. As in worker.Dockerfile's go-modules stage, leave
 # the uncopied Pulumi and tools source modules out, while keeping their declared pin inputs.
 COPY go.work go.work.sum ./

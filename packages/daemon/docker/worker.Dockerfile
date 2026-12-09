@@ -488,7 +488,7 @@ WORKDIR /repo
 # module inputs in a reusable layer before copying the sources.
 COPY --from=go-toolchain /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
-RUN go version && gofmt -l /dev/null
+RUN go version && printf 'package main\n' | gofmt
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
