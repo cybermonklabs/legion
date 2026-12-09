@@ -7,7 +7,7 @@
     "name with that text, and the refusal is a failed job. Both lists together must name every",
     "scripts/e2e/*.sh of the tree, and e2e.yaml's select job fails when one is missing or extra.",
     "`apt` is what the job installs for that script alone, `bun` whether it needs bun and this",
-    "repository's node_modules, `omp` whether it needs the Oh My Pi .omp-pin names, which",
+    "repository's node_modules, `omp` whether it needs the Oh My Pi the omp row of .github/ci-tools.yaml names, which",
     ".github/actions/install-omp installs and the job names to the script as LEGION_OMP_PATH,",
     "`evidence_variable` the environment variable the script reads for its evidence directory",
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",
@@ -541,7 +541,7 @@
     },
     {
       "script": "leak-guard-image-job.sh",
-      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file of the worker_image filter (.github/ci-gates/worker-image.py), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
+      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file the worker image's build reads (its Bazel target's data), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
     },
     {
       "script": "leak-guard-image-probe.sh",

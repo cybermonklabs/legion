@@ -1,8 +1,8 @@
 // broker_test.go drives the client under dispatch_token_broker against the real secrets broker
 // (packages/envoy's own httptest server, mounted through ciphertest.NewRig) and a stand-in for
 // Dispatch that records what reaches it. It skips without BROKER_TEST_DATABASE_URL (the rig's own
-// skip), except on GitHub Actions, where the daemon's test job sets it and a skip would hide that
-// it stopped (newBrokerRig).
+// skip), except on GitHub Actions, where the rig fails rather than skips, since the job that runs
+// it sets the variable and a skip would hide that it stopped.
 //
 // It is the only file of this package that imports anything under github.com/sjawhar/envoy/...,
 // and only through the public facades, because Go's internal-package rule refuses this module an
@@ -28,17 +28,6 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 )
-
-// newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: the daemon-go job of .github/workflows/ci-job-daemon-go.yaml
-// names its Postgres service there, and a silent skip would let this test stop running unnoticed.
-func newBrokerRig(t *testing.T) *ciphertest.Rig {
-	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the daemon-go job of .github/workflows/ci-job-daemon-go.yaml names its Postgres service")
-	}
-	return ciphertest.NewRig(t)
-}
 
 type wireRequest struct {
 	Method, URL, Accept, Authorization, ContentType, Proof, Body string
@@ -83,7 +72,7 @@ func (d *recordingDispatch) last(t *testing.T) wireRequest {
 }
 
 func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	server := newRecordingDispatch(t)
 	const key, notice = "EXAMPLE-7", "Pull request checks are blocked."
 	target := server.URL + "/api/v1/issues/" + key + "/messages"

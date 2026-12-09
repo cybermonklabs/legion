@@ -18,11 +18,9 @@
 # panics on a file symlink that points outside the project (biomejs/biome#12984,
 # .github/ci-notes/ci.md#why-biome-is-pinned). Every case but the stand-in ones also links in
 # this repository's node_modules, so it runs the Biome that bun.lock pins. No case runs the check
-# over this repository's own tree: the root mise.toml's task check:biome does, which ci.yaml's
-# lint job runs on every change.
+# over this repository's own tree: the lint configuration's //.github/scripts:biome_tree_check does.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -111,7 +109,7 @@ check "counts the findings" "$(contains "$out" '^check-biome-tree: Biome skipped
 check "names no other file" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
 
 # The runner ends a workflow command's properties at `::` and splits them on `,`, so a file name
-# holding either must reach `file=` escaped, as ci_filter_coverage.py's escape_property writes it,
+# holding either must reach `file=` escaped, as check-workflow-files.sh's escape_property writes it,
 # or the annotation names another file.
 echo "case: a skipped file whose name holds ',' and '::' is annotated with that name escaped"
 root=$(fixture escaped)

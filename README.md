@@ -139,14 +139,15 @@ bun run docs:dev
 
 ## Development
 
-You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
-names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`, for the daemon's builds. `packages/envoy` has a workspace of its own
-(`packages/envoy/go.work`), so every go command run there selects the versions its own `go.mod`
-selects, as the Envoy image's build and the release builds do, and the daemon's requirements never
-raise them. `tools/` is a module of its own workspace (`tools/go.work`); the TypeScript packages
-and the documentation site are Bun workspaces of the root `package.json`.
+You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
+Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
+The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra` and `tools/`,
+so each resolves the same version of every module it shares with another. Its `replace` holds
+`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
+(`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
+documentation site are Bun workspaces of the root `package.json`.
 
 ```sh
 bun install                                                  # every workspace
@@ -162,6 +163,10 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
+bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
+bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
+bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
+bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
@@ -212,10 +217,9 @@ set, to CI. It names no other whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
 place of those heavy runs to the project's deployment instructions. These whole runs leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
-back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
-jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
-touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
-in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
+back, in the merge queue. CI runs the lanes of `packages/dispatch`'s `test` script as targets of
+`packages/dispatch/BUILD.bazel` in its shard jobs, which start a Postgres and hand its address to
+each test as `LEGION_TEST_PG_DSN` (`.bazelrc`'s ci configuration). Where the project's deployment instructions
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 
@@ -298,9 +302,9 @@ skills, and `CONTRIBUTING.md` the pull request process. The documentation site's
 Apache License 2.0; see [LICENSE](LICENSE). Code copied from other projects keeps its own license in
 a `LICENSE` file beside it.
 
-Every artifact this repository ships — each release, and the documentation site, which the
-`.github/workflows/docs-pages.yaml` builds and deploys on a push to `main` whose change selects
-the `docs` build rather than on a release — carries the licenses of the third-party
+Every artifact this repository ships — each release, and the documentation site, which
+`.github/workflows/docs-pages.yaml` builds and deploys on each push to `main` rather than on a
+release — carries the licenses of the third-party
 code in it, written at build time from what the build included, and the build fails when a
 dependency's license cannot be determined:
 

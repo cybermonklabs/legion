@@ -1,0 +1,70 @@
+load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test")
+
+# The shared target-pattern / `bazel query` module and the script beside it: affected.sh asks
+# bazel-diff which test targets a change reaches (no job runs it any more), and bazel_patterns.py
+# is imported by bazel/coverage-list.py and the CI checks.
+exports_files(
+    [
+        "affected.sh",
+        "bazel_patterns.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
+# hold (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip): each
+# shape of a run's record, the lines of the first daily run's logs and records that only a log
+# shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
+# Lake library, a Bun file with no test case, a shell harness a step runs by its path), the head's
+# graph over a .github/ci/configurations.json the harness writes, with a stand-in Bazel that
+# answers its queries from testdata/coverage-list/bep/query.jsonl, and --compare over lists and
+# checkouts the harness writes.
+harness_test(
+    name = "coverage_list_test",
+    src = "coverage-list.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "coverage-list.py",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/coverage-list/**"]),
+)
+
+# Job test: bazel/cache-fill.sh's platforms and repository verbs over a fixture
+# .github/ci/configurations.json and a stand-in Bazel, holding one shared repository cache per OS
+# and architecture.
+harness_test(
+    name = "cache_fill_test",
+    src = "cache-fill.test.sh",
+    data = [
+        "cache-fill.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# The lint configuration's "Check every test file is in a Bazel test target": test-inventory.sh over
+# every file git tracks, which it holds to the srcs and data of the graph's test targets that it
+# asks Bazel for, through a server of its own (bazel/sh/nested-bazel.sh), so it runs in the
+# checkout. Manual, so it runs where the lint configuration names it.
+harness_test(
+    name = "test_inventory",
+    timeout = "long",
+    src = "test-inventory.sh",
+    checkout = True,
+    data = ["//:tree"],
+    env = NESTED_BAZEL_ENV,
+    env_inherit = NESTED_BAZEL_ENV_INHERIT,
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

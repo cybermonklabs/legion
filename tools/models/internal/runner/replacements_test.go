@@ -229,7 +229,12 @@ func TestPatchedWorkspaceVersion(t *testing.T) {
 
 func TestActualNestedModelCommand(t *testing.T) {
 	s, m := replacementFixture(t)
-	source, err := filepath.Abs("../../../..")
+	// The repository is the checkout, found from the directory the tests run in (TestMain).
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := manifest.Root(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

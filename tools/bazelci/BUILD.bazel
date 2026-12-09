@@ -1,0 +1,33 @@
+# Captured logs, artifact pairs and API responses shared by the cache readers' tests.
+# The capture workspaces are independent workspaces, excluded by //.bazelignore.
+filegroup(
+    name = "fixtures",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//tools/bazelci:__subpackages__"],
+)
+
+# Captured native invocation and browser-free Playwright fixture for the packed-report harness.
+filegroup(
+    name = "browser_report_fixtures",
+    srcs = glob([
+        "testdata/bazel/cold/**",
+        "testdata/capture-playwright/**",
+    ]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+filegroup(
+    name = "shard_run_fixtures",
+    srcs = glob([
+        "testdata/bazel/cold/**",
+        "testdata/bazel/remote-hit/**",
+    ]),
+    visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

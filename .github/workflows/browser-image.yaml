@@ -1,0 +1,135 @@
+name: Browser Image
+
+on:
+  # CI builds and probes through //:browser_image in its existing shard configuration.
+  # Only browser-image-publish.yaml calls this workflow, exporting an OCI archive on main.
+  workflow_call:
+    inputs:
+      export:
+        description: Export browser-image-oci for the main-only publisher
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      digest:
+        description: The exported image's manifest digest, empty unless export is true
+        value: ${{ jobs.build.outputs.digest }}
+      tag:
+        description: The digest-derived row tag
+        value: ${{ jobs.build.outputs.tag }}
+      recipe-tag:
+        description: The recipe lookup tag, not publication proof
+        value: ${{ jobs.build.outputs.recipe-tag }}
+      registry:
+        description: The package from .github/ci-images.yaml
+        value: ${{ jobs.build.outputs.registry }}
+      source:
+        description: The recipe SHA-256 written into the image label
+        value: ${{ jobs.build.outputs.source }}
+
+# No publication scopes. The build reads this repository and exports its artifact.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # Four step limits (3 + 2 + 2 + 2 minutes), plus one minute for setup and cleanup.
+    timeout-minutes: 10
+    env:
+      # A local Docker export name, never a registry input.
+      BROWSER_CANDIDATE: browser-candidate:${{ github.sha }}
+    outputs:
+      digest: ${{ steps.export.outputs.digest }}
+      tag: ${{ steps.export.outputs.tag }}
+      recipe-tag: ${{ steps.export.outputs.recipe-tag }}
+      registry: ${{ steps.row.outputs.registry }}
+      source: ${{ steps.row.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the package and the recipe hash
+        id: row
+        run: |
+          output=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+          import yaml
+          from ci_images import BUILD_WORKFLOW, recipe_sha256
+          print(f"registry={yaml.safe_load(open('.github/ci-images.yaml'))['registry']}")
+          print(f"source={recipe_sha256('.github/docker/browser.Dockerfile', BUILD_WORKFLOW)}")
+          PY
+          )
+          printf '%s\n' "$output" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
+          cleanup: false
+          # Disable event-payload provenance in the builder as well as on the image.
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # Every call builds. Registry labels never decide whether a candidate build runs.
+      - name: Build
+        id: build
+        # Includes Docker loading: observed lower bound 120 s, plus 15%, rounded up.
+        timeout-minutes: 3
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          # The metadata file otherwise includes the GitHub event even with provenance false.
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .github/docker
+          file: .github/docker/browser.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          labels: legion.browser-image.source-sha256=${{ steps.row.outputs.source }}
+          # Docker loading is required for the probe. Only main's publisher needs an OCI export.
+          outputs: |
+            type=docker,name=${{ env.BROWSER_CANDIDATE }}
+            ${{ inputs.export && format('type=oci,dest={0}/browser-image.oci.tar', runner.temp) || '' }}
+          # No cache-from or cache-to: an untrusted build must not seed main's image layers.
+
+      - name: Probe the image
+        # 2 s measured on the export run, rounded to the two-minute floor.
+        timeout-minutes: 2
+        run: bash .github/scripts/browser-image.sh probe
+
+      - name: Record the exported image
+        id: export
+        if: inputs.export
+        # One index.json read of the archive, under one second measured: two-minute floor.
+        timeout-minutes: 2
+        shell: bash
+        env:
+          ARCHIVE: ${{ runner.temp }}/browser-image.oci.tar
+          SOURCE: ${{ steps.row.outputs.source }}
+        run: |
+          digest=$(tar -xOf "$ARCHIVE" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else error("index.json names \(.manifests | length) manifests, and this build exports one image") end')
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$ARCHIVE's index.json names no single sha256 manifest"
+            exit 1
+          fi
+          tags=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts DIGEST="$digest" python3 -c '
+          import os
+          from ci_images import BUILT, recipe_tag, row_tag
+          dockerfile = ".github/docker/browser.Dockerfile"
+          print(row_tag(BUILT, dockerfile, os.environ["DIGEST"]), recipe_tag(dockerfile, os.environ["SOURCE"]))
+          ')
+          read -r tag recipe_tag <<<"$tags"
+          printf 'digest=%s\ntag=%s\nrecipe-tag=%s\n' "$digest" "$tag" "$recipe_tag" >> "$GITHUB_OUTPUT"
+          echo "$digest"
+
+      - if: inputs.export
+        # 11 s measured for 1,168,124,416 bytes, plus 15%: two-minute floor.
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-image-oci
+          path: ${{ runner.temp }}/browser-image.oci.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

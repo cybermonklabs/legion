@@ -20,7 +20,6 @@
 # answer back to the standard one after every run, so a case reads no other case's fixture.
 #
 # Run from anywhere: .github/scripts/priority-conflicts.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

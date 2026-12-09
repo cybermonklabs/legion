@@ -5,8 +5,8 @@
 // incident takes in a private alert channel: a bot's message, no mention of the app, which Envoy
 // publishes on `notifications.slack.<team>.<channel>.message`. Every id in it is invented.
 //
-// The rows run only with LEGION_E2E_ENVOY_STACK=1, which the envoy-session-stall job sets
-// (`.github/workflows/ci-job-envoy-session-stall.yaml`): they build the stack with Go.
+// The rows run only with LEGION_E2E_ENVOY_STACK=1, which the configuration arm64-envoy-stacks of
+// `.github/ci/configurations.json` sets: they build the stack with Go.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";

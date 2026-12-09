@@ -26,9 +26,9 @@ import { listing, projectArguments, retained } from "./playwright-listing";
  * row's surface carries (`cannotCarry`), so a rendered row whose text is no record must say it
  * carries no question id, or its driver would hold it to a `#id` that names nothing there; and
  * a row that names a form it cannot carry must say why, or the list would let a surface off a
- * form with nothing a reader could check. And the references lane names its spec files one by
- * one, so a reading spec it does not name would pass every rule above and run on no pull
- * request.
+ * form with nothing a reader could check. The references arm still lists these spec files one
+ * by one, and this gate holds that list to every reading spec; no target runs that arm now,
+ * since the full lane holds all its rows.
  *
  * A row drawn through the plain-text projection has no driver here, since the walk drives the
  * rendered rows alone: it names the test that proves it instead (`proof`), and that test must be
@@ -36,10 +36,9 @@ import { listing, projectArguments, retained } from "./playwright-listing";
  * and fails one that names no proof (`web/src/features/refs/surface-lists.test.ts`).
  */
 
-/** The project the references lane runs the reading specs in (the `references)` arm of
- *  `.github/scripts/dispatch-browser-shard-suite.sh`), and the file filter that names those specs
- *  and no other: Playwright matches it against each spec's path, where `inbox-reading-pane.e2e.ts`
- *  holds `reading-` but not `e2e/reading-`. */
+/** The Chromium project in which the full lane runs every reading spec, and the file filter
+ *  that names those specs and no other: Playwright matches it against each spec's path, where
+ *  `inbox-reading-pane.e2e.ts` holds `reading-` but not `e2e/reading-`. */
 const READING_LISTING_ARGUMENTS = [...projectArguments(["chromium"]), "e2e/reading-"];
 
 /** What a driver drives: the id its title starts with, before the colon - a row's surface, or a
@@ -281,7 +280,7 @@ test("a proof is held to a test its file declares and runs", () => {
 });
 
 test(
-  "the references lane runs every reading spec",
+  "the references arm lists every reading spec",
   async () => {
     const lane = new Set(referencesLaneFiles());
     const unrun = [...new Set((await drivers).map((driver) => `e2e/${driver.file}`))].filter(

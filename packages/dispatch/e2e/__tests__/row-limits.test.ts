@@ -435,6 +435,65 @@ test("a row that polls with whether or eventually states a rowLimit of the short
   expect(realRefused.filter((refusal) => polling.includes(refusal.limit))).toEqual([]);
 });
 
+// `hostGate` of `@legion/test-fixtures/host-tools` answers a gate whose `test` hands its name, its
+// body and its third argument to `bun:test`'s `test`, or to `test.skip` where the gate skips, so
+// a row declared through a gate waits and states its limit as a row of `test` does. The plant
+// imports the maker under a name of its own, `needs`, and binds the gate to `database`, so this
+// row fails on a reading that matched the word `hostGate` or `gate`: a row that polls with
+// `eventually` and states no limit, refused, and one under `rowLimit("short")`, read with the
+// short bound, which passes.
+test("a row declared through a host gate is read like a row of `test`", () => {
+  const root = mkdtempSync(join(tmpdir(), "row-limits-gate-"));
+  try {
+    const file = "__tests__/gated.test.ts";
+    mkdirSync(join(root, "__tests__"));
+    writeFileSync(
+      join(root, file),
+      [
+        'import { hostGate as needs } from "@legion/test-fixtures/host-tools";',
+        'import { eventually, rowLimit } from "./bounded-subprocess";',
+        'const database = needs({ skipFor: ["psql"] });',
+        'database.test("polls", () => eventually("a state", () => false));',
+        "database.test(",
+        '  "polls under rowLimit",',
+        '  () => eventually("a state", () => false),',
+        '  rowLimit("short")',
+        ");",
+        "",
+      ].join("\n")
+    );
+    const limits = limitsOfFiles(root, [file]);
+    expect(limits).toEqual([
+      {
+        file,
+        line: 4,
+        stated: undefined,
+        kind: "row",
+        title: '"polls"',
+        waitsFor: ["`eventually`"],
+        bound: "short",
+      },
+      {
+        file,
+        line: 8,
+        stated: { text: 'rowLimit("short")', reason: "", fromBounds: true, total: 90_000 },
+        kind: "row",
+        title: '"polls under rowLimit"',
+        waitsFor: ["`eventually`"],
+        bound: "short",
+      },
+    ]);
+
+    const refused = refusedLimits(limits);
+    expect(refused.map((refusal) => refusal.limit.line)).toEqual([4]);
+    expect(refused[0].why).toStartWith(
+      `${file}:4 the row "polls" waits for \`eventually\` and states no limit`
+    );
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
 // Bun applies a file's own `setDefaultTimeout` to every row and hook registered after the call,
 // so a `rowLimit` there is the limit of each waiting row after it that states none, and a number
 // there is not. The file is planted in a scratch directory, its row after the call, because the
@@ -554,11 +613,11 @@ test("a row that awaits a name assigned to a listing waits for that listing", ()
 
   const refused = refusedLimits([planted(149), planted(151), planted(160), planted(168)]);
   expect(refused.map((refusal) => refusal.limit.line)).toEqual([151, 168]);
-  expect(refused[0].why).toStartWith(
+  expect(refused[0]?.why).toStartWith(
     `${fixture}:151 the row "a row that awaits an assigned listing and states no limit" waits ` +
       "for `assigned` (which waits for `listing`) and states no limit"
   );
-  expect(refused[1].why).toStartWith(
+  expect(refused[1]?.why).toStartWith(
     `${fixture}:168 the row "a row that awaits an assigned listing under the short bound" stops ` +
       'at boundedBy("short"), 90000 ms, and waits for `assigned` (which waits for `listing`), ' +
       'under the `listing` bound of 360000 ms: the row needs `rowLimit("listing")`'

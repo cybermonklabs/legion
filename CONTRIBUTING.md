@@ -8,10 +8,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's own generator selects it against the queue's base.
-  Add a `lane:<output>` label, which runs that one slow suite on the pull request, only for a need the pull request's body names: a `ci_check` of the issue names its job, a test only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the queue.
-  No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and to run them all on a head once, dispatch the workflow by hand (`gh workflow run ci.yaml --ref <branch>`).
-  `.github/ci-notes/ci.md` says when to take a lane label off.
+- Every merge-group run requests every required target, including build-only targets.
+  An ordinary pull-request run requests the configured targets except the sixteen held-back slow suites and the worker image's targets.
+  A `lane:<suite>` label enables that suite's held-back targets; a trusted approval of a large pull request requests every held-back suite.
+  No label, lane or approval adds the worker image's targets to a pull request's run; a merge group requests them.
+  The remote cache decides which requested targets run, with the same flags and keys in each event.
+  `.github/ci-notes/ci.md` lists the lanes, their request rules and the cache contract.
 
 - The lint checks are the eight check tasks of the root `mise.toml`: `check:census`, `check:tool-pins`, `check:shellcheck`, `check:biome`, `check:gofmt`, `check:golangci-boundaries`, `check:actionlint` and `check:guide-line-breaks`.
   `mise run check:fast` runs all of them in a checkout, after the preparation in `README.md` ("Development").
@@ -40,5 +42,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Changing Bun, a CI image (copied or built here) or a CI tool follows the order in `.github/ci-images.yaml`'s header.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
+
+- A package that code imports goes in the manifest of the workspace whose directory holds the importing file, and code under `scripts/` takes it from `scripts/package.json`; an inline `bun -e` that imports one runs from that workspace's directory.
+  The root `package.json` lists no runtime dependency and pins `@types/bun` to one exact version: Bun's isolated install links into a workspace's `node_modules` only what its own manifest lists, and a Bun target holds of another workspace's manifest only its read fields (`docs/testing.md`, "Running tests with Bazel").
 
 - Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.

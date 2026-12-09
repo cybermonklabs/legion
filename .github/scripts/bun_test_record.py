@@ -1,8 +1,9 @@
 """The record a bun test run of ci.yaml's run leaves, and the one rule that says when it is whole.
 
-Every bun test command of ci.yaml's run runs under WRAPPER (.github/scripts/bun_test_run.py). It
-writes, under `$RUNNER_TEMP/REPORTS_DIR/` at the path of the working directory followed by the
-run's name and REPORT (`packages/pi-shared/test.xml`; at the repository's root, `<name>.xml`):
+Every bun test command of ci.yaml's run runs under WRAPPER (.github/scripts/bun_test_run.py), which
+bazel/bun/runner.sh runs each bun_test target's command under. The wrapper writes, under
+`$RUNNER_TEMP/REPORTS_DIR/` at the path of the working directory followed by the run's name and
+REPORT (`packages/pi-shared/test.xml`; at the repository's root, `<name>.xml`):
 
   <report>.run   the command, before bun starts;
   <report>.t     the run's -t pattern, before bun starts, when it has one;
@@ -18,13 +19,16 @@ run's name and REPORT (`packages/pi-shared/test.xml`; at the repository's root, 
                  DRAIN_SECONDS before the wrapper reached the block);
                  and, when bun could not start, "start", why.
 
-runs() finds a directory's runs, and report_of() names one. The job's step named UPLOAD_STEP
-(UPLOAD_ACTION) uploads that directory as the artifact `PREFIX<the job's check run id>`.
+runs() finds a directory's runs, and report_of() names one. bazel/bun/runner.sh copies a bun_test
+target's report alone to the target's test.xml. Before ci.yaml ran its bun tests as Bazel
+targets, the job's step named UPLOAD_STEP (UPLOAD_ACTION) uploaded that directory as the artifact
+`PREFIX<the job's check run id>`.
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to the wrapper, with a report name NAME matches, every such job to that step, and
-the action's own upload to PREFIX and REPORTS_DIR. These names have this one spelling: the wrapper,
-the rule, the reader (bun_test_reports.py) and ci_job_reads.py import them from here, and rule 10
-holds the action's copy of the two to them.
+the action's own upload to PREFIX and REPORTS_DIR. The wrapper, the rule and the reader
+(bun_test_reports.py) import these names from here, and rule 10 holds the action's copy of the two
+to them. bazel/bun/runner.sh spells the path of the report it copies with a copy of REPORTS_DIR
+and REPORT, and the runner's cases of bun_test_reports.test.sh hold that path to the wrapper's.
 
 The rule. A run, found by its `.run` marker or by its report, is whole, and its report's tests are
 every test bun ran in it, exactly when:
@@ -52,10 +56,8 @@ read_run gives a run's tests as rows and its reasons, each starting `clause N:`:
 clause the run breaks, but clause 4, which gives one for each failed entry. Clauses 4 and 5 are
 read only from a report clause 2 accepts, and clauses 3 and 5 only from a `.exit` clause 1
 accepts. The reader prints each reason as an `unknown` line beside the rows, and exits 1; the
-wrapper exits 1 when bun exited 0 and its run breaks a clause. This fails the step for a plain
-run. For a run `.github/scripts/harness-pool.sh` starts, the step that queues it passes. The
-pool's wait step reports the wrapper's verdict, names the suite, and fails if the wrapper
-exits 1.
+wrapper exits 1 when bun exited 0 and its run breaks a clause, which fails the step or the
+bun_test target.
 
 Everything under REPORTS_DIR is written by the run's own tests too, if they choose: an artifact is
 untrusted input. So a `.t` is matched as a literal substring, never compiled, and the reader

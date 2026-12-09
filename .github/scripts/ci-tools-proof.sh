@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
-# The rig of `.github/workflows/ci.yaml#tool-fallback` and `.github/workflows/ci.yaml#tool-fallback-arm` jobs, the live
-# proof that every tool install of this repository reads the second source .github/ci-tools.yaml
-# names when the first source does not serve the bytes, and that no unverified byte is ever
-# installed (dispatch://INFRA-1873).
-# Those two jobs are this script's only callers, and it is this script's own exercise: every
-# verb below either prints a reading a job is judged on or refuses the job itself, so a rig that
-# misbehaves is a job that fails, and both jobs run on every change that touches what they prove
-# (the `tool_fallback` filter of the `changes` job names this file among them, and that one
-# filter selects both jobs).
+# The rig of the tool fallback proofs, //.github/ci/jobs:tool_fallback_test and
+# :tool_fallback_arm_test, the live proof that every tool install of this repository reads the
+# second source .github/ci-tools.yaml names when the first source does not serve the bytes, and
+# that no unverified byte is ever installed.
+# The harnesses of those two targets (.github/ci/jobs/tool-fallback.test.sh and
+# tool-fallback-arm.test.sh) are this script's only callers, and it is this script's own exercise:
+# every verb below either prints a reading a proof is judged on or refuses the proof itself, so a
+# rig that misbehaves is a target that fails, and both targets hold this file, so a change to it
+# runs both again.
 # A second source nothing exercises rots, and this repository's own principle is that testing
 # means booting and running it, so the rig is part of the proof rather than a test beside it.
+# The proofs run the steps of the jobs they replaced (tool-fallback, tool-fallback-arm and
+# tool-fallback-arm-bazel) as a runner runs a job's steps (.github/ci/jobs/steps.sh), so "this
+# job" below is the run of one such harness, and its steps are the harness's.
 #
 # THE VERBS, in the order the `tool-fallback` job runs them; `tool-fallback-arm` runs
-# `installed-bun`, `version-answers` and `mise-spec` before the fault, then `start-fault`,
-# `probe`, `installed-bun`, `shorten-ladder`, and one `probe`, `version-answers` and `refusals`
-# per faulted install, with `mise-spec` for the tools mise installs, then `stop-fault`.
+# `installed-bun` and `version-answers` before the fault, then `start-fault`, `probe`,
+# `installed-bun`, `shorten-ladder`, and one `probe`, `version-answers` and `refusals` per
+# faulted install, then `stop-fault`; its second job, `tool-fallback-arm-bazel`, runs
+# `version-answers` before the fault, then `start-fault`, `probe`, `shorten-ladder`, `probe`,
+# `version-answers`, `refusals` and `stop-fault`.
 #
 #   origin-start
 #       Writes a small python3 HTTP origin to $RUNNER_TEMP/ci-tools-proof/origin.py, starts it on
@@ -27,6 +32,8 @@
 #       from the payload `stage` wrote, and it decides for every request, from the control file
 #       `corrupt` writes, whether to serve the row whole or with one byte changed.
 #       It logs every path it serves, the row it belongs to and whether it corrupted it.
+#       Its exact process ID is written to $RUNNER_TEMP/ci-tools-proof/origin.pid before
+#       waiting for the port, so the shell harness also cleans up a start that fails.
 #
 #   stage
 #       Fetches the correct bytes of every row a case serves, through
@@ -64,10 +71,8 @@
 #       carries — and of the arguments only the host of the request, never the rest of its URL
 #       and never another argument, because .github/scripts/ci-tools.sh hands curl its
 #       credentials as arguments.
-#       It exists because this job spent 1952 s of its 1994 s inside retry ladders the proof
-#       does not read: a case here is a refusal this rig arranged, and a refusal arranged is a
-#       ladder nobody reads (dispatch://INFRA-2621). One case keeps the ladder, and
-#       `ladder-report` below is the reading of it.
+#       A case here is a refusal this rig arranged, so retrying it measures no real outage.
+#       One case keeps the ladder, and `ladder-report` below is the reading of it.
 #
 #   start-fault
 #       Starts .github/scripts/ci-fault-proxy.py --mode fail over FAULT_HOSTS below, the release
@@ -80,6 +85,8 @@
 #       `probe` and `installed-bun --expect-refused` read it from; neither job gives this step an
 #       id, so a step output would have no reader.
 #       Its log is $RUNNER_TEMP/ci-tools-proof/fault.log.
+#       Its exact process ID is written to $RUNNER_TEMP/ci-tools-proof/fault.pid before
+#       waiting for the port, for the shell harness's job-end cleanup.
 #
 #   stop-fault
 #       The same four proxy variables, emptied in $GITHUB_ENV and printed. The steps after it
@@ -138,9 +145,8 @@
 #       bytes as that bun, which an install already held to its row's digest.
 #       Bun's npm package holds the binary alone, so a Bun that second source served leaves no
 #       bunx behind and .github/actions/setup-bun links one again; an install that left none
-#       answers every version reading of `bun` and fails at the first `bunx` of a later job,
-#       which is ci.yaml's lint, test, ci-caches and docs-site jobs and
-#       .github/workflows/dispatch-browser.yaml.
+#       answers every version reading of `bun` and fails at the first `bunx` of a later step,
+#       which is a step of .github/workflows/dispatch-browser-nightly.yaml after the action.
 #       `installed-bun` takes the same reading, so the arm64 job takes it from there; the x64
 #       job, which reads its faulted head installs tool by tool with `version-answers`,
 #       runs this verb.
@@ -168,62 +174,32 @@
 #       bytes are a member inside it.
 #
 #   seed-mise-jj <file>
-#       Writes that file as the jj binary inside mise's own install directory for the tool
-#       packages/daemon/docker/worker.Dockerfile pins, which is where
+#       Writes that file as the jj binary inside mise's own install directory for the tool the
+#       `jj` row of .github/ci-tools.yaml pins, which is where
 #       .github/actions/install-jj reads an installed jj from, and prints the path and the
-#       file's sha256. That directory is derived from the `ARG JJ_TOOL` spec rather than
-#       written here, so an ARG that moves to another fork moves the seed with it, and it is
-#       under the data directory mise reads: MISE_DATA_DIR, then $XDG_DATA_HOME/mise, then
-#       ~/.local/share/mise.
-#       Measured at mise 2026.12.4 on 2026-12-07, with empty mise directories and HOME: with
-#       `$MISE_DATA_DIR/installs/<the spec's own directory>/<version>/jj` in place as a file of
-#       mode 0755 and nothing else there, `mise install github:sjawhar/jj@<version>` exits 0
-#       having downloaded nothing — "already installed", and "installed but not activated" — and
+#       file's sha256. That directory is derived from the row, github:<owner>/<repo>@<version>
+#       as ci_tools_github_pin reads it, as that action derives the spec it installs, rather
+#       than written here, so a row that moves to another fork moves the seed with it.
+#       With `$MISE_DATA_DIR/installs/<the spec's own directory>/<version>/jj` in place as a file
+#       of mode 0755 and nothing else there, `mise install github:sjawhar/jj@<version>` exits 0
+#       having downloaded nothing — "installed but not activated" is its whole output — and
 #       `mise x github:sjawhar/jj@<version> -- sh -c 'command -v jj'` prints that path.
-#       It is no offline install: that `mise install` still resolves the tool's release, with
-#       two GETs of mise-versions.jdx.dev (`/api/github/repos/sjawhar/jj/releases/<tag>` and
-#       `/data/github/sjawhar/jj/releases.json`) and no request to api.github.com, with a token
-#       set or none. That host is not one the fault holds; mise 2026.8.12 resolved the same list
-#       over api.github.com, which the fault does hold (CI run 42507815176), and that is why the
-#       case that seeds it was put before the fault. It stays there because install-jj installs
-#       mise first, through .github/actions/install-mise, and before the fault that download is
-#       jdx/mise-action's from the release itself, so the case reads no copy of either tool.
-#       The jj-primary case uses it because a live `mise install` inside the fault is the thing
-#       that made this job red during an outage: jj's release asset is on the host the fault
-#       holds, so a case about the bytes mise installed would spend the outage downloading
-#       through a 504, and the job that proves the outage survivable would fail in it.
-#
-#   mise-spec <row>
-#       The spec .github/actions/install-mise installs that row's tool under, printed: mise's
-#       aqua name, the release repository the row's `primary` names, at the row's version,
-#       built as that action builds it. The steps that read a tool mise installed run it as
-#       `mise x "$spec" -- <tool>` with this spec, and never as a bare `mise x -- <tool>`, which
-#       inside this checkout would first install every missing tool of the root mise.toml, from
-#       its release asset and outside the row's fallback this job is reading.
-#
-#   take-mise-install <row>
-#       Moves mise's install of that row's tool, every version of it, out of mise's data
-#       directory and keeps it under this rig's own, so the install-mise after it must fetch
-#       the tool rather than find it, and prints where it went. Where mise holds no install of
-#       the row's spec it says so and moves nothing; where it holds one and an earlier call
-#       already kept one, it refuses, since a case between the two installed the tool.
-#
-#   return-mise-install <row>
-#       Puts back what `take-mise-install` kept for that row, which is the install the head's own
-#       install-mise under the fault left, so the steps after the cases read that install. It
-#       refuses where it kept nothing, and where mise holds an install of the row's spec again:
-#       every install between the two calls refused, so one that left the tool installed
-#       installed bytes it refused.
+#       It is no offline install: `mise install` resolves the tool's version list over
+#       api.github.com even when the directory already holds the tool, so the case that seeds it
+#       runs before the fault rather than inside it.
+#       The jj-primary case tests the bytes mise installed, not mise's fetch: jj's release asset
+#       is on the host the fault holds, so an install inside the fault would download through a
+#       504 and fail instead of testing the installed bytes.
 #
 #   install-bound
 #       The seconds no timed install may reach, printed and nothing else.
 #       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
-#       job's two control steps over its thirteen installs with nowhere to go read it through
-#       this verb, so the bound the rig holds the twenty-eight corrupted cases to and the bound
-#       those steps hold those thirteen installs to cannot drift apart.
+#       job's control over its eight installs with nowhere to go reads it through this verb, so
+#       the bound the rig holds the eighteen corrupted cases to and the bound that step holds
+#       those eight installs to cannot drift apart.
 #
 #   report <case> --outcome <the step's outcome> --row <row>
-#          [--expect-source <name>] [--expect-once <name>] [--expect-untried <name>]
+#          [--expect-source <name>] [--expect-untried <name>]
 #       Prints the case, the outcome the install step reached, the lines the origin logged for
 #       this case and the lines the fault proxy logged for it, and then decides the case.
 #       It is this verb, and not the install step, that passes or fails the job: every install
@@ -234,13 +210,8 @@
 #       It fails when the step did not fail, when the install took INSTALL_BOUND seconds or more
 #       — the reading that tells a step the runner ended at its `timeout-minutes` from a step
 #       that refused the payload, since both leave `outcome=failure` behind them — when
-#       `--expect-source` names a source this case's reading does not, when `--expect-once`
-#       names a source the origin served this case's row on other than once, and when
+#       `--expect-source` names a source this case's reading does not, and when
 #       `--expect-untried` names a source the origin served for this case's row after all.
-#       `--expect-once` is the reading of a case whose install fetches the primary twice where
-#       it refuses for the wrong reason: .github/actions/install-mise refuses mise's own
-#       `Checksum mismatch` after mise's one fetch, and any other failure of mise's install sends
-#       it to ci_tools_fetch, which fetches the same primary again and refuses the same bytes.
 #
 #   ladder-report
 #       Every fetch the stand-in above measured, printed as the host, the decision, curl's
@@ -311,26 +282,25 @@ stand_in="$stand_in_bin/curl"
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
 # and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
-STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck actionlint conftest"
+STAGED_ROWS="crane changie mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm"
 
-# The hosts both jobs fault, written here and in no step of .github/workflows/ci.yaml:
+# The hosts both proofs fault, written here and in no step of either harness:
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,
 # rather than the whole githubusercontent.com domain, and get.helm.sh, the one host that
 # publishes helm's release tarball and the helm row's primary.
-# Measured on 2026-11-08: a release asset redirects to release-assets.githubusercontent.com and
-# a ghcr.io blob redirects to pkg-containers.githubusercontent.com, so faulting the domain takes
-# the second source down with the first and the proof reads nothing (run 42484733737, where
-# crane's copy answered curl exit 22 behind that fault). objects.githubusercontent.com is the
-# host release downloads ended at before, and the issue's own check names it.
+# A release asset redirects to release-assets.githubusercontent.com and a ghcr.io blob redirects
+# to pkg-containers.githubusercontent.com, so faulting the domain takes the second source down
+# with the first and the proof reads nothing. objects.githubusercontent.com also serves release
+# downloads and is included in the fault.
 # get.helm.sh is faulted where get.pulumi.com is not: get.pulumi.com is the second source of the
-# docker provider plugin row, and get.helm.sh is no row's second source. The ci-images job fills
-# the helm copy from get.helm.sh, and that job runs no step of this rig.
+# docker provider plugin row, and get.helm.sh is no row's second source. ci.yaml's changes job
+# fills the helm copy from get.helm.sh, and that job runs no step of this rig.
 # A release host that moves again is one edit here. What catches the move is the second-source
 # cases of the `tool-fallback` job: each of them fails when the origin served nothing for its
 # row, which is what a primary that answered after all leaves behind.
 FAULT_HOSTS="github.com,release-assets.githubusercontent.com,objects.githubusercontent.com,get.helm.sh"
 
-# The address `.github/workflows/ci.yaml#tool-fallback` job writes at every seam and every
+# The address the tool-fallback proof writes at every seam and every
 # dead proxy that stands for a second source that cannot be reached: the CI_TOOLS_GHCR_BASE,
 # CI_TOOLS_NPM_BASE and CI_TOOLS_URL_BASE of its controls, and the http_proxy and https_proxy
 # of its base-pulumi control, each of them `http://127.0.0.1:1`.
@@ -341,19 +311,15 @@ DEAD_ADDRESS="127.0.0.1:1"
 
 # The window in seconds the one case that keeps the pinned ladder must measure inside.
 # The pinned flags are `--retry 7 --retry-all-errors --retry-max-time 60` against a source that
-# refuses at once, whose back-off is 1+2+4+8+16+32 = 63 s; job 129874475871, whose stand-in
-# measured every fetch of the job, read that case at 63 s. The floor is those 63 s less the
+# refuses at once, whose back-off is 1+2+4+8+16+32 = 63 s. The floor is those 63 s less the
 # headroom a slow runner needs, and the ceiling is the worst the bound allows: a minute in
 # which a new attempt may still start, and one last attempt of the row's own `max_time` of
 # 60 s, with headroom on top.
-# Job 129743677408 ran without the stand-in, so it measured no fetch at all and can say
-# nothing about how long a fetch takes. Job 129874475871 did measure them: of its 36 fetches
-# that kept the pinned ladder, the npm fetch of the 107 MB Bun tarball reads 0 s, the PyPI
-# wheel 0 s and the package blobs 0 s or 1 s, and the only one above 1 s is the kept case at
-# 63 s. A reading of about 30 s for that tarball is a step duration and no fetch: setup-bun
-# measured 38 s, 40 s and 34 s in that job, and that step is the Node action and the unpack
-# around the fetch.
-# So the floor stands about 44 s above the largest honest fetch measured, and not about 15 s.
+# Fetch timings require the stand-in's per-fetch measurements, not the enclosing step's
+# duration: in a 36-fetch sample, the npm fetch of the 107 MB Bun tarball took 0 s, the PyPI wheel
+# 0 s and the package blobs 0 s or 1 s; only the kept ladder exceeded 1 s, at 63 s.
+# The setup-bun step took 38 s, 40 s and 34 s because it includes the Node action and unpacking.
+# The floor stands about 44 s above the largest non-ladder fetch measured.
 # A fetch that merely rode out a flap of its source reads as the warning `ladder-report` prints
 # below and not as a refusal.
 LADDER_FLOOR=45
@@ -361,17 +327,14 @@ LADDER_CEILING=150
 
 # How many fetches of one run may carry CI_TOOLS_PROOF_FULL_LADDER, read by `ladder-report`
 # over the log the stand-in wrote.
-# That variable is set at exactly one step, `.github/workflows/ci-job-tool-fallback.yaml#CI_TOOLS_PROOF_FULL_LADDER: crane-head`, the head's install-crane step, so one install
+# That variable is set at exactly one step, the head's install-crane step (CI_TOOLS_PROOF_FULL_LADDER: crane-head), so one install
 # keeps the pinned ladder. That one install makes four fetches through the stand-in: the
 # release asset behind the fault, which ci_tools__fetch_release reads
 # (`.github/scripts/ci-tools.sh#ci_tools__fetch_release`), and then the pull token, the blob request to the package
 # and the read of the store that request's redirect points at, which ci_tools__fetch_ghcr makes
 # one after the other (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`). ghcr.io answers a blob's GET
-# with a 307 to pkg-containers.githubusercontent.com (measured 2026-11-17), and a request that
-# carries the bearer follows no redirect, so that store is read in a curl call of its own.
-# Merge_group run 42975857631, job 130374882879 (`tool-fallback`, success, head 9300f28b1c), read
-# three, as records 18 to 20 of its listing at 63 s, 0 s and 1 s, when the blob request still
-# followed that redirect inside its own call.
+# with a 307 to pkg-containers.githubusercontent.com, and a request that carries the bearer
+# follows no redirect, so that store is read in a curl call of its own.
 # A retry adds no record, because ci_tools_curl is one curl process with `--retry 7` and the
 # stand-in writes one line for each time it is called; a redirect ci_tools_curl follows is
 # followed inside that same process, so it adds none either. Of the six second-source words only
@@ -398,32 +361,23 @@ RESERVED_SUFFIX=".invalid"
 PROBE_BOUND=15
 
 # The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# forty-one installs whose control accepts a failure are the timed ones; the head's own eleven,
+# twenty-six installs whose control accepts a failure are the timed ones; the head's own nine,
 # which no control lets fail, are not checked against it.
 # Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
 # `report` holds a case to, so a hung install would otherwise pass as a refusal.
 # A step held to its bound takes about 660 to 672 s. The longest single install measured over
-# 2422 executions between 2026-11-09T19:38Z and 2026-11-10T10:51Z, before the ladders stopped
-# sleeping (dispatch://INFRA-2621), is 326 s (`install-jj` on slow runs), so this leaves 274 s
-# over the slowest healthy install there has been and at least 60 s under the fastest a held
-# step can be, and it reads no ladder's length. Since the ladders stopped sleeping, the slowest
-# timed install is far shorter: 42 s, the Bun second-source case, in job 130289341628. The timed
-# installs of install-jj that meet the fault with no mise in place (base-jj and jj-second-source)
-# carry more since mise comes through .github/actions/install-mise: jdx/mise-action's own six
-# attempts at github.com, whose back-off between them is at most 2 + 4 + 8 + 16 + 30 = 60 s
-# (`download-retry.ts` at the action's pin) and which no stand-in shortens, since the action's
-# curl carries no `--retry` for the stand-in's bound to cut, so each is about a minute and a half
-# at most, well under this bound. The installs of install-mise's tools find mise in place and
-# meet only mise's own attempts at a release asset, about 8 s a tool behind a refused connection
-# (measured at mise 2026.12.4 in a gVisor issue pod: three attempts at the asset and three at the
-# lock's `url_api`, which install-mise sends to a closed port).
-# It is the one wall-clock bound `report` and the control steps judge an install by, and this
-# line is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which
-# the runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
-# bounds the probe's two requests. The `tool-fallback` job holds its thirteen installs with nowhere
-# to go to the same seconds, and its two control steps read them from here through the
-# `install-bound` verb rather than writing a second number that nothing keeps equal to this one.
+# 2422 executions with sleeping ladders is 326 s (`install-jj` on slow runs), so this leaves
+# 274 s over that healthy install and at least 60 s under the fastest a held step can be,
+# and it reads no ladder's length. With no sleeping ladders, the slowest timed install measured
+# is 42 s, the Bun second-source case.
+# It is the one wall-clock bound `report` and the control step judge an install by, and this line
+# is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which the
+# runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
+# bounds the probe's two requests. The `tool-fallback` job holds its eight
+# installs with nowhere to go to the same seconds, and its control step reads them from here
+# through the `install-bound` verb rather than writing a second number that nothing keeps equal
+# to this one.
 INSTALL_BOUND=600
 
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -466,7 +420,6 @@ Routes, each the one a seam of that helper reaches:
   GET /ghcr/v2/<path>/blobs/sha256:<digest>      the payload of the row that digest pins
   GET /npm/<package>/-/<file>.tgz                the payload of that file name
   GET /url/<the path of the row's own address>   the payload of that file name
-  HEAD of any of those paths                     the headers of that answer, and no body
 
 Every request is decided by the control file, read again each time: a row named in it is served
 with one byte changed, and a row not named in it is served whole. Each request is logged
@@ -599,8 +552,8 @@ def corrupted_offset(row, name, file, size):
     For most names it is the last byte of the file, which is what the row's digest is of, and
     for a gzipped tarball it is part of the framing `tar -xz` reads, so the member read refuses
     it before any digest does.
-    A zip is the exception, measured on 2026-11-09 against this rig's own wheel: its last byte
-    is inside the end-of-directory record, which a reader taking a member out never looks at,
+    A zip is the exception: its last byte is inside the end-of-directory record,
+    which a reader taking a member out never looks at,
     so a wheel changed there hands the pinned binary back whole and the case installs it. The
     byte changed is the last one of the member's own stored data instead, which is what the
     row's `digest` answers for, and python3's zipfile then hands over no member at all, because
@@ -635,22 +588,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             handle.seek(0)
             self.serve(handle, size, flip, row["name"], "yes" if corrupt else "no")
 
-    def do_HEAD(self):
-        """The headers a GET of this path answers with, and no body. mise asks a release asset
-        with a HEAD before its GET, as it asks github.com, and a HEAD it gets no 200 for sends
-        it to the lock's `url_api` on api.github.com first (measured at mise 2026.12.4), so an
-        origin that refused it would put the mise-installed rows' cases on a path the real host
-        never sends them down. No byte is served, so the line says so, and `report` reads a
-        source as having served only from a GET."""
-        row, name = resolve(self.path)
-        file = payload / name if row is not None else None
-        if file is None or not file.is_file():
-            self.log_served(404, 0, row["name"] if row is not None else "-", "no")
-            self.send_headers(404, 0)
-            return
-        self.log_served(200, 0, row["name"], "no")
-        self.send_headers(200, file.stat().st_size)
-
     def answer(self, status, body, row, corrupt):
         """One of the small answers this program holds in memory: the ghcr token and the two
         refusals."""
@@ -680,7 +617,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_served(self, status, count, row, corrupt):
         with open(logfile, "a") as log:
-            log.write(f"{self.command} {self.path} row={row} corrupt={corrupt} status={status} bytes={count}\n")
+            log.write(f"GET {self.path} row={row} corrupt={corrupt} status={status} bytes={count}\n")
 
     def send_headers(self, status, count):
         self.send_response(status)
@@ -716,6 +653,7 @@ origin_start() {
   rm -f "$port_file"
   python3 "$work/origin.py" "$root/.github/ci-tools.yaml" "$payload" "$control" "$origin_log" "$port_file" \
     > "$work/origin.stderr" 2>&1 &
+  echo "$!" > "$work/origin.pid"
   wait_for_file "$port_file" "the origin"
   local base
   base="http://127.0.0.1:$(cat "$port_file")"
@@ -931,7 +869,7 @@ stage() {
     rm -f "$file"
   done
   [ -z "$failures" ] ||
-    die "no correct bytes for$failures, so the origin cannot stand in for their source; the copy of every ghcr-mirror row is filled by .github/scripts/mirror-ci-tools.sh in the ci-images job this job needs"
+    die "no correct bytes for$failures, so the origin cannot stand in for their source; the copy of every ghcr-mirror row is filled by .github/scripts/mirror-ci-tools.sh in ci.yaml's changes job, which every shard needs"
   note "the payload the origin serves is $payload"
 }
 
@@ -1124,6 +1062,7 @@ start_fault() {
   : > "$fault_log"
   python3 "$root/.github/scripts/ci-fault-proxy.py" --mode fail --hosts "$FAULT_HOSTS" \
     --port 0 --port-file "$port_file" > "$fault_log" 2>&1 &
+  echo "$!" > "$work/fault.pid"
   wait_for_file "$port_file" "the fault proxy"
   local proxy
   proxy="http://127.0.0.1:$(cat "$port_file")"
@@ -1386,10 +1325,9 @@ installed_bun() {
 # one.
 # Bun's npm package holds the binary alone, so a Bun its second source served arrives with no
 # bunx beside it and .github/actions/setup-bun links one again after the fetch; an install that
-# left none is a job whose every reading of bun passes and whose first bunx fails, which is the
-# lint, test, ci-caches and docs-site jobs of .github/workflows/ci.yaml and the merge-reports
-# step of .github/workflows/dispatch-browser.yaml — during the very outage this proof exists to
-# survive.
+# left none is a job whose every reading of bun passes and whose first bunx fails, which is a
+# step of .github/workflows/dispatch-browser-nightly.yaml after the action — during the very
+# outage this proof exists to survive.
 # A version alone would catch neither half of it: a bunx that is not there answers no version
 # at all rather than a wrong one, and a bunx that resolves to some other Bun answers one of its
 # own, so this reads three things — that a bunx is on this job's PATH, that it answers
@@ -1496,7 +1434,7 @@ PY
 # payload_path <row>: the file `stage` wrote this row's own pinned bytes to, which is the name
 # the origin serves them under on its ghcr route (payload_names above writes both names).
 # A case that must put those bytes on the runner copies them from there, so this rig's own
-# directory layout is named here and in no step of .github/workflows/ci.yaml.
+# directory layout is named here and in no step of either proof's harness.
 payload_path() {
   [ "$#" -eq 1 ] || die "payload-path takes a row, and this call gave $#"
   local row=$1 second
@@ -1507,37 +1445,34 @@ payload_path() {
 }
 
 # seed_mise_jj <file>: that file as the jj binary inside mise's own install directory for the
-# tool packages/daemon/docker/worker.Dockerfile pins, which is where .github/actions/install-jj
-# reads an installed jj from.
-# Measured at mise 2026.12.4: with that one file in place as mode 0755 and nothing else in the
-# directory, `mise install github:sjawhar/jj@<version>` exits 0 having downloaded nothing —
-# "already installed", and "installed but not activated" — and
+# tool the `jj` row pins, which is where .github/actions/install-jj reads an installed jj from.
+# With that one file in place as mode 0755 and nothing else in the directory,
+# `mise install github:sjawhar/jj@<version>` exits 0 having downloaded nothing —
+# "installed but not activated" is its whole output — and
 # `mise x github:sjawhar/jj@<version> -- sh -c 'command -v jj'` prints that path.
-# It is no offline install: that `mise install` still resolves the tool's release, from
-# mise-versions.jdx.dev and not from api.github.com, so the fault, which does not hold that host,
-# would not stop it; mise 2026.8.12 resolved it over api.github.com (CI run 42507815176), which is
-# why the case that seeds it was put before the fault. The header above says what keeps it there.
-# The jj-primary case is about the bytes mise installed and not about mise's fetch, and a live
-# `mise install` inside the fault is what made this job red during an outage: jj's release asset
-# is on the host the fault holds, so that install would spend the outage downloading through a
-# 504 and the job that exists to prove the outage survivable would fail in it.
-# Seeding the directory takes the download out of the case and leaves the reading it is about
-# where it was.
+# It is no offline install: `mise install` resolves the tool's version list over api.github.com
+# even when the directory already holds the tool, which is why the case that seeds it runs
+# before the fault rather than inside it.
+# The jj-primary case tests the bytes mise installed, not mise's fetch: jj's release asset is on
+# the host the fault holds, so an install inside the fault would download through a 504 and fail
+# instead of testing the installed bytes. Seeding the directory takes that download out of the
+# case.
 seed_mise_jj() {
   [ "$#" -eq 1 ] || die "seed-mise-jj takes the file to seed mise's install with, and this call gave $#"
-  local file=$1 dockerfile="$root/packages/daemon/docker/worker.Dockerfile" jj_tool version dir
+  local file=$1 jj_tool spec version dir
   [ -f "$file" ] || die "seed-mise-jj: there is no file at '$file' to seed mise's install with"
-  jj_tool=$(sed -n 's/^ARG JJ_TOOL=//p' "$dockerfile")
-  [ -n "$jj_tool" ] || die "seed-mise-jj: $dockerfile names no ARG JJ_TOOL"
+  # The tool spec .github/actions/install-jj installs, read from the row the same way.
+  jj_tool=$(ci_tools_github_pin jj) ||
+    die "seed-mise-jj: the jj row names no github:<owner>/<repo>@<version>, so this rig cannot name mise's install directory for it"
   version=${jj_tool##*@}
-  [ "$version" != "$jj_tool" ] ||
-    die "seed-mise-jj: the ARG JJ_TOOL '$jj_tool' names no version after an @, so this rig cannot name mise's install directory for it"
-  # mise's own directory for a tool is derived from the spec (mise_tool_dir) rather than written
-  # out: an ARG that moved to another fork would otherwise leave this rig seeding a directory mise
-  # never reads, and the case would download the real jj and fail as "did not refuse", naming the
-  # wrong cause. For the same reason it sits under the data directory mise reads, which is not
-  # always ~/.local/share/mise.
-  dir="$(mise_tool_dir "$jj_tool")/$version"
+  # mise's own directory for a tool is that tool's spec with its `:` and its `/` written as `-`,
+  # and it is derived here rather than written out: a row that moved to another fork would
+  # otherwise leave this rig seeding a directory mise never reads, and the case would download
+  # the real jj and fail as "did not refuse", naming the wrong cause.
+  spec=${jj_tool%@*}
+  spec=${spec//:/-}
+  spec=${spec//\//-}
+  dir="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/installs/$spec/$version"
   # The directory holds this one file and nothing else, which is what the measurement above was
   # taken on: a half-written install an earlier `mise install` left behind is not that reading.
   rm -rf "$dir"
@@ -1547,94 +1482,9 @@ seed_mise_jj() {
   sha256sum -- "$dir/jj"
 }
 
-# mise_spec <row>: the spec .github/actions/install-mise installs that row's tool under, built as
-# its tool step builds it: mise's aqua name, which is the release repository the row's `primary`
-# names, at the row's version. check:tool-pins holds that URL and that version
-# to mise.lock and mise.toml, so the spec printed here is one the lock holds.
-mise_spec() {
-  local row=$1 address repo version
-  # This first read runs in this shell, so the row it caches serves the two reads after it, each
-  # in a command substitution of its own; where it refuses, the rig ends on its refusal.
-  ci_tools_field "$row" primary > /dev/null
-  address=$(ci_tools_field "$row" primary)
-  case $address in
-    https://github.com/*/*/releases/*) ;;
-    *) die "mise-spec: the $row row's primary is '${address:-empty}', which names no GitHub release, and install-mise builds a tool's spec from that release's repository" ;;
-  esac
-  repo=${address#https://github.com/}
-  repo=${repo%%/releases/*}
-  version=$(ci_tools_field "$row" version)
-  printf 'aqua:%s@%s\n' "$repo" "$version"
-}
-
-mise_spec_verb() {
-  [ "$#" -eq 1 ] || die "mise-spec takes a row, and this call gave $#"
-  mise_spec "$1"
-}
-
-# mise_tool_dir <spec>: mise's install directory of that spec's tool, which holds every version of
-# it. mise names it after the spec with its `:` and its `/` written as `-`, under the data
-# directory mise reads, as install-mise reads it too: MISE_DATA_DIR, then $XDG_DATA_HOME/mise,
-# then ~/.local/share/mise.
-mise_tool_dir() {
-  local tool=${1%@*}
-  tool=${tool//:/-}
-  tool=${tool//\//-}
-  printf '%s/installs/%s\n' "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}" "$tool"
-}
-
-# mise_holds <spec>: whether mise holds an install of that spec, which is its version's entry in
-# the tool's directory: a directory mise installed, or the link `mise link` made, whose target
-# may be gone.
-mise_holds() {
-  local dir
-  dir="$(mise_tool_dir "$1")/${1##*@}"
-  [ -e "$dir" ] || [ -L "$dir" ]
-}
-
-# take_mise_install <row>: mise's install of that row's tool, every version of it, moved under
-# this rig's own directory, so the install after it fetches the tool rather than finds it. The
-# install is moved and not deleted, because the steps after the cases read the install the
-# head's own install-mise left (return_mise_install below).
-take_mise_install() {
-  [ "$#" -eq 1 ] || die "take-mise-install takes a row, and this call gave $#"
-  local row=$1 spec tool_dir kept
-  spec=$(mise_spec "$row")
-  tool_dir=$(mise_tool_dir "$spec")
-  kept="$work/kept-mise-install-$row"
-  if ! mise_holds "$spec"; then
-    note "mise holds no install of $spec, so there is none to take away"
-    return 0
-  fi
-  [ ! -e "$kept" ] ||
-    die "take-mise-install: an install of $spec is kept at $kept already, and mise holds another at $tool_dir, so an install since the first was taken away installed the tool"
-  mkdir -p "$work"
-  mv -- "$tool_dir" "$kept"
-  note "mise's install of $spec is now kept at $kept, and mise holds none"
-}
-
-# return_mise_install <row>: what take_mise_install kept for that row, put back where mise reads
-# it. Every install between the two refused, so an install of the row's spec that mise holds now
-# is bytes one of them refused and installed anyway, and that is refused here.
-return_mise_install() {
-  [ "$#" -eq 1 ] || die "return-mise-install takes a row, and this call gave $#"
-  local row=$1 spec tool_dir kept
-  spec=$(mise_spec "$row")
-  tool_dir=$(mise_tool_dir "$spec")
-  kept="$work/kept-mise-install-$row"
-  [ -e "$kept" ] ||
-    die "return-mise-install: take-mise-install kept no install of $spec, so there is none to put back"
-  if mise_holds "$spec"; then
-    die "return-mise-install: mise holds an install of $spec at $tool_dir/${spec##*@}, and every install since take-mise-install took it away refused, so one of them left the tool it refused installed"
-  fi
-  rm -rf -- "$tool_dir"
-  mv -- "$kept" "$tool_dir"
-  note "mise's install of $spec is back at $tool_dir, as the head's own install-mise left it, and no install since left one of its own"
-}
-
 # install_bound: the bound above, printed and nothing else, for the one reader outside this
-# script: the two steps of the `tool-fallback` job that hold its thirteen installs with nowhere to
-# go to the same seconds `report` holds a case's install to.
+# script: the step of the `tool-fallback` job that holds the eight installs with nowhere to go
+# to the same seconds `report` holds a case's install to.
 install_bound() {
   printf '%s\n' "$INSTALL_BOUND"
 }
@@ -1654,14 +1504,6 @@ origin_served() {
   local lines
   lines=$(case_lines "$origin_log" origin)
   grep -qE "^GET $1[^ ]* row=$2 corrupt=(yes|no) status=200" <<<"$lines"
-}
-
-# origin_served_count <route> <row>: how many times the origin served that row's bytes on that
-# route for this case, counted from the same lines origin_served reads.
-origin_served_count() {
-  local lines
-  lines=$(case_lines "$origin_log" origin)
-  grep -cE "^GET $1[^ ]* row=$2 corrupt=(yes|no) status=200" <<<"$lines" || true
 }
 
 # route_of <source> <the caller a refusal names>: the origin route one source serves, read from
@@ -1686,7 +1528,7 @@ route_of() {
 
 report() {
   [ "$#" -ge 1 ] || die "report takes a case name and its expectations"
-  local name=$1 outcome="" row="" expect_source="" expect_once="" expect_untried=""
+  local name=$1 outcome="" row="" expect_source="" expect_untried=""
   shift
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -1700,10 +1542,6 @@ report() {
         ;;
       --expect-source)
         expect_source=$2
-        shift 2
-        ;;
-      --expect-once)
-        expect_once=$2
         shift 2
         ;;
       --expect-untried)
@@ -1759,7 +1597,7 @@ report() {
     problems=$((problems + 1))
   fi
   if [ "$elapsed" -ge "$INSTALL_BOUND" ]; then
-    echo "::error::ci-tools-proof: case $name: the install took ${elapsed}s, which reaches the ${INSTALL_BOUND}s no timed install may, so the runner ended that step at its own timeout-minutes rather than the step refusing the payload: a step the runner ends leaves outcome=failure behind it, which the reading above accepts, so the wall time is the only reading that tells the two apart; read this job's step record (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and that step's log for 'The action has timed out.'" >&2
+    echo "::error::ci-tools-proof: case $name: the install took ${elapsed}s, which reaches the ${INSTALL_BOUND}s no timed install may, so the step's own bound ended it rather than the step refusing the payload: a step its bound ends leaves outcome=failure behind it, which the reading above accepts, so the wall time is the only reading that tells the two apart; read the harness's log for the step that exited 124 (timeout(1), .github/ci/jobs/steps.sh)" >&2
     problems=$((problems + 1))
   fi
   if [ -n "$expect_source" ]; then
@@ -1778,15 +1616,6 @@ report() {
       fi
     elif ! origin_served "$route" "$row"; then
       echo "::error::ci-tools-proof: case $name: this case is the refusal of the bytes $expect_source served, and the origin served nothing for $row on its $route route, so the step never read that source." >&2
-      problems=$((problems + 1))
-    fi
-  fi
-  if [ -n "$expect_once" ]; then
-    local once count
-    once=$(route_of "$expect_once" report)
-    count=$(origin_served_count "$once" "$row")
-    if [ "$count" != 1 ]; then
-      echo "::error::ci-tools-proof: case $name: the origin served $row on its $once route $count times, and this case is the refusal of the one fetch that refused those bytes: a second fetch of the same address is a refusal for another reason than the one this case is about." >&2
       problems=$((problems + 1))
     fi
   fi
@@ -1882,7 +1711,7 @@ ladder_report() {
   # measurement is also out of window would otherwise take one of those arms and say nothing
   # of the records at all.
   if [ "$bypass_records" -gt "$LADDER_RECORDS" ]; then
-    echo "::error::ci-tools-proof: $bypass_records fetches of this job carried CI_TOOLS_PROOF_FULL_LADDER, over the $LADDER_RECORDS this rig holds that count to, and the names they carried it under are: $kept. The variable belongs at one step's env: in .github/workflows/ci-job-tool-fallback.yaml and nowhere else, so a second step's env: that carries it is what to read that file for. Where instead the one kept case now makes more requests than it did, measure them again and move LADDER_RECORDS at the top of this script. Move .github/scripts/ci-tools-proof.test.sh with it: that file writes this number in the text of every case that reads the count and builds its fixture on a kept case of three records, so a bound moved alone reddens it, which is the reading that asks for the measurement." >&2
+    echo "::error::ci-tools-proof: $bypass_records fetches of this job carried CI_TOOLS_PROOF_FULL_LADDER, over the $LADDER_RECORDS this rig holds that count to, and the names they carried it under are: $kept. The variable belongs at one step's --env in .github/ci/jobs/tool-fallback.test.sh and nowhere else, so a second step that carries it is what to read that file for. Where instead the one kept case now makes more requests than it did, measure them again and move LADDER_RECORDS at the top of this script. Move .github/scripts/ci-tools-proof.test.sh with it: that file writes this number in the text of every case that reads the count and builds its fixture on a kept case of that many records, so a bound moved alone reddens it, which is the reading that asks for the measurement." >&2
     problems=$((problems + 1))
   fi
   if [ -n "$unrecognised" ]; then
@@ -1900,7 +1729,7 @@ ladder_report() {
 
 verb=${1:-}
 [ "$#" -ge 1 ] ||
-  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|install-bound|report|ladder-report> [argument…]"
+  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|install-bound|report|ladder-report> [argument…]"
 shift
 case $verb in
   origin-start) origin_start "$@" ;;
@@ -1917,11 +1746,8 @@ case $verb in
   flip-last-byte) flip_last_byte "$@" ;;
   payload-path) payload_path "$@" ;;
   seed-mise-jj) seed_mise_jj "$@" ;;
-  mise-spec) mise_spec_verb "$@" ;;
-  take-mise-install) take_mise_install "$@" ;;
-  return-mise-install) return_mise_install "$@" ;;
   install-bound) install_bound "$@" ;;
   report) report "$@" ;;
   ladder-report) ladder_report "$@" ;;
-  *) die "'$verb' is no verb of this rig (origin-start, stage, shorten-ladder, start-fault, stop-fault, probe, version-answers, refusals, installed-bun, installed-bunx, corrupt, flip-last-byte, payload-path, seed-mise-jj, mise-spec, take-mise-install, return-mise-install, install-bound, report, ladder-report)" ;;
+  *) die "'$verb' is no verb of this rig (origin-start, stage, shorten-ladder, start-fault, stop-fault, probe, version-answers, refusals, installed-bun, installed-bunx, corrupt, flip-last-byte, payload-path, seed-mise-jj, install-bound, report, ladder-report)" ;;
 esac

@@ -1,71 +1,25 @@
 #!/usr/bin/env bash
-# The negative control's own reading: every install with nowhere to go its arguments name must
-# have failed, and each must have failed in its own time rather than being ended by the runner at
-# its `timeout-minutes`, which leaves the same outcome behind.
+# The negative control's own reading: all eight installs with nowhere to go must have failed, and
+# each must have failed in its own time rather than being ended by its step's bound, which leaves
+# the same outcome behind.
 #
-# Who runs it: two steps of .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job. The
-# step "Check all nine installs with nowhere to go failed, and failed in their own time" reads the
-# nine that run before the head's own installs, and the step "Check all four mise-row installs with
-# nowhere to go failed, and failed in their own time" reads the four that run after them, which
-# need the mise those installs left;
+# Who runs it: the x86_64 tool fallback proof, .github/ci/jobs/tool-fallback.test.sh, after its
+# eight installs with nowhere to go;
 # .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well says
-# why the clock is read here at all. Its arguments are those installs, in the order the job ran
-# them, and for each one it reads the two variables the step's `env:` map sets: <NAME>, the
-# `outcome` of that install, and <NAME>_AT, the whole number of seconds its mark step wrote, where
-# <NAME> is the argument in upper case with each `-` written `_` (pulumi-docker is PULUMI_DOCKER
-# and PULUMI_DOCKER_AT). The job checks out this repository in its first step, so this script and
-# the rig it reads the bound from are both in the checkout when the step runs.
+# why the clock is read here at all. It takes no argument and reads the sixteen variables the
+# harness's step sets: CRANE, CHANGIE, JJ, BUN, ELAN, UV, PULUMI_DOCKER and PULUMI_CLI, the
+# outcome of each install with nowhere to go, and the same names with `_AT` appended, the whole
+# number of seconds the harness read before each of those installs began. It runs from the root
+# of the copy of that target's files, which holds this script and the rig it reads the bound from.
 #
-# Run from the repository root: .github/scripts/tool-fallback-nowhere-controls.sh <install>…
-# CI runs it in ci-job-tool-fallback.yaml's tool-fallback job, at the two steps above.
+# Run from the repository root: .github/scripts/tool-fallback-nowhere-controls.sh
+# CI runs it in //.github/ci/jobs:tool_fallback_test.
 set -euo pipefail
 
-if [ "$#" -eq 0 ]; then
-  echo "::error::tool-fallback-nowhere-controls.sh takes the installs with nowhere to go it reads, and this call named none" >&2
-  exit 1
-fi
-
-# where_it_went <install>: the sources that install had, which is why it must fail.
-where_it_went() {
-  case $1 in
-    crane | changie | jj | bun)
-      echo "the merge base's action: its primary is the release asset this fault holds, and a base that reads the seams sends its second source to a dead port"
-      ;;
-    elan | uv)
-      echo "the merge base's action: its one source at the original merge base is the release asset this fault holds, and a base that reads the seams sends its second source to a dead port"
-      ;;
-    pulumi-cli)
-      echo "the merge base's action: its one source at the original merge base is get.pulumi.com, which this job does not fault, behind the dead proxy the step carries for that reason"
-      ;;
-    gotestsum | pulumi-docker)
-      echo "the head's action, since the original merge base has none: its primary is behind this fault, and its second source on a dead port"
-      ;;
-    golangci-lint | shellcheck | actionlint | conftest)
-      echo "the head's install-mise, with mise in place and this tool's install alone taken away: mise's own install meets this fault, and the row's copy is on a dead port"
-      ;;
-    *)
-      echo "::error::tool-fallback-nowhere-controls.sh reads no install with nowhere to go named '$1'" >&2
-      exit 1
-      ;;
-  esac
-}
-
-# The two variables of each install, read by name. A name the step's `env:` map does not set
-# reads as empty, which the checks below refuse.
-outcomes=()
-marks=()
-for install in "$@"; do
-  name=${install^^}
-  name=${name//-/_}
-  at="${name}_AT"
-  why=$(where_it_went "$install")
-  echo "  the install with nowhere to go for $install: $why"
-  outcomes+=("$install:${!name-}")
-  marks+=("$install:${!at-}")
-done
-
+echo "each of these installs runs this tree's action with its primary behind the fault, or, for the Pulumi CLI, whose primary get.pulumi.com this proof does not fault, behind the dead proxy the pulumi step carries for that reason"
+echo "and its second source on a dead port that nothing listens on, so it has nowhere to go and must fail"
 wrong=""
-for pair in "${outcomes[@]}"; do
+for pair in "crane:$CRANE" "changie:$CHANGIE" "jj:$JJ" "bun:$BUN" "elan:$ELAN" "uv:$UV" "pulumi-docker:$PULUMI_DOCKER" "pulumi-cli:$PULUMI_CLI"; do
   echo "  the install with nowhere to go for ${pair%%:*} ended in ${pair#*:}"
   [ "${pair#*:}" = failure ] || wrong="$wrong ${pair%%:*}"
 done
@@ -77,7 +31,7 @@ fi
 # and for the last of them to this step's own time. No install here may reach the
 # seconds .github/scripts/ci-tools-proof.sh holds every timed install to, which
 # this step reads from that script rather than writing the number again: the rig holds
-# the twenty-eight corrupted cases below to that same bound, and a bound written in two
+# the eighteen corrupted cases below to that same bound, and a bound written in two
 # places is a bound that drifts, with the job then refusing two different things.
 # INSTALL_BOUND in that script is where the number lives, and the comment on it says
 # why it is the number it is. A window also names the install that hung.
@@ -89,14 +43,14 @@ fi
 # some windows never read.
 # A bound this step cannot read is refused too, for a different reason, since the step
 # would fail either way: driven with the guard taken out, an empty bound leaves
-# `[ "$seconds" -lt "" ]` failing on every window, so every install lands in `slow` and
-# the step exits 1 saying they `took  seconds or more`. That reading sends a reader to
-# the installs, which did nothing wrong, instead of to the rig that answered nothing.
-# The guard buys the right name, not the failure.
+# `[ "$seconds" -lt "" ]` failing on every window, so all eight land in `slow` and the
+# step exits 1 saying they `took  seconds or more`. That reading sends a reader to the
+# eight installs, which did nothing wrong, instead of to the rig that answered
+# nothing. The guard buys the right name, not the failure.
 bound=$(.github/scripts/ci-tools-proof.sh install-bound)
 case "$bound" in
   '' | *[!0-9]*)
-    echo "::error::.github/scripts/ci-tools-proof.sh install-bound answered '${bound:-nothing}', which is no whole number of seconds, so this step has no bound to hold these installs to; the bound is INSTALL_BOUND in that script, written there once and read here, and this step holds no number of its own to fall back on" >&2
+    echo "::error::.github/scripts/ci-tools-proof.sh install-bound answered '${bound:-nothing}', which is no whole number of seconds, so this step has no bound to hold these eight installs to; the bound is INSTALL_BOUND in that script, written there once and read here, and this step holds no number of its own to fall back on" >&2
     exit 1
     ;;
 esac
@@ -104,16 +58,16 @@ echo "no install with nowhere to go may reach the ${bound}s .github/scripts/ci-t
 previous=""
 slow=""
 unreadable=""
-for pair in "${marks[@]}"; do
+for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "jj:$JJ_AT" "bun:$BUN_AT" "elan:$ELAN_AT" "uv:$UV_AT" "pulumi-docker:$PULUMI_DOCKER_AT" "pulumi-cli:$PULUMI_CLI_AT"; do
   case "${pair#*:}" in
     '' | *[!0-9]*) unreadable="$unreadable ${pair%%:*}" ;;
   esac
 done
 if [ -n "$unreadable" ]; then
-  echo "::error::the mark of the install with nowhere to go for$unreadable holds no whole number of seconds, so this step cannot tell how long that install took, and that reading is the one thing that tells an install the runner ended at its own timeout-minutes from an install that failed for the reason this control names; the mark is one echo into \$GITHUB_OUTPUT by the step before that install, so read this job's step record for it" >&2
+  echo "::error::the mark of the install with nowhere to go for$unreadable holds no whole number of seconds, so this step cannot tell how long that install took, and that reading is the one thing that tells an install its step's bound ended from an install that failed for the reason this control names; the mark is the harness's own reading of the clock before that install, so read .github/ci/jobs/tool-fallback.test.sh for it" >&2
   exit 1
 fi
-for pair in "${marks[@]}" "this check:$(date +%s)"; do
+for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "jj:$JJ_AT" "bun:$BUN_AT" "elan:$ELAN_AT" "uv:$UV_AT" "pulumi-docker:$PULUMI_DOCKER_AT" "pulumi-cli:$PULUMI_CLI_AT" "this check:$(date +%s)"; do
   if [ -n "$previous" ]; then
     seconds=$(( ${pair#*:} - ${previous#*:} ))
     echo "  the install with nowhere to go for ${previous%%:*} took ${seconds}s"
@@ -122,6 +76,6 @@ for pair in "${marks[@]}" "this check:$(date +%s)"; do
   previous=$pair
 done
 if [ -n "$slow" ]; then
-  echo "::error::the install with nowhere to go for$slow took ${bound} seconds or more, which no timed install does, so the runner ended that step at its own timeout-minutes rather than the step failing for the reason this control names: a step the runner ends leaves outcome=failure behind it, which the test above accepts, so the wall time is the only reading that tells the two apart; read the step record of this job (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and its log for 'The action has timed out.'" >&2
+  echo "::error::the install with nowhere to go for$slow took ${bound} seconds or more, which no timed install does, so its step's bound ended it rather than the step failing for the reason this control names: a step its bound ends leaves outcome=failure behind it, which the test above accepts, so the wall time is the only reading that tells the two apart; read the harness's log for the step that exited 124 (timeout(1), .github/ci/jobs/steps.sh)" >&2
   exit 1
 fi

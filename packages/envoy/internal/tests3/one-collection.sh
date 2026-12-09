@@ -1,8 +1,8 @@
 #!/bin/sh
 # One collection for every object a SeaweedFS server stores, grown before anything is written,
 # and the checks that say it held. This is the one implementation of that rule, and both places
-# that start this store run it: the shard job of .github/workflows/dispatch-browser.yaml, for the
-# browser suite's file store, and tests3.Start (seaweedfs.go beside this file, which embeds it),
+# that start this store run it: each shard leg of the Dispatch browser suite
+# (.github/scripts/dispatch-browser-shard-suite.sh), for its file store, and tests3.Start (seaweedfs.go beside this file, which embeds it),
 # inside the Go tests' SeaweedFS container. So the order of its steps, its waits and its checks
 # cannot drift apart between the two.
 #

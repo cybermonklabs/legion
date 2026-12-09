@@ -1034,7 +1034,7 @@ plans() {
   # The test's own status, read from PIPESTATUS: tee's would say only that the file was written.
   set +e
   (cd "$head_tree/packages/envoy" && DISPATCH_BENCH_DATABASE_URL="$database_url" \
-    go test -count=1 -v -timeout 2h -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"
+    go test -tags benchdb -count=1 -v -timeout 2h -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"
   status=${PIPESTATUS[0]}
   set -e
   ((status == 0)) || fail "TestExcerptStatementPlans failed (status $status); $output holds its output"

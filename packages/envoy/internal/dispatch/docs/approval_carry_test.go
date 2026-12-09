@@ -1,7 +1,5 @@
 package docs
 
-//ci:reads packages/contracts/fixtures/decision-blocks/* decisionBlockFixture
-
 import (
 	"context"
 	"errors"
@@ -785,8 +783,8 @@ const regionSpec = "Context\n\n:::ask{#region urgency=\"low\" multiple=\"false\"
 
 // stagedAhead is a settle window, or a staged state such as a room's idle timeout or an issue's
 // close moment, that a test sets so that nothing it stages passes during the run: a day, longer
-// than any `go test -timeout` a CI job gives this package (60 minutes in envoy-go-race-docs,
-// .github/workflows/ci-job-envoy-go-race-docs.yaml), however slow the machine. No settlement armed
+// than any `go test -timeout` a CI job gives this package (60 minutes in the configuration
+// arm64-race-docs of .github/ci/configurations.json), however slow the machine. No settlement armed
 // on the settle timer at this window (scheduleSettle), as a write or the resumption arms one, runs
 // before the test's cleanup. A settlement the service runs at once still runs - when a room's last
 // browser leaves (settleLastPeer), when an issue closes (SettleIssueDocuments), in Shutdown's

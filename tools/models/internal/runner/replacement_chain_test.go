@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"errors"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,5 +245,37 @@ func TestLinkInsideACopiedDirectoryThatLeavesTheRepositoryIsRefused(t *testing.T
 	if tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]}); err == nil || !strings.Contains(err.Error(), "outside the repository") {
 		os.RemoveAll(tree)
 		t.Fatalf("a copy through %s gives %v, want it refused", filepath.Join(outside, "back"), err)
+	}
+}
+
+// An install's node_modules inside a copied directory is left out of the tree, as version control
+// and build state are (manifest.SkippedInCopy), though its links lead out of the repository: the
+// install //bazel/tools:with_tools places in a shared checkout links each workspace's packages
+// into the root's store, a link to the install outside the checkout.
+func TestNodeModulesInsideACopiedDirectoryIsLeftOut(t *testing.T) {
+	s, m, _ := fixture(t)
+	m.Inputs = append(m.Inputs, manifest.Input{Use: "go-test-data", Depth: "ci", Path: "fixed/dir"})
+	file(t, s.Root, "fixed/dir/real.txt", "real\n")
+	if err := os.MkdirAll(filepath.Join(s.Root, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(s.Root, "node_modules", ".bun")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.Root, "fixed/dir/node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../node_modules/.bun/pad@1.0.0/node_modules/pad", filepath.Join(s.Root, "fixed/dir/node_modules/pad")); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
+	if err != nil {
+		t.Fatalf("a copy of fixed/dir beside its node_modules: %v", err)
+	}
+	if !manifest.RegularFile(filepath.Join(tree, "fixed/dir/real.txt")) {
+		t.Error("the tree holds no fixed/dir/real.txt")
+	}
+	if _, err := os.Lstat(filepath.Join(tree, "fixed/dir/node_modules")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the tree holds fixed/dir/node_modules (%v), want it left out", err)
 	}
 }

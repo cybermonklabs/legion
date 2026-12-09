@@ -1,0 +1,9 @@
+# The lock MODULE.bazel's playwright_chromium repository reads (repositories.bzl).
+exports_files(["browsers.lock.json"])
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

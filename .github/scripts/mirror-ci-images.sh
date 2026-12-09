@@ -4,7 +4,9 @@
 # (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
 # upstream's digest, and every consumer names that one string. A row carrying `built:` where a
 # copied row carries `upstream:` is an image this repository builds rather than copies:
-# .github/workflows/ci-image-build.yaml builds and pushes it, this script copies nothing for it,
+# .github/workflows/browser-image-publish.yaml pushes the browser image from main and
+# .github/workflows/ci-image-build.yaml builds and pushes pgvector-textsearch; this script copies
+# nothing for either,
 # and the package mode of .github/scripts/check-ci-images.sh is what reads whether the package
 # holds it.
 #
@@ -59,17 +61,143 @@
 # accounts for every row. It copies with `crane` from PATH (.github/actions/install-crane
 # installs it) under a login that may write the package.
 #
+# PIN-BUILT. `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>` moves the `built:` row
+# of that Dockerfile, and every `<registry>@<its digest>` in the files under .github, onto the
+# image .github/workflows/browser-image-publish.yaml published from main for the recipe this tree
+# holds. It computes the recipe with .github/scripts/ci_images.py's recipe_sha256, reads the
+# digest of the tag recipe_tag gives it (`crane digest`), and refuses that image, changing no
+# file, unless its legion.browser-image.source-sha256 label carries that recipe (`crane config`)
+# and `gh attestation verify` finds an attestation of browser-image-publish.yaml on
+# refs/heads/main for its digest: any writer of the package can move a tag or write a label, and
+# only main's publisher can make that attestation. The repository is GITHUB_REPOSITORY, else the
+# one `gh repo view` names. It prints `changed <file>` for each file it rewrote. Run it from a
+# checkout of main once that workflow's run on the merge that changed the recipe is green, and
+# merge what it writes as its own pull request; .github/ci-images.yaml's header says the order.
+#
 # Run from anywhere: .github/scripts/mirror-ci-images.sh
-# CI runs it in ci.yaml's ci-images job, before the package mode of
-# .github/scripts/check-ci-images.sh reads the package in that same job. That job is the one
-# copy path. Its tests are in ci.yaml's test job.
+#                    .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile
+# CI runs the copy in ci.yaml's changes job, the one copy path, before the package check in a shard.
+# A person runs pin-built from a trusted checkout. Bazel runs this script's fixture tests.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+case "$#:${1:-}" in
+  0: | 2:pin-built) ;;
+  *)
+    echo "::error file=.github/scripts/mirror-ci-images.sh::this script takes no argument, which copies, or \`pin-built <Dockerfile>\`, which pins a built row to main's image of its recipe; it was given: $*" >&2
+    exit 1
+    ;;
+esac
+
 if ! command -v crane >/dev/null 2>&1; then
   echo "::error file=.github/scripts/mirror-ci-images.sh::crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first." >&2
   exit 1
+fi
+
+# pin_built <Dockerfile>: the PIN-BUILT paragraph above.
+pin_built() {
+  local dockerfile=$1 plan registry recipe tag old_tag old_digest source_label digest config label repository identity verified
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "::error file=.github/scripts/mirror-ci-images.sh::gh is not on PATH, and pin-built verifies the image's attestation with it." >&2
+    return 1
+  fi
+  plan=$(DOCKERFILE="$dockerfile" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+import os
+from pathlib import Path
+
+import yaml
+
+from ci_images import BUILD_WORKFLOW, SOURCE_LABEL, built_rows, recipe_sha256, recipe_tag
+
+dockerfile = os.environ["DOCKERFILE"]
+if not Path(dockerfile).is_file():
+    raise SystemExit(f"::error::{dockerfile} is not a file of this tree, so it has no recipe to pin")
+document = yaml.safe_load(open(".github/ci-images.yaml"))
+rows = built_rows(document["images"], dockerfile)
+if len(rows) != 1:
+    raise SystemExit(
+        f"::error file=.github/ci-images.yaml::{len(rows)} rows of this file are built from "
+        f"{dockerfile}, and pin-built moves exactly one"
+    )
+recipe = recipe_sha256(dockerfile, BUILD_WORKFLOW)
+print("\t".join((document["registry"], recipe, recipe_tag(dockerfile, recipe),
+                 rows[0]["tag"], rows[0]["digest"], SOURCE_LABEL)))
+PY
+  )
+  IFS=$'\t' read -r registry recipe tag old_tag old_digest source_label <<<"$plan"
+  echo "recipe $recipe of $dockerfile"
+  if ! digest=$(crane digest "$registry:$tag"); then
+    echo "::error::$registry:$tag names no image: .github/workflows/browser-image-publish.yaml has not published this recipe from main. Merge the change to the recipe, wait for that workflow's run on the merge to pass, and run pin-built from a checkout of main." >&2
+    return 1
+  fi
+  if ! config=$(crane config --platform linux/amd64 "$registry@$digest"); then
+    echo "::error::crane could not read the config of $registry@$digest, the image $registry:$tag names, so its recipe label is unread." >&2
+    return 1
+  fi
+  label=$(jq -r --arg key "$source_label" '.config.Labels[$key] // ""' <<<"$config")
+  if [ "$label" != "$recipe" ]; then
+    echo "::error::$registry@$digest, the image $registry:$tag names, carries recipe ${label:-nothing} in its $source_label label, and this tree's recipe is $recipe, so it is not main's image of this recipe." >&2
+    return 1
+  fi
+  repository=${GITHUB_REPOSITORY:-}
+  if [ -z "$repository" ] && ! repository=$(gh repo view --json nameWithOwner --jq .nameWithOwner); then
+    echo "::error::gh could not name this checkout's repository; set GITHUB_REPOSITORY to <owner>/<name>." >&2
+    return 1
+  fi
+  identity="https://github.com/$repository/.github/workflows/browser-image-publish.yaml@refs/heads/main"
+  if ! verified=$(gh attestation verify "oci://$registry@$digest" --repo "$repository" \
+    --cert-identity "$identity" --source-ref refs/heads/main --deny-self-hosted-runners 2>&1); then
+    echo "::error::$registry@$digest has no attestation that GitHub verifies as made by $identity, so nothing says main built it. gh said: $(tr '\n' ' ' <<<"$verified")" >&2
+    return 1
+  fi
+  echo "verified $registry@$digest: attested by $identity"
+  if [ "$digest" = "$old_digest" ]; then
+    echo "the row already pins $registry@$digest"
+    return 0
+  fi
+  REGISTRY="$registry" DOCKERFILE="$dockerfile" OLD_TAG="$old_tag" OLD_DIGEST="$old_digest" \
+    DIGEST="$digest" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+import os
+from pathlib import Path
+
+from ci_images import BUILT, row_tag
+
+registry, old_digest, digest = os.environ["REGISTRY"], os.environ["OLD_DIGEST"], os.environ["DIGEST"]
+images = Path(".github/ci-images.yaml")
+text = images.read_text()
+# The row's own two lines. Rule 2 of check-ci-images.sh holds one tag and one digest to one row,
+# so each line is in the file once.
+for old, new in (
+    (f"tag: {os.environ['OLD_TAG']}\n", f"tag: {row_tag(BUILT, os.environ['DOCKERFILE'], digest)}\n"),
+    (f"digest: {old_digest}\n", f"digest: {digest}\n"),
+):
+    if text.count(old) != 1:
+        raise SystemExit(f"::error file={images}::`{old.strip()}` is in this file {text.count(old)} times, and pin-built rewrites it once")
+    text = text.replace(old, new)
+changed = {images: text}
+# Every pin of the old digest under .github, read as files and never through a symbolic link.
+old_reference, new_reference = f"{registry}@{old_digest}", f"{registry}@{digest}"
+for directory, _, names in os.walk(".github"):
+    for name in names:
+        path = Path(directory, name)
+        if path == images or path.is_symlink():
+            continue
+        try:
+            content = path.read_text()
+        except UnicodeDecodeError:
+            continue
+        if old_reference in content:
+            changed[path] = content.replace(old_reference, new_reference)
+for path, content in sorted(changed.items()):
+    path.write_text(content)
+    print(f"changed {path.as_posix()}")
+PY
+}
+
+if [ "${1:-}" = pin-built ]; then
+  pin_built "$2"
+  exit
 fi
 
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
@@ -104,7 +232,8 @@ for row in document["images"]:
         )
     kind, source = kind_and_source
     # A row this repository builds names a Dockerfile where a copied row names an upstream, and
-    # nothing here copies it: .github/workflows/ci-image-build.yaml builds and pushes it. That
+    # nothing here copies it: .github/workflows/browser-image-publish.yaml pushes the browser image
+    # from main and .github/workflows/ci-image-build.yaml builds and pushes pgvector-textsearch. That
     # Dockerfile goes in the source column, so the line the loop below prints names the thing
     # that exists, and the kind column is what keeps the row away from `crane copy`.
     if kind == BUILT:
@@ -158,10 +287,9 @@ copied=0
 built=0
 while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   if [ "$kind" = "built" ]; then
-    # Nothing to copy, and nothing to read: .github/workflows/ci-image-build.yaml builds this
-    # row's image and pushes it into the package, so this script writes no tag for it and
-    # `crane digest` here would read one nothing writes. `check-ci-images.sh package` is what
-    # reads whether the package holds this row, as it does for every other row.
+    # Main's browser-image-publish.yaml publishes the browser image and ci-image-build.yaml builds
+    # and pushes pgvector-textsearch. The copy path reads and writes no tag for either.
+    # `check-ci-images.sh package` reads whether the package holds it, as it does for every other row.
     echo "built  $registry:$tag $digest ($source)"
     built=$((built + 1))
     continue
@@ -187,7 +315,7 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   crane copy "$source" "$registry:$tag"
   have=$(crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
-    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
+    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run ci.yaml's changes job." >&2
     exit 1
   fi
   echo "copied $registry:$tag $digest"

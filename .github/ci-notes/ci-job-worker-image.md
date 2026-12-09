@@ -1,80 +1,45 @@
 # Notes for the worker-image job
 
-The derivations and the history of the `.github/workflows/ci.yaml#worker-image` job, of
-`.github/workflows/worker-image.yaml`, and of the `.github/workflows/e2e.yaml#head-worker-image`
-job, which dispatches that workflow, each of which points into this file. Each `# why:` line of
-those names the section below that holds the derivation or the record its job or step rests on.
+ci.yaml has no worker-image job: the targets it ran, the image target `//packages/daemon:worker_image` and the job's step files `//.github/ci/jobs:worker-image_steps`, are the pattern set `worker-image/worker-image` of `.github/ci/configurations.json#x86-64-worker-image`, which a `shard` job of `.github/workflows/ci.yaml` runs where the run's plan requests it.
+This file holds the derivations and the history of those targets, of steps of `.github/workflows/worker-image.yaml`, and of the `.github/workflows/e2e.yaml#head-worker-image` job, which dispatches that workflow.
+Each `# why:` line that points into this file names the section below that holds the derivation or the record its job, step or line rests on.
+worker-image.yaml keeps the derivations of its other jobs and steps in its own comments.
 A value's own arithmetic stays beside the value.
 
-## Why the job runs on merge groups only
+## Why no pull request's plan requests the image's targets
 
-The job calls worker-image.yaml, which builds packages/daemon/docker/worker.Dockerfile; the
-Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a
-probed image. Its `if:` is
-`github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'`:
-it runs on the first attempt of a merge group whose change reaches the build, and on no other run.
-It needs `changes` alone, and no job but `ci-ok` needs it, so the build runs beside the suites and
-adds nothing to a group's wait but its own time. The `worker_image` output stays the filter's
-verdict, behind the every-job term every output carries.
+`bazel-shards plan` leaves the pattern set `worker-image/worker-image` out of the plan of each `pull_request` run and of each trusted `pull_request_review` approval run: the set declares `"full_runs_only": true` in `.github/ci/configurations.json#x86-64-worker-image`, and the plan leaves out each set that declares it (`tools/bazelci/configurations/configurations.go#FullRunsOnly`).
+It is no held-back suite: no `lane:` label, no other label and no approval adds it to a pull request's plan.
+A merge group, the daily schedule, a `workflow_dispatch` run and a local plan with no event request it with every other configured target; a formal-models-deep dispatch requests no target at all.
+The set keeps its configuration's flags in every run that requests it, so its keys do not change with the event.
+Where a run already passed the same inputs, the remote cache serves a merge group the targets' results; otherwise the merge group builds the image.
+The daily schedule runs them again in audit mode, which reads no result from a cache (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 
-The final probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
+The image target runs the build of `packages/daemon/docker/worker.Dockerfile` with no output, and the Dockerfile's last step runs `legion probe-image` on the image it built, so a pass of the target is a probed image.
+The probe runs the image's own `legion`, both Oh My Pi plugins and the Claude lane.
 A change that breaks any of them fails its merge group instead of merging.
-`.github/scripts/check-image-trigger-paths.sh` fails when the filter misses a file the build reads or matches one it does not read.
+Main's image is `release.yaml`'s: its call of worker-image.yaml builds and probes the image on each push to main whose paths reach the build.
 
-Why the merge group. The merge group tests the tree that lands: its commit is the one main gets
-when the group merges. A pull request's head is not that tree, and a later push replaces it, so a
-build on each push of a pull request was waste.
+Why the merge group.
+The merge group tests the tree that lands: its commit is the one main gets when the group merges.
+A pull request's head is not that tree, and a later push replaces it, so a build on each push of a pull request was waste.
+The approval run of a large pull request (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head) tests a pull request's head too: it requests every held-back suite, and an image build there would be one more that no merge waits for.
 
-Why an event term in the job's `if:`, and not an output that is false on a pull request. Such a
-narrowed output is refused by check-image-trigger-paths.sh for a job whose called workflow
-publishes an image, and worker-image.yaml publishes: `release.yaml` calls it to push main's image,
-and a dispatch of it pushes a branch's. It would also build on the daily run and on a dispatch of
-main or with every-job, whose every-job term sets the output true whatever changed, and on the
-large pull request's approval run
-(.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), whose
-event is pull_request_review and whose output is the filter's verdict: three builds no merge waits
-for. check-image-trigger-paths.sh reads an event term
-(`.github/scripts/check-image-trigger-paths.sh#gate_outputs`): an `if:` that admits merge_group
-alone drops the router's pull_request trigger from what it checks, and holds its merge_group
-trigger to the build's inputs.
+Why a field of the set, and no held-back suite.
+A `lane:` label enables a held-back suite on a pull request, and a trusted approval requests every held-back suite.
+Neither may add the image's targets, so the set is no entry of `held_back_suites`, and the plan's rule for a `full_runs_only` set reads neither the lanes nor that map; `tools/bazelci/configurations/configurations.go#Read` refuses the field on a set whose source job is a held-back suite.
+The rule reads the field and no set's name, so the planner names no configuration or unit for it.
+`tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` holds the plan of each event to the pairs it requests: no pull request's plan holds a `full_runs_only` set's labels, whatever its labels, lanes or approval, each full run's plan holds them, and a set named `worker-image/worker-image` that does not declare the field is in every plan.
 
-The re-run term. `github.run_attempt == '1'` is the form rule 12 of check-ci-filters.sh gives a
-merge-group-only job (`.github/scripts/ci_workflow_rules.py#check_rerun_guard`): beside the event
-term, the disjunction every other job carries,
-`(github.event_name != 'merge_group' || github.run_attempt == '1')`, reads the same and costs the
-router's file more bytes. A re-run attempt of a merge-group run skips the job, as it skips every
-job but `ci-ok` and `pr-title`: a group is tested once
-(.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries).
+## Why the image target leaves out daemon test files and testdata
 
-ci-ok's class. `.github/scripts/ci-ok-classes.jq` reads the job into `selected_by`, by its
-`worker_image` output, and into `merge_group_only`, the class of a job whose `if:` also holds
-`github.event_name == 'merge_group'`. That is the test rule 12 reads a merge-group-only job by
-(`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`); the disjunction above holds
-`github.event_name != 'merge_group'`, which does not pass it, so a job that carries only the
-disjunction is not in the class. The verdict step hands the class to ci-ok.sh as MERGE_GROUP_ONLY,
-and `.github/scripts/ci-ok.jq#selection` reads the job as selected only on a merge group whose
-`worker_image` output is true: there a skip, a cancellation or a failure of it fails ci-ok, as any
-selected job's does. On every other run it is not selected, whatever its output, and its line
-says `it runs only on merge_group, and this run is <event>`. Its skip there passes with no "not
-run at this head" line: that line names a job a pull request held back, and no pull request runs
-this one. ci-router-outputs.test.sh holds the job across the events and changes, its `if:` and
-ci-ok's verdict on each; ci-ok.test.sh and ci-ok-report.test.sh hold the class.
-
-The runs that skip it. A pull request, the approval run and a dispatch of a branch skip it,
-whatever their change. The daily run, every job a merge group can run
-(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), skips it too,
-as it did while the job ran on pull requests: its every-job term sets the output true, and the
-event term holds the job back. Main's image is `release.yaml`'s: its call of worker-image.yaml
-builds and probes the image on each push to main whose paths reach the build.
-
-## Why the filter leaves out daemon test files and testdata
-
-The `worker_image` filter (`.github/ci-gates/worker-image.py`) carries `'!packages/daemon/**/*_test.go'` and `'!**/testdata/**'`.
-The `changes` job's paths-filter step reads them as exclusions under its `some-with-excludes`.
-So a change to only daemon Go test files, or only files under a directory named `testdata`, selects no build, and its merge group runs no worker-image job.
+The image target `//packages/daemon:worker_image` holds packages/daemon, packages/envoy and packages/pi-legion by their `context_tree` aggregates, and packages/contracts by its `context_files` filegroup.
+`bazel/tree-aggregates.sh` writes the aggregates, and the Go macros of `bazel/go/defs.bzl` declare each Go package's `context_files`.
+A package's `context_files` is every file of it but its Go test files and its testdata (`CONTEXT_EXCLUDED`: `**/*_test.go`, `**/testdata/**`).
+So a change to only daemon Go test files, or only files under a directory named `testdata`, leaves the keys of the set `worker-image/worker-image` as they were: where a run already passed them, the remote cache serves their results, and the merge group builds no image.
 The root `.dockerignore` drops the same two kinds of file from the build's context.
 Its line `packages/daemon/**/*_test.go` stands beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
-The filter then leaves out exactly what the context lacks.
+The image target's data then leave out what the context lacks of those two kinds.
 
 The reads below found no image build from the root context that reads either kind of file.
 The worker Dockerfile's go stage builds `./cmd/legion` and Envoy's `./cmd/cipher`, its go-notices stage runs go-licenses over the same two, and no stage runs `go test` or `go vet`.
@@ -84,89 +49,7 @@ The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for 
 That read covers the embed patterns and the imports of those closures; it is no survey of every file of the repository.
 `.github/scripts/check-image-build-inputs.sh`, which the lint job runs on every change, fails a Bun build of an image stage that imports a file the root `.dockerignore` drops, the worker image's plugin stage and the Envoy image's web stage among them; it does not read a file a build opens by path at run time.
 The Envoy and merge-window builds share the root `.dockerignore`, so the `**/testdata/**` line narrows their context too.
-The merge group runs `envoy-smoke` and `merge-window-image` whenever a change selects them, and so builds both on the tree that lands.
-
-`.github/scripts/check-image-trigger-paths.sh` holds the filter to the context both ways.
-Its forward check refuses a `!` pattern for files the context keeps: with the daemon test line gone from the `.dockerignore`, the filter would leave out test files the build copies.
-Its rule 6 refuses a pattern that matches a file no build reads, for a merge group trigger that paths-filter filters select as for a pull request.
-The job runs on merge groups only, so that rule held this filter to nothing until it read merge groups.
-Without the two `!` patterns, the filter's package patterns, `'packages/daemon/**'` among them, match such files, and rule 6 refuses the filter naming one.
-`.github/scripts/check-image-trigger-paths.test.sh` holds each of these refusals on a miniature of the router's merge-group call, and `.github/scripts/ci-router-outputs.test.sh` holds the filter's verdict, false, for a daemon test file and for a testdata file.
-
-## Why the workflow has build-only and attest-only calls
-
-`release.yaml` calls this workflow twice in one run.
-Its build-only call sets `skip_attest`, builds the image and pushes its `sha-` tag.
-Its attest-only call sets `attest_digest` to that digest and skips the build.
-It attests after the caller's own publish job.
-The attest-only call also sets `skip_attest` to its plugin-pair gate, so it attests nothing when the pair did not publish.
-
-`ci.yaml`'s merge-group call and a `workflow_dispatch` run leave both inputs unset and build in one run.
-A dispatch pushes and attests too, while a merge group pushes and attests nothing.
-The build job runs when `attest_digest` is empty, including `release.yaml`'s build-only call.
-`.github/scripts/check-image-trigger-paths.sh` admits this call-mode term.
-
-## Why the workflow declares these permissions
-
-This workflow has no `pull_request` or `merge_group` trigger of its own.
-No pull request calls it, and a merge group's run is `ci.yaml`'s call on `merge_group`, which gets this same token.
-The legion version tag and the release note run in `release.yaml`'s own `worker_image_release` job.
-The release note needs `contents: write`.
-The attestation's `id-token` and `attestations: write` belong to the `.github/workflows/worker-image.yaml#attest` job alone, which a merge group's run skips.
-
-A merge group whose change drops that `if:` gets those scopes too.
-Its attestation is still refused because its certificate names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), never `refs/heads/main`.
-`docs/kubernetes.md`, "Pin by digest, never by tag", gives the verification command.
-
-`actions: read` and `checks: write` are the scopes of the build's ci-ok report, which runs only on `ci.yaml`'s merge-group call.
-`release.yaml`'s calls grant them too, since GitHub refuses a caller that grants less than this block declares.
-
-## Why a merge group pushes and attests nothing
-
-On ci.yaml's merge_group call, worker-image.yaml builds the group's commit and stops there; the
-Dockerfile's last step has run `legion probe-image` on the image by then. The build step's `push:`
-is `github.event_name != 'merge_group'`; the Record digest step skips on a merge group, so the
-call's `ref`, `image` and `digest` outputs are empty there, and ci.yaml reads none of them; and the
-`attest` job's `if:` holds `github.event_name != 'merge_group'`. The group's commit is the one main
-gets when the group merges: the queue lands a group by pushing its tested head onto main
-(.github/workflows/main-bypass-check.yaml says so), and main takes a group's commits as the group
-built them (scripts/daemon-contract-order.sh). A push from the group would publish a `sha-<12>`
-tag of main's next commit that no run of main attested, and release.yaml's run on that push would
-then build the commit and push the same tag again.
-
-Only ci.yaml runs on merge_group: rule 14 of check-ci-filters.sh refuses any other workflow that
-does. So the event alone names the router's call, and every other run pushes and attests as it
-did: release.yaml's two calls, on a push to main or a dispatch of release.yaml, and a dispatch of
-worker-image.yaml itself, of main or of a branch. The workflow's `permissions:` block keeps
-`packages: write` for those runs: GitHub holds every caller to the whole block, and the merge
-group's caller grants it too.
-
-## Why the build is grouped by commit and never cancelled
-
-Concurrency is job-level rather than workflow-level because this file is a called workflow.
-Job-level concurrency behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
-`BUILT_SHA` is `github.sha`, the commit the build uses and the `sha-` tag names.
-That is the merge group's commit for `ci.yaml`'s call and the triggering commit for `release.yaml`'s call and `workflow_dispatch`.
-
-The build job's `concurrency` is `group: worker-image-${{ github.sha }}` with
-`cancel-in-progress: false`: one group per built commit. A run of one commit shares no group with
-another commit's, so a pending run of one commit never drops another's, and no run cancels a build
-that has started. While each pull request called the file, its builds shared one group per pull
-request number, with cancel-in-progress on pull_request, so a newer head's build cancelled an
-older head's; no pull request calls the file now.
-
-Two runs of one commit do share a group. A merge group's commit is the one main gets when the
-group merges, so its build and the build of release.yaml's run on that push to main share one, and
-they never meet: ci-ok needs the merge-group build, so that build ends before ci-ok passes, the
-group merges and the push to main starts release.yaml. A re-run attempt of the group starts no
-build, since the job's `if:` holds `github.run_attempt == '1'`. A dispatch of worker-image.yaml at a
-commit another run is building waits for that build. GitHub keeps one running and one pending run a
-group, and a newer run replaces the pending one whatever cancel-in-progress says: a manual
-`gh workflow run worker-image.yaml` at main's commit can replace release.yaml's pending build.
-release.yaml's worker_image then fails, so worker_image_attest and worker_image_release skip and
-nothing names an unattested image: that fails closed. Of a release run's two calls only the
-build-only one's build enters the group: the attest-only call's build skips on its `if:`, and a
-job its `if:` skips enters no job-level group.
+Every merge group requests `//packages/envoy:smoke_image` and `//packages/envoy:merge_window_image` with every other configured target, so it builds both on the tree that lands where its change reaches their inputs.
 
 ## Why the contract-order step keeps its pre-cutover branch
 
@@ -178,7 +61,6 @@ The order needs the built commit's history back to main's first-parent line and 
 The step fetches both without blobs because the script reads commits and trees alone.
 
 On main, the stamp is the order every later build of main extends.
-A merge group's commit is stamped in the order main takes it.
 A branch's commit is stamped as the branch holds it, and no production project runs such an image.
 A commit after the cutover declares no `const DaemonAPIVersion = <n>` line.
 Its build refuses an empty stamp rather than link an unstamped `legion`.
@@ -193,10 +75,10 @@ A pull request's build paired them that way: it ran the merge ref's copy of work
 checked out the pull request's head, so a head from before the cutover met a copy of the step from
 after it.
 
-This repository's current callers select the copy at the commit they build. ci.yaml's merge-group
-call and release.yaml's two calls name `./.github/workflows/worker-image.yaml`, which GitHub reads
-at the caller's commit, and a dispatch of worker-image.yaml runs the file at the ref whose head it
-checks out. Each of those builds a commit from after the cutover, so none of them takes the branch.
+This repository's current callers select the copy at the commit they build. release.yaml's two
+calls name `./.github/workflows/worker-image.yaml`, which GitHub reads at the caller's commit, and
+a dispatch of worker-image.yaml runs the file at the ref whose head it checks out. Each of those
+builds a commit from after the cutover, so none of them takes the branch.
 worker-image.yaml is a public reusable workflow, though: a workflow of another branch or of a fork
 can call `cybermonklabs/legion/.github/workflows/worker-image.yaml@<ref>`, and that build checks out
 the calling commit, which can be older than the revision it called. For such a build of a commit
@@ -206,94 +88,24 @@ worker-image-contract-order.test.sh runs them, its first case being that branch,
 removes the branch changes both.
 The pinning check reads the script as an input computed into the image build.
 
-## Why the build derives the image repository
+## Where the image target's contract-order stamp comes from
 
-`.github/scripts/repo-paths.sh` derives the image repository from `$GITHUB_REPOSITORY` rather than a name written in this workflow.
-Moving the repository to another owner or name therefore moves the image with it.
-The build tags that image and pushes it on every run but a merge group's.
-The `attest` job attests its digest.
+`//packages/daemon:worker_image` passes `--build-arg LEGION_CONTRACT_ORDER` with no value, so docker takes the value from the target's environment.
+The Dockerfile's go stage refuses an empty one: its RUN line `test -n "$LEGION_CONTRACT_ORDER"` fails the build before the compile.
+The target inherits the variable from the environment of the Bazel command (`env_inherit`), and no flag of a configuration names it.
+So the stamp is in the key of that target alone: `//.github/ci/jobs:worker-image_steps`, beside it in the configuration `x86-64-worker-image`, and every other target keep their keys whatever the stamp is.
+A configuration's bare `--test_env` passes only a value that is the same on every runner of an architecture (`tools/bazelci/cmd/bazel-shards/main.go`, "The configuration file"), and the stamp changes with the commit's contract entries.
 
-The build job derives the name because the `attest` job holds `id-token` and `attestations: write`.
-That job runs no script at all (`.github/scripts/check-release-credentials.sh`).
-It reads the repository from the build's `image` output, or from the caller's `image` input when the build job skipped.
-`$GITHUB_ENV` gives later build steps the same `${IMAGE}` they always read.
-
-## Why the builder skips its teardown
-
-The buildx step sets `cleanup: false`, as `.github/scripts/check-action-pins.sh` requires of every buildx step ([the rule's note](ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown)).
-With the default, `cleanup: true`, the action's Post step removes the builder it made (`docker buildx rm`) on a runner GitHub discards when the job ends.
-This build measured that teardown.
-[Job 145770431233 of run 47550988866](https://github.com/cybermonklabs/legion/actions/runs/47550988866/job/145770431233), a dispatched build on `ubuntu-24.04` with the default, spent 57 s in it: its Post step's `docker buildx rm` ran from 18:10:20.68Z to 18:11:18.05Z.
-With `cleanup: false` the builder goes with the runner.
-
-## Why build metadata omits the event payload
-
-`provenance: false` only stops the attestation attaching to the pushed image.
-The build action unconditionally logs buildx's `--metadata-file` content (`##[group]Metadata`).
-At its `"min"` default, the `buildx.build.provenance` key still carries this job's full GitHub Actions event context.
-That includes the whole event payload, a merge group's head commit message among it.
-Run 37187574912 confirmed the metadata logging even with `provenance: false` and `DOCKER_BUILD_SUMMARY` unset.
-
-`BUILDX_METADATA_PROVENANCE=disabled` drops that key from the metadata file entirely.
-`DOCKER_BUILD_SUMMARY=false` also drops the separate build-summary artifact and page.
-
-## Why only main writes the layer cache
-
-The layer cache is the GitHub Actions cache under the image's own `worker-image` scope.
-The Envoy listener's build (`release-envoy-listener.yaml`, the default scope) therefore never replaces its index.
-Every build reads it, but only a build on main writes it.
-`release.yaml` calls this workflow on main pushes.
-Off main, `cache-to` is empty, which passes no `--cache-to`.
-
-A merge group's or a branch's build reads the entries main wrote and writes none.
-GitHub never lets a main run restore another branch's entries, so neither can put a layer into the attested release build.
-This keeps trusted and untrusted builds from sharing cache writes (BuildKit advisory GHSA-f2v9-hprr-32q3).
-Entries off main take room too.
-On 2026-10-27 the Actions cache held 10.80 GB of pull-request-scope buildkit entries.
-
-`mode=min` exports only the final image's layers, not every intermediate stage's.
-On 2026-10-28 main alone held 10.44 GB, 5.97 GB of it buildkit blobs, mostly this build's `mode=max` export.
-That exceeded the repository's limit, so main evicted its own entries.
-The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `mode=max`.
-`ignore-error=true` keeps a failed cache export from failing the build that pushed the image a release pins, since the cache only saves time.
-
-## Why the build ends with a ci-ok report
-
-Only `ci.yaml`'s call passes `ci-ok-changes`, and it calls this workflow on a merge group alone.
-The report step therefore runs there and on no other run.
-Where this job's result decides the group, it posts the failing ci-ok at once rather than at the end of the run.
-`.github/actions/ci-ok-report` describes how.
-The router requires every called workflow's job to end with this step, and `check-ci-filters.sh` holds it there.
-The build checked out the run's own commit, whose `.github` holds the action, so no second checkout is needed.
-
-## Why the image has a GitHub attestation
-
-The `attest` job stores a GitHub artifact attestation of the digest the build pushed.
-A branch dispatch publishes its commit's `sha-` tag too, and a branch can edit this workflow.
-A tag alone therefore cannot say which run published an image.
-The attestation's Sigstore certificate carries this workflow file's identity, ref and commit and the calling run's repository, ref and commit.
-Those come from the run's OIDC token, which no workflow edit can change.
-The `gh attestation verify` command in `docs/kubernetes.md`, "Pin by digest, never by tag", accepts only a digest this repository's main attested.
-
-A branch's attestation names the branch, so that command refuses it.
-Consumers name this workflow file in that command, so moving the attestation to another workflow breaks every one of them.
-A merge group's run pushes nothing and skips this job.
-The [permissions section](#why-the-workflow-declares-these-permissions) covers a change that removes that `if:`.
-This statement is GitHub's, separate from the BuildKit provenance the build job keeps off with `provenance: false`.
-
-The job attests this run's own build or, in an attest-only call, the digest `attest_digest` names, which this call did not build.
-A build-only call (`skip_attest`) skips it.
-Any repository can call this public reusable workflow with any `attest_digest`.
-Such an attestation names the caller's repository as its source and is stored there.
-The verification command refuses it through `--repo cybermonklabs/legion`, `--cert-identity …/worker-image.yaml@refs/heads/main` and `--source-ref refs/heads/main`.
-`release.yaml`'s own attest-only call attests only the digest its build-only call pushed in the same run.
-`!cancelled()` lets it run past the build job an attest-only call skips.
-
-The subject's repository is the build job's `image` output, derived with `.github/scripts/repo-paths.sh`.
-The `attest` job holds `id-token` and `attestations: write`, so it runs no script of its own to derive the repository.
-In an attest-only call the build job skipped and has no output.
-The caller passes the `image` its earlier build call reported, and that value wins here.
-The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worker_image.outputs.image`.
+The value is the shard job's (`.github/workflows/ci.yaml#shard`), from its step "Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for".
+`x86-64-worker-image` declares `"git_reads": ["order", "stamp"]` (`.github/ci/configurations.json#x86-64-worker-image`), and the plan copies the field into each of its groups.
+The checkout is one commit deep, so where the plan's groups of the job's entry have `order` in their `git_reads`, or run `bazel/go/contract-order-status.sh` as their workspace status command (`x86-64-stamped`), the step fetches the checked-out commit's history and main's, with no blob, as worker-image.yaml's contract_order step does (the section above).
+`x86-64-stamped` needs that history for its own stamp (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
+The same step fetches the base that other configurations read (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
+Only where the groups have `stamp` in their `git_reads` does the step then run `scripts/daemon-contract-order.sh --stamp` over that commit, refuse an empty stamp and write it; it writes no stamp for any other entry.
+`x86-64-stamped` reads the order through its workspace status command, not through this output, so a stamp written for it would reach no target.
+The step has no pre-cutover branch: ci.yaml runs from the commit it checks out, and that commit holds the order script.
+The job's step "Run this entry's configuration groups" hands the stamp to `bazel-shards run` as LEGION_CONTRACT_ORDER, and `run` passes its environment to the Bazel command of each group.
+A merge group's image target is therefore stamped with the order of the commit the group builds.
 
 ## Why a kind proof dispatches the build of its own head first
 
@@ -303,7 +115,7 @@ Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
 The last case of .github/scripts/select-e2e-proofs.test.sh holds that list to what scripts/e2e calls: it fails for a script that calls kind_sandbox_worker_image, or execs one that does, and is not on it.
 
 No pull request builds that image now.
-The router's job runs on merge groups alone ([its section](#why-the-job-runs-on-merge-groups-only)), and a merge group's build pushes nothing ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
+No pull request's plan requests the image target ([its section](#why-no-pull-requests-plan-requests-the-images-targets)), and the image target pushes nothing in any run.
 A branch commit may have no published `sha-` tag.
 The e2e run of a kind proof makes sure a build of its own commit runs, whether or not the tag exists: it waits on a dispatched build of that commit that is queued, in progress or has succeeded, and dispatches one when there is none.
 When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which reads worker-image.yaml's dispatched runs of the run's commit (`github.sha`), dispatches worker-image.yaml on the run's branch (`github.ref_name`) when none of them can be reused, and waits for the success of the `build` job of the run it took.
@@ -355,6 +167,6 @@ The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 4
 The job's 45 minutes add the checkout's 3.
 The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.
 
-The build job's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another run is building waits for that build.
-A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and that section says how the two end.
+The build job's concurrency group is the built commit on a dispatch and on `release.yaml`'s calls (`.github/workflows/worker-image.yaml#concurrency`), so a dispatch at a commit another run is building waits for that build.
+A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and the build job's comment says how the two end.
 

@@ -44,14 +44,20 @@ COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
+COPY scripts/package.json scripts/package.json
 # What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, and the root workspace,
-# which supplies what scripts/third-party-notices.ts imports (that script is imported by
-# packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
-# resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @sjawhar/dispatch,
-# @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web`
-# below fails with `Cannot find package 'spdx-expression-parse'`.
+# more: packages/dispatch, packages/contracts, packages/proof-editor, the scripts workspace, which
+# supplies what scripts/third-party-notices.ts imports (that script is imported by
+# packages/dispatch/web/vite.config.ts): zod and the two spdx packages, and the root workspace,
+# whose devDependencies put prosemirror-model in the root's node_modules: that vite.config.ts
+# dedupes it (resolve.dedupe), which Vite resolves from the build's own root upward, and
+# packages/dispatch's manifest names no prosemirror-model, so only the root's is found. Every
+# manifest is still copied above: the lockfile resolves against all of them. Each pattern begins
+# with ./ because Bun reads a pattern without one as a package name, and the four packages are
+# named @sjawhar/dispatch, @legion/contracts, @legion/proof-editor and @legion/scripts. Remove
+# `--filter './scripts'` and `bun run build:web` below fails with `Cannot find package
+# 'spdx-expression-parse'`; remove `--filter './'` and it fails with Rollup's `failed to resolve
+# import "prosemirror-model"` from @milkdown/prose.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -62,6 +68,7 @@ COPY docs/site/package.json docs/site/package.json
 # copies out of this stage.
 RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './' \
+    --filter './scripts' \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \
     --filter './packages/proof-editor'
@@ -95,9 +102,11 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # The direct fallback uses Git, which the Alpine Go image does not include.
 RUN apk add --no-cache git
 
-# The image's third-party notices: go-licenses (pinned in go-third-party-notices.sh) is built in a
-# layer of its own, before the module files, so neither a source change nor a dependency bump
-# rebuilds it.
+# The image's third-party notices: go-licenses (the tools module's tool, pinned by tools/go.mod and
+# tools/go.sum, go-third-party-notices.sh's GO_LICENSES_MODULE) is built in a layer of its own,
+# before the module files, so neither a source change nor a dependency bump rebuilds it.
+ENV GO_LICENSES_MODULE=/usr/local/share/legion-go-licenses
+COPY tools/go.mod tools/go.sum /usr/local/share/legion-go-licenses/
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./

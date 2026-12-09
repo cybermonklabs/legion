@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wirecheck",
+    srcs = ["wirecheck.go"],
+    importpath = "github.com/sjawhar/envoy/internal/wirecheck",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
+)
+
+go_test(
+    name = "wirecheck_test",
+    srcs = ["wirecheck_test.go"],
+    # Its tests run go build and go list, the go of the Go SDK the target holds, first on its PATH
+    # (bazel/tools/defs.bzl), with the runner's module and build caches, which the sandbox mounts
+    # read-only.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    tools = ["go"],
+    deps = [":wirecheck"],
+)

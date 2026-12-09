@@ -122,7 +122,7 @@ runs it as a step of the `envoy-session-stall` job.
 
 It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
 (`packages/envoy/cmd/listener`) from the checkout, or starts them from the directory
-`LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets, and runs both on loopback
+`LEGION_ENVOY_STACK_BIN` names, which its Bazel target's `envoy_stack` tool sets, and runs both on loopback
 ports of its own, as [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts)
 does, and drives them with real client processes:
 
@@ -176,9 +176,7 @@ decided inside the window, its holder having answered for the claim immediately 
 that waits the window out waits for the listener to say so, never for a sleep.
 
 Eighteen rows are driven, and each prints its verdict line as it ends: `PASS: <row> — <evidence>`
-or `FAIL: <row> — <the first check that failed>`, so that CI's record of when each line of the
-smoke's log was written times each row
-([When each shell harness ran its cases](../../../docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases)).
+or `FAIL: <row> — <the first check that failed>`.
 The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hold, each as
 `did not hold: <row> — <the check that failed>`, and then `SMOKE ROLE TAKEOVER FAIL:`. The rows:
 
@@ -331,11 +329,14 @@ The loopback Envoy stack the two smokes above bring up, in one sourced file: the
 listener builds (`build_natsd`, `build_listener`, each taking the `packages/envoy` directory to
 build from, which is how `smoke-role-takeover.sh --base-rev` builds the listener from another
 revision), the argv and assignments each service is run with (`set_natsd_argv`, `set_listener_env`),
-when it is up (`natsd_serving`, `listener_healthy`, polled with `poll_until`) and the ports it
-reports it bound (`natsd_port`, `listener_addr`). Each service binds port 0 and names the port the
+when it is up (`natsd_serving`, `listener_healthy`, polled with `poll_until`) and the addresses it
+reports it bound (`natsd_address`, `listener_addr`). Each service binds port 0 and names the port the
 kernel gave it: no port is picked free and handed to a service, since another process can take
-such a port before the service binds it. It is sourced, never run: it starts no process, so every
-script keeps its own isolation, logs, traps, timeouts, messages and exit codes.
+such a port before the service binds it. natsd listens on a loopback address it claims for itself
+(127.0.0.1 off Linux), on client and monitor ports the kernel chooses, and the smokes dial what its
+log names, so no client of another stack on the machine reaches it. It is sourced, never run: it
+starts no process, so every script keeps its own isolation, logs, traps, timeouts, messages and
+exit codes.
 `packages/envoy-client/test/envoy-stack.ts` is the same stack for the TypeScript suite.
 
 ## listener-api.sh

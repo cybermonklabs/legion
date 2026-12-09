@@ -90,6 +90,10 @@ that no reference allows fails. The clean comes first so that every run checks e
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
 
+CI runs two checks of this package's structure, each from this package as a person runs it.
+`bun run census:structure` is the structure census (`web/scripts/census/census.ts`, whose `--group <name>` runs one group of `web/scripts/census/groups/`), which the `lint` configuration of `.github/ci/configurations.json` runs as `//packages/dispatch:census_names` and `//packages/dispatch:census_guidance_scripts`.
+`bun run check:clones` is the clone ratchet (`web/scripts/clone-gate.ts`), which the `lint-base` configuration runs as `//packages/dispatch:check_clones`.
+
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 
 A person runs these tools by hand:

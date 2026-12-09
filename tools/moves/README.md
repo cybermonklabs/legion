@@ -48,11 +48,11 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   "kind": "file_rename",
   "sources": ["packages/envoy/internal/dispatch/asks"],
   "destinations": ["packages/envoy/internal/dispatch/modules/asks"],
-  "non_go_targets": [".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
+  "non_go_targets": [".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
   "symbols": {"internal/dispatch/asks": "internal/dispatch/modules/asks"},
   "symbols_scope": "module",
   "reads": ["packages/envoy/**"],
-  "writes": ["packages/envoy", ".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
+  "writes": ["packages/envoy", ".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
 }
 ```
 
@@ -225,18 +225,21 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI's text-checks job runs it with the rest of the tools module.
+CI's arm64 registry configuration runs it with CI_BASE_SHA, the immutable base recorded in the shard plan, and the target fetches that base and its range rather than read a moving `origin/main`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-For each added map, it applies that map to the head's merge-base tree with `origin/main`.
+For each added map, it applies that map to the base's tree; a local run's base is the head's merge base with `origin/main`.
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
+On a merge group, the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
-For a manual CI run on `main`, text-checks points `origin/main` at the supplied base.
-That base must be on the tested commit's first-parent history.
+For a manual CI run on `main`, the base is the supplied `migration-base`, which must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
+The changes job selects this committed-range mode before Bazel for a merge group and a dispatch of main, and head mode for every other run, so a branch can commit the map before applying it as described above.
+Only this target's configuration declares REGISTRY_MODE, and the target reads no event or event file.
+REGISTRY_HEAD_SHA is the immutable head from the same plan, declared only for this check.
+The committed-range mode reads that commit, and head mode verifies it checked that same head; identical final trees with different intermediate histories do not share a result.
 A map `main` has merged is never edited: fix one with a new move.
 
 ## Take `main` forward in a move

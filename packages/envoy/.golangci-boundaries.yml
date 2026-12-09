@@ -1,6 +1,6 @@
-# golangci-lint's configuration for the boundaries of this module's code. The
-# check:golangci-boundaries task in the root mise.toml runs it from this directory, with
-# golangci-lint pinned by that same file:
+# golangci-lint's configuration for the boundaries of this module's code. The lint-base
+# configuration's //.github/scripts:dispatch_envoy_boundary target runs it from this directory,
+# with the pinned golangci-lint:
 #
 #   golangci-lint run -c .golangci-boundaries.yml $(go run ./cmd/dispatch-modules patterns)
 #

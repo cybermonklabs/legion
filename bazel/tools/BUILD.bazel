@@ -1,0 +1,38 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":defs.bzl", "go_sdk_tool")
+
+# The run-under command of every test (.bazelrc): the tools a target's env names, made absolute and
+# first on PATH (with-tools.sh, defs.bzl).
+sh_binary(
+    name = "with_tools",
+    srcs = ["with-tools.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# The actual checkout installer against the unchanged version walk, at a controlled rename.
+harness_test(
+    name = "with_tools_test",
+    src = "with-tools.test.sh",
+    data = [
+        "testdata/with-tools_test.go",
+        "with-tools.sh",
+        "//.github/scripts:check-bun-version.sh",
+        "//.github/scripts:ci_images.py",
+    ],
+    tools = ["go"],
+)
+
+# The go command, and gofmt beside it, of the Go SDK Bazel fetched for go.work's go line: the `go`
+# tool of defs.bzl, for a target that runs them by name.
+go_sdk_tool(
+    name = "go",
+    visibility = ["//visibility:public"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

@@ -3,12 +3,10 @@
 # cross-builds the commands no other pull-request job builds for each of their targets, into the
 # directory it is given; it prints the line count of each file it wrote.
 #
-# Two jobs run it, and that is why it is one script: ci.yaml's lint job (its notices step), on
-# every pull request and merge group the go_notices filter selects, and
-# .github/workflows/ci-caches.yaml's notices job, on a push to main, to fill the go-notices cache
-# entry lint restores. The fill must build exactly what lint builds, or the entry warms nothing
-# and lint rebuilds it cold on every run with nothing failing, which is what two copies of these
-# loops drift into the moment a target list or a command changes.
+# //.github/scripts:go_release_notices, a target of the lint configuration, runs it into its
+# undeclared outputs; the remote cache serves the result where the target's inputs (the release
+# commands' Go closures, the target lists, the scripts and the module files) are a run's that
+# passed.
 #
 # What it covers, per release target: `legion` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
@@ -26,7 +24,9 @@
 # and -buildvcs, and `legion`, for each of its release targets, is built and linked through
 # release-build-legion.sh's link mode, with the release build's environment, -buildvcs and -X list
 # (placeholder values): a compile error on one platform, or an -X the linker refuses, fails the pull
-# request rather than the release after the merge.
+# request rather than the release after the merge. Every go command here takes -trimpath as well
+# (the export below says why), which of the release builds only envoy-infra's takes too: it changes
+# the paths a build records, not which files it compiles or which -X the linker takes.
 #
 # Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into>
 set -euo pipefail
@@ -41,15 +41,25 @@ mkdir -p "$notices"
 notices=$(cd "$notices" && pwd)
 cd "$(dirname "$0")/../.."
 
+# Every go command below takes -trimpath, through GOFLAGS: these lines', those of
+# release-build-legion.sh's link mode, and those of scripts/go-third-party-notices.sh, its
+# go-licenses build (which puts -mod=readonly after it) and the `go list` go-licenses loads the
+# packages through. Without it, Go writes the absolute directory of each package outside GOROOT
+# into that package's action ID (cmd/go/internal/work/exec.go of go1.27.3, buildActionID), so a
+# build cache filled at other paths holds no compile this script can use: ci-caches.yaml's notices
+# job builds in ~/go/pkg/mod and the runner's checkout, and lint's
+# //.github/scripts:go_release_notices in setup-bazel's GOMODCACHE and the target's runfiles. With
+# it, the action ID names each package's module and version instead of its directory. The release
+# builds keep their own flags.
+export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
+
 # One subshell per release target, rather than one around each command: the GOOS, GOARCH and
 # CGO_ENABLED it exports, and the cd below, end with it, so no target's build reaches the next.
 # Those three are exported rather than written in front of the command, and each go command names
 # its module with `go -C` rather than being run from inside it, so that every one of these lines
-# is a bare go command .github/scripts/check-ci-filters.sh can read: it reduces neither a line
-# that sets a name choosing the files go compiles nor one wrapped in a cd-ing subshell, and an
-# unreduced line would count as reading every Go file of the repository. The Run pinning each line
-# in .github/scripts/ci_job_reads.py declares that target's three names instead. The legion build
-# is release-build-legion.sh's link mode, whose go line ci_job_reads.py pins in that script. The
+# is a bare go command a reader can follow, with no name choosing the files go compiles and no
+# cd-ing subshell. The legion build
+# is release-build-legion.sh's link mode. The
 # notices script is the one command still run from inside its module: it reads the module of the
 # directory it runs in (`go list -m`, and go-licenses over the packages it is given), and takes
 # no -C.

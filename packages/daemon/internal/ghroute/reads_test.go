@@ -1,7 +1,5 @@
 package ghroute
 
-//ci:reads packages/daemon/docker/worker.Dockerfile TestGhReadsAreProvenAgainstThePinnedCheck reads its ARG LEAK_CHECK_TAG through ../../docker/worker.Dockerfile
-
 import (
 	"maps"
 	"os"
@@ -10,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 )
@@ -69,24 +69,28 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 }
 
 // The read rule is proven against the check the worker image pins: the tag ReadsProvenCheckTag
-// names is worker.Dockerfile's `ARG LEAK_CHECK_TAG`, ReadsProvenCheckSHA256 is the sha256 of a
-// public_leak_check.py, and it is the sha256 of the public_leak_check.py the tests' port of the
-// check was written against (ghroutetest.PinnedCheckPortSHA256). That sha256 is the gate
-// `legion gh` hands the guard for every call, whatever checker a role is told. A bump of the pin
-// fails here until the tag, the sha256 and that port all move.
+// names is the version of the leak-check row of .github/ci-tools.yaml, which the image's build
+// passes as LEAK_CHECK_TAG, ReadsProvenCheckSHA256 is the sha256 of a public_leak_check.py, and
+// it is the sha256 of the public_leak_check.py the tests' port of the check was written against
+// (ghroutetest.PinnedCheckPortSHA256). That sha256 is the gate `legion gh` hands the guard for
+// every call, whatever checker a role is told. A bump of the pin fails here until the tag, the
+// sha256 and that port all move.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
 	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, move leakguard.ParentLookupArgs, leakguard.VisibilityReadArgs and the variables cmd/legion asks of those two calls with any change of the check's fork_parent and vis_of, read the time each gives one try of its gh call against cmd/legion's visibilityAnswerBound, move docs/deployment.md's lines that spell the lookup out with any change of its words, its variables or that time, run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
-	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned := regexp.MustCompile(`(?m)^ARG LEAK_CHECK_TAG=(\S+)$`).FindSubmatch(dockerfile)
-	if pinned == nil {
-		t.Fatal("worker.Dockerfile holds no ARG LEAK_CHECK_TAG=<tag> line")
+	pinned, err := leakCheckRowVersion(manifest)
+	if err != nil {
+		t.Fatalf("read .github/ci-tools.yaml: %v", err)
 	}
-	if string(pinned[1]) != ReadsProvenCheckTag {
-		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned[1], ReadsProvenCheckTag, pinned[1], prove)
+	if pinned == "" {
+		t.Fatal(".github/ci-tools.yaml holds no leak-check row with a version")
+	}
+	if pinned != ReadsProvenCheckTag {
+		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned, ReadsProvenCheckTag, pinned, prove)
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(ReadsProvenCheckSHA256) {
 		t.Errorf("ReadsProvenCheckSHA256 is %q, want 64 lowercase hex digits", ReadsProvenCheckSHA256)
@@ -94,6 +98,23 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	if ghroutetest.PinnedCheckPortSHA256 != ReadsProvenCheckSHA256 {
 		t.Errorf("ReadsProvenCheckSHA256 names the public_leak_check.py whose sha256 is %s, and ghroutetest.PinnedCheckReads ports the one whose sha256 is %s: for %s, %s", ReadsProvenCheckSHA256, ghroutetest.PinnedCheckPortSHA256, ReadsProvenCheckTag, prove)
 	}
+}
+
+// leakCheckRowVersion is the version of the first leak-check row of the manifest, among its tools
+// and then its pins, decoded as fixturegit's readJJPin decodes a row.
+func leakCheckRowVersion(manifest []byte) (string, error) {
+	var rows struct {
+		Tools, Pins []struct{ Name, Version string }
+	}
+	if err := yaml.Unmarshal(manifest, &rows); err != nil {
+		return "", err
+	}
+	for _, row := range append(rows.Tools, rows.Pins...) {
+		if row.Name == "leak-check" {
+			return row.Version, nil
+		}
+	}
+	return "", nil
 }
 
 // ghroutetest.ReadLeafCalls holds a call of every leaf readLeaves lists and of no other, each call

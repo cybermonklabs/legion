@@ -21,7 +21,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostGate, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import {
   memoryRoot,
@@ -74,6 +74,11 @@ const withoutDocker = skipWithout("docker");
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
 const root = path.resolve(import.meta.dir, "../../../..");
 const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
+/** The text of a .github/ci-tools.yaml whose omp row pins REPOSITORY's release VERSION at DIGEST. */
+const ompRow = (repository: string, version: string, digest: string) => {
+  const asset = `https://github.com/${repository}/releases/download/v${version}/omp-v${version}-linux-x64.tar.gz`;
+  return `tools:\n  - name: omp\n    version: ${version}\n    digest: ${digest}\n    primary: ${asset}\n`;
+};
 /**
  * The directory this file's work directory goes in: memoryRoot, so /dev/shm where the machine has
  * a tmpfs there, unless its real path holds a character other than letters, digits and `/._-`, or
@@ -396,7 +401,7 @@ describe("install_model_route", () => {
 // (install-key-file-model-route.sh: the caller removes --key-dir on every exit that keeps no
 // profile). A setup that stops after the route is installed leaves no profile to use it.
 describe("a setup that fails after install_model_route", () => {
-  /** The sha256 the checkout's worker image pins the archive of its .omp-pin to. */
+  /** The sha256 of the archive the omp row of the checkout pins. */
   const pinDigest = "5".repeat(64);
   /** A checkout whose plugin installer and home maker do nothing, with the real key-file route. */
   function checkout(): string {
@@ -404,13 +409,17 @@ describe("a setup that fails after install_model_route", () => {
     mkdirSync(path.join(co, "scripts/e2e/lib"), { recursive: true });
     mkdirSync(path.join(co, "skills/asd-ste100"), { recursive: true });
     writeFileSync(path.join(co, "skills/asd-ste100/SKILL.md"), "# STE\n");
-    writeFileSync(path.join(co, ".omp-pin"), "omp@pin\n");
-    // The digest as the worker image holds it: set once, and named again with no value in the
-    // stage that checks the archive.
-    mkdirSync(path.join(co, "packages/daemon/docker"), { recursive: true });
+    // The pin as .github/ci-tools.yaml holds it: the omp row, which the rig reads with the reader
+    // of the repository it runs from (omp_row), here this checkout, whose root judge_profiles is
+    // given.
+    mkdirSync(path.join(co, ".github/scripts"), { recursive: true });
     writeFileSync(
-      path.join(co, "packages/daemon/docker/worker.Dockerfile"),
-      `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
+      path.join(co, ".github/ci-tools.yaml"),
+      ompRow("example/oh-my-pi", "1.2.3-4", pinDigest)
+    );
+    cpSync(
+      path.join(root, ".github/scripts/ci-tools.sh"),
+      path.join(co, ".github/scripts/ci-tools.sh")
     );
     // The real key-file route, with the libs it sources: model-endpoint.sh for its base URL's
     // check, and omp-home.sh for the line that shuts the setup wizard, whose make_omp_home is then
@@ -443,11 +452,12 @@ describe("a setup that fails after install_model_route", () => {
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
+        "omp_row",
         "cmd_profile",
       ].map(fn),
       "checkout_commit() { printf 'fixture parents=base\\n'; }",
       "install_superpowers() { fail 'the superpowers probe failed'; }",
-      'work=$1 maps=$1/maps; cmd_profile probe "$2"',
+      `root=${JSON.stringify(root)} work=$1 maps=$1/maps; cmd_profile probe "$2"`,
     ].join("\n");
     const failed = bash(script, [work, checkout()], {
       ...routeEnv(),
@@ -483,7 +493,7 @@ describe("a setup that fails after install_model_route", () => {
    * puts an install_model_route definition before it. */
   const judgeProfiles = [
     "set -euo pipefail",
-    ...["fail", "on_exit", "drop_unready_keys", "judge_profiles"].map(fn),
+    ...["fail", "on_exit", "drop_unready_keys", "omp_row", "judge_profiles"].map(fn),
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
@@ -1862,9 +1872,11 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
     for (const file of ["rig.sh", "rig-world.json", "rpc.sh"])
       writeFileSync(path.join(scripts, file), readFileSync(path.join(import.meta.dir, file)));
     for (const file of [
-      ".omp-pin",
+      ".github/ci-tools.yaml",
+      ".github/scripts/ci-tools.sh",
       "skills/asd-ste100/SKILL.md",
       "packages/envoy/scripts/lib/pg-url.sh",
+      "packages/envoy/scripts/lib/nats-host.sh",
     ]) {
       mkdirSync(path.dirname(path.join(top, file)), { recursive: true });
       writeFileSync(path.join(top, file), readFileSync(path.join(root, file)));
@@ -2373,7 +2385,9 @@ sleep() { open_gate; command sleep 0.05; }`;
 // services_up, then services_down, given no servers, with a stand-in docker, which records each
 // call, answers each `run` with an id and `logs` with the lines NATS logs on a port it chose, and
 // refuses a `run` that publishes a host port, as Docker does when another process holds the port it
-// chose; and a stand-in go, whose `store/cmd/connections -process` counts 30 connections a run.
+// chose; a stand-in go, whose `store/cmd/connections -process` counts 30 connections a run; and a
+// stand-in claim_nats_host, which claims 127.9.9.9, so the row passes only where NATS is run and
+// dialed on the claimed address.
 describe("services_up", () => {
   const TAKEN =
     "docker: Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint t-nats (bb7e): failed to bind host port 127.0.0.1:41026/tcp: address already in use";
@@ -2404,13 +2418,15 @@ describe("services_up", () => {
     n=$((n + 1)) && echo "id-$n"
     ;;
   logs)
-    echo "[1] 2026/11/21 01:56:40.269703 [INF] Listening for client connections on 127.0.0.1:4567"
+    echo "[1] 2026/11/21 01:56:40.269703 [INF] Listening for client connections on 127.9.9.9:4567"
     echo "[1] 2026/11/21 01:56:40.269710 [INF] Server is ready"
     ;;
   esac
 }`,
         "until_true() { :; }",
         "go() { echo 30; }",
+        "claim_nats_host() { nats_host=127.9.9.9; }",
+        "release_nats_host() { :; }",
         "listener_up() { envoy_port=1; }",
         "stop_tree() { :; }",
         "note() { :; }",
@@ -2467,9 +2483,9 @@ describe("services_up", () => {
     expect(runs.filter((line) => / (-p 127\.0\.0\.1:|--publish )/.test(line))).toEqual([]);
     const nats = runs.find((line) => line.startsWith("run -d --name t-nats ")) ?? "";
     expect(nats).toEndWith(
-      " --network host --cpus 1 --memory 512m nats:rig -js -a 127.0.0.1 -p -1"
+      " --network host --cpus 1 --memory 512m nats:rig -js -a 127.9.9.9 -p -1"
     );
-    expect(env).toContain("ENVOY_NATS_URL=nats://127.0.0.1:4567\n");
+    expect(env).toContain("ENVOY_NATS_URL=nats://127.9.9.9:4567\n");
     const postgres = runs.find((line) => line.startsWith("run -d --name t-pg ")) ?? "";
     // 30 connections for each of the 5 concurrent runs, and 20 for the batch's own queries.
     expect(postgres).toEndWith(" -c max_connections=170");
@@ -3445,8 +3461,8 @@ const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
 /** The sha256 of a file's bytes, in hex. */
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 /** An Oh My Pi release fakeRelease made: `base` the file:// address SKILL_SCENARIOS_OMP_RELEASES
- * takes, `archive` the file of its linux-x64 archive, `pin` the .omp-pin that names it, `digest`
- * the archive's sha256 (the ARG OMP_SHA256 that pins it), and `omp` the bin/omp it was packed
+ * takes, `archive` the file of its linux-x64 archive, `pin` the github:<owner>/<repo>@<version> its
+ * omp row names, `digest` the archive's sha256 (that row's digest), and `omp` the bin/omp it was packed
  * from, an install of its build. */
 interface FakeRelease {
   base: string;
@@ -3533,8 +3549,7 @@ function labelRepo() {
   put("g.txt", "say old here\n");
   put("scripts/e2e/lib/install-plugin-profile.sh", "#!/usr/bin/env bash\nexit 0\n", 0o755);
   put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
-  put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
-  put("packages/daemon/docker/worker.Dockerfile", `ARG OMP_SHA256=${"5".repeat(64)}\n`);
+  put(".github/ci-tools.yaml", ompRow("example/oh-my-pi", "1.2.3-4", "5".repeat(64)));
   put("skills/demo/SKILL.md", "# demo\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "first");
@@ -3604,8 +3619,9 @@ function cmdProfile(work: string, label: string, checkout: string, ...options: s
       "install_standin_route",
       "route_config",
       "route_model_line",
+      "omp_row",
       "cmd_profile"
-    )}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nwork=$1 maps=$1/maps\ncmd_profile "\${@:2}" >/dev/null`,
+    )}\n${assignment("model_standin")}\n${assignment("model_standin_unrouted")}\nroot=${JSON.stringify(root)} work=$1 maps=$1/maps\ncmd_profile "\${@:2}" >/dev/null`,
     [work, label, checkout, ...options],
     { SKILL_SCENARIOS_MODEL: "standin" }
   );
@@ -4826,7 +4842,7 @@ describe("rig_omp", () => {
     expect({
       code: refusedArchive.code,
       named: refusedArchive.stderr.includes(
-        `has sha256 ${release.digest}, and the label's ARG OMP_SHA256 pins ${wrong}`
+        `has sha256 ${release.digest}, and the omp row of the label's checkout pins ${wrong}`
       ),
     }).toEqual({ code: 1, named: true });
     expect(readdirSync(kept)).toEqual([release.digest]);
@@ -4839,15 +4855,17 @@ describe("rig_omp", () => {
     const refused = pick(older);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(
-      `SKILL_SCENARIOS_OMP ${older} has sha256 ${sha256(older)}, and the build the label's .omp-pin names, ${release.pin}, is bin/omp of the archive with sha256 ${release.digest}, whose sha256 is ${sha256(release.omp)}`
+      `SKILL_SCENARIOS_OMP ${older} has sha256 ${sha256(older)}, and the build the omp row of the label's checkout names, ${release.pin}, is bin/omp of the archive with sha256 ${release.digest}, whose sha256 is ${sha256(release.omp)}`
     );
     // A kept answer is no answer for a pin or a digest of another shape.
     const climbing = pick(release.omp, release.digest, "github:example/..@1.2.3-7");
     expect(climbing.code).toBe(1);
-    expect(climbing.stderr).toContain("holds 'github:example/..@1.2.3-7', which is no github:");
+    expect(climbing.stderr).toContain("names 'github:example/..@1.2.3-7', which is no github:");
     const upper = pick(release.omp, release.digest.toUpperCase());
     expect(upper.code).toBe(1);
-    expect(upper.stderr).toContain(`holds '${release.digest.toUpperCase()}' as ARG OMP_SHA256`);
+    expect(upper.stderr).toContain(
+      `holds '${release.digest.toUpperCase()}' as the digest of its omp row`
+    );
   });
 
   // Catches: a superpowers probe that asks mise for the pin's Oh My Pi where SKILL_SCENARIOS_OMP
@@ -8117,8 +8135,8 @@ describe("a kept notice", () => {
   // label's profile, a batch with its services, the run's own Dispatch, the label's launch and the
   // label's Oh My Pi in RPC mode. It needs the pinned Oh My Pi (LEGION_TEST_OMP) and a Postgres and
   // NATS: the pod's own (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL), or the containers rig.sh
-  // starts itself with Docker, as on GitHub's runners. Where it has neither, it says so and runs
-  // nothing.
+  // starts itself with Docker. Where it has neither, it says so and runs nothing, except on GitHub
+  // Actions, whose job that runs it gives it both: there it fails, naming what is missing (hostGate).
   const omp = process.env.LEGION_TEST_OMP;
   const podServices =
     process.env.LEGION_TEST_PG_DSN !== undefined && process.env.LEGION_TEST_NATS_URL !== undefined;
@@ -8132,10 +8150,12 @@ describe("a kept notice", () => {
       ? undefined
       : "a Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL) or Docker for rig.sh's own",
   ].filter((need): need is string => need !== undefined);
-  if (missing.length > 0)
-    console.error(
-      `UNKNOWN: rig.test.ts's kept-notice row runs a child owner's whole run and needs ${missing.join(" and ")}; it does not run here`
-    );
+  const keptNoticeGate = hostGate({
+    reason:
+      missing.length === 0
+        ? ""
+        : `rig.test.ts's kept-notice row runs a child owner's whole run and needs ${missing.join(" and ")}.`,
+  });
   // The batch's work directory, on the disk TMPDIR names: a label's profile, its build and a run
   // hold some hundreds of megabytes, which the file's own tmpfs work directory, sized for Oh My
   // Pi's natives (memoryRoot's need, above), has no room for. The row removes what it made before
@@ -8213,7 +8233,7 @@ describe("a kept notice", () => {
   // reads the positive cell's first run alone. And a SKILL_SCENARIOS_TURN_TIMEOUT that stops
   // reaching launch_rpc: the control would then wait SKILL_SCENARIOS_TIMEOUT's 120 s and still
   // end at its bound with no card, so the row reads the bound its held.txt names.
-  test.skipIf(missing.length > 0)(
+  keptNoticeGate.test(
     "a notice kept before the launch reaches a child owner's RPC session as a card and starts its turn, and one kept for another role does not",
     async () => {
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset");

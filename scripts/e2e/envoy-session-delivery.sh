@@ -34,7 +34,9 @@
 # `dispatch`'s start line, which names the principal, and, at the table, count its send lines with
 # source dispatch by status.
 #
-# Each session reaches NATS only through a socat proxy of its own, which the script can cut. Every
+# Each session reaches NATS only through a socat proxy of its own, which the script can cut. natsd
+# listens on a loopback address of its own (127.0.0.1 off Linux), named in its log, and the
+# proxies and the script's own clients dial it there. Every
 # server takes its port as lib/held-port.py gives it, never a port picked free a moment earlier:
 # natsd binds ports the kernel chooses and reports them (-p -1 -m -1); each listener, Dispatch and
 # each proxy (socat's ACCEPT-FD) serves on a copy of a socket a keeper holds for the whole run, so a
@@ -477,7 +479,9 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
-[ -f "$repo_root/node_modules/nats/package.json" ] || refuse "$repo_root/node_modules has no nats package: run bun install in the checkout"
+# The scripts this run starts under scripts/ import nats, which the install links into the
+# @legion/scripts workspace's own node_modules.
+[ -f "$repo_root/scripts/node_modules/nats/package.json" ] || refuse "$repo_root/scripts/node_modules has no nats package: run bun install in the checkout"
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
 # one read of the DSN runs before the builds, the services and the `create database` further
 # down: the rewrite refuses every DSN the loopback guard refuses, and a DSN whose values the
@@ -650,6 +654,16 @@ reported_port() {
   local match
   match=$(grep -m1 -oE -- "$2[0-9]+" "$1" 2>/dev/null) || return 1
   printf -v "$3" '%s' "${match##*[!0-9]}"
+}
+# reported_address LOG PATTERN VAR: assigns VAR the HOST:PORT a process that bound port 0 itself
+# reported, the word right after the first match of the extended regular expression PATTERN in
+# LOG, which ends at the space before it. It fails while LOG holds no such line, so it is also the
+# poll that waits for one.
+reported_address() {
+  local match
+  match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1
+  match=${match%%$'\n'*}
+  printf -v "$3" '%s' "${match##* }"
 }
 # pick_port VAR: a loopback port nothing answers on, below the kernel's ephemeral range (which
 # every connection's own local port comes from) and new to this run. Only for a server that can
@@ -872,15 +886,16 @@ note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(j
 
 # ---- services ---------------------------------------------------------------------------------
 begin services
-# natsd binds the ports the kernel chooses (-p -1, -m -1) and reports both in its log.
+# natsd binds the ports the kernel chooses (-p -1, -m -1), on a loopback address of its own, and
+# reports both addresses in its log.
 (isolated_exec "" HOME="$work/nats-home" -- "$natsd_bin" -p -1 -m -1 -js -store_dir "$work/nats-store") \
   >"$work/logs/natsd.log" 2>&1 &
 pid[natsd]=$!
-nats_port="" monitor_port=""
-await natsd "$work/logs/natsd.log" 30 reported_port "$work/logs/natsd.log" 'Listening for client connections on [^ ]*:' nats_port
-await natsd "$work/logs/natsd.log" 30 reported_port "$work/logs/natsd.log" 'Starting http monitor on [^ ]*:' monitor_port
-nats_url="nats://127.0.0.1:${nats_port}"
-nats_monitor="http://127.0.0.1:${monitor_port}"
+nats_address="" monitor_address=""
+await natsd "$work/logs/natsd.log" 30 reported_address "$work/logs/natsd.log" 'Listening for client connections on ' nats_address
+await natsd "$work/logs/natsd.log" 30 reported_address "$work/logs/natsd.log" 'Starting http monitor on ' monitor_address
+nats_url="nats://${nats_address}"
+nats_monitor="http://${monitor_address}"
 nats_ready() { curl -fsS --max-time 2 "${nats_monitor}/healthz" | jq -e '.status == "ok"'; }
 await natsd "$work/logs/natsd.log" 30 nats_ready
 
@@ -948,14 +963,15 @@ proxy_ready() {
   local word=""
   (exec 3<>"/dev/tcp/127.0.0.1/$1" && read -r -t 2 -N 4 word <&3 && [[ "$word" == INFO ]]) 2>/dev/null
 }
-# start_proxy LABEL: socat forwarding to natsd from the socket the keeper keep-LABEL holds
-# (ACCEPT-FD; held-port.py names the descriptor PROXY_LISTEN_FD, which socat does not read), one
-# fork per connection, in a process group of its own (setsid and held-port.py exec in place), so
-# one SIGKILL to the group cuts every connection through it and the keeper keeps the port.
+# start_proxy LABEL: socat forwarding to natsd, at the address its log named, from the socket the
+# keeper keep-LABEL holds (ACCEPT-FD; held-port.py names the descriptor PROXY_LISTEN_FD, which
+# socat does not read), one fork per connection, in a process group of its own (setsid and
+# held-port.py exec in place), so one SIGKILL to the group cuts every connection through it and
+# the keeper keeps the port.
 start_proxy() {
   local label=$1 group
   (isolated_exec "" -- setsid python3 "$held_port" exec --from "$keeper_socket_dir/keep-$label.sock" --fd-env PROXY_LISTEN_FD -- \
-    socat "ACCEPT-FD:3,fork" "TCP:127.0.0.1:${nats_port}") >>"$work/logs/$label.log" 2>&1 &
+    socat "ACCEPT-FD:3,fork" "TCP:${nats_address}") >>"$work/logs/$label.log" 2>&1 &
   pid[$label]=$!
   await "$label" "$work/logs/$label.log" 10 proxy_ready "${proxy_port[$label]}"
   read -r _ _ _ _ group _ <"/proc/${pid[$label]}/stat"
@@ -1437,7 +1453,8 @@ console.log("published");
 # g's agent subject and publish_rest's role subjects share. The envelope carries the marker the
 # caller has just taken as its source event id, so the counting finds the event in a transcript,
 # and every value goes in through jq. It prints what the publisher said, a failure included: the
-# caller records that answer beside the marker.
+# caller records that answer beside the marker. The publisher, and the reader of stored_comments
+# below, import nats from the scripts workspace (scripts/package.json), so they run in scripts/.
 core_publish() {
   local topic=$1 summary=$2 id envelope
   id=$(new_uuid)
@@ -1445,7 +1462,7 @@ core_publish() {
     --argjson at "$(date +%s%3N)" --arg summary "$summary" \
     '{event_id: $id, source: "agent", source_event_id: $src, topic: $topic,
       dedupe_key: ("envoy-session-delivery-" + $id), issued_at: $at, payload_summary: $summary, trace_id: $id}')
-  (cd -- "$repo_root" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
+  (cd -- "$repo_root/scripts" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
     LIVE_SUBJECT="$topic" LIVE_ENVELOPE="$envelope" -- bun -e "$core_publish_js") 2>&1 || true
 }
 text_for() { printf 'live delivery event %s (disruption %s, %s via %s)' "$marker" "$1" "$2" "$3"; }
@@ -1468,7 +1485,7 @@ await nc.close();
 # The stream holds the comments on the subject Dispatch publishes them on, which is the old form
 # whatever form the sessions follow (--issue-topic-form) until Dispatch's producers move.
 stored_comments() {
-  (cd -- "$repo_root" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
+  (cd -- "$repo_root/scripts" && isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" LIVE_NATS_URL="$nats_url" \
     LIVE_SUBJECT="notifications.dispatch.issue.${followed_issue}.>" -- bun -e "$stored_js") 2>>"$work/logs/stored-comments.log"
 }
 

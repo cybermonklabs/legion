@@ -5,8 +5,8 @@
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `add-asset`, `release-section`, `restart` and `push-tag` the
-# publish job's;
+# `release`, `add-asset`, `release-section`, `restart`, `push-tag` and
+# `push-pin` the publish job's;
 # `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
@@ -184,6 +184,22 @@
 #            the pinned ones; GitHub publishes them at `gh api meta --jq
 #            .ssh_keys`, which release-push.test.sh compares with these when
 #            it can reach GitHub.
+# push-pin:  push HEAD to the branch release-pin/<tag> of $GITHUB_REPOSITORY over
+#            SSH with the deploy key, as push-tag pushes (deploy_key_env): the
+#            branch release-envoy-listener.yaml's release_publish leaves to move
+#            the two-build tests' previous build to the release it tagged, whose
+#            pull request the deployment's Legion controller opens outside the workflow. <tag>
+#            is legion-envoy-vX.Y.Z and names $GITHUB_SHA, the commit the run
+#            released. What is pushed is checked first, each refusal an
+#            ::error:: with nothing pushed: HEAD is one commit, a child of
+#            $GITHUB_SHA alone, that changes
+#            packages/envoy/scripts/dispatch-previous-build-commit.txt and no
+#            other file, and the file there is two lines, $GITHUB_SHA and a
+#            sha256 of 64 lower-case hex. A branch on GitHub that already holds
+#            HEAD (a re-run, whose commit carries the same date and so the same
+#            id) is left as it is, and the command says so; any other branch of
+#            that name takes HEAD only as a fast-forward. It runs git and the
+#            leak guard alone.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -210,8 +226,8 @@
 #            packages/claude-envoy/legion under the repository's root (`git
 #            rev-parse --show-toplevel`) are replaced by the tar's content, so
 #            a file the tar lacks is deleted; a failed extraction is an
-#            ::error::. ci.yaml's claude-envoy job runs it to pack the build
-#            into the pull request's tarball, in its own disposable checkout.
+#            ::error::. release.yaml's claude_envoy_build job runs it before
+#            its pack step, in its own disposable checkout.
 #            Neither directory is tracked, and nothing a person runs locally
 #            writes them.
 # handed:    check what a build job handed a publish job before the publish job
@@ -232,11 +248,10 @@
 #            check-legion-release-paths.sh, a pull request's release path
 #            check; release.yaml's publish job, which names the archives it
 #            checks after them; and go-release-notices.sh, which writes each
-#            target's notices in lint and in ci-caches.yaml. ci_job_reads.py,
-#            CI's model of the go commands those run, reads the list as data
-#            and holds no rule of it: a list this refuses fails lint's notices
-#            step and its release path check, which a change to the list
-#            runs. Each entry must
+#            target's notices in lint's go_release_notices target and in
+#            ci-caches.yaml. No other reader holds a rule of the list: a list
+#            this refuses fails go_release_notices and the release path
+#            check, which a change to the list runs. Each entry must
 #            be two names of lower-case letters and digits on each side of
 #            one /, as every GOOS and GOARCH go knows is: go builds an empty
 #            GOOS or GOARCH for the host's own and refuses a padded one only
@@ -339,19 +354,16 @@
 #            fix merges. The fragments and their refusals are fold-notes', and
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
-#            and refuses naming it where it is not on PATH. ci.yaml's
-#            tooling-checks job runs it over .github/changelog-packages, with
-#            the changie it installs as the test job does for the
-#            release-push.test.sh cases that need it.
+#            and refuses naming it where it is not on PATH.
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to
 #            a draft, that draft's publish and its upload to a published
 #            release, `add-asset`'s upload, `release-section`'s edit of a
-#            release body, and `push-tag`'s push of a tag. leak_guard below is
-#            the whole of it, and says what each write is checked over, what a
-#            refusal prints and why it prints no more, and how the engine is
-#            pinned, fetched and stood in for.
+#            release body, `push-tag`'s push of a tag and `push-pin`'s push of
+#            a branch. leak_guard below is the whole of it, and says what each
+#            write is checked over, what a refusal prints and why it prints no
+#            more, and how the engine is pinned, fetched and stood in for.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
@@ -364,7 +376,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -1433,6 +1445,55 @@ case "$command" in
     leak_guard 'the tag push' -- "$tag"
     deploy_key_env
     git push "$remote" "refs/tags/$tag"
+    ;;
+  push-pin)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
+    tag=$2
+    pin_file=packages/envoy/scripts/dispatch-previous-build-commit.txt
+    [[ $tag =~ ^legion-envoy-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+      fail_error "the tag $(quote_all "$tag") is not legion-envoy-vX.Y.Z, so no pin branch is named after it"
+    sha=${GITHUB_SHA:-}
+    is_commit_sha "$sha" ||
+      fail_error "GITHUB_SHA names the commit this run released; $(quote_all "$sha") is not 40 lower-case hex"
+    tagged_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
+      fail_error "this checkout has no tag $tag"
+    [ "$tagged_commit" = "$sha" ] ||
+      fail_error "tag $tag names $tagged_commit, not $sha, the commit this run released"
+    # Each commit past the released one, with its parents: the pin's commit alone.
+    commits=()
+    git rev-list --parents "$sha..HEAD" | mapfile -t commits
+    [ "${#commits[@]}" -eq 1 ] ||
+      fail_error "HEAD is ${#commits[@]} commits past $sha; a pin branch holds the pin's commit alone"
+    read -r pinned parent extra <<<"${commits[0]}"
+    [ "$parent" = "$sha" ] && [ -z "$extra" ] ||
+      fail_error "the pin's commit $pinned is no child of $sha alone"
+    changed=$(git diff --name-only --no-renames "$sha" "$pinned")
+    [ "$changed" = "$pin_file" ] ||
+      fail_error "the pin's commit $pinned changes $(quote_all "${changed//$'\n'/ }"); a pin branch changes $pin_file alone"
+    content=$(git cat-file blob "$pinned:$pin_file")
+    [ "$(git cat-file -s "$pinned:$pin_file")" = 106 ] && [[ $content =~ ^$sha$'\n'[0-9a-f]{64}$ ]] ||
+      fail_error "$pin_file at $pinned is not two lines, $sha and a sha256 of 64 lower-case hex"
+    branch=release-pin/$tag
+    messages=$(git log --format=%B "$sha..HEAD")
+    # Before the deploy key is written at all, over the branch name, the file and the messages:
+    # the whole of what this write puts on GitHub.
+    leak_guard 'the pin branch push' -- "$branch" "$content" "$messages"
+    deploy_key_env
+    head=$(git rev-parse HEAD)
+    listed=0
+    held=$(git ls-remote --exit-code "$remote" "refs/heads/$branch") || listed=$?
+    case $listed in
+      0)
+        git fetch -q "$remote" "refs/heads/$branch"
+        if git merge-base --is-ancestor "$head" FETCH_HEAD; then
+          echo "$branch already holds $head (it is at ${held%%$'\t'*}): nothing is pushed"
+          exit 0
+        fi
+        ;;
+      2) ;;
+      *) fail_error "the branches of $GITHUB_REPOSITORY could not be listed (git ls-remote exited $listed)" ;;
+    esac
+    git push "$remote" "HEAD:refs/heads/$branch"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"

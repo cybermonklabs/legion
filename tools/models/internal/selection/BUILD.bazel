@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "selection",
+    srcs = [
+        "changed.go",
+        "matrix.go",
+        "select.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/selection",
+    visibility = ["//tools/models:__subpackages__"],
+    deps = [
+        "//tools/models/internal/checker",
+        "//tools/models/internal/manifest",
+    ],
+)
+
+go_test(
+    name = "selection_test",
+    srcs = [
+        "depths_test.go",
+        "legs_test.go",
+        "replacement_link_test.go",
+        "select_test.go",
+        "stages_test.go",
+        "workspace_test.go",
+    ],
+    embed = [":selection"],
+    # A Go test's packages are listed with go list, and a fixture's workspace is read with go: the
+    # go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl).
+    tools = ["go"],
+    deps = [
+        "//tools/models/internal/checker",
+        "//tools/models/internal/manifest",
+    ],
+)

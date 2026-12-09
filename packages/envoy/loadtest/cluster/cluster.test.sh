@@ -99,8 +99,8 @@
 # sha256s, before it runs go or writes a render, and, when go is on PATH, re-renders nats.yaml from
 # the unchanged archive on a PATH with no curl and no jq, with no call that bash's search of that
 # PATH could not find, equal to the committed file (else it says it skipped that). That render
-# runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as CI's
-# .github/actions/install-helm installs it, and needs no network; otherwise it runs helm through
+# runs the helm on PATH where it answers the version render-nats.sh's HELM pins, the pinned Helm
+# the Bazel target holds beside its Go SDK, and needs no network; otherwise it runs helm through
 # `go run`, so it needs go's module proxy, or offline
 # GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
 # fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
@@ -136,9 +136,11 @@
 # without it; (q) a step whose copy-back from the runner failed is marked failed with kind
 # copy_back, keeps no truncated file of the cut stream, and leaves its files in the runner;
 # (r) the sampler stops with its run's heartbeat, with the kubectl exec of every role loop, and
-# removes its pidfile; (s) all refuses --keep-for without --keep, cluster.sh hold holds a run
-# whose commands have all ended (its heartbeat keeps patching the lock, and status shows the
-# hold's expiry), and an expired hold stops it; (t) up's refusal of a stale lock names the
+# removes its pidfile, both where its eight streams sent no sample (no cgroup.jsonl is made) and
+# where its role loops wrote rows; once its session is gone no process of its sampler is left and
+# cgroup.jsonl stays as it was; (s) all refuses --keep-for without --keep, cluster.sh hold holds a
+# run whose commands have all ended (its heartbeat keeps patching the lock, and status shows
+# the hold's expiry), and an expired hold stops it; (t) up's refusal of a stale lock names the
 # holder's pod and issue and says to confirm with that issue's holder that the run is abandoned
 # before the down command it then gives; (u) a run whose state.json records another PID namespace
 # refuses every command that would drive it, registering nothing and starting no daemon, while
@@ -348,10 +350,10 @@ perm_bits() {
 
 # The suite's one wait, scripts/e2e/lib/proof-wait.sh's wait_for, which ends at once where its fact
 # can no longer come, naming the fact, through fail (above), and keeps its last poll in work; and
-# its guard, proof_guard_from_env, which is the pool's bound for the suite: envoy-go-checks queues
-# this suite in .github/scripts/harness-pool.sh with --minutes and hands it the pool's
-# HARNESS_POOL_DEADLINE_MS as LEGION_PROOF_DEADLINE_MS, the suite's start plus that bound less
-# 30 s, and each wait gives up at that moment, naming its fact, before the pool ends the suite.
+# its guard, proof_guard_from_env, which is Bazel's bound for the suite: the target cluster_test
+# runs each part through bazel/sh/harness.sh --deadline LEGION_PROOF_DEADLINE_MS, which exports the
+# part's start plus its test timeout less 30 s, and each wait gives up at that moment, naming its
+# fact, before Bazel ends the part.
 # Run anywhere else, with no such deadline set, the suite has no wall-time guard: each wait ends
 # on its fact, and whoever runs the suite owns its hang guard. Case (gg) holds both. The
 # stop_watchdog guards of cases (dd) and (ee), around calls of cluster.sh's own bounded waits, end
@@ -613,7 +615,10 @@ case $verb in
         else
           # Keep the idle exec stream open on a read/write FIFO without a child.
           # sample_role_once sends TERM to this PID when parse_samples stops reading.
+          # FAKE_SAMPLE_KEEPALIVE: a line each second that is no sample, which parse_samples skips,
+          # so the stream never goes silent for 30 s and its role loop writes no line at all.
           while [ -d "$FAKE_DIR" ]; do
+            [ -z "${FAKE_SAMPLE_KEEPALIVE:-}" ] || echo keepalive
             read -r -t 1 || :
           done <>"$FAKE_DIR/sample-hold"
         fi
@@ -1435,7 +1440,7 @@ export FAKE_DIR=$fake FAKE_NS=$ns
 export LOADTEST_CLUSTER_ROOT=$tmp/root
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$bin:$PATH"
-unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FAIL FAKE_QUIET FAKE_STORED_ORDER \
+unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_SAMPLE_KEEPALIVE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_EXEC_ERRORS FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DISPATCH_BUILD_ERROR FAKE_COPY_BACK_FAIL \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL FAKE_HEAP_COPY_FAIL FAKE_HEAP_EXISTS_FAIL FAKE_HEAP_KEEP_REMOVE_FAIL \
   FAKE_LOCK_GET_FAIL FAKE_LOCK_GET_FAIL_TIMES FAKE_LOCK_GET_OK_TIMES FAKE_LOCK_GET_HOLD \
@@ -4008,8 +4013,8 @@ pass "render-nats.sh refuses its vendored chart with one byte changed, naming it
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
 # registry, so it needs neither, and the one thing it may fetch is helm. Where the helm on PATH
-# answers the version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs
-# it, it fetches nothing; otherwise go fetches the helm module itself, through its module proxy.
+# answers the version render-nats.sh's HELM pins, the pinned Helm the Bazel target holds beside
+# its Go SDK, it fetches nothing; otherwise go fetches the helm module through its module proxy.
 # Each directory of the real PATH that holds curl or jq gives way, in its place,
 # to one that links each of its other entries, and every other directory stays as it is, so a
 # wrapper that runs the next command of its name on PATH still finds it. The render's bash, and
@@ -4424,40 +4429,88 @@ pass "a step whose copy-back from the runner failed is marked failed with kind c
 # (r) The sampler ends with its run's heartbeat. Its eight role loops, each holding a kubectl exec
 # of a copy container, outlived every command of the run and the heartbeat alike: a killed run
 # kept eight execs open for ever, and a run torn down from elsewhere appended an error line of
-# each to cgroup.jsonl every 5 s with nothing left to read.
-reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-stop FAKE_FAST_SLEEP=60
-# Gated as in (o), so the sampler cannot stop, and take its pidfile with it, before its pid is read.
-FAKE_SLEEP_GATE=$fake/root-sampler-stop.gate run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-((RC == 0)) || fail "up exited $RC"
-sampler_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
-sampler_pid=$(<"$sampler_dir/sampler.pid")
-kill -0 "$sampler_pid" 2>/dev/null ||
-  fail "the sampler up started (pid $sampler_pid) is not running, though the gate holds it in its first period: $(cat "$sampler_dir/logs/sampler.log")"
-: >"$fake/root-sampler-stop.gate"
-# up has returned, so no command of this run is alive: its heartbeat stops, and the sampler with it.
-sampler_alive=yes
-for ((i = 0; i < 200; i++)); do
-  kill -0 "$sampler_pid" 2>/dev/null || {
-    sampler_alive=no
-    break
-  }
-  sleep 0.1
-done
-[ "$sampler_alive" = no ] ||
-  fail "the sampler daemon (pid $sampler_pid) still runs 20 s after the last command of its run ended and its heartbeat stopped: its eight kubectl execs stay open and it appends an error line of each to cgroup.jsonl every 5 s for ever"
-sampler_lines=$(wc -l <"$sampler_dir/cgroup.jsonl" 2>/dev/null || echo 0)
-# Wait for the whole session so no role loop or its kubectl exec can still be running.
-wait_for "the sampler (pid $sampler_pid) and every role loop and kubectl exec of its session to end after the heartbeat stops" \
-  session_gone "$sampler_pid"
-sampler_lines_after=$(wc -l <"$sampler_dir/cgroup.jsonl" 2>/dev/null || echo 0)
-# Check before down, which removes the pidfile even if the sampler left it behind.
-[ ! -f "$sampler_dir/sampler.pid" ] || fail "the sampler that stopped left its pidfile $sampler_dir/sampler.pid"
-run_cluster down --namespace "$ns"
-[ "$sampler_lines_after" = "$sampler_lines" ] ||
-  fail "cgroup.jsonl grew by $((sampler_lines_after - sampler_lines)) lines while the sampler's session was ending: a role loop of it still sampled"
-unset FAKE_FAST_SLEEP
-pass "the sampler stops once no heartbeat of its run is alive, with the kubectl exec of every role loop, and removes its pidfile"
+# each to cgroup.jsonl every 5 s with nothing left to read. Two runs: in one every stream stays
+# open and sends no sample (FAKE_SAMPLE_KEEPALIVE), so no line is written and cgroup.jsonl is
+# never made; in the other the role loops have written rows to it (FAKE_SAMPLE) before the
+# heartbeat stops.
+# sample_count FILE: the lines FILE holds, or "absent" where nothing has made it, so a run whose
+# sampler wrote no line is told apart from a count, and a missing file is never a failed read.
+sample_count() {
+  if [ -f "$1" ]; then
+    wc -l <"$1"
+  else
+    echo absent
+  fi
+}
+# sample_streams_open SID: the processes of session SID have started the sampling exec (kubectl
+# exec POD -c CONTAINER -- sh -c SAMPLE_SCRIPT) of each of the eight roles' containers, by
+# kubectl-calls.log; it prints the ones it found.
+# shellcheck disable=SC2329 # wait_for calls it by name
+sample_streams_open() {
+  kill -0 "$1" 2>/dev/null || wait_impossible="the sampler (pid $1) ended before it opened every role's stream"
+  awk -F '\t' -v sid="$1" '
+    $1 == sid && (i = index($2, " -- sh -c while :; do")) { seen[substr($2, 1, i - 1)] }
+    END { n = 0; for (s in seen) { print s; n++ }; exit (n < 8) }' "$fake/kubectl-calls.log"
+}
+# sampler_row_written: the sampler's cgroup.jsonl holds a good row.
+# shellcheck disable=SC2329 # wait_for calls it by name
+sampler_row_written() { [ -f "$sampler_dir/cgroup.jsonl" ] && grep -qF '"error":""' "$sampler_dir/cgroup.jsonl"; }
+# sampler_stop_case NAME: up in LOADTEST_CLUSTER_ROOT=$tmp/NAME, its daemons gated as in (o), so
+# the sampler cannot stop, and take its pidfile with it, before its pid is read, and held until
+# the sampler has every role's stream open and, under FAKE_SAMPLE, a good row in cgroup.jsonl.
+# up has returned, so no command of the run is alive: once the gate goes its heartbeat stops,
+# and the sampler must stop with it, every process of its session too, leaving no pidfile and no
+# process of its sampler outside that session. SAMPLER_LINES is cgroup.jsonl's sample_count once
+# the session is gone; the down that follows must find it the same, nothing of the run being
+# left to write a line.
+sampler_stop_case() {
+  local gate=$fake/$1.gate i alive=yes left after
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/$1 FAKE_FAST_SLEEP=60
+  FAKE_SLEEP_GATE=$gate run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+  ((RC == 0)) || fail "up exited $RC"
+  sampler_run=$(jq -r .data.run "$fake/lock.json")
+  sampler_dir=$LOADTEST_CLUSTER_ROOT/$sampler_run
+  sampler_pid=$(<"$sampler_dir/sampler.pid")
+  kill -0 "$sampler_pid" 2>/dev/null ||
+    fail "the sampler up started (pid $sampler_pid) is not running, though the gate holds it in its first period: $(cat "$sampler_dir/logs/sampler.log")"
+  wait_for "the sampler (pid $sampler_pid) to open the sampling exec of each of its eight roles' containers" \
+    sample_streams_open "$sampler_pid"
+  [ -z "${FAKE_SAMPLE:-}" ] || wait_for "the sampler's role loops to write a good row to cgroup.jsonl" sampler_row_written
+  : >"$gate"
+  for ((i = 0; i < 200; i++)); do
+    kill -0 "$sampler_pid" 2>/dev/null || {
+      alive=no
+      break
+    }
+    sleep 0.1
+  done
+  [ "$alive" = no ] ||
+    fail "the sampler daemon (pid $sampler_pid) still runs 20 s after the last command of its run ended and its heartbeat stopped: its eight kubectl execs stay open and it appends an error line of each to cgroup.jsonl every 5 s for ever"
+  # Wait for the whole session so no role loop or its kubectl exec can still be running.
+  wait_for "the sampler (pid $sampler_pid) and every role loop and kubectl exec of its session to end after the heartbeat stops" \
+    session_gone "$sampler_pid"
+  SAMPLER_LINES=$(sample_count "$sampler_dir/cgroup.jsonl")
+  # A role loop is a fork of the sampler, with its command line: none may be left outside the
+  # session.
+  if left=$(pgrep -af -- "_sampler --namespace $ns --run $sampler_run"); then
+    fail "processes of run $sampler_run's sampler outlived its session, so a writer of cgroup.jsonl is left: $left"
+  fi
+  # Check before down, which removes the pidfile even if the sampler left it behind.
+  [ ! -f "$sampler_dir/sampler.pid" ] || fail "the sampler that stopped left its pidfile $sampler_dir/sampler.pid"
+  run_cluster down --namespace "$ns"
+  after=$(sample_count "$sampler_dir/cgroup.jsonl")
+  [ "$after" = "$SAMPLER_LINES" ] ||
+    fail "cgroup.jsonl went from $SAMPLER_LINES lines to $after after the sampler's session had ended: a writer of the run still sampled"
+  unset FAKE_FAST_SLEEP
+}
+FAKE_SAMPLE_KEEPALIVE=1 sampler_stop_case root-sampler-none
+[ "$SAMPLER_LINES" = absent ] ||
+  fail "the sampler whose streams sent no sample left a cgroup.jsonl of $SAMPLER_LINES lines: $(head -n 3 "$sampler_dir/cgroup.jsonl")"
+FAKE_SAMPLE=1 sampler_stop_case root-sampler-rows
+[[ $SAMPLER_LINES =~ ^[1-9][0-9]*$ ]] ||
+  fail "once its session was gone, cgroup.jsonl of the sampler whose role loops wrote a good row read $SAMPLER_LINES, not one line or more"
+pass "the sampler stops once no heartbeat of its run is alive, with the kubectl exec of every role loop, and removes its pidfile, whether its streams sent no sample (no cgroup.jsonl) or its loops wrote rows; once its session is gone no process of its sampler is left and cgroup.jsonl stays as it was"
 
 # (hh) A daemon that ends between two reads of its pidfile. The heartbeat and the sampler each
 # remove their own pidfile when they end. stop_daemon read the pidfile twice: once to see that the

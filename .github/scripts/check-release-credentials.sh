@@ -16,10 +16,10 @@
 #    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
 #    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
 #    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    (the dot form) in the step-level `env:` of a step whose `run:` calls the one push command
-#    (PUSH_COMMAND), `release-push.sh push-tag`, as a command and through the checkout's own copy
-#    (behind `$GITHUB_WORKSPACE/`, as below), and nothing else; the workflow's `env:` reaches every
-#    job, so the key there is never allowed.
+#    (the dot form) in the step-level `env:` of a step whose `run:` calls one of the push
+#    commands (PUSH_COMMANDS), `release-push.sh push-tag` or `release-push.sh push-pin`, as a
+#    command and through the checkout's own copy (behind `$GITHUB_WORKSPACE/`, as below), and
+#    nothing else; the workflow's `env:` reaches every job, so the key there is never allowed.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -136,13 +136,13 @@
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
 # Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
-# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
-# steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
-# names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
-# workflow.
+# already published, image-candidate.yaml and browser-image-publish.yaml, listed in WORKFLOWS.
+# Rules 1-3 and 6 read jobs with steps, not reusable workflow calls such as release.yaml's
+# worker_image or the publisher's build. Rule 4 reads the job it names. Rule 5 reads every job's
+# `if:`, steps or not. Rule 9 reads every job of a workflow_run workflow.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -184,6 +184,7 @@ LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
+BROWSER_PUBLISH = Path(".github/workflows/browser-image-publish.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -205,11 +206,13 @@ NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK)
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-# The one release-push.sh command a step holding the deploy key may run: a release pushes its
-# tag, and nothing else pushes.
-PUSH_COMMAND = "release-push.sh push-tag"
+# The release-push.sh commands a step holding the deploy key may run: a release pushes its tag,
+# release-envoy-listener.yaml's release_publish the branch that pins the release as the two-build
+# tests' previous build, and nothing else pushes.
+PUSH_COMMANDS = ("push-tag", "push-pin")
+PUSH_COMMAND = "release-push.sh push-tag or push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE, BROWSER_PUBLISH]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -497,16 +500,16 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
 
 
 def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs PUSH_COMMAND,
-    the checkout's release-push.sh (from_checkout) with `push-tag`, and nothing else: the dot form,
-    exactly, as the one value of that key."""
+    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs one of
+    PUSH_COMMANDS, the checkout's release-push.sh (from_checkout) with `push-tag` or `push-pin`, and
+    nothing else: the dot form, exactly, as the one value of that key."""
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
     run = steps[path[1]].get("run")
     return isinstance(run, str) and any(
-        from_checkout(words[0]) and is_release_push(words[0]) and words[1:2] == ["push-tag"]
+        from_checkout(words[0]) and is_release_push(words[0]) and len(words) > 1 and words[1] in PUSH_COMMANDS
         for words in commands_of(run)
     )
 

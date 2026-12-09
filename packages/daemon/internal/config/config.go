@@ -106,8 +106,8 @@ type Config struct {
 	// OmpInvocation is the invocation as configured, "" when the file sets none. The OMP launch
 	// fragment a pane runs is resolved from it at boot (`LEGION_OMP_PATH`, or `mise x <tool> --
 	// omp` with mise's absolute path), because resolving it reads the machine, not the file. There
-	// is no Go default: the pin has one home, the repository's .omp-pin — a second copy here would
-	// be a second literal to bump.
+	// is no Go default: the pin has one home, the omp row of the repository's .github/ci-tools.yaml
+	// — a second copy here would be a second literal to bump.
 	OmpInvocation string
 	// OmpLaunchPrefix is argv prepended to every OMP invocation inside a pane. It may not run
 	// `secrets`: a pane's XDG home is the daemon's isolated one, where the secrets client finds

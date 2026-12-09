@@ -1,10 +1,10 @@
 name: Build CI Image
 
-# Builds and publishes each CI image this repository builds from a Dockerfile: the image of a
-# `built:` row of .github/ci-images.yaml, or one whose row is not yet written. Each ci.yaml
-# job that builds one calls this file with its Dockerfile, its context and its own job id, so
-# every image shares one reusable workflow under check-workflow-files.sh's call limit.
-# .github/scripts/ci_images.py's BUILT_IMAGES lists the registered Dockerfiles and platforms.
+# Builds and publishes the CI images .github/scripts/ci_images.py's BUILT_IMAGES assigns to this
+# workflow, currently pgvector-textsearch, whether or not their `built:` row is written yet.
+# Each ci.yaml caller passes the Dockerfile, its context and its own job id. The metadata also
+# selects the native platform legs. The browser image has its own build-only workflow and
+# main-only publisher; this workflow refuses its Dockerfile before any publication.
 # A push that changes a recipe builds and pushes its image, and a later push writes the digest
 # this run prints into the row. A published digest is reused only when its label matches this
 # tree's recipe.
@@ -35,18 +35,19 @@ on:
       ref:
         description: Image reference pinned by that digest
         value: ${{ jobs.publish.outputs.ref }}
-  # A direct dispatch builds the browser image by default and skips the ci-ok report, because it
-  # passes no ci-ok-changes.
+  # A direct dispatch builds the pgvector-textsearch image by default and skips the ci-ok report,
+  # because it passes no ci-ok-changes. The browser image is built by browser-image.yaml and
+  # published from main by browser-image-publish.yaml.
   workflow_dispatch:
     inputs:
       dockerfile:
         description: Registered Dockerfile to build
         type: string
-        default: .github/docker/browser.Dockerfile
+        default: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context:
         description: Directory containing the Dockerfile
         type: string
-        default: .github/docker
+        default: .github/pgvector-textsearch
 
 concurrency:
   # These calls run in parallel at the same SHA. One image must not cancel the other.
@@ -180,7 +181,7 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          # why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
           cleanup: false
           # Disable staging GitHub's event payload in the BuildKit provenance predicate.
           driver-opts: |

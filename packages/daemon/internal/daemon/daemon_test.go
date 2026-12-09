@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch/issue-updated.json TestAnIssueMovedWhileBootListsIsStillAdmitted reads the captured event through ../intake/testdata
-
 import (
 	"bufio"
 	"bytes"
@@ -76,7 +74,7 @@ func testDSN(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip(testdb.SkipMessage)
+		testdb.SkipOutsideCI(t, "%s", testdb.SkipMessage)
 	}
 	if dsn != processDSN {
 		return dsn
