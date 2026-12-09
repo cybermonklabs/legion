@@ -53,7 +53,7 @@
 # the evaluator writes): ["lane:envoy_go"] runs envoy-go's lane alone of the slow suites, [] holds
 # them all back, an empty input selects what the dispatch without it does, and no label list makes
 # the dispatch run a slow suite the plain dispatch would not, change any other output, or start any
-# job but the two only a pull request runs, each of which starts as on that pull request (with
+# job but the three only a pull request runs, each of which starts as on that pull request (with
 # dispatch-browser-pr's reference rows), and lint runs the pull request's steps there. The input
 # is refused where no pull request selects so. Job and step comparisons evaluate the gates
 # on both the dispatch and the pull request it selects as.
@@ -966,7 +966,7 @@ check "a scheduled run then selects only its native baseline" \
 
 echo "case: a hand-run output that every-job turns on, that falls through to steps.select, or that misspells the input fails the hand-run cases"
 # Each copy alters download_retry to prove these cases catch every-job admission, selector fallback, and a misspelt input.
-hand_text="download_retry: \${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}"
+hand_text="download_retry: \${{ inputs.download-retry && 'true' || 'false' }}"
 broken=$(copy_with "$work/hand-run-every-job" ci.yaml "$hand_text" \
   "download_retry: \${{ steps.scope.outputs.every_job && 'true' || inputs.download-retry && 'true' || 'false' }}")
 check "every-job alone turning it on: a scheduled run then turns download_retry on" \
@@ -974,7 +974,7 @@ check "every-job alone turning it on: a scheduled run then turns download_retry 
 check "  and so does a dispatch of main without the input" \
   "$(is "$(hand_run_of "$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/main --verdicts false)")" "true:false:false")"
 broken=$(copy_with "$work/hand-run-select" ci.yaml "$hand_text" \
-  "download_retry: \${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || steps.select.outputs.download_retry }}")
+  "download_retry: \${{ inputs.download-retry && 'true' || steps.select.outputs.download_retry }}")
 check "a selector read after it: a pull request the tool reached then turns download_retry on" \
   "$(is "$(hand_run_of "$(outputs_of "$broken" --event pull_request --verdicts true)")" "true:false:false")"
 check "  and so does a merge group" \
@@ -990,7 +990,7 @@ check "  naming the output and the read" \
   "$(contains "$err" 'output download_retry: context inputs.download_retry is outside the modelled contexts')"
 
 echo "case: a sites output without its scope checks fails the images-main case"
-sites_text="download_retry_sites: \${{ steps.scope.outputs.every_job && inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || 'false' }}"
+sites_text="download_retry_sites: \${{ inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || 'false' }}"
 broken=$(copy_with "$work/hand-run-no-sites-scope" ci.yaml "$sites_text" "${sites_text// && inputs.download-retry-scope == \'all\'/}")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature \
   --input download-retry=true --input download-retry-scope=images-main)
@@ -1454,10 +1454,10 @@ echo "case: no label list makes a dispatch run a slow suite the same dispatch wi
 # other output true) and each label list, a line for each breach: `widened` a slow suite on under
 # the input that is off without it, `others` an output but the slow suites, the pull-request
 # subset's and pull_request that reads otherwise than without it, `extra` a job it starts that the
-# plain dispatch does not and that is none of the two only a pull request runs, and `unlike` a
+# plain dispatch does not and that is none of the three only a pull request runs, and `unlike` a
 # selection that is not what a pull request with those labels selects.
 all_lanes=$(printf 'lane:%s\n' "${held[@]}" | jq -R . | jq -sc .)
-pull_request_jobs='changelog-fragments dispatch-browser-pr '
+pull_request_jobs='bazel-disk-superseded changelog-fragments dispatch-browser-pr '
 limit_breaches() {
   local workflow=$1 mode list name got plain plain_jobs added
   local -a answer_args args pr
@@ -1494,7 +1494,7 @@ check "no slow suite is on under a label list where the plain dispatch leaves it
   "$(is "$(grep '^widened' <<<"$breaches" || true)" "")"
 check "  every other output but the pull-request subset's reads as on the plain dispatch" \
   "$(is "$(grep '^others' <<<"$breaches" || true)" "")"
-check "  the jobs it adds are among the two only a pull request runs" "$(is "$(grep '^extra' <<<"$breaches" || true)" "")"
+check "  the jobs it adds are among the three only a pull request runs" "$(is "$(grep '^extra' <<<"$breaches" || true)" "")"
 check "  and it selects what a pull request with those labels selects" "$(is "$(grep '^unlike' <<<"$breaches" || true)" "")"
 broken=$(copy_with "$work/label-starts" ci.yaml \
   "envoy_smoke: \${{ steps.scope.outputs.every_job && 'true' ||" \
@@ -1516,7 +1516,7 @@ for list in '[]' '["lane:dispatch_browser"]' '["lane:envoy_go"]'; do
 done
 mapfile -t args < <(as_pr_args '[]')
 jobs=$(outputs "${args[@]}" --ci-jobs)
-for job in changelog-fragments dispatch-browser-pr; do
+for job in bazel-disk-superseded changelog-fragments dispatch-browser-pr; do
   check "$job starts on the dispatch naming []" "$(is "$(value "$jobs" "$job")" true)"
   check "  and not on the same dispatch without it" "$(is "$(value "$(outputs "${plain_args[@]}" --ci-jobs)" "$job")" false)"
 done

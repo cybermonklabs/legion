@@ -102,6 +102,7 @@ jobs:
         timeout-minutes: 23
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ci-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: ci-images

@@ -57,11 +57,11 @@ on:
         default: default
       # why: .github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run
       download-retry:
-        description: Enable the selected fault-lane jobs (manual only).
+        description: Run the fault-lane jobs.
         type: boolean
         default: false
       download-retry-scope:
-        description: Fault lanes to run (requires download-retry) - all, images (no sites job) or images-main (download-retry-images alone).
+        description: Which fault lanes download-retry runs - all, images or images-main.
         type: choice
         required: false
         default: all
@@ -87,6 +87,7 @@ env:
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
+      "bazel-disk-superseded",
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
@@ -172,9 +173,9 @@ jobs:
       go_notices: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.go_notices }}
       ci_filters: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.ci_filters }}
       ci_images: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.ci_images }}
-      download_retry: ${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}
-      download_retry_sites: ${{ steps.scope.outputs.every_job && inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || 'false' }}
-      download_retry_images: ${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}
+      download_retry: ${{ inputs.download-retry && 'true' || 'false' }}
+      download_retry_sites: ${{ inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || 'false' }}
+      download_retry_images: ${{ inputs.download-retry && 'true' || 'false' }}
       download_retry_scope: ${{ inputs.download-retry-scope || 'all' }}
       # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-label-term
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
@@ -326,10 +327,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-lint-job-holds-each-of-its-scopes
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-lint.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -345,11 +343,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10
     # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
-    permissions:
-      contents: read
-      pull-requests: read
-      actions: read
-      checks: write
+    permissions: {contents: read, pull-requests: read, actions: read, checks: write}
     steps:
       # why: .github/ci-notes/ci.md#priority-checkout
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -359,7 +353,7 @@ jobs:
       # why: .github/ci-notes/ci.md#priority-fetch
       - name: Check this change against every approved or queued priority pull request
         # why: .github/ci-notes/ci.md#the-priority-conflicts-jobs-budget
-        # Cut to fit: other 7 s (run 46694859222) leaves 9 min; floor rule: .github/ci-budgets.md#the-budgets-note
+        # Cut to fit: other 7 s (run 46694859222) leaves 9 min
         timeout-minutes: 9
         env:
           GH_TOKEN: ${{ github.token }}
@@ -367,7 +361,7 @@ jobs:
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        # Cut to fit: other 8 s (run 46694859222) leaves 9 min; floor rule: .github/ci-budgets.md#the-budgets-note
+        # Cut to fit: other 8 s (run 46694859222) leaves 9 min
         timeout-minutes: 9
         env:
           STEP_TIMEOUT_MINUTES: 9
@@ -381,11 +375,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ci_images == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: .github/ci-notes/ci.md#why-the-ci-images-job-holds-packages-write
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
+    permissions: {contents: read, packages: write, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-ci-images.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -395,10 +385,7 @@ jobs:
     needs: [changes, ci-images]
     if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-tool-fallback-job-needs-no-packages-scope
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-tool-fallback.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -408,10 +395,7 @@ jobs:
     needs: [changes, ci-images]
     if: ${{ !cancelled() && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-tool-fallback-arm-job-needs-no-other-scope
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-tool-fallback-arm.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -420,10 +404,7 @@ jobs:
   typecheck:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-typecheck.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -433,10 +414,7 @@ jobs:
   test:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-test.yaml
     with:
       job: test
@@ -446,10 +424,7 @@ jobs:
   tooling-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-test.yaml
     with:
       job: tooling-checks
@@ -459,10 +434,7 @@ jobs:
   daemon-go:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-daemon-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -471,10 +443,7 @@ jobs:
   plugin-pack:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
       job: plugin-pack
@@ -484,10 +453,7 @@ jobs:
   step-models-chain:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
       job: step-models-chain
@@ -497,10 +463,7 @@ jobs:
   private-names-port:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-private-names-port.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -510,10 +473,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: .github/ci-notes/ci.md#why-the-docs-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/docs-site.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -521,10 +481,7 @@ jobs:
   contracts:
     needs: changes
     if: needs.changes.outputs.contracts == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-contracts.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -533,10 +490,7 @@ jobs:
   test-fixtures:
     needs: changes
     if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-test-fixtures.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -544,10 +498,7 @@ jobs:
   conflicts-script:
     needs: changes
     if: needs.changes.outputs.conflicts_script == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-conflicts-script.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -556,10 +507,7 @@ jobs:
   sessions-script:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-sessions-script.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -568,10 +516,7 @@ jobs:
   broker-client:
     needs: changes
     if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-broker-client.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -579,10 +524,7 @@ jobs:
   envoy-client:
     needs: changes
     if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-client.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -590,10 +532,7 @@ jobs:
   pi-shared:
     needs: changes
     if: needs.changes.outputs.pi_shared == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-pi-shared.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -601,10 +540,7 @@ jobs:
   pi-envoy:
     needs: changes
     if: needs.changes.outputs.pi_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-pi-envoy.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -613,10 +549,7 @@ jobs:
   pi-legion:
     needs: changes
     if: needs.changes.outputs.pi_legion == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     with:
       job: pi-legion
@@ -626,10 +559,7 @@ jobs:
   pi-legion-build:
     needs: changes
     if: needs.changes.outputs.pi_legion_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     with:
       job: pi-legion-build
@@ -639,10 +569,7 @@ jobs:
   dispatch-ui:
     needs: changes
     if: needs.changes.outputs.dispatch_ui == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-dispatch-ui.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -652,10 +579,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dispatch_browser == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/dispatch-browser.yaml
     with:
       # why: .github/ci-notes/ci.md#what-the-lane-input-reads
@@ -669,10 +593,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/dispatch-browser.yaml
     with:
       # why: .github/ci-notes/ci.md#what-the-lane-input-reads
@@ -683,10 +604,7 @@ jobs:
   claude-envoy:
     needs: changes
     if: needs.changes.outputs.claude_envoy == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-claude-envoy.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -695,10 +613,7 @@ jobs:
   envoy-go-build:
     needs: changes
     if: needs.changes.outputs.envoy_go_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
     with:
       job: envoy-go-build
@@ -709,10 +624,7 @@ jobs:
   envoy-go-checks:
     needs: changes
     if: needs.changes.outputs.envoy_go_checks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
     with:
       job: envoy-go-checks
@@ -722,10 +634,7 @@ jobs:
   envoy-go:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -736,10 +645,7 @@ jobs:
     needs: changes
     # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
     if: needs.changes.outputs.envoy_infra_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
     with:
       job: envoy-infra-go
@@ -749,10 +655,7 @@ jobs:
   envoy-infra-build:
     needs: changes
     if: needs.changes.outputs.envoy_infra_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-infra-go.yaml
     with:
       job: envoy-infra-build
@@ -762,10 +665,7 @@ jobs:
   text-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-text-checks.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -775,10 +675,7 @@ jobs:
   envoy-go-race:
     needs: changes
     if: needs.changes.outputs.envoy_go_race == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-go-race.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -787,10 +684,7 @@ jobs:
   envoy-go-race-api:
     needs: changes
     if: needs.changes.outputs.envoy_go_race_api == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-go-race-api.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -799,10 +693,7 @@ jobs:
   envoy-go-claim-model:
     needs: changes
     if: needs.changes.outputs.envoy_go_claim_model == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-go-claim-model.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -811,10 +702,7 @@ jobs:
   envoy-go-race-docs:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-go-race-docs.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -823,10 +711,7 @@ jobs:
   dispatch-memory:
     needs: changes
     if: needs.changes.outputs.dispatch_memory == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -835,10 +720,7 @@ jobs:
   dispatch-multiprocess:
     needs: changes
     if: needs.changes.outputs.dispatch_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -847,10 +729,7 @@ jobs:
   dispatch-two-builds:
     needs: changes
     if: needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -861,10 +740,7 @@ jobs:
   listener-server-change:
     needs: changes
     if: needs.changes.outputs.listener_server_change == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-listener-server-change.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -873,10 +749,7 @@ jobs:
   broker-multiprocess:
     needs: changes
     if: needs.changes.outputs.broker_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-broker-multiprocess.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -885,10 +758,7 @@ jobs:
   formal-models:
     needs: changes
     if: needs.changes.outputs.formal_models == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-formal-models.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -899,10 +769,7 @@ jobs:
   envoy-smoke:
     needs: changes
     if: needs.changes.outputs.envoy_smoke == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-smoke.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -911,10 +778,7 @@ jobs:
   envoy-e2e-local:
     needs: changes
     if: needs.changes.outputs.envoy_e2e_local == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     with:
       job: envoy-e2e-local
@@ -924,10 +788,7 @@ jobs:
   envoy-session-stall:
     needs: changes
     if: needs.changes.outputs.envoy_session_stall == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -936,10 +797,7 @@ jobs:
   envoy-refill:
     needs: changes
     if: needs.changes.outputs.envoy_refill == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     with:
       job: envoy-refill
@@ -949,10 +807,7 @@ jobs:
   ci-filters:
     needs: changes
     if: needs.changes.outputs.ci_filters == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-ci-filters.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -961,10 +816,7 @@ jobs:
   download-retry:
     needs: changes
     if: needs.changes.outputs.download_retry == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-download-retry.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -976,10 +828,7 @@ jobs:
   proof-sdk-offline:
     needs: changes
     if: needs.changes.outputs.proof_sdk_offline == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-proof-sdk-offline.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -990,13 +839,7 @@ jobs:
     if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
     # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
-      id-token: write
-      attestations: write
+    permissions: {contents: read, packages: write, actions: read, checks: write, id-token: write, attestations: write}
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
@@ -1036,10 +879,7 @@ jobs:
   merge-window-image:
     needs: changes
     if: needs.changes.outputs.merge_window_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: {contents: read, actions: read, checks: write}
     uses: ./.github/workflows/ci-job-merge-window-image.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -1054,10 +894,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10
     # why: .github/ci-notes/ci.md#what-the-pr-title-jobs-scopes-are-for
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
+    permissions: {contents: read, issues: read, pull-requests: read}
     steps:
       # why: .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
       - name: Refuse a re-run attempt of a merge-group run
@@ -1078,7 +915,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
-        # Cut to fit: other 7 s (run 47242151038) leaves 9 min; floor rule: .github/ci-budgets.md#the-budgets-note
+        # Cut to fit: other 7 s (run 47242151038) leaves 9 min
         timeout-minutes: 9
         if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         env:
@@ -1094,8 +931,7 @@ jobs:
     if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1114,8 +950,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     continue-on-error: true
-    permissions:
-      contents: read
+    permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1136,8 +971,7 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10
-    permissions:
-      actions: write
+    permissions: {actions: write}
     steps:
       # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1217,12 +1051,10 @@ jobs:
       - merge-window-image
     if: ${{ always() }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 189 # main's; its verdict, hold and reconcile steps' arithmetic: .github/ci-notes/ci.md#the-ci-ok-jobs-budget
+    timeout-minutes: 189 # its verdict, hold and reconcile steps' arithmetic: .github/ci-notes/ci.md#the-ci-ok-jobs-budget
     env:
       JOB_TIMEOUT_MINUTES: 189
-    permissions:
-      actions: read
-      checks: write
+    permissions: {actions: read, checks: write}
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1272,7 +1104,7 @@ jobs:
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
         # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
-        # Fits: other work 10 s (run 47242151038) leaves 188 min; step unmeasured.
+        # Fits: other work 10 s (run 47242151038) leaves 188 min.
         timeout-minutes: 176
         env:
           STEP_TIMEOUT_MINUTES: 176
@@ -1297,3 +1129,30 @@ jobs:
           CHECK_RUN_ID: ${{ job.check_run_id }}
           CONCLUSION: ${{ job.status }}
         run: .github/scripts/ci-ok-reconcile.sh
+
+  # why: .github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes
+  bazel-disk-superseded:
+    needs: [changes, ci-ok]
+    if: ${{ always() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15
+    permissions: {actions: write}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - name: Delete this pull request's Bazel disk entries that its new ones supersede
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          bazel/cache-fill.sh matrix | jq -r '.[] | "bazel-disk-\(.os)-\(.arch)-[\(.job)]"' |
+            .github/scripts/cache-superseded.sh commit-batch bazel-disk-
