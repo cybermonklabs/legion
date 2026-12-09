@@ -2061,6 +2061,8 @@ test("beside the reading column, j from the focused selected row that the Dismis
     await pickLoadedRow(page, loaded, anchoredId);
     const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchorView).toBeVisible();
+    // One read is safe here: the column was just shown, elementHandle waits for its
+    // scroller to attach, and the row keeps it only to check the next thread replaces it.
     const oldScroller = await paneScroller(page).elementHandle();
     if (oldScroller === null) throw new Error("the document column has no scroller");
     await paneScroller(page).focus();
@@ -2144,6 +2146,8 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
     const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchorView).toBeVisible();
     await paneScroller(page).focus();
+    // One read is safe here: the column was just shown, elementHandle waits for its
+    // scroller to attach, and the row keeps it only to check the next thread replaces it.
     const oldScroller = await paneScroller(page).elementHandle();
     if (oldScroller === null) throw new Error("the anchored column has no scroller");
     await showLoadedRow(page, loaded, loaded[Math.floor(loaded.length / 2)] ?? "");
