@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `dispatch-first` skill the plugin injects tells an agent that, after a person answers its
+  ask, it writes in the ask's thread only an answer to a question the person's answer asks, its
+  own question, a disagreement, a correction or a fact the person needs to decide or act, and never
+  an acknowledgement or a status update, since each write there puts the ask back in the person's
+  Inbox. A status update another agent asks for goes to that agent.
+time: 2026-12-09T17:35:56Z
+custom:
+    Issue: answered-ask-noise

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch comment --help` says that `turn` applies only on an open ask, and that a reply under an
+  answered or resolved ask reaches the person's Inbox whatever `turn` says, so it holds only an
+  answer to a question the person's answer asks, a question, a disagreement, a correction or a fact
+  the person needs, never an acknowledgement or a status update. Its example body is review
+  feedback, where it was the acknowledgement `Looks good.`.
+time: 2026-12-09T17:35:56Z
+custom:
+    Issue: answered-ask-noise
