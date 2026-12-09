@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "behind": {
+      "type": "integer"
+    },
+    "check": {
+      "type": "string"
+    },
+    "fact": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "reason": {
+      "enum": [
+        "not_approved",
+        "ci_ok_not_passed",
+        "check_not_passed",
+        "not_mergeable",
+        "held",
+        "draft",
+        "issue_results_not_passed",
+        "beyond_size",
+        "waits_for_layer",
+        "waits_for_cap",
+        "not_judged",
+        "fact_not_read"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "number",
+    "reason",
+    "check",
+    "behind",
+    "fact"
+  ],
+  "type": "object"
+}

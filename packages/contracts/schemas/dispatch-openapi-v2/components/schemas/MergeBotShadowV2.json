@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bot_runs": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotRunV2"
+      },
+      "type": "array"
+    },
+    "failures": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotShadowFailureV2"
+      },
+      "type": "array"
+    },
+    "groups": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotGroupV2"
+      },
+      "type": "array"
+    },
+    "outcomes": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotOutcomeV2"
+      },
+      "type": "array"
+    },
+    "queue_reads": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotQueueReadV2"
+      },
+      "type": "array"
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotShadowRunV2"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "groups",
+    "queue_reads",
+    "outcomes",
+    "runs",
+    "bot_runs",
+    "failures"
+  ],
+  "type": "object"
+}

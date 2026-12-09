@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mergebotgithub",
+    srcs = [
+        "completed_attempts.go",
+        "reads.go",
+        "removal_event.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/refs",
+    ],
+)
+
+go_test(
+    name = "mergebotgithub_test",
+    srcs = [
+        "attempts_test.go",
+        "audit_reads_test.go",
+        "completed_attempts_test.go",
+        "job_conclusions_test.go",
+        "reads_test.go",
+        "removal_event_test.go",
+        "unreadable_artifact_test.go",
+    ],
+    deps = [
+        ":mergebotgithub",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/githubtest",
+    ],
+)

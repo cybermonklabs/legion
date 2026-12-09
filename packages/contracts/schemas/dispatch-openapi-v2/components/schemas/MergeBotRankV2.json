@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "board_rank": {
+      "type": "string"
+    },
+    "has_issue": {
+      "type": "boolean"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "known": {
+      "type": "boolean"
+    },
+    "project": {
+      "type": "string"
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "unread": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "known",
+    "unread",
+    "has_issue",
+    "issue_key",
+    "project",
+    "resolved_priority",
+    "board_rank"
+  ],
+  "type": "object"
+}

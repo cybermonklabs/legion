@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "gates": {
+      "items": {
+        "$ref": "#/components/schemas/IssueDesignGate"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "gates"
+  ],
+  "type": "object"
+}

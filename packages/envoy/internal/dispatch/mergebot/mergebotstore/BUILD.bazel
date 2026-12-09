@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mergebotstore",
+    srcs = [
+        "doc.go",
+        "judgements.go",
+        "outcome_claims.go",
+        "queue_entry_start.go",
+        "run_causes.go",
+        "store.go",
+        "tested_bases.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "mergebotstore_test",
+    srcs = [
+        "acceptance_gap_regression_test.go",
+        "group_at_test.go",
+        "group_database_time_test.go",
+        "group_judgement_order_test.go",
+        "judgement_race_test.go",
+        "judgements_test.go",
+        "outcome_claims_test.go",
+        "parallel_rule_test.go",
+        "queue_entry_start_test.go",
+        "queue_reads_after_test.go",
+        "run_causes_test.go",
+        "store_test.go",
+        "tested_bases_test.go",
+    ],
+    deps = [
+        ":mergebotstore",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
