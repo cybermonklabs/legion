@@ -1506,10 +1506,12 @@ describe("separatePod's literal shell inputs", () => {
       `echo $(( $(cat <<'X'\n$'a\\'(b'\nX\n) ; ${probe} ))`,
       false,
     ],
+    // Bash reads this body as arithmetic, and the scan also reads it as commands for its quote
+    // (mayRunAsCommands).
     [
-      "a pod start after an ANSI-C quote with an escaped quote that bash's parser reads",
+      "a pod start after a parsed ANSI-C quote and a close: the conservative reading, never a pass",
       `echo $(( $'\\')' ; ${probe} ))`,
-      true,
+      false,
     ],
     [
       "a pod start after a backtick in here-document text and a case pattern in arithmetic",
@@ -1533,6 +1535,8 @@ describe("separatePod's literal shell inputs", () => {
     ["a pod start after an empty word in a brace group", `{ $(true) ${probe}; }`, false],
     ["a pod start after an empty word in a substitution", `echo $($(true) ${probe})`, false],
     ["a pod start after two empty words and a runner", `$(true) $x sudo ${probe}`, false],
+    ["a pod start after nine empty substitution words", `${"$(true) ".repeat(9)}${probe}`, false],
+    ["a pod start after forty empty parameter words", `${"$x ".repeat(40)}${probe}`, false],
     [
       "a pod start after an empty substitution with a here-document in arithmetic",
       `echo $(( $(true <<'X'\n)\nX\n) ${probe} ))`,
@@ -1546,6 +1550,11 @@ describe("separatePod's literal shell inputs", () => {
     [
       "a pod start after an empty parameter word beyond the scanner's nesting bound",
       `echo ${"$(( ".repeat(50)}$($x ${start})${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after forty empty parameter words beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(${"$x ".repeat(40)}${start})${" ))".repeat(50)}`,
       false,
     ],
     ["a read after an empty substitution word", "$(true) /usr/local/bin/kubectl get pods", true],
@@ -1567,27 +1576,39 @@ describe("separatePod's literal shell inputs", () => {
       false,
     ],
     ["a read after time -p", "time -p /usr/local/bin/kubectl get pods", true],
-    // Bash takes this body as arithmetic, since its count balances and it holds no comment or
-    // `case`: the pod start's words are operands, and nothing runs but date. A command
-    // reading of the body would find the pod start.
+    // Bash takes each of these bodies as arithmetic, since its count balances, so the pod start's
+    // words are operands and bash runs no pod start. Each body holds a form that mayRunAsCommands
+    // does not model, a nested substitution, a quote or a `#`, so the scan also reads it as
+    // commands and finds the pod start: a known false failure of the conservative reading, which
+    // never passes a start.
     [
-      "a pod start spelled as operands of balanced arithmetic around a substitution",
+      "a pod start as operands after a substitution: the conservative reading, never a pass",
       `echo $(( $(date +%s) -\n${probe} ))`,
-      true,
+      false,
+    ],
+    [
+      "a pod start after a single-quoted close: the conservative reading, never a pass",
+      `echo $(( $(echo ')') ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a backslash-escaped close: the conservative reading, never a pass",
+      `echo $(( $(echo \\)) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after an ANSI-C escaped quote: the conservative reading, never a pass",
+      `echo $(( $'\\'' ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a `#` in an arithmetic body: the conservative reading, never a pass",
+      "echo $(( 1 # c\n; kubectl run p ))",
+      false,
     ],
     [
       "a data here-document after valid arithmetic with an agent_secrets_start operand",
       `echo $(( $(date +%s) - agent_secrets_start ))\ncat <<'EOF'\n${probe}\nEOF`,
-      true,
-    ],
-    [
-      "a pod start after a single-quoted close, which stays an arithmetic operand",
-      `echo $(( $(echo ')') ; ${probe} ))`,
-      true,
-    ],
-    [
-      "a pod start after a backslash-escaped close, which stays an arithmetic operand",
-      `echo $(( $(echo \\)) ; ${probe} ))`,
       true,
     ],
     // Bash rejects this body as an arithmetic syntax error and runs nothing. The scan reads it as
@@ -1596,11 +1617,6 @@ describe("separatePod's literal shell inputs", () => {
       "a pod start in a body that bash rejects as arithmetic, after a commented quote",
       `echo $(( $(true # ')\n) ; ${probe} ))`,
       false,
-    ],
-    [
-      "a pod start after a quote left open at a balanced count, which stays an operand",
-      `echo $(( $'\\'' ; ${probe} ))`,
-      true,
     ],
     [
       "a pod start after twelve nested arithmetic expansions around a substitution",
@@ -1648,7 +1664,8 @@ describe("separatePod's literal shell inputs", () => {
   // 300 s under `bun run test` (test-timeout-preload.ts), so the assertion below is the bound. The
   // scanner reads each line and each nested body here as commands at most once; a scanner that
   // read each nested body again inside every reading of an outer body would take time exponential
-  // in the nesting depth.
+  // in the nesting depth. After a run of empty words, each later command word is read once, in
+  // time quadratic in the command's number of words.
   test.each([
     [
       "a pod start after forty repeated arithmetic lines with a substitution and a comment sign",
@@ -1678,6 +1695,7 @@ describe("separatePod's literal shell inputs", () => {
       "a pod start in the innermost of forty nested arithmetic bodies with a comment",
       `echo ${"$(( ".repeat(40)}${probe}${" # (\n) ))".repeat(40)}`,
     ],
+    ["a pod start after two hundred empty words", `${"$(true) $x ".repeat(100)}${probe}`],
   ] as const)("finds the pod start, each scan in under five seconds: %s", (_name, command) => {
     for (const service of [false, true]) {
       const started = performance.now();
@@ -1686,10 +1704,12 @@ describe("separatePod's literal shell inputs", () => {
     }
   });
 
-  // Commands in which bash 5.2.37 runs `kubectl run p`, one or more for each way the scan has
-  // missed one: a command word that expands to no word, a `case` after a prefix or split by a
-  // backslash-newline, an ANSI-C quote or a backtick that bash keeps as written, a backtick span
-  // that holds `))` and `\'`, and a nested `$((` that a quote in a comment hides from the walk.
+  // Commands in which bash 5.2.37 runs `kubectl run p`: after a command word that expands to no
+  // word, after a `case` that follows `time`, `coproc` or `function` or is split by a
+  // backslash-newline, after a here-document line or a parameter pattern that holds a parenthesis,
+  // after an ANSI-C quote or a backtick that bash keeps as written, after a backtick span that
+  // holds `))` and `\'`, in a nested `$((` that a quote in a comment hides from the walk, and
+  // between the escaped backticks of a backtick span.
   test.each([
     "echo $(( $(case x in (x) :;; esac) kubectl run p ))",
     "echo $(( $(case x in (a|x) :;; esac) \\\nkubectl run p ))",
@@ -1731,6 +1751,7 @@ describe("separatePod's literal shell inputs", () => {
     'echo $(( $(coproc case x in (x) :;; esac) + "a $(echo "b") c"\n>/dev/null kubectl run p ))',
     'echo $(( $(coproc C case x in (x) :;; esac) + "(" ; k\\ubectl run p ))',
     "echo $(( $(function f case x in (x) :;; esac) + \\) ; { kubectl run p; } ))",
+    "echo `echo \\`kubectl run p\\``",
   ])("finds the pod start bash runs in %j", (command) => {
     expectNoPod(command, false);
     expectNoPod(command, false, true);
@@ -1759,15 +1780,23 @@ describe("separatePod's literal shell inputs", () => {
     expect([...scanCredentialInvocations(command)]).toEqual([]);
   });
 
+  // Bash reads this body as arithmetic and runs only date. The body holds a nested substitution,
+  // so the scan also reads it as commands (mayRunAsCommands), where agent_secrets_start is a
+  // command's word that spells agent-secrets: a known false failure.
   test.each([
     ["alone", "echo $(( $(date +%s) - agent_secrets_start ))"],
     [
       "before a data here-document",
       "echo $(( $(date +%s) - agent_secrets_start ))\ncat <<'EOF'\nagent-secrets whoami\nEOF",
     ],
-  ] as const)("keeps valid arithmetic naming agent_secrets_start quiet %s", (_name, command) => {
-    expect([...scanCredentialInvocations(command)]).toEqual([]);
-  });
+  ] as const)(
+    "reports agent_secrets_start in valid arithmetic %s: the conservative reading, never a pass",
+    (_name, command) => {
+      expect([...scanCredentialInvocations(command)]).toEqual([
+        { own: false, description: "agent-secrets mention" },
+      ]);
+    }
+  );
 
   test.each([
     [
