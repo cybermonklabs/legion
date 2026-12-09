@@ -222,35 +222,37 @@ func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, 
 	}).Queued
 }
 
-const sessionsByNameAndStatement = `
-	select pid from pg_stat_activity
-	where datname = current_database() and application_name = $1 and query = $2
-`
-
 // SessionsBehind returns the sessions of database with exactly application as their
 // application_name and statement as their current statement that queue behind holder's lock,
 // directly or behind an earlier waiter (QueuedBehind). It reads pg_stat_activity through the pool
 // for a fresh view, and the queue through holder's connection. The result has no promised order.
 func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) ([]uint32, error) {
-	rows, err := database.Pool.Query(ctx, sessionsByNameAndStatement, application, statement)
+	_, queued, err := sessionsBehind(ctx, database, holder, application, statement)
+	return queued, err
+}
+
+func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) (candidates, queued []uint32, err error) {
+	rows, err := database.Pool.Query(ctx, `
+		select pid from pg_stat_activity
+		where datname = current_database() and application_name = $1 and query = $2
+	`, application, statement)
 	if err != nil {
-		return nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
+		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
 	}
-	pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	candidates, err = pgx.CollectRows(rows, pgx.RowTo[uint32])
 	if err != nil {
-		return nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
+		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
 	}
-	queued := pids[:0]
-	for _, pid := range pids {
+	for _, pid := range candidates {
 		behind, err := QueuedBehind(ctx, holder, pid)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if behind {
 			queued = append(queued, pid)
 		}
 	}
-	return queued, nil
+	return candidates, queued, nil
 }
 
 // WaitForSessionBehind waits for a session with exactly application as its application_name and
@@ -266,25 +268,15 @@ func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, ap
 		Selected   uint32
 	}
 	return testwait.Until(t, fmt.Sprintf("a session named %q running %q to queue behind the lock", application, statement), func() (reading, bool) {
-		rows, err := database.Pool.Query(ctx, sessionsByNameAndStatement, application, statement)
+		candidates, queued, err := sessionsBehind(ctx, database, holder, application, statement)
 		if err != nil {
-			t.Fatalf("read the sessions named %q running %q: %v", application, statement, err)
+			t.Fatal(err)
 		}
-		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatalf("read the sessions named %q running %q: %v", application, statement, err)
-		}
-		last := reading{Candidates: pids}
-		for _, pid := range pids {
-			queued, err := QueuedBehind(ctx, holder, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if queued {
-				last.Queued = append(last.Queued, pid)
-				if last.Selected == 0 && !slices.Contains(except, pid) {
-					last.Selected = pid
-				}
+		last := reading{Candidates: candidates, Queued: queued}
+		for _, pid := range queued {
+			if !slices.Contains(except, pid) {
+				last.Selected = pid
+				break
 			}
 		}
 		return last, last.Selected != 0

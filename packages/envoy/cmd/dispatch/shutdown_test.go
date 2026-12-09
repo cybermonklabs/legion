@@ -240,9 +240,9 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 		if len(pids) == 0 && !settlementOwed(t, database, artifactID) {
 			number, _, _ := latestVersion(t, database, artifactID)
 			t.Fatalf("the edit's settlement timer fired and its settlement committed before the row took the issue's lock: "+
-				"the document owes no settlement %v after the edit, its latest version is %d, and %d waits on the lock, "+
+				"the document owes no settlement %v after the edit, its latest version is %d, and no settlement waits on the lock, "+
 				"so the signal would find nothing owed (inFlightSettleDelay %v is shorter than the row's steps from the edit to the lock)",
-				time.Since(edited), number, len(pids), inFlightSettleDelay)
+				time.Since(edited), number, inFlightSettleDelay)
 		}
 		if len(pids) > 1 {
 			t.Fatalf("before SIGTERM, settlement backends %v queue behind the issue lock, want exactly the timer's one settlement", pids)
@@ -264,29 +264,24 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// commit. The wait has no bound of its own. Shutdown's drain budget ending before its
 	// settlement reaches the lock makes that second settlement impossible, and the process logs
 	// it: the row fails at once on that line.
+	notTimer := func(pid uint32) bool { return pid != timerPID }
 	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
 		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
-		queued := slices.ContainsFunc(pids, func(pid uint32) bool { return pid != timerPID })
+		queued := slices.ContainsFunc(pids, notTimer)
 		if !queued {
 			output := process.Output.String()
 			for _, stopped := range []string{"stop document settlement before durable append drain", "document settlement stopped at the shutdown budget"} {
 				if strings.Contains(output, stopped) {
-					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with %d waiting on the lock)", stopped, len(pids))
+					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with settlement backends %v behind the lock)", stopped, pids)
 				}
 			}
 		}
 		return pids, queued
 	})
-	var shutdownPID uint32
-	for _, pid := range waiting {
-		if pid != timerPID {
-			shutdownPID = pid
-			break
-		}
-	}
+	shutdownPID := waiting[slices.IndexFunc(waiting, notTimer)]
 	if titlePID == timerPID || titlePID == shutdownPID || timerPID == shutdownPID {
 		t.Fatalf("the title change, timer's settlement and Shutdown's settlement must use different backends, got %d, %d and %d", titlePID, timerPID, shutdownPID)
 	}

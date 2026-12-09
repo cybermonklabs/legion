@@ -27,8 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// IssuePatchApplicationName is the application_name a PATCH's transaction shows under the test
-// hooks. The connection's own name returns when the transaction ends.
+// IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
+// write core, shows under the test hooks. This includes a PATCH, a status change's step
+// (status_change.go) and the parent status fix's write (parent_status_fix.go). The connection's own
+// name returns when the transaction ends.
 const IssuePatchApplicationName = "dispatch-issue-patch"
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
