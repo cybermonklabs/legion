@@ -53,7 +53,8 @@ def _native_posix_runtime_repository_impl(rctx):
     linux = rctx.os.name == "linux"
     if not linux and rctx.os.name not in ["mac os x", "darwin"]:
         fail("native POSIX runtime requires Linux or macOS, not " + rctx.os.name)
-    programs = {name: _system_tool(rctx, name) for name in _EXECUTABLES + ["sh", "find", "sort", "touch"]}
+    # The lint launcher uses these only through this repository's declared bin/.
+    programs = {name: _system_tool(rctx, name) for name in _EXECUTABLES + ["sh", "find", "sort", "touch", "jq", "tr", "mv", "ln", "dirname", "basename", "mktemp", "env"]}
     if linux:
         rctx.watch("/usr/bin/ldd")
         rctx.watch("/etc/ld.so.cache")

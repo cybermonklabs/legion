@@ -143,17 +143,21 @@ def _input_path(file):
     return path.split("/", 2)[2] if path.startswith("../") else path
 
 def _quality_check_impl(ctx):
-    executable = ctx.actions.declare_file(ctx.label.name)
-    ctx.actions.symlink(output = executable, target_file = ctx.executable.runner, is_executable = True)
+    runtime = ctx.toolchains["//bazel/tools:posix_runtime_type"]
+    if runtime.programs["bash"] not in ctx.attr._shell[DefaultInfo].files.to_list():
+        fail("lint action's shell edge differs from its resolved execution toolchain")
+    if sorted([file.path for file in runtime.files.to_list()]) != sorted([file.path for file in ctx.attr._posix_files[DefaultInfo].files.to_list()]):
+        fail("lint action's runtime files differ from its resolved execution toolchain")
     spec = ctx.actions.declare_file(ctx.label.name + ".spec.json")
     inputs = {_input_path(file): file.path for file in ctx.files.inputs}
     projection = {"census": "census.json", "shellcheck": "shellcheck.json", "census_policy": ""}[ctx.attr.check]
     commands = [[ctx.file.tool.path, "verify", "--policy", "policy", "--data", ctx.file.fixtures.path]] if ctx.file.fixtures else []
     if ctx.attr.check == "census":
         commands.append([ctx.file.tool.path, "test", "--parser", "json", "--policy", "policy", "--data", "census-markdown.json", projection])
+        commands.append([ctx.file.bun.path, ctx.file.markdown_reader.path, projection, "census-markdown.json"])
     elif ctx.attr.check == "shellcheck":
         commands = [[ctx.file.tool.path, "--norc", "--severity=error", "--format=gcc", "--"]]
-    ctx.actions.write(spec, json.encode_indent({
+    spec_data = {
         "schema": 1,
         "check": ctx.attr.check,
         "projection": projection,
@@ -163,48 +167,86 @@ def _quality_check_impl(ctx):
         "files": inputs,
         "policy": [file.path for file in ctx.files.policy],
         "fixtures": ctx.file.fixtures.path if ctx.file.fixtures else "",
-    }, indent = "  ") + "\n")
-    runfiles = ctx.runfiles(files = [spec] + ctx.files.inputs + ctx.files.policy + ctx.files.fixtures + ctx.files.resolution + ctx.files.runtime)
+    }
+    extra_inputs = []
+    if ctx.attr.check == "census":
+        spec_data["markdown_reader"] = ctx.file.markdown_reader.path
+        spec_data["bun"] = ctx.file.bun.path
+        spec_data["bun_install"] = ctx.file.bun_install.path
+        extra_inputs = [ctx.file.markdown_reader, ctx.file.bun, ctx.file.bun_install] + ctx.files.bun_sources
+    ctx.actions.write(spec, json.encode_indent(spec_data, indent = "  ") + "\n")
+    runfiles = ctx.runfiles(files = ctx.files.runtime + extra_inputs)
     for target in [ctx.attr.runner, ctx.attr.tool] + ctx.attr.runtime:
         runfiles = runfiles.merge(target[DefaultInfo].default_runfiles)
-    runfiles = runfiles.merge(ctx.runfiles(files = [ctx.file.tool]))
-    files = depset([spec, ctx.executable.runner, ctx.file.tool] + ctx.files.inputs + ctx.files.policy + ctx.files.fixtures + ctx.files.resolution + ctx.files.runtime, transitive = [runfiles.files])
+    result = ctx.actions.declare_file(ctx.label.name + ".result.json")
+    script = ctx.actions.declare_file(ctx.label.name + ".check.sh")
+    shell_argv = native_posix_argv(runtime, "bash")
+    launcher_command = shell_argv + [ctx.executable.runner.path, "check", "--spec", spec.path, "--result", result.path]
+    # Only this configured bin/ is searchable, including after the launcher
+    # changes directories. Its programs, libraries and platform identity are inputs.
+    ctx.actions.write(script, """
+%s
+export PATH="$PWD/%s"
+export LD_LIBRARY_PATH="$PWD/%s"
+scratch="$PWD/%s.work"
+trap 'native_rm -rf "$scratch"' EXIT HUP INT TERM
+native_mkdir -p "$scratch/home" "$scratch/tmp"
+export HOME="$scratch/home" TMPDIR="$scratch/tmp"
+%s
+""" % (
+        native_posix_functions(runtime),
+        runtime.programs["bash"].dirname,
+        runtime.library_root.dirname,
+        result.path,
+        " ".join([shell.quote(arg) for arg in launcher_command]),
+    ))
+    files = depset(
+        [spec, script, ctx.executable.runner, ctx.file.tool] +
+        ctx.files.inputs + ctx.files.policy + ctx.files.fixtures +
+        ctx.files.resolution + ctx.files.runtime + extra_inputs,
+        transitive = [runfiles.files, runtime.files],
+    )
+    action_environment = {"PATH": "", "LANG": "C", "LC_ALL": "C", "NO_COLOR": "1"}
     environment = struct(
-        fixed = {"LANG": "C", "LC_ALL": "C", "NO_COLOR": "1"},
-        path_from = ctx.file.tool,
+        fixed = action_environment,
+        path_from = runtime.programs["bash"],
         private = ["HOME", "TMPDIR"],
         inherit = [],
     )
-    result = ctx.actions.declare_file(ctx.label.name + ".result.json")
+    command = shell_argv + ["-euo", "pipefail", script.path]
     ctx.actions.run(
-        executable = ctx.executable.runner,
-        arguments = ["check", "--spec", spec.path, "--result", result.path],
+        executable = runtime.loader if "bash" in runtime.dynamic else runtime.programs["bash"],
+        arguments = command[1:],
         inputs = files,
-        tools = [ctx.attr.runner[DefaultInfo].files_to_run],
         outputs = [result],
-        env = {"PATH": "", "LANG": "C", "LC_ALL": "C"},
+        env = action_environment,
         use_default_shell_env = False,
+        toolchain = "//bazel/tools:posix_runtime_type",
         mnemonic = "NativeLint",
         progress_message = "Checking %s with declared %s" % (ctx.label, ctx.attr.role),
     )
-    test_runfiles = ctx.runfiles(files = [result]).merge(ctx.attr.runner[DefaultInfo].default_runfiles)
+    executable = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(executable, native_posix_receipt(runtime, result), is_executable = True)
+    tools = {
+        ctx.attr.role: quality_tool(ctx.attr.tool, ctx.file.tool, "release", resolution = ctx.attr.resolution, runtime = ctx.attr.runtime),
+        "adapter": quality_tool(ctx.attr.runner, ctx.executable.runner, "first_party"),
+        "shell": quality_tool(ctx.attr._shell, runtime.programs["bash"], "runtime", runtime = [ctx.attr._posix_files]),
+    }
+    if ctx.attr.check == "census":
+        tools["bun"] = quality_tool(ctx.attr.bun, ctx.file.bun, "bun", runtime = [ctx.attr.bun_install])
     return [
-        DefaultInfo(executable = executable, runfiles = test_runfiles),
-        RunEnvironmentInfo(environment = {"LINT_CHECK_RESULT": _runfile(result)}),
+        DefaultInfo(executable = executable, runfiles = ctx.runfiles(files = [result], transitive_files = runtime.files)),
         QualityCheckInfo(
             schema = 1,
             check = ctx.attr.check,
             projection = str(ctx.attr.inputs.label) if ctx.attr.inputs else "",
             comparison = {"census": "B", "shellcheck": "S", "census_policy": "none"}[ctx.attr.check],
             missing_comparison = "incomplete" if ctx.attr.check == "shellcheck" else "fallback_class_set" if ctx.attr.check == "census" else "not_applicable",
-            tools = {
-                ctx.attr.role: quality_tool(ctx.attr.tool, ctx.file.tool, "release", resolution = ctx.attr.resolution, runtime = ctx.attr.runtime),
-                "adapter": quality_tool(ctx.attr.runner, ctx.executable.runner, "first_party"),
-            },
-            command = [ctx.executable.runner.path, "check", "--spec", spec.path, "--result", result.path],
-            tool_commands = struct(argv = commands, append_each = "selected[].path" if ctx.attr.check == "shellcheck" else "", projection = projection),
+            tools = tools,
+            command = command,
+            tool_commands = struct(argv = [launcher_command] + commands, append_each = "selected[].path" if ctx.attr.check == "shellcheck" else "", projection = projection),
             environment = environment,
-            action_environment = {"PATH": "", "LANG": "C", "LC_ALL": "C"},
+            action_environment = action_environment,
             platform = ctx.attr.platform,
             inputs = files,
         ),
@@ -221,16 +263,23 @@ _quality_check_test = rule(
         "runtime": attr.label_list(allow_files = True, cfg = "exec"),
         "policy": attr.label_list(allow_files = True),
         "fixtures": attr.label(allow_single_file = True),
+        "markdown_reader": attr.label(default = "//tools/bazelci/cmd/lint-inputs:census-markdown.ts", allow_single_file = True),
+        "bun": attr.label(allow_single_file = True, cfg = "exec"),
+        "bun_install": attr.label(allow_single_file = True),
+        "bun_sources": attr.label_list(allow_files = True),
         "role": attr.string(mandatory = True),
         "platform": attr.string(mandatory = True),
         "runner": attr.label(default = "//tools/bazelci/cmd/lint-inputs", executable = True, cfg = "exec"),
+        "_shell": attr.label(default = "@native_posix_runtime//:bash", allow_single_file = True, cfg = "exec"),
+        "_posix_files": attr.label(default = "@native_posix_runtime//:files", cfg = "exec"),
     },
+    toolchains = ["//bazel/tools:posix_runtime_type"],
 )
 
 def quality_check(name, check, inputs = None, policy = [], fixtures = None, **kwargs):
     """Execute Conftest or ShellCheck with the shared tool_attributes binding."""
     role = "shellcheck" if check == "shellcheck" else "conftest"
-    held = tool_attributes([role])
+    held = tool_attributes([role] + (["bun"] if check == "census" else []))
     tool = held.native_tools[role]
     _quality_check_test(
         name = name,
@@ -241,6 +290,9 @@ def quality_check(name, check, inputs = None, policy = [], fixtures = None, **kw
         tool = tool.executable,
         resolution = tool.resolution,
         runtime = held.data,
+        bun = held.native_tools["bun"].executable if check == "census" else None,
+        bun_install = "@bun_deps//:install.tar" if check == "census" else None,
+        bun_sources = ["//:package.json", "//:bun.lock", "//:.bun-version", "//patches:tree"] if check == "census" else [],
         role = role,
         platform = _host_platform(),
         exec_compatible_with = HOST_CONSTRAINTS,

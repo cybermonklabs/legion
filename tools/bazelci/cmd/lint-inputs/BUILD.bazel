@@ -1,35 +1,21 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
-go_library(
-    name = "lint-inputs_lib",
-    srcs = [
-        "census.go",
-        "check.go",
-        "collect.go",
-        "git.go",
-        "main.go",
-        "schema.go",
-    ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/lint-inputs",
-    visibility = ["//visibility:private"],
-    deps = [
-        "//tools/bazelci/pins",
-        "@com_github_yuin_goldmark//:goldmark",
-        "@com_github_yuin_goldmark//ast",
-        "@com_github_yuin_goldmark//extension",
-        "@com_github_yuin_goldmark//extension/ast",
-        "@com_github_yuin_goldmark//text",
-        "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
-)
+exports_files(["census-markdown.ts"], visibility = ["//visibility:public"])
 
-go_binary(
+sh_binary(
     name = "lint-inputs",
+    srcs = ["lint-inputs.sh"],
     data = [
+        "census-markdown.ts",
         "//.github/scripts:dispatch-modules-mode.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
+        "@conftest//:conftest",
     ],
-    embed = [":lint-inputs_lib"],
-    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["*"]),
     visibility = ["//visibility:public"],
 )

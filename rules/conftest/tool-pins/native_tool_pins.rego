@@ -12,8 +12,8 @@ platforms := {
 	"darwin-arm64": {"os": "darwin", "cpu": "arm64", "suffix": "-darwin-aarch64"},
 }
 required_checks := {
-	"//.github/scripts:quality_class_check": {"check": "census", "roles": {"conftest", "adapter"}},
-	"//.github/scripts:shellcheck_check": {"check": "shellcheck", "roles": {"shellcheck", "adapter"}},
+	"//.github/scripts:quality_class_check": {"check": "census", "roles": {"conftest", "bun", "shell", "adapter"}},
+	"//.github/scripts:shellcheck_check": {"check": "shellcheck", "roles": {"shellcheck", "shell", "adapter"}},
 	"//.github/scripts:biome_tree_check": {"check": "biome", "roles": {"biome", "bun", "adapter"}},
 	"//.github/scripts:gofmt_check": {"check": "gofmt", "roles": {"gofmt"}},
 	"//.github/scripts:dispatch_envoy_boundary": {"check": "boundary", "roles": {"go", "dispatch_modules", "golangci_lint"}},
