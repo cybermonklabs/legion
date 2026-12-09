@@ -51,6 +51,17 @@ var ErrCorruptVersion = errors.New("corrupt stored document version")
 // below 1 (such as pmdoc.DocumentSince(nil), which is 0).
 var ErrInvalidSchemaVersion = errors.New("document version schema_version must be at least 1")
 
+// CheckSchemaVersion refuses a schema version below 1 (ErrInvalidSchemaVersion), so an unparsed
+// or nil tree's DocumentSince (0) is never stored. It is the one bound of both writers of a
+// version's form row, Insert and Form.CopyRow, and the bound the CHECK
+// artifact_version_forms_shape holds.
+func CheckSchemaVersion(schemaVersion int) error {
+	if schemaVersion < 1 {
+		return fmt.Errorf("%w: got %d", ErrInvalidSchemaVersion, schemaVersion)
+	}
+	return nil
+}
+
 // Form describes whether a database carries the version-form migrations: the table
 // artifact_version_forms and the SQL functions artifact_version_text and artifact_version_search.
 //
@@ -286,15 +297,15 @@ func (f Form) CopyColumns() []string {
 	return []string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"}
 }
 
-// CopyRow builds one row of a bulk write matching f.CopyColumns(). On the head schema,
-// schemaVersion must be at least 1.
+// CopyRow builds one row of a bulk write matching f.CopyColumns(). On the head schema, it refuses
+// a schemaVersion below 1 through CheckSchemaVersion.
 func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int) ([]any, error) {
 	if f.schema == noSchema {
 		return nil, errUnsetForm
 	}
 	if f.head() {
-		if schemaVersion < 1 {
-			return nil, fmt.Errorf("%w: got %d", ErrInvalidSchemaVersion, schemaVersion)
+		if err := CheckSchemaVersion(schemaVersion); err != nil {
+			return nil, err
 		}
 		return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion}, nil
 	}
@@ -671,11 +682,11 @@ const (
 // id and records the schema version ($n+2) and no delta. Where the caller gave no Returning, the
 // version row's query returns its id alone and the form row's insert is the statement itself,
 // which answers no row; where it gave Returning, the version row's query returns the whole row
-// and the statement answers that select list of it. It refuses a SchemaVersion below 1 so an
-// unparsed or nil tree's DocumentSince (0) is never stored.
+// and the statement answers that select list of it. It refuses a SchemaVersion below 1 through
+// CheckSchemaVersion, so an unparsed or nil tree's DocumentSince (0) is never stored.
 func Insert(p InsertParams) (string, []any, error) {
-	if p.SchemaVersion < 1 {
-		return "", nil, fmt.Errorf("%w: got %d", ErrInvalidSchemaVersion, p.SchemaVersion)
+	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
+		return "", nil, err
 	}
 	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion})
 	markdown := ", $" + strconv.Itoa(len(p.Args)+1)

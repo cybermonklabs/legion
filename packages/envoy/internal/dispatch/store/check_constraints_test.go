@@ -130,7 +130,7 @@ var checkKinds = map[string]checkClass{
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"artifact_version_forms.artifact_version_forms_shape": {
-		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 (versions.ErrInvalidSchemaVersion)",
+		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 through versions.CheckSchemaVersion (versions.ErrInvalidSchemaVersion)",
 		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
 		clauseReason: "no build writes a delta form row outside tests, and every writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, which no Go writer writes",
 	},
@@ -467,11 +467,7 @@ func commandOutcomeRows() []storetest.CheckRow {
 }
 
 func versionFormShapeRows() []storetest.CheckRow {
-	goAccepts := func(schemaVersion int) bool {
-		_, err := versions.HeadForm.CopyRow("00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000001",
-			1, "hello\n", "[]", false, time.Unix(0, 0).UTC(), schemaVersion)
-		return err == nil
-	}
+	goAccepts := func(schemaVersion int) bool { return versions.CheckSchemaVersion(schemaVersion) == nil }
 	whole := func(schemaVersion any) map[string]any {
 		return map[string]any{
 			"text_form": nil, "delta": nil, "delta_base": nil, "text_sha256": nil, "text_length": nil, "schema_version": schemaVersion,
@@ -490,8 +486,8 @@ func versionFormShapeRows() []storetest.CheckRow {
 		})
 	}
 	// No build writes a delta form row outside tests, nor a form row with a null schema_version, so
-	// each row the clause decides carries CopyRow's answer for schema_version 1, the value each of
-	// those rows holds where it holds one.
+	// each row the clause decides carries versions.CheckSchemaVersion's answer for schema_version 1,
+	// the value each of those rows holds where it holds one.
 	written := goAccepts(1)
 	clause := func(name string, values map[string]any, accepted bool) storetest.CheckRow {
 		return storetest.CheckRow{Name: name, Values: values, Go: written, Clause: &accepted}
