@@ -901,7 +901,8 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
-    // Enter in a checked task keeps its box with its words, not on both items (./task-enter.ts)
+    // Enter keeps a task a task: a checked task's box stays with its words, and an empty task
+    // lifted out of a sublist stays an unchecked task (./task-enter.ts)
     .use(taskEnterKeymap)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)

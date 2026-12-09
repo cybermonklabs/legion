@@ -1,4 +1,5 @@
 import { schemaCtx } from "@milkdown/core";
+import { chainCommands } from "@milkdown/kit/prose/commands";
 import type { Node, NodeType } from "@milkdown/kit/prose/model";
 import type { Command } from "@milkdown/kit/prose/state";
 import { $shortcut } from "@milkdown/kit/utils";
@@ -32,7 +33,8 @@ function holdsNothing(item: Node): boolean {
  * It declines, leaving Enter to the preset's binding, in any item but a checked task, where the
  * preset's split copies no wrong box: an unchecked task's next item is unchecked and a plain
  * item's is plain. It declines in an empty last block of its item too, which `splitListItem`
- * does not split: there it lifts the item out of a nested list, or declines itself.
+ * does not split: there it lifts the item out of a nested list, or declines itself, and
+ * `liftEmptyTask` takes the lift of an empty task.
  */
 function splitCheckedTask(itemType: NodeType): Command {
   const split = splitListItem(itemType);
@@ -63,16 +65,55 @@ function splitCheckedTask(itemType: NodeType): Command {
 }
 
 /**
- * Enter in a checked task item: `splitCheckedTask`, in the editor's keymap ahead of the preset's
- * own binding. Milkdown builds every keymap into one ProseMirror plugin, which it puts after the
- * ProseMirror plugins of each Milkdown plugin the editor uses, and after its input rules plugin,
- * whose `handleKeyDown` runs the input rules on Enter. A binding there keeps that order, where a
- * `handleKeyDown` of a plugin the editor uses would take Enter before those input rules. And every
- * path that offers a key to the `handleKeyDown` props reaches it: a desktop keydown, and the
- * Android and iOS paths `./caret-before-enter.ts` names.
+ * Lifts an empty task item that ends a nested list out one level as the commonmark preset's
+ * `NextListItem` does, with `splitListItem`, and gives the item the lift makes an unchecked box in
+ * the same transaction, so one undo step of either undo manager takes back both. The lift does
+ * not move the item: it deletes it and makes a new one with `createAndFill`, which holds no
+ * `checked`, so on its own the lifted task came out a plain item, where Shift-Tab, which moves the
+ * item itself, keeps it a task. The box is unchecked whether the emptied task was checked or not,
+ * as the box of each new item Enter makes after a task is.
+ *
+ * It declines, leaving Enter to the preset's binding, in any item but a task, whose lift makes the
+ * plain item it was, and in a task that holds anything but its one empty paragraph. It declines
+ * where `splitListItem` lifts nothing too: in an item whose list stands in no other item, or one
+ * that does not end its list.
+ */
+function liftEmptyTask(itemType: NodeType): Command {
+  const split = splitListItem(itemType);
+  return (state, dispatch, view) => {
+    const { $from } = state.selection;
+    if ($from.depth < 2) return false;
+    const item = $from.node(-1);
+    if (item.type !== itemType || typeof item.attrs.checked !== "boolean") return false;
+    if (!holdsNothing(item)) return false;
+    return split(
+      state,
+      dispatch &&
+        ((tr) => {
+          // The lift puts the caret in the empty paragraph of the item it makes.
+          const { $from: $made } = tr.selection;
+          if ($made.depth >= 2 && $made.node(-1).type === itemType) {
+            tr.setNodeAttribute($made.before(-1), "checked", false);
+          }
+          dispatch(tr);
+        }),
+      view
+    );
+  };
+}
+
+/**
+ * Enter in a task item: `splitCheckedTask`, then `liftEmptyTask`, in the editor's keymap ahead of
+ * the preset's own binding. Milkdown builds every keymap into one ProseMirror plugin, which it
+ * puts after the ProseMirror plugins of each Milkdown plugin the editor uses, and after its input
+ * rules plugin, whose `handleKeyDown` runs the input rules on Enter. A binding there keeps that
+ * order, where a `handleKeyDown` of a plugin the editor uses would take Enter before those input
+ * rules. And every path that offers a key to the `handleKeyDown` props reaches it: a desktop
+ * keydown, and the Android and iOS paths `./caret-before-enter.ts` names.
  */
 export const taskEnterKeymap = $shortcut((ctx) => {
-  const command = splitCheckedTask(ctx.get(schemaCtx).nodes.list_item);
+  const itemType = ctx.get(schemaCtx).nodes.list_item;
+  const command = chainCommands(splitCheckedTask(itemType), liftEmptyTask(itemType));
   return {
     Enter: { key: "Enter", onRun: () => command, priority: AHEAD_OF_THE_PRESETS_ENTER },
   };

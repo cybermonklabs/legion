@@ -628,6 +628,70 @@ for (const { after, at, before, blocks, items, path, rule, to, typed, word } of 
   });
 }
 
+// SLOW(>=2s): Opens a real spec and a real comment, presses Enter on the empty last task of a
+// sublist in each one, types the moved item's words, and compares the items GFM reads in the
+// Markdown the document stores and in the box's text. Markdown reads no empty task back as a
+// task, so the spec's last task holds Tail, which the editor's own Backspace deletes. The editor's
+// Enter moves the empty task out to the first level and keeps it a task with an unchecked box,
+// as Shift+Tab keeps it a task and as the box's newline key writes it; the box keeps the focus.
+test("comment: the newline key on the empty last task of a sublist moves it out to the first level as an unchecked task, as the editor does", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "- [ ] Parent\n  - [ ] Before\n  - [ ] Tail\n",
+    title: "Lift an empty task",
+  });
+  const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  await openSpec(page, issue.key, "Tail");
+  const editor = documentEditor(page);
+  expect(gfmItems(await stored())).toEqual([
+    ["Parent", null, 1, false],
+    ["Before", "Parent", 2, false],
+    ["Tail", "Parent", 2, false],
+  ]);
+  await placeCaretIn(editor, "after", "Tail");
+  expect(await selectionInEditor(editor)).toEqual({ anchor: ["Tail", 4], focus: ["Tail", 4] });
+  for (let press = 0; press < "Tail".length; press += 1) await page.keyboard.press("Backspace");
+  // The last item of the sublist is empty, still a task, and holds the caret.
+  await expect
+    .poll(() => listItems(editor))
+    .toEqual([
+      ["Parent", null],
+      ["Before", "Parent"],
+      ["", "Parent"],
+    ]);
+  await expect(editor.locator("li").nth(2)).toHaveAttribute("data-item-type", "task");
+  expect(await selectionInEditor(editor)).toEqual({ anchor: ["", 0], focus: ["", 0] });
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Zed");
+  // The document stores the edit a moment after the keys, and GFM then reads an item Zed.
+  let editorItems = gfmItems(await stored());
+  await expect
+    .poll(async () => {
+      editorItems = gfmItems(await stored());
+      return editorItems.some(([words]) => words === "Zed");
+    })
+    .toBe(true);
+  expect(editorItems).toEqual([
+    ["Parent", null, 1, false],
+    ["Before", "Parent", 2, false],
+    ["Zed", null, 1, false],
+  ]);
+
+  const { field } = await openBox(page, world, "comment");
+  const before = "- [ ] Parent\n  - [ ] Before\n  - [ ] ";
+  await field.fill(before);
+  await caret(field, before.length);
+  await field.press("Enter");
+  await expect(field).toHaveValue("- [ ] Parent\n  - [ ] Before\n- [ ] ");
+  await field.pressSequentially("Zed");
+  await expect(field).toHaveValue("- [ ] Parent\n  - [ ] Before\n- [ ] Zed");
+  expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+  await expect(field).toBeFocused();
+});
+
 // A ten-digit number is no list marker, so the newline key adds a plain line and the list keeps
 // its one item.
 // SLOW(>=2s): Opens a real comment and presses Enter after the largest number CommonMark reads.

@@ -897,7 +897,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +861,55 @@ export async function createProofEditor(
+@@ -304,24 +861,56 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -947,7 +947,8 @@
 +    .use(referenceDecorationsPlugin)
 +    .use(referencePickerPlugin)
 +    .use(listTabPlugin)
-+    // Enter in a checked task keeps its box with its words, not on both items (./task-enter.ts)
++    // Enter keeps a task a task: a checked task's box stays with its words, and an empty task
++    // lifted out of a sublist stays an unchecked task (./task-enter.ts)
 +    .use(taskEnterKeymap)
      .use(placeholderPlugin)
 +    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
@@ -959,7 +960,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -329,24 +917,55 @@ export async function createProofEditor(
+@@ -329,24 +918,55 @@ export async function createProofEditor(
            ...(prev.handlers ?? {}),
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
@@ -1020,7 +1021,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +973,100 @@ export async function createProofEditor(
+@@ -354,53 +974,100 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1148,7 +1149,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +1077,102 @@ export async function createProofEditor(
+@@ -411,34 +1078,102 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1262,7 +1263,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1182,158 @@ export async function createProofEditor(
+@@ -448,16 +1183,158 @@ export async function createProofEditor(
        }
        return null;
      },

@@ -37,6 +37,19 @@ function placeIn(view: EditorView, words: string, offset: number): void {
   placeCaret(view, caret);
 }
 
+/** Deletes the text node that reads `words`, outside both undo histories so that a row's first
+ *  Undo takes back its own key alone, and puts the caret in the paragraph it emptied. */
+function emptyAndPlaceIn(view: EditorView, words: string): void {
+  let start = -1;
+  view.state.doc.descendants((node, pos) => {
+    if (node.isText && node.text === words) start = pos;
+  });
+  expect(start).toBeGreaterThan(-1);
+  view.dispatch(view.state.tr.delete(start, start + words.length).setMeta("addToHistory", false));
+  view.dom.focus();
+  placeCaret(view, start);
+}
+
 /** The ways a key reaches the Enter binding: a desktop keydown through ProseMirror's own
  *  listener, and a call of the `handleKeyDown` props alone, which Milkdown's input rules plugin
  *  makes on Android Chrome and prosemirror-view's `readDOMChange` makes on iOS. */
@@ -124,13 +137,7 @@ test("Enter on a checked task's empty first line above its sublist leaves the bo
   await withMarksEditor(
     "- [x] Words\n  - Child\n",
     ({ view }) => {
-      let line = -1;
-      view.state.doc.descendants((node, pos) => {
-        if (node.isText && node.text === "Words") line = pos;
-      });
-      view.dispatch(view.state.tr.delete(line, line + "Words".length));
-      view.dom.focus();
-      placeCaret(view, line);
+      emptyAndPlaceIn(view, "Words");
       pressKey(view, "Enter");
       expect(itemsOf(view.state.doc)).toEqual([
         ["", false, null],
@@ -181,6 +188,69 @@ test("Enter at the end of a plain item's words starts a plain item", async () =>
   );
 });
 
+// Markdown reads no empty task back as a task, so each row below seeds the item it empties with
+// Tail and deletes Tail in the editor. There `splitListItem` lifts the item out of its sublist,
+// as Shift-Tab does: a task it lifts keeps a task's box, unchecked, and a plain item stays plain.
+for (const [box, task] of [
+  ["unchecked", "[ ]"],
+  ["checked", "[x]"],
+] as const) {
+  test(`Enter in an empty ${box} task that ends a sublist lifts it out as an unchecked task`, async () => {
+    await withMarksEditor(
+      `- [ ] Parent\n  - [ ] Before\n  - ${task} Tail\n`,
+      ({ handle, view }) => {
+        emptyAndPlaceIn(view, "Tail");
+        pressKey(view, "Enter");
+        typeText(view, "Zed");
+        expect(itemsOf(view.state.doc)).toEqual([
+          ["Parent", false, null],
+          ["Before", false, "Parent"],
+          ["Zed", false, null],
+        ]);
+        expect(handle.getMarkdown()).toBe("* [ ] Parent\n  * [ ] Before\n* [ ] Zed\n");
+      },
+      { proofMarks: false }
+    );
+  });
+}
+
+test("Enter in an empty task that ends a third-level sublist lifts it to the second level as an unchecked task", async () => {
+  await withMarksEditor(
+    "- [ ] A\n  - [ ] B\n    - [ ] C\n    - [ ] Tail\n",
+    ({ handle, view }) => {
+      emptyAndPlaceIn(view, "Tail");
+      pressKey(view, "Enter");
+      typeText(view, "Zed");
+      expect(itemsOf(view.state.doc)).toEqual([
+        ["A", false, null],
+        ["B", false, "A"],
+        ["C", false, "B"],
+        ["Zed", false, "A"],
+      ]);
+      expect(handle.getMarkdown()).toBe("* [ ] A\n  * [ ] B\n    * [ ] C\n  * [ ] Zed\n");
+    },
+    { proofMarks: false }
+  );
+});
+
+test("Enter in an empty plain item that ends a sublist lifts it out as a plain item", async () => {
+  await withMarksEditor(
+    "- Parent\n  - Before\n  - Tail\n",
+    ({ handle, view }) => {
+      emptyAndPlaceIn(view, "Tail");
+      pressKey(view, "Enter");
+      typeText(view, "Zed");
+      expect(itemsOf(view.state.doc)).toEqual([
+        ["Parent", null, null],
+        ["Before", null, "Parent"],
+        ["Zed", null, null],
+      ]);
+      expect(handle.getMarkdown()).toBe("* Parent\n  * Before\n* Zed\n");
+    },
+    { proofMarks: false }
+  );
+});
+
 /** The undo manager Mod-z takes first in each undo mode: ProseMirror's history, or Yjs's. */
 const MANAGER = { local: "history", shared: "yjs" } as const;
 
@@ -199,6 +269,30 @@ for (const undo of ["local", "shared"] as const) {
           ["Two", false, null],
         ]);
         // The new item's box comes in the split's own undo step.
+        expect(depths()[MANAGER[undo]]).toBe(depth + 1);
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(before);
+      },
+      { proofMarks: false, undo }
+    );
+  });
+}
+
+for (const undo of ["local", "shared"] as const) {
+  test(`one ${undo} Undo after Enter lifts an empty task out of a sublist restores the document`, async () => {
+    await withMarksEditor(
+      "- [ ] Parent\n  - [ ] Before\n  - [ ] Tail\n",
+      ({ depths, press, view }) => {
+        emptyAndPlaceIn(view, "Tail");
+        const before = view.state.doc.toJSON();
+        const depth = depths()[MANAGER[undo]];
+        pressKey(view, "Enter");
+        expect(itemsOf(view.state.doc)).toEqual([
+          ["Parent", false, null],
+          ["Before", false, "Parent"],
+          ["", false, null],
+        ]);
+        // The lifted item's box comes in the lift's own undo step.
         expect(depths()[MANAGER[undo]]).toBe(depth + 1);
         press("Mod-z");
         expect(view.state.doc.toJSON()).toEqual(before);

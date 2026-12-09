@@ -40,6 +40,8 @@ body: |-
   words, as a document does, also when the key moves nothing.
   In a document, Enter in a checked task starts the next item as an unchecked task, as a writing
   box's newline key does, and the check stays on the words it was on.
+  In a document, Enter on an empty task at the end of a sublist now moves it out one level as an
+  unchecked task, as a writing box's newline key does, where it became a plain item.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760
