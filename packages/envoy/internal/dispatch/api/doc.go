@@ -21,14 +21,19 @@
 // the Go types that its rows declare. Each document marks its test hook operations with
 // x-test-hook.
 //
-// The v1 document is packages/contracts/schemas/dispatch-openapi.json. It uses each route’s
-// declared Shape or the equivalent columns of a row that serves both versions.
+// The committed v1 entries are in packages/contracts/schemas/dispatch-openapi/. They use each
+// route's declared Shape or the equivalent columns of a row that serves both versions.
 //
-// The v2 document is packages/contracts/schemas/dispatch-openapi-v2.json. It uses each row’s
-// declared query, body and response types.
+// The committed v2 entries are in packages/contracts/schemas/dispatch-openapi-v2/. They use each
+// row's declared query, body and response types.
 //
-// The --check flag writes nothing. It compares the committed documents with a new render. It
-// prints a unified diff for each difference and exits with status 1.
+// Each directory holds one file per path and component, with fixed metadata in a separate file.
+// The command also writes the ignored aggregates dispatch-openapi.json and dispatch-openapi-v2.json.
+// Every root bun install assembles these aggregates from the committed entries before generating
+// TypeScript.
+//
+// The --check flag writes nothing. It compares the committed entries with a new render.
+// It exits with status 1 for a changed, missing or extra entry and names that entry.
 //
 // Use --version 1 or --version 2 to select one document. With --version, use --out <path> to write
 // or compare a different file. Use --out - to write to standard output.
@@ -37,7 +42,7 @@
 // x-refusal-codes. The components.x-refusal-codes map lists the codes for the version once. Test
 // hook operations list no refusal codes.
 //
-// The contracts package generates TypeScript types from the committed OpenAPI documents. Import v1
+// The contracts package generates TypeScript types from the assembled OpenAPI documents. Import v1
 // types from @legion/contracts and v2 types from @legion/contracts/dispatch-api-v2. Do not write a
 // second set of types when you add a route.
 //

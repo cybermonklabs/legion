@@ -61,12 +61,11 @@ go_test(
     # cmdtest from its main.go and this package. The migrations: the typed walk's and the
     # constants' rows over real migrations (parse_tree_test.go).
     data = glob(["testdata/**"]) + [
-        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],  # keep
     embed = [":pgmigrate"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

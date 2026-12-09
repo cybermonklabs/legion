@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Fixture capture commands (run from packages/envoy with base and head set to
@@ -238,7 +240,7 @@ func TestMethodCaseAndPathMetadataDoNotAddRoutes(t *testing.T) {
 func gitForTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
+	cmd.Dir = testcheckout.In(t, dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)

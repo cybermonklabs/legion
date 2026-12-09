@@ -5,9 +5,6 @@ package api
 // call, and drives a refusal through both versions: /api/v2 answers it under the code it
 // declares, with the broker's message and the members its refusal carries beside it, and /api/v1
 // relays the broker's bytes (dispatch://INFRA-4071/spec R6 and R7; R3.1 for /api/v1).
-//ci:builds packages/envoy ./cmd/cipher-refgen readBrokerReference runs `go run ./cmd/cipher-refgen --refusals` in the module
-//ci:reads-set refgen_api cipher-refgen --refusals parses the broker's routes and their credential adapters and refusal bodies (readAPI, writeRefusals)
-//ci:reads packages/envoy/internal/dispatch/api/testdata/broker-refusals.json TestTheBrokerReferenceReaderDecodesARefusalAndItsBody reads captured cipher-refgen output
 
 import (
 	"encoding/json"
@@ -28,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -234,10 +232,7 @@ func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
 // broker's HTTP reference. The generator parses the broker's source without running the broker.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	module, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	command := exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", filepath.Join(module, "..", ".."))
 	command.Dir = module
 	output, err := command.Output()
