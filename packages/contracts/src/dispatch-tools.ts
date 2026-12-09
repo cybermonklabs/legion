@@ -97,6 +97,13 @@ const WRITE_REFUSAL_RETRY =
   "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
   "before sending the call again.";
 
+const PRIORITY_SCHEDULING =
+  "Numeric levels do not order delivery rank. " +
+  "The admission line, the merge window and the next issue follow board rank. " +
+  "The following P0 effects remain until a later change retires them: " +
+  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
+  "and a holder's resolved level determines which cap counts it. ";
+
 const ASK_QUESTION_CONTRACT =
   "The question names the concrete case first: which machines, files, sessions or people, and the " +
   "numbers. It asks the choice in those terms, saying what happens to whom under each option " +
@@ -1430,11 +1437,7 @@ export const dispatchToolSpecs = [
         .number({ int: true, min: 0, max: 3 })
         .describe(
           "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). " +
-            "Numeric levels do not order delivery rank. " +
-            "The admission line, the merge window and the next issue follow board rank. " +
-            "The following P0 effects remain until a later change retires them: " +
-            "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-            "and a holder's resolved level determines which cap counts it. " +
+            PRIORITY_SCHEDULING +
             "To set 0, use a credential with the p0 scope " +
             "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
             "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
@@ -1590,11 +1593,7 @@ export const dispatchToolSpecs = [
         .optional()
         .describe(
           "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. " +
-            "Numeric levels do not order delivery rank. " +
-            "The admission line, the merge window and the next issue follow board rank. " +
-            "The following P0 effects remain until a later change retires them: " +
-            "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-            "and a holder's resolved level determines which cap counts it. " +
+            PRIORITY_SCHEDULING +
             "A write that changes the issue's " +
             "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
             "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
