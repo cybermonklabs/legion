@@ -2394,6 +2394,8 @@ What the two processes share, and what each keeps to itself:
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
+  A Define's side question that a process left unsent, which has no attempt, is the sweep's too: it is sent once under the definition's key within its 60-second wait.
+  The first delivery sweep pass after that wait clears a question still owed with no answer ("Rewrite and Define", below).
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
   Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`).
   The delivery sweep retries the original attempt.
@@ -3461,6 +3463,32 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
+
+Dispatch's migration runner requires `current_schema()` to be `public` after it resets `session_authorization`, `role` and `search_path` to their connection defaults.
+It refuses another schema, or a null schema when no usable schema is on the path, before creating or changing `schema_migrations` or applying any migration.
+This applies to server startup, operator commands that migrate, and `dispatch-seed` unless `--no-migrate` is set.
+Some migrations name `public` explicitly.
+Allowing unqualified objects in another schema can leave the database partially migrated before a public-qualified statement fails.
+
+Set or replace the `search_path` query parameter in `DATABASE_URL` with `public`, or use `search_path=public` in a keyword/value connection string.
+Keep any other startup option that sets `search_path` consistent with it.
+Without a connection override, the login and database defaults decide the path.
+The default `"$user", public` selects the effective user's own schema first when it exists and is usable.
+A session `SET search_path` alone is not a remedy: the runner resets it.
+Check a fresh connection made as the service login with the same startup options:
+
+```sql
+begin read only;
+set local session_authorization to default;
+set local role to default;
+set local search_path to default;
+select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema;
+rollback;
+```
+
+`migration_schema` must be `public`.
+Another value or SQL null will refuse migration.
+Correcting the connection does not move or remove objects left by an earlier partial migration.
 
 After migrations succeed, Dispatch logs `dispatch: pg_textsearch` with the server's default version (`offered`) and this database's installed version (`installed`).
 Either field is `none` if that version is absent.
@@ -5621,6 +5649,12 @@ as a Kubernetes Job from the new image, or by hand as the one-off pod in `packag
 DATABASE_URL=postgres://... envoy-dispatch census
 ```
 
+Neither `envoy-dispatch census` (`store.Census`) nor `envoy-dispatch versions` (`store.CheckVersions`) applies the migration runner's public-schema guard.
+Both reject a null `current_schema()`, but an existing non-public schema is not itself a refusal.
+The census can report a fresh database for an empty unintended schema, and the versions check judges recorded identities rather than requiring `public`.
+A passing preflight does not establish the runner's public-schema requirement.
+Check the effective schema separately as described under "Database migrations".
+
 The census is one `repeatable read, read only` transaction over the migrations this binary carries that the database has not applied:
 every migration whose version `schema_migrations` does not record, the rule the runner applies them by (a database without that table records none, so everything is pending).
 For each it prints the tables the migration locks above ACCESS SHARE (`pgmigrate.CensusTables`), with each table's total size, its row count and the sessions holding locks on it;
@@ -7095,6 +7129,10 @@ The Rewrite and Define routes need the `person` scope; the reader's words route 
   The selections the ask's own text holds, a decision block's included, also send the session that asked it one side question when Envoy reads it live and its host advertises `btw`: a frame from Dispatch whose message id is the definition's id, with no message row and no event.
   The ask's own text is its question and options, and a rewrite's original question and options, each as stored and as shown, a `dispatch://` reference also as the card draws it (an issue's as its key), each run of white space read as one space; a decision block's is the block's own question and options, never the rest of its document, and the issue's title is no part of it.
   Its answer comes to `POST /api/v1/messages/{id}/reply` under that id within 60 seconds and is kept with the definition alone (`agent.state` none, waiting, answered or unanswered); a later answer is `409 DEFINITION_ANSWER_LATE`.
+  The definition's row records the side question as owed in the transaction that commits it (migration `20261208152428_definition_question_owed`), so a side question a stopped process left unsent is the delivery sweep's: within its 60 seconds, once it is older than the listener call's 5-second window, the sweep sends it once under the definition's key.
+  A send's successful settlement, the Define's own or the sweep's, clears the owed mark and keeps the writer and question.
+  That question reads unanswered once the 60 seconds have passed with no answer.
+  A side question still owed with no answer once the 60 seconds have passed is cleared by the first delivery sweep pass after them, so the definition then reads none.
   A selection the ask's own text does not hold, and words in a document of an issue or a project, get the record's definition alone; a Define none of whose selections that text holds sends no side question.
   A definition changes nothing in the record and appends no event; each one is recorded as the person's question about those words (`store.RecordDefineUse`, a `word_questions` row of source `define`).
 
