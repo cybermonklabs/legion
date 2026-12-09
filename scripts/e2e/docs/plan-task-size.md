@@ -8,14 +8,20 @@ The project uses `config.Project{}`, with no experiment override.
 ## Inputs
 
 - `TMPDIR`: a scratch directory for every database fixture's files, process home and build overlay.
+
 - `LEGION_TEST_PG_DSN`: a loopback PostgreSQL server with pgvector and permission to create and drop databases.
   The harness creates disposable Dispatch and daemon databases; it does not use the named database as the application database.
+
 - `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of Dispatch built from the ordinary reader source.
+
 - `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of Dispatch built from the same source, with only the embedded manifest's `version` raised to `size.creatable_since`.
+
 - `LEGION_E2E_NATS_BIN`: an optional native nats-server executable.
   The shared wrapper otherwise installs its pinned nats-server into its own scratch directory.
+
 - `LEGION_E2E_SIZE_DRIVER`: an optional absolute path of a prebuilt daemon test binary, built with `-tags e2e`.
   Without it, the shared wrapper builds that driver.
+
 - `PLAN_TASK_SIZE_EVIDENCE_DIR`: an optional directory for the transcript and the Dispatch, daemon and driver logs.
 
 The shared wrapper checks for Go, awk and python3, and its loopback guard requires libpq.
@@ -74,8 +80,10 @@ Run each mutation alone in a disposable source overlay and keep it out of the de
 
 - Bypass only the server's size-value validation, leaving schema staging intact.
   The reader introduction remains refused; the candidate's first invalid-value assertion must fail.
+
 - Make size creatable in the reader's schema version, leaving validation intact.
   The reader's introduction-refusal assertion must fail.
+
 - Refuse the later registration in the running-task comparison's `compareVersion` path.
   Version 1 registration must still pass and version 2's acceptance assertion must fail.
   Changing `RunningChange` alone does not reach this size-only path because metadata produces no `ChangedTasks` entry.
