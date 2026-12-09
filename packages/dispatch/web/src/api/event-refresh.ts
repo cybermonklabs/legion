@@ -287,20 +287,20 @@ function inboxRowOfAsk(id: string): RefreshTarget {
   };
 }
 
-/** Whether an ask is an open question nobody handed on: the person it waits on is then its
+/** Whether an ask is an open question without an explicit recipient: the person it waits on is its
  *  issue's assignee, or its project's default while nobody holds the issue or the ask is on a
  *  project document (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), so an assignee move
  *  or a default move changes it. An answered or closed ask's card names nobody it waits on
  *  (`AskBody`'s turn line, which `askTurnHolder` draws for an open ask alone), so neither move
  *  changes what a read of it shows. Every target below that tests a read for a question one of
  *  those moves carries tests it with this. */
-function openAndNotHandedOn(ask: Pick<Ask, "asked_of" | "state">): boolean {
+function openWithoutExplicitRecipient(ask: Pick<Ask, "asked_of" | "state">): boolean {
   return ask.state === "open" && ask.asked_of === null;
 }
 
 /** Every Inbox read that holds an open ask of `project` whose person that project's default
  *  decides: the last step of `coalesce(a.asked_of, i.assignee, p.default_assignee)`, so an ask
- *  nobody handed on, on an issue nobody holds or on a project document. The Inbox read names no
+ *  without an explicit recipient, on an issue nobody holds or on a project document. The Inbox read names no
  *  assignee (`inboxQuery`), so a reader's list holds every open ask she can see with the person
  *  the server resolved for it (`waiting_on_person`), whoever that is, and the assignee filter and
  *  the Asked-of badge read that field: moving the default moves it in every list holding such a
@@ -312,15 +312,15 @@ function inboxRowsDecidedByDefault(project: string): RefreshTarget {
     when: (data) =>
       rowsOf<InboxRow>(data).some(
         (row) =>
-          openAndNotHandedOn(row) &&
+          openWithoutExplicitRecipient(row) &&
           askProject(row) === project &&
           (row.issue_key === null || (row.issue?.assignee ?? null) === null)
       ),
   };
 }
 
-/** Every ask list of an issue of `project` that holds an open question nobody handed on
- *  (`openAndNotHandedOn`): the issue's (`["asks", key]`, which the margin and a document's ask
+/** Every ask list of an issue of `project` that holds an open question without an explicit recipient
+ *  (`openWithoutExplicitRecipient`): the issue's (`["asks", key]`, which the margin and a document's ask
  *  blocks read) and the Conversation tab's (`["asks", key, "thread"]`, beneath it). Each row
  *  carries the person the server resolved for it (`waiting_on_person`), which the Asked-of badge
  *  on the issue's page reads, so a default move changes it for every such question on an issue
@@ -335,16 +335,16 @@ function issueAskListsDecidedByDefault(project: string): RefreshTarget {
       return (
         typeof key === "string" &&
         issueProject(key) === project &&
-        rowsOf<Ask>(data).some(openAndNotHandedOn)
+        rowsOf<Ask>(data).some(openWithoutExplicitRecipient)
       );
     },
   };
 }
 
 /** Every project document's ask list (`["artifact", id, "asks"]`, which the document's page reads
- *  its ask blocks and its margin's cards from) that holds an open question nobody handed on
- *  (`openAndNotHandedOn`): an ask on a project document waits on that project's default until
- *  somebody hands it on. A document of an issue reads its issue's list instead (`ProofDocument`).
+ *  its ask blocks and its margin's cards from) that holds an open question without an explicit
+ *  recipient (`openWithoutExplicitRecipient`): that question waits on the project's default.
+ *  A document of an issue reads its issue's list instead (`ProofDocument`).
  *  Of any project, since the cache cannot tell which: the key names the document by id alone, a
  *  row names its project only for an anchored ask (`anchor_artifact`), and the document's own
  *  read, which carries it, is another query, which a test of this one cannot see. A list of
@@ -354,7 +354,7 @@ const DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT: RefreshTarget = {
   when: (data, query) =>
     query.queryKey.length === 3 &&
     query.queryKey[2] === "asks" &&
-    rowsOf<Ask>(data).some(openAndNotHandedOn),
+    rowsOf<Ask>(data).some(openWithoutExplicitRecipient),
 };
 
 /** Every document's live text (`["artifact", id, "text"]`) that holds a copy of an ask on another
@@ -397,7 +397,7 @@ function threadAskProject(ask: AskRead["ask"]): string | undefined {
 
 /** Every cached ask thread (`["ask-thread", id]`, from which the Inbox's Reply-thread card draws
  *  its question's Asked-of badge, and which never goes stale on its own) whose question of
- *  `project` is open with nobody handed on (`openAndNotHandedOn`). The thread does not say who
+ *  `project` is open without an explicit recipient (`openWithoutExplicitRecipient`). The thread does not say who
  *  holds its issue, so the thread of an issue a person holds reads again too, which answers the
  *  same badge. A thread whose ask names no project (`threadAskProject`) reads again whichever
  *  project's it is: its project is in the document's own read, another query, which a test of
@@ -407,7 +407,7 @@ function askThreadsDecidedByDefault(project: string): RefreshTarget {
     queryKey: ["ask-thread"],
     when: (data) => {
       const ask = (data as AskRead | undefined)?.ask;
-      if (ask === undefined || !openAndNotHandedOn(ask)) return false;
+      if (ask === undefined || !openWithoutExplicitRecipient(ask)) return false;
       const named = threadAskProject(ask);
       return named === undefined || named === project;
     },
@@ -415,14 +415,14 @@ function askThreadsDecidedByDefault(project: string): RefreshTarget {
 }
 
 /** Every cached ask thread (`["ask-thread", id]`, the Reply-thread card's) whose question is on
- *  issue `key` and is open with nobody handed on (`openAndNotHandedOn`): the issue's assignee is
+ *  issue `key` and is open without an explicit recipient (`openWithoutExplicitRecipient`): the issue's assignee is
  *  the person it waits on, so moving the assignee changes its Asked-of badge. */
 function askThreadsDecidedByAssignee(key: string): RefreshTarget {
   return {
     queryKey: ["ask-thread"],
     when: (data) => {
       const ask = (data as AskRead | undefined)?.ask;
-      return ask !== undefined && ask.issue_key === key && openAndNotHandedOn(ask);
+      return ask !== undefined && ask.issue_key === key && openWithoutExplicitRecipient(ask);
     },
   };
 }
@@ -445,7 +445,7 @@ function inboxThreadRowsWhere(matches: (row: MyReplyRow) => boolean): RefreshTar
  *  shows its issue's title and priority, and whether it is listed at all turns on who waits on
  *  the ask (`myRepliesOwner` in the server's replies.go leaves out an open ask on an open issue
  *  that waits on the reader, which the Inbox lists under Waiting on you instead), which an
- *  assignee move changes for every ask nobody has handed on. Built like
+ *  assignee move changes for every ask without an explicit recipient. Built like
  *  `inboxRowsOf`: it needs no field of the event's, so an older server's event reaches it too. */
 function inboxThreadRowsOf(key: string, matches?: (row: MyReplyRow) => boolean): RefreshTarget {
   return inboxThreadRowsWhere(
@@ -818,11 +818,11 @@ function isMessageEvent(event: DispatchEvent): boolean {
 // one-off message to a session, and that session's reply to one.
 //
 // A project's default assignee (`settings.project_default_assignee.updated`) is here for the
-// third step of the same expression: an open ask on an issue nobody holds reaches that person
-// (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), and the Replies list leaves out an
-// ask the Inbox already shows the reader, so moving the default moves those threads from one
-// person's Reply rows into the other's. Its `thread_logins` names the previous default and the
-// new one.
+// third step of the same expression: an open ask without an explicit recipient on an unassigned
+// issue reaches that person (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), and the
+// Replies list leaves out an ask the Inbox already shows the reader, so moving the default moves
+// those threads from one person's Reply rows into the other's. Its `thread_logins` names the
+// previous default and the new one.
 const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
   "comment.created": true,
   "comment.answered": true,
@@ -1011,8 +1011,9 @@ function issueWriteTargets(
     targets.push(pinnedRow(key));
   }
   // Thread rows show their issue's title, priority and approval gate. A parent move can
-  // put the issue into or out of its project's gate. The assignee move can change membership;
-  // this also catches a listed row when an older event omits the viewer from thread_logins.
+  // put the issue into or out of its project's gate. The assignee move can change membership
+  // for an ask without an explicit recipient; this also catches a listed row when an older event
+  // omits the viewer from thread_logins.
   if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
     targets.push(inboxThreadRowsOf(key));
   }
@@ -1036,7 +1037,7 @@ function issueWriteTargets(
   }
 
   // The Reply-thread card draws a question's Asked-of badge from its thread (`["ask-thread", id]`,
-  // never stale on its own), and an open question of the issue nobody handed on waits on its
+  // never stale on its own), and an open question of the issue without an explicit recipient waits on its
   // assignee.
   if (!created && moved("assignee")) {
     targets.push(askThreadsDecidedByAssignee(key));
@@ -1473,7 +1474,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   // The Settings table always, and the Inbox, issue, document and Reply-thread reads of a question
   // the move carries: a project's default is the last step of the chain that decides who a
-  // question reaches, so every open ask of the project nobody handed on, on an issue nobody holds
+  // question reaches, so every open ask of the project without an explicit recipient, on an issue nobody holds
   // or on a project document, now waits on the new default. Every reader's Inbox holds those rows
   // with the person they wait on, which its assignee filter and Asked-of badge read, so a reader
   // whose list holds one reads it again whoever she is (`inboxRowsDecidedByDefault`). The issue

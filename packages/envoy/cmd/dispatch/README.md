@@ -5563,7 +5563,8 @@ Migration `0009_project_artifacts` deletes malformed derived artifact references
 It aborts server boot before a migration record or schema change only when an existing artifact has no owning issue.
 On success it backfills each artifact's project and generated `ref_key`.
 
-Migration `20261111210103_projects_default_assignee_not_null` fills every project's `default_assignee` and then makes the column not null, so the last step of the chain that decides who a question reaches — the person the ask was handed to, then the issue's assignee, then the project's default — always lands on a person (INFRA-3090).
+Migration `20261111210103_projects_default_assignee_not_null` fills every project's `default_assignee` and makes the column not null.
+The last step of the chain that decides who a question reaches — its explicit recipient, the issue's assignee, then the project's default — therefore always lands on a person.
 `0116_project_default_assignee` added the column nullable and nothing ever filled it, so an ask on an unassigned issue of a project nobody had set a default on reached nobody's Inbox, which is the defect this change ends.
 The fill reads two sources and takes the first that names somebody who has signed in:
 the login holding most of that project's issues (`issues.project_key`, `issues.assignee`), a tie broken by the most recent issue among the tied logins (`issues.created_at`, then `issues.key`);
@@ -8418,7 +8419,7 @@ Each item below names a path with its method and identity, then its purpose.
   An ask on an issue carries `approval_gate`.
   The field lists a root's configured steps in order, or a single line for the issue's primary document when no steps apply.
   Each line gives the `step` if configured, the `artifact_id` and the document's `approval`; a missing document has null for the last two.
-  `assignee=me|unassigned|<email>` filters on the person each ask waits on — whoever it was handed to, the assignee of its issue until somebody hands it on, and the default assignee of its project while the issue holds nobody — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
+  `assignee=me|unassigned|<email>` filters on the person each ask waits on — its explicit recipient, its issue's assignee, or its project's default assignee — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
 
 - `/api/v1/me/answers?limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
@@ -8729,7 +8730,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/projects/{key}/default-assignee` (PUT; cookie, trusted header, or bearer; needs the `person` scope)
 
   Move a project's default assignee to another person, `{assignee}` being the email of a person who has signed in:
-  who an issue created with no assignee, by nobody, under no parent or under a parent with nobody on it, goes to — the last step of the create chain — and who a question on an issue nobody holds reaches.
+  who an issue created without `unassigned: true` or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to — the last step of the create chain — and who a question with no explicit recipient on an issue nobody holds reaches.
   Nothing clears a default, so a body whose `assignee` is absent, null or blank is `400 INVALID_PROJECT`.
   `400 ASSIGNEE_NOT_ALLOWED` for an email nobody has signed in with, `404 NOT_FOUND` for an unknown project.
   It needs the `person` scope too, and no agent moves a default: an agent names a project's first one on `POST /api/v1/projects`.
@@ -8770,6 +8771,14 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/users` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   Everyone who has signed in, as `{users: [{login}]}` sorted by email — the assignee picker's options.
+
+- `/api/v1/people` (GET; cookie, trusted header, or bearer)
+
+  Every authenticated token permitted to read the present may list signed-in people, as `[{name, email}]` sorted by email.
+  `name` is null until a sign-in supplies a name claim.
+  A stored name keeps at most 256 code points (`store.MaxPersonNameRunes`) after control characters and invisible format characters other than the zero-width joiner and non-joiner are removed.
+  A later sign-in without a name keeps the stored name for the same account.
+  A token pinned to a past time receives `403 AS_OF_TOKEN_NOT_SERVED`: this directory has no history.
 
 - `/api/v1/people/{login}/nodes?limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -9103,6 +9112,11 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues` (POST; cookie, trusted header, or bearer)
 
   Create an issue and its primary document.
+
+  - `unassigned: true` leaves no assignee; with a signed-in person's `assignee`, `400 INVALID_ISSUE` creates nothing.
+    A null `assignee` is allowed; an unknown person is `400 ASSIGNEE_NOT_ALLOWED`.
+    Omitting `unassigned` or setting it to false preserves the default-assignee rule.
+
   Omitting or leaving `spec` blank gives an empty primary document at version 1.
   `repo` (`owner/name`) is the issue's own repository, which may be any repository at all:
   `400 INVALID_ISSUE` when it is not `owner/name`.
@@ -9341,6 +9355,10 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/asks` (POST; cookie, trusted header, or bearer)
 
   Create an optionally anchored ask.
+  `asked_of` may name a signed-in person's email, including for a caller without the person scope.
+  An unknown email is `400 ASSIGNEE_NOT_ALLOWED` and creates nothing; absent `asked_of`, the issue assignee or project default receives the ask.
+  An explicitly named recipient remains selected even if they were the issue's assignee at creation and the issue is later reassigned.
+  The create response names the recipient in `waiting_on_person`, and the `ask.opened` event records `asked_of`.
   An anchor is exactly `{artifact, quote, occurrence?}` for a server-written quote mark or `{artifact, mark_id}` for a mark already written by a browser.
   A quote mark carries the ask's id and who asked, which no rendering shows and every load of the document builds:
   the marks a document's comments, suggestions and asks hold on its text carry at most 1 MiB of ids and authors, and a quote anchor that would leave them past it and carrying more is `413 CAP_EXCEEDED`, naming the bound and both sizes.
@@ -9397,7 +9415,8 @@ Each item below names a path with its method and identity, then its purpose.
   Naming the assignee of the ask's own issue stores no person, so the ask follows its issue again.
   Either way the row records who handed it on and when (`asked_of_by`, `asked_of_at`), and one `ask.asked_of` event names the person the ask waited on before and the one it waits on now.
   A login nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`, an ask that is not open `409 ASK_NOT_OPEN`, and an ask whose issue is closed `409 ISSUE_CLOSED`.
-  A credential without the `person` scope is `403 OAUTH_SCOPE_REQUIRED` before the handler runs: handing a question on is one person asking another, and no agent of a deployment may choose who answers.
+  A credential without the `person` scope receives `403 OAUTH_SCOPE_REQUIRED` before the handler runs.
+  An agent cannot hand an existing ask on.
 
 - `/api/v1/asks/{id}/answer` (POST; cookie, trusted header, or bearer; needs the `person` scope, and `approve` besides for an ask of kind `approval`)
 
@@ -10732,6 +10751,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}/asks?state=` (GET, POST; cookie, trusted header, or bearer)
 
   List or create asks on an unlinked document.
+  A create accepts `asked_of`, the email of a signed-in person; absent that field, the project's default receives the ask.
+  An unknown email is `400 ASSIGNEE_NOT_ALLOWED` and creates nothing.
 
 - `/api/v1/artifacts/{id}/comments` (GET, POST; cookie, trusted header, or bearer)
 
@@ -10854,7 +10875,7 @@ A write that a process of the build before serves appends no such event and make
 `thread_logins` is every login whose Inbox the write can have moved: which events carry it, and whom it names on each, is the `ThreadLogins` field of each event payload in `internal/dispatch/model/model.go`.
 On an issue event it is the sorted union of two sets, naming a login in both of them once:
 for a close or a reopen the logins with a row on the issue's open asks, which the Inbox leaves out of their Replies while the issue is open and the ask waits on them, and `[]` for any other status move;
-for an assignee move the assignee the issue was taken from and the one it was given to, whose rows that same rule moves for every ask nobody has handed on, a side where the issue holds nobody being the project's default assignee, whom a question on such an issue reaches (`api/issue_patch.go`, over `movedLogins` in `api/thread_logins.go`).
+for an assignee move the assignee the issue was taken from and the one it was given to, whose rows that same rule moves for every ask without an explicit recipient, a side where the issue holds nobody being the project's default assignee (`api/issue_patch.go`, over `movedLogins` in `api/thread_logins.go`).
 An `ask.asked_of` names two people instead of a thread's readers: the person the ask waited on and the person it waits on now, since a hand-on moves the ask between their lists and changes nothing for a reader of its thread.
 `user_state.updated` carries `changed`, which of `pinned`, `last_read_seq` and `dismissed` the write moved, or `["snoozed"]` for a snooze or an un-snooze of one Inbox row (`PUT` or `DELETE /api/v1/me/asks/{id}/snooze`, which append it only when the row moved).
 A snooze's payload is exactly `{login, changed: ["snoozed"]}`:
