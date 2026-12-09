@@ -52,6 +52,7 @@ In a heading, quoted paragraph, code block or other paragraph outside a list ite
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
 With a selection, each item the selection touches moves as it does in a document.
+A selection touches an item only when it holds part of the item's words: its marker, a task's box or the line break before it does not count.
 An item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
 Other lines stay unchanged.

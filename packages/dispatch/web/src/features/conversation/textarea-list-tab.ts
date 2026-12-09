@@ -464,9 +464,12 @@ export function listTabEdit(
   return moved === undefined ? undefined : joinEdits(text, start, moved.end, edits);
 }
 
-/** Whether the selection overlaps one of the item's own paragraphs, not its nested lists.
- *  Its first paragraph counts from its marker line (its own marker for a shared line).
- *  Empty paragraphs allow a boundary touch; words require strict overlap. */
+/** Whether the selection holds part of the words of one of the item's own paragraphs, not of its
+ *  nested lists, as the Proof editor's `touchesParagraph` reads it. A paragraph's words start at
+ *  its first word, which for a task comes after its box, so a selection that holds only the
+ *  item's marker, its box or the line break before it does not touch the item. An item that
+ *  opens with no words has one place, where the caret stands after its marker and box: the
+ *  selection touches it when it starts at or before that place and ends at or after it. */
 function touchesItem(
   text: string,
   item: Item,
@@ -476,22 +479,29 @@ function touchesItem(
   to: number
 ): boolean {
   if (head === undefined) return false;
-  const start = head.split === undefined ? head.at - head.indentEnd : head.at;
   const first = item.children[0];
   const firstEnd = first?.type === "paragraph" ? first.position?.end.offset : undefined;
   // A task's box alone, and the content a probe put after a bare marker, are no words.
   const opensWithWords = firstEnd !== undefined && !(head.empty && original(firstEnd) <= head.end);
   if (!opensWithWords) {
     const end = head.empty ? head.end : head.at + head.token.length + head.padding.length;
-    if (from <= end && start <= to) return true;
+    if (from <= end && end <= to) return true;
   }
   return item.children.some((child, index) => {
     if (child.type !== "paragraph" || (index === 0 && !opensWithWords)) return false;
     const childStart = child.position?.start.offset;
     const childEnd = child.position?.end.offset;
     if (childStart === undefined || childEnd === undefined) return false;
-    const lineAt = index === 0 ? start : text.lastIndexOf("\n", original(childStart) - 1) + 1;
-    return from < original(childEnd) && lineAt < to;
+    let words = original(childStart);
+    if (index === 0) {
+      // CommonMark without GFM reads a task's box as the first of its words. GFM's words start
+      // after the box and the space or tab after it, or on the next line when the box ends its
+      // own line.
+      const box = /\[[ xX]\](?:[ \t]*\r?\n[ \t>]*|[ \t])/y;
+      box.lastIndex = words;
+      if (box.test(text)) words = box.lastIndex;
+    }
+    return from < original(childEnd) && words < to;
   });
 }
 
@@ -603,7 +613,7 @@ export function listSelectionTabEdit(
       const sunkDepth = depth + 4;
       for (let index = 0; index < node.children.length; index++) {
         const item = node.children[index];
-        // An empty item's indentation still counts when the selection ends at its line's start.
+        // The selection touches no item whose line starts after its end, nor any after that one.
         const start = item.position?.start;
         if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
         const head = selectionMarker(text, item, quotes, original);

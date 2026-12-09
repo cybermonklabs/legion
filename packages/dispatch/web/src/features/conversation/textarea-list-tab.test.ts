@@ -699,6 +699,161 @@ for (const { text, first, last, presses } of [
   });
 }
 
+/** The items One to Four after a key that moves Two alone: Tab puts it under One, and Shift+Tab
+ *  lifts it out of One with Three under it. CommonMark without GFM, which `itemParents` reads,
+ *  takes a task's box as the first of an item's words; `box` is that box. */
+function twoAlone(outdent: boolean, box: string): Items {
+  const one = `${box}One`;
+  const two = `${box}Two`;
+  const three = `${box}Three`;
+  const four = `${box}Four`;
+  if (outdent) {
+    return [
+      [one, null],
+      [two, null],
+      [three, two],
+      [four, null],
+    ];
+  }
+  return [
+    [one, null],
+    [two, one],
+    [three, null],
+    [four, null],
+  ];
+}
+
+// A selection touches an item only where it holds part of the item's words, as the Proof editor's
+// `touchesParagraph` reads a paragraph: the item's marker, a task's box and the line break before
+// the item are no words. Shift+ArrowDown from the start of Two's words ends the selection at the
+// start of Three's words, where the editor moves Two alone, as it does for a selection that ends
+// inside Three's marker or box or at its line's start. Each row selects from the start of Two's
+// words to where each of its stops starts, and the key keeps the selection from the start of
+// Two's words to as far before Three's words.
+for (const { after, box, outdent, stops, text } of [
+  {
+    after: "- One\n  - Two\n- Three\n- Four",
+    box: "",
+    outdent: false,
+    stops: ["Three", " Three", "- Three"],
+    text: "- One\n- Two\n- Three\n- Four",
+  },
+  {
+    after: "1. One\n   1. Two\n3. Three\n4. Four",
+    box: "",
+    outdent: false,
+    stops: ["Three", ". Three"],
+    text: "1. One\n2. Two\n3. Three\n4. Four",
+  },
+  {
+    after: "- [ ] One\n  - [ ] Two\n- [ ] Three\n- [ ] Four",
+    box: "[ ] ",
+    outdent: false,
+    stops: ["Three", " Three", "] Three", "[ ] Three"],
+    text: "- [ ] One\n- [ ] Two\n- [ ] Three\n- [ ] Four",
+  },
+  {
+    after: "> - One\n>   - Two\n> - Three\n> - Four",
+    box: "",
+    outdent: false,
+    stops: ["Three", " Three", "- Three", "> - Three"],
+    text: "> - One\n> - Two\n> - Three\n> - Four",
+  },
+  {
+    after: "- One\n- Two\n  - Three\n- Four",
+    box: "",
+    outdent: true,
+    stops: ["Three", " Three", "- Three"],
+    text: "- One\n  - Two\n  - Three\n- Four",
+  },
+  {
+    after: "1. One\n1. Two\n   1. Three\n2. Four",
+    box: "",
+    outdent: true,
+    stops: ["Three", ". Three"],
+    text: "1. One\n   1. Two\n   2. Three\n2. Four",
+  },
+  {
+    after: "- [ ] One\n- [ ] Two\n  - [ ] Three\n- [ ] Four",
+    box: "[ ] ",
+    outdent: true,
+    stops: ["Three", " Three", "] Three", "[ ] Three"],
+    text: "- [ ] One\n  - [ ] Two\n  - [ ] Three\n- [ ] Four",
+  },
+  {
+    after: "> - One\n> - Two\n>   - Three\n> - Four",
+    box: "",
+    outdent: true,
+    stops: ["Three", " Three", "- Three"],
+    text: "> - One\n>   - Two\n>   - Three\n> - Four",
+  },
+] as const) {
+  for (const stop of stops) {
+    test(`a selection ending where ${JSON.stringify(stop)} starts moves Two alone: ${JSON.stringify(text)}`, () => {
+      const from = text.indexOf("Two");
+      const to = text.indexOf(stop, from);
+      const edit = listSelectionTabEdit(text, from, to, outdent);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+      expect(moved).toBe(after);
+      expect(itemParents(moved)).toEqual(twoAlone(outdent, box));
+      expect(edit.map(from)).toBe(moved.indexOf("Two"));
+      expect(moved.indexOf("Three") - edit.map(to)).toBe(text.indexOf("Three") - to);
+    });
+  }
+}
+
+/** A box's text whose lines are `rows`, each after `prefix`, the quotes its list stands in. */
+function quotedLines(prefix: string, ...rows: string[]): string {
+  return rows.map((row) => prefix + row).join("\n");
+}
+
+// A task's box can end its line, and the task's words then start on the next line.
+for (const [prefix, box, words] of [
+  ["", "- [ ]", "[ ]\nThree"],
+  ["> ", "- [x] ", "[x]\nThree"],
+] as const) {
+  test(`a selection ending where a task's words start under its box moves Two alone: ${JSON.stringify(prefix + box)}`, () => {
+    const text = quotedLines(prefix, "- [ ] One", "- [ ] Two", box, "  Three", "- [ ] Four");
+    const from = text.indexOf("Two");
+    const to = text.indexOf("Three");
+    const edit = listSelectionTabEdit(text, from, to, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+    expect(moved).toBe(
+      quotedLines(prefix, "- [ ] One", "  - [ ] Two", box, "  Three", "- [ ] Four")
+    );
+    expect(itemParents(moved)).toEqual([
+      ["[ ] One", null],
+      ["[ ] Two", "[ ] One"],
+      [words, null],
+      ["[ ] Four", null],
+    ]);
+    expect(edit.map(from)).toBe(moved.indexOf("Two"));
+    expect(edit.map(to)).toBe(moved.indexOf("Three"));
+  });
+}
+
+// A selection that starts at the end of an item's words holds none of them, so it leaves that
+// item: Tab moves Three alone, under Two.
+test("a selection that starts at the end of an item's words leaves that item", () => {
+  const text = "- One\n- Two\n- Three\n- Four";
+  const from = text.indexOf("Two") + "Two".length;
+  const to = text.indexOf("Three") + "Three".length;
+  const edit = listSelectionTabEdit(text, from, to, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  const moved = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+  expect(moved).toBe("- One\n- Two\n  - Three\n- Four");
+  expect(itemParents(moved)).toEqual([
+    ["One", null],
+    ["Two", null],
+    ["Three", "Two"],
+    ["Four", null],
+  ]);
+  expect(edit.map(from)).toBe(moved.indexOf("Two") + "Two".length);
+  expect(edit.map(to)).toBe(moved.indexOf("Three") + "Three".length);
+});
+
 // A selection over paragraphs alone touches no list item, so the browser keeps Tab and moves
 // the focus.
 test("a selection that touches no list item leaves Tab to the browser", () => {
@@ -783,23 +938,45 @@ for (const [levels, child, quotes, moves] of [
   }
 }
 
+// An empty item holds one place, after its marker, as an empty paragraph does in the Proof
+// editor. A selection that ends at the item's line start holds only the line break before it and
+// leaves the item; one that ends at that place touches it. Tab moves First alone under Zero, or
+// First and the empty item.
 for (const prefix of ["", "> "]) {
-  test(`a selection ending at an empty item's line includes it: ${JSON.stringify(prefix)}`, () => {
-    const before = `${prefix}- Parent\n${prefix}  - First\n${prefix}  - \n${prefix}  - Tail`;
+  test(`a selection ending at an empty item's line start leaves it, and one ending after its marker includes it: ${JSON.stringify(prefix)}`, () => {
+    const before = quotedLines(prefix, "- Parent", "  - Zero", "  - First", "  - ", "  - Tail");
     const from = before.indexOf("First");
-    const to = before.indexOf(`\n${prefix}  - \n`) + 1;
-    const edit = listSelectionTabEdit(before, from, to, true);
-    if (edit === undefined) throw new Error("The key was not taken");
-    const after = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
-    expect(after).toBe(`${prefix}- Parent\n${prefix}- First\n${prefix}- \n${prefix}  - Tail`);
-    expect(itemParents(after)).toEqual([
+    const tab = (to: number) => {
+      const edit = listSelectionTabEdit(before, from, to, false);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const after = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
+      expect(edit.map(from)).toBe(after.indexOf("First"));
+      return { after, to: edit.map(to) };
+    };
+    const leaves = tab(before.indexOf(`\n${prefix}  - \n`) + 1);
+    expect(leaves.after).toBe(
+      quotedLines(prefix, "- Parent", "  - Zero", "    - First", "  - ", "  - Tail")
+    );
+    expect(itemParents(leaves.after)).toEqual([
       ["Parent", null],
-      ["First", null],
-      ["", null],
-      ["Tail", ""],
+      ["Zero", "Parent"],
+      ["First", "Zero"],
+      ["", "Parent"],
+      ["Tail", "Parent"],
     ]);
-    expect(edit.map(from)).toBe(after.indexOf("First"));
-    expect(edit.map(to)).toBe(after.indexOf(`\n${prefix}- \n`) + 1);
+    expect(leaves.to).toBe(leaves.after.indexOf(`\n${prefix}  - \n`) + 1);
+    const takes = tab(before.indexOf(`\n${prefix}  - Tail`));
+    expect(takes.after).toBe(
+      quotedLines(prefix, "- Parent", "  - Zero", "    - First", "    - ", "  - Tail")
+    );
+    expect(itemParents(takes.after)).toEqual([
+      ["Parent", null],
+      ["Zero", "Parent"],
+      ["First", "Zero"],
+      ["", "Zero"],
+      ["Tail", "Parent"],
+    ]);
+    expect(takes.to).toBe(takes.after.indexOf(`\n${prefix}  - Tail`));
   });
 }
 
