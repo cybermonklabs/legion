@@ -426,7 +426,7 @@ It accepts the control only when both cases fail on the actual host's refusal of
 It records each arm's exact command, exit, stdout, stderr, bundle hashes, read/registration reports and host binary hash.
 Its before/arm/after inventories cover regular source files in the three plugin packages, plus `bun.lock`, `package.json` and `biome.json`.
 It leaves the host and every existing test unchanged.
-It does not replace `extensions/resume-real-host-omp.test.ts` or the source-copy case in `extensions/session-answers-omp.test.ts`.
+It does not replace `test/resume-real-host-omp.test.ts` or the source-copy case in `extensions/session-answers-omp.test.ts`.
 
 ## A `task` subagent
 
