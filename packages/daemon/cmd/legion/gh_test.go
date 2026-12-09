@@ -1598,11 +1598,10 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The stand-in curl runs with only the names leakguard.TokenChildKeeps keeps, which hold
-			// no GH_STANDIN_RECORD, so its record's path is written into it, one literal shell word
-			// (shellprefix.Literal). It reads the token the guard hands it on its standard input, as
-			// curl does, and keeps none of it.
+			// no GH_STANDIN_RECORD, so its record's path is written into it. It reads the token the
+			// guard hands it on its standard input, as curl does, and keeps none of it.
 			curl := filepath.Join(t.TempDir(), "curl")
-			if err := execfile.Write(curl, []byte("#!/bin/sh\ncat >/dev/null\necho curl >> "+shellprefix.Literal(record)+"\n"+cmp.Or(tc.curl, curlUnreached)), 0o700); err != nil {
+			if err := execfile.Write(curl, []byte("#!/bin/sh\ncat >/dev/null\necho curl >> '"+record+"'\n"+cmp.Or(tc.curl, curlUnreached)), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			code, stdout, stderr := legionGh(t, map[string]string{
