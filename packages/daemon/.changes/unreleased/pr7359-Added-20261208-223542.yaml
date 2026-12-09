@@ -4,7 +4,8 @@ custom:
 body: |-
   `legion-sim run --merge recorded-window` reports the canonical merge-window evaluator's
   verdicts at recorded queue entries without changing GitHub queue behavior, using no evaluator
-  queue cap and review mode. Repeatable `--git <owner>/<repo>=<path>` flags provide captured
+  queue cap and review mode and projecting only the pull requests each entry snapshot needs
+  through `windowfeed.Feed.Select`. Repeatable `--git <owner>/<repo>=<path>` flags provide captured
   local clones to the canonical Git executor, which preserves source clones and removes its
   private scratch on success or error. JSON and text output include first-seed entry verdicts,
   unread facts, missing feed observations and counts by verdict kind. Missing observations and

@@ -570,9 +570,10 @@ The JSON identifies the input format, input digest, selected repositories and mo
 The output file is private (mode `0600`); an existing file, directory or symlink is refused.
 Standard output contains only a short mode/count/path/output-digest receipt, not the recorded facts.
 
-The store-free API is `internal/sim/windowfeed.New`, followed by `Moments(start, end)` or `At(moment)`.
+The store-free API is `internal/sim/windowfeed.New`, followed by `Moments(start, end)`, `At(moment)` or `Select(repo, moment, pulls, groups)`.
 It selects repositories in `New`, builds its moment index and its view index once each, on first use, and leaves the input window unchanged.
-Concurrent `Moments` and `At` calls on one feed are safe, and the pull requests that link one issue share that issue's projection within one `At` call.
+`Select` projects one selected repository at that moment as `At` does, keeping only the named pull requests and merge groups.
+Concurrent `Moments`, `At` and `Select` calls on one feed are safe, and the pull requests that link one issue share that issue's projection within one `At` or `Select` call.
 Repository and pull-number order are presentation order, not merge-window rank.
 Each view includes the recorded default branch, its observed base SHA where branch attribution is explicit, observed pull requests and merge groups, queue stays, reviews, workflows and linked issue priority/rank courses.
 Pull requests and groups remain in the view after a recorded close, merge or group end, so those boundary observations and workflow results remain readable.

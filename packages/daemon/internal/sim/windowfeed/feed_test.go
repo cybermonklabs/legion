@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -658,5 +659,178 @@ func TestFeedRetainsUnqualifiedReadGaps(t *testing.T) {
 	v := viewAt(t, newFeed(t, &w, "acme/repo-1"), "11:00:00")
 	if len(v.Unreadable) != 1 || v.Unreadable[0].Subject != "logs/hour.json" {
 		t.Fatalf("global read gap dropped or another repository's gap misattributed: %+v", v.Unreadable)
+	}
+}
+
+func TestFeedSelectMatchesAtAndReadsConcurrently(t *testing.T) {
+	t.Parallel()
+	checkWindow := func(t *testing.T, w *window.Window) {
+		t.Helper()
+		f := newFeed(t, w)
+		start := w.From.Add(-time.Duration(w.Before))
+		moments, err := f.Moments(start, w.End())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, at := range moments {
+			views, err := f.At(at)
+			if err != nil {
+				t.Fatalf("At(%v): %v", at, err)
+			}
+			for _, want := range views {
+				var all []int
+				for _, p := range w.Repositories[want.Repo].PullRequests {
+					all = append(all, p.Number)
+				}
+				unsorted := slices.Clone(all)
+				slices.Reverse(unsorted)
+				type query struct {
+					pulls  []int
+					groups []int
+				}
+				queries := []query{
+					{pulls: all, groups: all},
+					{pulls: all, groups: nil},
+					{pulls: nil, groups: nil},
+					{pulls: []int{}, groups: []int{}},
+					{pulls: unsorted, groups: unsorted},
+					{pulls: []int{999999}, groups: []int{999999}},
+				}
+				if len(all) > 0 {
+					first := all[0]
+					queries = append(queries,
+						query{pulls: []int{first}, groups: []int{first}},
+						query{pulls: []int{first, first}, groups: []int{first, first}},
+						query{pulls: []int{999999, first}, groups: nil},
+					)
+				}
+				if len(all) > 1 {
+					first, last := all[0], all[len(all)-1]
+					queries = append(queries,
+						query{pulls: []int{last, first, last}, groups: []int{last, first, last}},
+					)
+				}
+				for _, q := range queries {
+					origPulls := slices.Clone(q.pulls)
+					origGroups := slices.Clone(q.groups)
+					got, err := f.Select(want.Repo, at, q.pulls, q.groups)
+					if err != nil {
+						t.Fatalf("Select(%q, %v, %v, %v): %v", want.Repo, at, q.pulls, q.groups, err)
+					}
+					if !slices.Equal(q.pulls, origPulls) {
+						t.Fatalf("Select mutated pulls: got %v, want %v", q.pulls, origPulls)
+					}
+					if !slices.Equal(q.groups, origGroups) {
+						t.Fatalf("Select mutated groups: got %v, want %v", q.groups, origGroups)
+					}
+					if got.PullRequests == nil || got.MergeGroups == nil {
+						t.Fatalf("Select(%q, %v) returned nil slice: pulls=%v groups=%v", want.Repo, at, got.PullRequests, got.MergeGroups)
+					}
+					wantPulls := []PullRequest{}
+					for _, p := range want.PullRequests {
+						if slices.Contains(q.pulls, p.Number) {
+							wantPulls = append(wantPulls, p)
+						}
+					}
+					wantGroups := []MergeGroup{}
+					for _, g := range want.MergeGroups {
+						if slices.Contains(q.groups, g.PullRequest) {
+							wantGroups = append(wantGroups, g)
+						}
+					}
+					expected := want
+					expected.PullRequests = wantPulls
+					expected.MergeGroups = wantGroups
+					if !reflect.DeepEqual(got, expected) {
+						t.Fatalf("Select(%q, %v, %v, %v) differs from At:\ngot:  %+v\nwant: %+v", want.Repo, at, q.pulls, q.groups, got, expected)
+					}
+				}
+			}
+		}
+	}
+
+	paths, err := filepath.Glob(filepath.Join("..", "testdata", "windows", "*.json"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("fixtures: %v (%d)", err, len(paths))
+	}
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			w, _, err := window.Read(path, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkWindow(t, &w)
+		})
+	}
+
+	enriched := fixture(t)
+	r := enriched.Repositories["acme/repo-1"]
+	r.PullRequests = append(r.PullRequests,
+		window.PullRequest{Number: 10, Issue: "ACME-1", State: "open", Base: "release", Created: moment(t, "10:40:00")},
+		window.PullRequest{Number: 30, Issue: "ACME-2", State: "open", Base: "main", Created: moment(t, "10:50:00")},
+	)
+	enriched.Repositories["acme/repo-2"] = &window.Repository{
+		BaseBranch: "main",
+		BaseCommits: []window.BaseCommit{
+			{SHA: "c1", Branch: "main", At: moment(t, "10:55:00")},
+		},
+		PullRequests: []window.PullRequest{
+			{Number: 5, State: "open", Base: "main", Created: moment(t, "10:55:00")},
+		},
+	}
+	enriched.Unreadable = []window.UnreadableInput{
+		{Kind: "git", Subject: "acme/repo-1#10", Reason: "missing-head"},
+		{Kind: "logs", Subject: "logs/hour.json", Reason: "missing-file"},
+	}
+	enriched.MissingAncestors = []string{"ACME-404"}
+	t.Run("enriched", func(t *testing.T) {
+		checkWindow(t, &enriched)
+	})
+
+	at := moment(t, "11:15:00")
+	reference := newFeed(t, &enriched)
+	shared, err := reference.Select("acme/repo-1", at, []int{30, 20}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shared.PullRequests) != 2 || shared.PullRequests[0].Number != 20 || shared.PullRequests[1].Number != 30 ||
+		shared.PullRequests[0].Issue == nil || shared.PullRequests[0].Issue != shared.PullRequests[1].Issue {
+		t.Fatalf("pulls linking one issue did not share projected Issue: %+v", shared.PullRequests)
+	}
+
+	onlyFirst := newFeed(t, &enriched, "acme/repo-1")
+	for _, repo := range []string{"acme/repo-2", "acme/unknown"} {
+		if _, err := onlyFirst.Select(repo, at, nil, nil); err == nil || !strings.Contains(err.Error(), repo) {
+			t.Fatalf("Select(%q) = %v; want error naming repository", repo, err)
+		}
+	}
+	for _, bad := range []time.Time{{}, moment(t, "08:59:59"), moment(t, "14:00:01")} {
+		_, atErr := onlyFirst.At(bad)
+		if _, err := onlyFirst.Select("acme/unknown", bad, nil, nil); err == nil || err.Error() != atErr.Error() {
+			t.Fatalf("Select out-of-reach %v = %v; want %v", bad, err, atErr)
+		}
+	}
+
+	wantViews, err := reference.At(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSelected, err := reference.Select("acme/repo-1", at, []int{30, 10, 20, 10}, []int{20, 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFeed(t, &enriched)
+	const readers = 8
+	views, selected, errs := make([][]View, readers), make([]View, readers), make([]error, 2*readers)
+	var wg sync.WaitGroup
+	for i := range readers {
+		wg.Go(func() { views[i], errs[2*i] = f.At(at) })
+		wg.Go(func() { selected[i], errs[2*i+1] = f.Select("acme/repo-1", at, []int{30, 10, 20, 10}, []int{20, 10}) })
+	}
+	wg.Wait()
+	for i := range readers {
+		if errs[2*i] != nil || errs[2*i+1] != nil || !reflect.DeepEqual(views[i], wantViews) || !reflect.DeepEqual(selected[i], wantSelected) {
+			t.Fatalf("concurrent read %d differs: %v, %v", i, errs[2*i], errs[2*i+1])
+		}
 	}
 }

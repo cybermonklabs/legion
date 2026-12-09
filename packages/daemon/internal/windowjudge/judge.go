@@ -29,7 +29,6 @@ import (
 type Rule struct {
 	github        *queue.GitHubRule
 	feeds         map[string]*windowfeed.Feed
-	views         map[string]*viewCache
 	created       map[string]map[int]time.Time
 	seen          map[string]map[int]enteredHead
 	from          time.Time
@@ -41,27 +40,13 @@ type Rule struct {
 	scratchParent string
 }
 
-const maxCachedViews = 32
-
-// cachedView keeps only snapshot inputs, not the feed's full observation histories.
-type cachedView struct {
-	baseBranch, baseSHA string
-	missing             []windowfeed.Missing
-	pulls               map[int]cachedPull
-}
-
-type cachedPull struct {
+type projectedPull struct {
 	headSHA, recordedBase string
 	open                  *bool
 	merged                *time.Time
 	issueKey              string
 	issueFacts            *bridge.IssueFacts
 	missing               []windowfeed.Missing
-}
-
-type viewCache struct {
-	entries map[time.Time]*cachedView
-	order   []time.Time
 }
 
 type gitReader struct {
@@ -89,7 +74,6 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 	r.reachStart = w.From.Add(-time.Duration(w.Before)).UTC()
 	r.reachEnd = w.End().UTC()
 	r.feeds = make(map[string]*windowfeed.Feed, len(w.Repositories))
-	r.views = make(map[string]*viewCache, len(w.Repositories))
 	r.created = make(map[string]map[int]time.Time, len(w.Repositories))
 	for _, repo := range slices.Sorted(maps.Keys(w.Repositories)) {
 		feed, err := windowfeed.New(w, []string{repo})
@@ -142,7 +126,6 @@ func (r *Rule) Close() error {
 		err = errors.Join(err, r.readers[repo].executor.Close())
 	}
 	r.readers = nil
-	r.views = nil
 	r.created = nil
 	if r.scratchParent != "" {
 		err = errors.Join(err, os.RemoveAll(r.scratchParent))
@@ -396,77 +379,47 @@ func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, field
 	}
 }
 
-// viewAt shares bounded, slim per-moment projections, including missing observations.
-func (r *Rule) viewAt(repo string, moment time.Time) *cachedView {
-	moment = moment.UTC()
-	repoViews := r.views[repo]
-	if repoViews == nil {
-		if r.views == nil {
-			r.views = make(map[string]*viewCache)
-		}
-		repoViews = &viewCache{
-			entries: make(map[time.Time]*cachedView, maxCachedViews),
-			order:   make([]time.Time, 0, maxCachedViews),
-		}
-		r.views[repo] = repoViews
+// projectPulls keeps the first projected entry per pull number with its derived issue facts.
+func projectPulls(pulls []windowfeed.PullRequest) map[int]projectedPull {
+	if len(pulls) == 0 {
+		return nil
 	}
-	if v, held := repoViews.entries[moment]; held {
-		return v
-	}
-	var view *cachedView
-	if feed := r.feeds[repo]; feed != nil {
-		if projected, err := feed.At(moment); err == nil && len(projected) == 1 {
-			source := &projected[0]
-			view = &cachedView{
-				baseBranch: source.BaseBranch, baseSHA: source.BaseSHA,
-				missing: source.Missing, pulls: make(map[int]cachedPull, len(source.PullRequests)),
-			}
-			for i := range source.PullRequests {
-				p := &source.PullRequests[i]
-				if _, held := view.pulls[p.Number]; held {
-					continue
-				}
-				cached := cachedPull{
-					headSHA: p.HeadSHA, recordedBase: p.RecordedBase,
-					open: p.Open, merged: p.Merged, missing: p.Missing,
-				}
-				if p.Issue != nil {
-					facts, missing := issueFacts(p.Issue)
-					cached.issueKey, cached.issueFacts = p.Issue.Key, &facts
-					if len(missing) > 0 {
-						cached.missing = slices.Concat(cached.missing, missing)
-					}
-				}
-				view.pulls[p.Number] = cached
+	out := make(map[int]projectedPull, len(pulls))
+	for i := range pulls {
+		p := &pulls[i]
+		if _, held := out[p.Number]; held {
+			continue
+		}
+		projected := projectedPull{
+			headSHA: p.HeadSHA, recordedBase: p.RecordedBase,
+			open: p.Open, merged: p.Merged, missing: p.Missing,
+		}
+		if p.Issue != nil {
+			facts, missing := issueFacts(p.Issue)
+			projected.issueKey, projected.issueFacts = p.Issue.Key, &facts
+			if len(missing) > 0 {
+				projected.missing = slices.Concat(projected.missing, missing)
 			}
 		}
+		out[p.Number] = projected
 	}
-	if len(repoViews.order) == maxCachedViews {
-		delete(repoViews.entries, repoViews.order[0])
-		copy(repoViews.order, repoViews.order[1:])
-		repoViews.order = repoViews.order[:len(repoViews.order)-1]
-	}
-	repoViews.entries[moment] = view
-	repoViews.order = append(repoViews.order, moment)
-	return view
+	return out
 }
 
 // snapshot reads repository facts at entry and each pull's facts at its reached moment.
 func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time) (bridge.SnapshotInput, map[int][]string) {
-	repo := r.viewAt(q.Repo, at)
-	in := bridge.SnapshotInput{Repo: q.Repo, ReadAt: &at, QueueReadAt: &at, Issues: map[string]bridge.IssueFacts{}}
-	var repoMissing []windowfeed.Missing
-	if repo == nil {
-		in.ReadAt = nil
-		repoMissing = []windowfeed.Missing{{Field: "observation_coverage"}}
-	} else {
-		in.DefaultBranch, in.BaseSHA = repo.baseBranch, repo.baseSHA
-		repoMissing = repo.missing
-		applyMissing(&in, nil, repoMissing, false)
+	type candidate struct {
+		pull    sim.QueuePull
+		reached time.Time
+		queued  int
+		waiting bool
 	}
-	missing := make(map[int][]string)
+	entryAt := at.UTC().Round(0)
+	kept := make([]candidate, 0, len(pulls))
+	var atNumbers []int
+	var otherNumbers map[time.Time][]int
 	for _, pull := range pulls {
-		reached := pull.Reached(at).UTC()
+		reached := pull.Reached(at).UTC().Round(0)
 		queued := slices.IndexFunc(q.Entries, func(e sim.QueueEntry) bool { return e.PullRequest == pull.Number })
 		waiting := slices.ContainsFunc(q.Waiting, func(e sim.QueueEntry) bool { return e.PullRequest == pull.Number })
 		if queued < 0 && !waiting {
@@ -479,20 +432,51 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 				continue
 			}
 		}
-		var observed cachedPull
-		var held bool
-		if view := r.viewAt(q.Repo, reached); view != nil {
-			observed, held = view.pulls[pull.Number]
+		kept = append(kept, candidate{pull: pull, reached: reached, queued: queued, waiting: waiting})
+		if reached == entryAt {
+			atNumbers = append(atNumbers, pull.Number)
 		} else {
-			in.ReadAt = nil
+			if otherNumbers == nil {
+				otherNumbers = make(map[time.Time][]int)
+			}
+			otherNumbers[reached] = append(otherNumbers[reached], pull.Number)
 		}
+	}
+	in := bridge.SnapshotInput{Repo: q.Repo, ReadAt: &at, QueueReadAt: &at, Issues: map[string]bridge.IssueFacts{}}
+	var repoMissing []windowfeed.Missing
+	byMoment := make(map[time.Time]map[int]projectedPull, 1+len(otherNumbers))
+	feed := r.feeds[q.Repo]
+	if feed == nil {
+		in.ReadAt = nil
+		repoMissing = []windowfeed.Missing{{Field: "observation_coverage"}}
+	} else {
+		if view, err := feed.Select(q.Repo, at, atNumbers, nil); err != nil {
+			in.ReadAt = nil
+			repoMissing = []windowfeed.Missing{{Field: "observation_coverage"}}
+		} else {
+			in.DefaultBranch, in.BaseSHA = view.BaseBranch, view.BaseSHA
+			repoMissing = view.Missing
+			applyMissing(&in, nil, repoMissing, false)
+			byMoment[entryAt] = projectPulls(view.PullRequests)
+		}
+		for m, numbers := range otherNumbers {
+			if view, err := feed.Select(q.Repo, m, numbers, nil); err != nil {
+				in.ReadAt = nil
+			} else {
+				byMoment[m] = projectPulls(view.PullRequests)
+			}
+		}
+	}
+	missing := make(map[int][]string)
+	for _, c := range kept {
+		observed, held := byMoment[c.reached][c.pull.Number]
 		// A run's merge wins over the recorded merge. Only an observed non-merge
 		// close removes a pull outside the run's queue and waiting entries.
-		if queued < 0 && !waiting && held && observed.open != nil && !*observed.open && observed.merged == nil {
+		if c.queued < 0 && !c.waiting && held && observed.open != nil && !*observed.open && observed.merged == nil {
 			continue
 		}
 		p := bridge.SnapshotPullRequest{PullRequest: bridge.PullRequest{
-			Number: pull.Number, Head: pull.Head, Unread: []string{bridge.UnreadReviews}, Queued: queued >= 0,
+			Number: c.pull.Number, Head: c.pull.Head, Unread: []string{bridge.UnreadReviews}, Queued: c.queued >= 0,
 		}}
 		fields := slices.Clone(repoMissing)
 		if !held {
@@ -507,11 +491,11 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 			}
 		}
 		headSeen := false
-		if queued >= 0 {
-			if entry, held := seen[p.Number]; held && entry.at.Equal(q.Entries[queued].Entered) {
-				p.QueueHead, headSeen = entry.head, entry.head == pull.Head
+		if c.queued >= 0 {
+			if entry, held := seen[p.Number]; held && entry.at.Equal(q.Entries[c.queued].Entered) {
+				p.QueueHead, headSeen = entry.head, entry.head == c.pull.Head
 			}
-			in.Queue = append(in.Queue, bridge.QueueEntry{Number: p.Number, Head: p.QueueHead, Position: queued + 1})
+			in.Queue = append(in.Queue, bridge.QueueEntry{Number: p.Number, Head: p.QueueHead, Position: c.queued + 1})
 		}
 		applyMissing(&in, &p, fields, headSeen)
 		in.PullRequests = append(in.PullRequests, p)

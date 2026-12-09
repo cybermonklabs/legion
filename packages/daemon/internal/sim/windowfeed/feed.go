@@ -108,11 +108,11 @@ type MergeGroup struct {
 }
 
 // Feed selects its repositories in New, and builds its moment index and its view index once,
-// each on first use, so concurrent Moments and At calls are safe. The input Window must remain
-// immutable for the Feed's lifetime. Returned values are read-only; no input is mutated or
-// deeply copied, and pulls that link one issue share its projected Issue. Course ties keep their
-// recorded order; repository and pull order are lexical repository name and increasing pull
-// number, never merge-window rank.
+// each on first use, so concurrent Moments, At and Select calls are safe. The input Window must
+// remain immutable for the Feed's lifetime. Returned values are read-only; no input is mutated
+// or deeply copied, and pulls that link one issue share its projected Issue within a call.
+// Course ties keep their recorded order; repository and pull order are lexical repository name
+// and increasing pull number, never merge-window rank.
 type Feed struct {
 	window *window.Window
 	repos  []repository
@@ -212,43 +212,103 @@ func (f *Feed) At(at time.Time) ([]View, error) {
 	views := make([]View, 0, len(f.repos))
 	for i, selected := range f.repos {
 		r, index := selected.record, &f.views[i]
-		v := View{Repo: selected.name, At: at.UTC(), BaseBranch: r.BaseBranch,
-			PullRequests: []PullRequest{}, MergeGroups: []MergeGroup{}, MissingAncestors: f.window.MissingAncestors, Missing: unsupported()}
-		if r.BaseBranch == "" {
-			v.Missing = append(v.Missing, Missing{"base_branch", "not recorded"})
-		}
-		// BaseAt is the window's canonical reader: it selects the last commit merged by at that is
-		// on the recorded default branch, and skips every commit labeled with another branch. It
-		// also accepts a commit that names no branch. Such a selection is the only one that fails
-		// the check below, and its SHA stays missing: the record does not say the commit is on the
-		// default branch. No earlier commit is searched for in its place, and no branch is inferred.
-		place := r.BaseAt(r.BaseBranch, at)
-		if place < 0 {
-			v.Missing = append(v.Missing, Missing{"base_sha", "no default-branch base commit observed by this moment"})
-		} else if c := r.BaseCommits[place]; r.BaseBranch == "" || c.Branch != r.BaseBranch {
-			v.Missing = append(v.Missing, Missing{"base_sha", "the selected base commit names no branch"})
-		} else if v.BaseSHA = r.BaseSHA(place); v.BaseSHA == "" {
-			v.Missing = append(v.Missing, Missing{"base_sha", "base commit SHA not recorded"})
-		}
+		v := f.repositoryAt(i, at)
 		for _, j := range index.pulls {
-			p := &r.PullRequests[j]
-			if !p.Created.IsZero() && p.Created.After(at) {
-				continue
-			}
-			v.PullRequests = append(v.PullRequests, f.pullAt(p, r.BaseBranch, at, issues))
+			f.appendPullAt(&v, &r.PullRequests[j], r.BaseBranch, at, issues)
 		}
 		for j := range r.MergeGroups {
-			if g := &r.MergeGroups[j]; observed(g.Start, at) {
-				v.MergeGroups = append(v.MergeGroups, groupAt(g, r.BaseBranch, at))
-			}
-		}
-		v.Unreadable = index.unreadable
-		if len(v.Unreadable) > 0 {
-			v.Missing = append(v.Missing, Missing{"unreadable_inputs", "see unreadable; entries have no observation time"})
+			appendGroupAt(&v, &r.MergeGroups[j], r.BaseBranch, at)
 		}
 		views = append(views, v)
 	}
 	return views, nil
+}
+
+// Select projects one selected repository at `at` as At does, keeping only the pull requests
+// numbered in pulls and the merge groups of the pull requests numbered in groups.
+func (f *Feed) Select(repo string, at time.Time, pulls, groups []int) (View, error) {
+	if err := f.inReach(at); err != nil {
+		return View{}, err
+	}
+	i, found := slices.BinarySearchFunc(f.repos, repo, func(r repository, name string) int {
+		return cmp.Compare(r.name, name)
+	})
+	if !found {
+		return View{}, fmt.Errorf("windowfeed: repository %q not selected", repo)
+	}
+	f.viewsOnce.Do(f.indexViews)
+	r, index := f.repos[i].record, &f.views[i]
+	v := f.repositoryAt(i, at)
+	if len(pulls) > 0 {
+		issues := make(map[string]*Issue)
+		wanted := slices.Clone(pulls)
+		slices.Sort(wanted)
+		wanted = slices.Compact(wanted)
+		for _, number := range wanted {
+			pos, ok := slices.BinarySearchFunc(index.pulls, number, func(j, target int) int {
+				return cmp.Compare(r.PullRequests[j].Number, target)
+			})
+			if !ok {
+				continue
+			}
+			for ; pos < len(index.pulls) && r.PullRequests[index.pulls[pos]].Number == number; pos++ {
+				f.appendPullAt(&v, &r.PullRequests[index.pulls[pos]], r.BaseBranch, at, issues)
+			}
+		}
+	}
+	if len(groups) > 0 {
+		wanted := slices.Clone(groups)
+		slices.Sort(wanted)
+		wanted = slices.Compact(wanted)
+		for j := range r.MergeGroups {
+			g := &r.MergeGroups[j]
+			if _, ok := slices.BinarySearch(wanted, g.PullRequest); ok {
+				appendGroupAt(&v, g, r.BaseBranch, at)
+			}
+		}
+	}
+	return v, nil
+}
+
+func (f *Feed) repositoryAt(i int, at time.Time) View {
+	selected := f.repos[i]
+	r, index := selected.record, &f.views[i]
+	v := View{Repo: selected.name, At: at.UTC(), BaseBranch: r.BaseBranch,
+		PullRequests: []PullRequest{}, MergeGroups: []MergeGroup{}, MissingAncestors: f.window.MissingAncestors, Missing: unsupported()}
+	if r.BaseBranch == "" {
+		v.Missing = append(v.Missing, Missing{"base_branch", "not recorded"})
+	}
+	// BaseAt is the window's canonical reader: it selects the last commit merged by at that is
+	// on the recorded default branch, and skips every commit labeled with another branch. It
+	// also accepts a commit that names no branch. Such a selection is the only one that fails
+	// the check below, and its SHA stays missing: the record does not say the commit is on the
+	// default branch. No earlier commit is searched for in its place, and no branch is inferred.
+	place := r.BaseAt(r.BaseBranch, at)
+	if place < 0 {
+		v.Missing = append(v.Missing, Missing{"base_sha", "no default-branch base commit observed by this moment"})
+	} else if c := r.BaseCommits[place]; r.BaseBranch == "" || c.Branch != r.BaseBranch {
+		v.Missing = append(v.Missing, Missing{"base_sha", "the selected base commit names no branch"})
+	} else if v.BaseSHA = r.BaseSHA(place); v.BaseSHA == "" {
+		v.Missing = append(v.Missing, Missing{"base_sha", "base commit SHA not recorded"})
+	}
+	v.Unreadable = index.unreadable
+	if len(v.Unreadable) > 0 {
+		v.Missing = append(v.Missing, Missing{"unreadable_inputs", "see unreadable; entries have no observation time"})
+	}
+	return v
+}
+
+func (f *Feed) appendPullAt(v *View, p *window.PullRequest, base string, at time.Time, issues map[string]*Issue) {
+	if !p.Created.IsZero() && p.Created.After(at) {
+		return
+	}
+	v.PullRequests = append(v.PullRequests, f.pullAt(p, base, at, issues))
+}
+
+func appendGroupAt(v *View, g *window.MergeGroup, base string, at time.Time) {
+	if observed(g.Start, at) {
+		v.MergeGroups = append(v.MergeGroups, groupAt(g, base, at))
+	}
 }
 
 // groupAt projects an observed group. Its end and conclusion appear only from the recorded end.

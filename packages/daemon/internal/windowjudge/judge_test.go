@@ -338,11 +338,6 @@ func TestSnapshotSkipsUncreatedPullsOutsideQueueAndWaiting(t *testing.T) {
 				if len(in.PullRequests) != 0 || len(missing) != 0 {
 					t.Fatalf("uncreated pull was included: %+v, missing=%v", in, missing)
 				}
-				if !row.workAt.IsZero() && !row.workAt.Equal(row.at) {
-					if _, held := r.views[repository].entries[row.workAt]; held {
-						t.Fatal("skipped pull triggered a reached-moment projection")
-					}
-				}
 				return
 			}
 			if len(in.PullRequests) != 1 || in.PullRequests[0].Number != 20 || in.PullRequests[0].Queued != row.queued {
@@ -360,158 +355,107 @@ func TestSnapshotSkipsUncreatedPullsOutsideQueueAndWaiting(t *testing.T) {
 	}
 }
 
-func TestViewAtCachesProjectionsAndMissingObservations(t *testing.T) {
-	t.Parallel()
-	w := fixture(t, "merge-window")
-	r := &Rule{}
-	if err := r.ObserveWindow(&w); err != nil {
-		t.Fatal(err)
-	}
-	at := moment(t, "10:45:00")
-	first := r.viewAt(repository, at)
-	if first == nil {
-		t.Fatal("recorded repository has no projection")
-	}
-	feed := r.feeds[repository]
-	r.feeds[repository] = nil
-	if got := r.viewAt(repository, at.In(time.FixedZone("offset", 3600))); got != first {
-		t.Fatal("repeated moment did not reuse its projection")
-	}
-	missingAt := at.Add(time.Nanosecond)
-	if got := r.viewAt(repository, missingAt); got != nil {
-		t.Fatal("missing feed supplied a projection")
-	}
-	if got, held := r.views[repository].entries[missingAt]; !held || got != nil {
-		t.Fatal("missing projection was not cached")
-	}
-	r.feeds[repository] = feed
-	if got := r.viewAt(repository, missingAt); got != nil {
-		t.Fatal("cached missing observation was projected again")
-	}
-	if got := r.viewAt(repository, missingAt.Add(time.Nanosecond)); got == nil {
-		t.Fatal("uncached moment did not read the restored feed")
-	}
-	if got := r.viewAt("acme/missing", at); got != nil {
-		t.Fatal("repository borrowed another repository's cached projection")
-	}
-	if err := r.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if r.views != nil || r.created != nil {
-		t.Fatal("Close retained cached projections or creation times")
-	}
-}
-
-func TestViewCacheStaysBoundedAcrossManyMoments(t *testing.T) {
+func TestSnapshotProjectsOnlyTheKeptPullsOncePerMoment(t *testing.T) {
 	t.Parallel()
 	w := fixture(t, "merge-window")
 	repo := w.Repositories[repository]
 	repo.BaseCommits[0].Branch = "main"
 	repo.BaseCommits = append(repo.BaseCommits, window.BaseCommit{At: moment(t, "11:00:00"), Branch: "main", SHA: "later-base"})
-	w.Issues["ACME-2"].ResolvedPriority = []window.ResolvedAt{
-		{At: w.From, Priority: "P1"},
-		{At: moment(t, "11:10:00"), Priority: "invalid"},
-		{At: moment(t, "12:00:00"), Priority: "P0"},
-	}
+	repo.PullRequests[0].Heads = append(repo.PullRequests[0].Heads, window.PRHead{At: moment(t, "11:10:00"), SHA: "h0000010", Tip: "h0000010", MergeBase: "later-base"})
+	repo.PullRequests = append(repo.PullRequests,
+		window.PullRequest{Number: 10, Issue: "ACME-1", State: "open", Base: "release", Created: moment(t, "10:25:00"),
+			Heads: []window.PRHead{{At: moment(t, "10:25:00"), SHA: "h-duplicate", Tip: "h-duplicate", MergeBase: "b0000001"}}},
+		window.PullRequest{Number: 30, Issue: "ACME-1", State: "open", Base: "main", Created: moment(t, "10:25:00"),
+			Heads: []window.PRHead{
+				{At: moment(t, "10:25:00"), SHA: "h0000030a", Tip: "h0000030a", MergeBase: "b0000001"},
+				{At: moment(t, "11:10:00"), SHA: "h0000030b", Tip: "h0000030b", MergeBase: "later-base"},
+			}},
+		window.PullRequest{Number: 40, Issue: "ACME-1", State: "open", Base: "main", Created: moment(t, "10:25:00"),
+			Heads: []window.PRHead{{At: moment(t, "10:25:00"), SHA: "h0000040", Tip: "h0000040", MergeBase: "b0000001"}}},
+		window.PullRequest{Number: 50, Issue: "ACME-1", State: "open", Base: "main", Created: moment(t, "10:25:00"),
+			Heads: []window.PRHead{{At: moment(t, "10:25:00"), SHA: "h0000050", Tip: "h0000050", MergeBase: "b0000001"}}},
+		window.PullRequest{Number: 60, Issue: "ACME-1", State: "open", Base: "main", Created: moment(t, "10:25:00"),
+			Heads: []window.PRHead{{At: moment(t, "10:25:00"), SHA: "h0000060", Tip: "h0000060", MergeBase: "b0000001"}}},
+	)
+	w.Issues["ACME-2"].ResolvedPriority = []window.ResolvedAt{{At: w.From, Priority: "P1"}, {At: moment(t, "11:10:00"), Priority: "P0"}}
 	r := &Rule{}
 	if err := r.ObserveWindow(&w); err != nil {
 		t.Fatal(err)
 	}
-	checkBound := func() {
-		t.Helper()
-		cache := r.views[repository]
-		if len(cache.entries) > maxCachedViews || len(cache.order) != len(cache.entries) || cap(cache.order) > maxCachedViews {
-			t.Fatalf("cache entries/order/capacity = %d/%d/%d; limit %d", len(cache.entries), len(cache.order), cap(cache.order), maxCachedViews)
+	at, later := moment(t, "10:45:00"), moment(t, "11:15:00")
+	pulls := []sim.QueuePull{
+		{Number: 30, Head: "h0000030b", WorkAt: later.In(time.FixedZone("offset", 3600))},
+		{Number: 10, Head: "h0000001"},
+		{Number: 50, Head: "h0000050", Merged: true},
+		{Number: 20, Head: "h0000004", WorkAt: later},
+	}
+	q := sim.Queue{Repo: repository, Waiting: []sim.QueueEntry{{PullRequest: 20}}}
+	in, missing := r.snapshot(q, pulls, nil, at)
+	if in.ReadAt == nil || !in.ReadAt.Equal(at) || in.BaseSHA != "b0000001" || in.DefaultBranch != "main" {
+		t.Fatalf("repository facts did not come from entry moment: %+v", in)
+	}
+	var numbers []int
+	for _, p := range in.PullRequests {
+		numbers = append(numbers, p.Number)
+	}
+	if !slices.Equal(numbers, []int{30, 10, 20}) {
+		t.Fatalf("pull order = %v; want [30 10 20]", numbers)
+	}
+	if in.PullRequests[0].FactsHead != "h0000030b" || in.PullRequests[1].FactsHead != "h0000001" || in.PullRequests[2].FactsHead != "h0000004" {
+		t.Fatalf("pulls did not get their own reached moments: %+v", in.PullRequests)
+	}
+	if in.PullRequests[1].BaseRef != "main" {
+		t.Fatalf("duplicate pull entry did not keep the first record: %+v", in.PullRequests[1])
+	}
+	if in.Issues["ACME-2"].Priority == nil || *in.Issues["ACME-2"].Priority != 0 {
+		t.Fatalf("reached issue priority = %+v; want P0", in.Issues["ACME-2"])
+	}
+	for _, excluded := range []int{40, 50} {
+		if _, held := missing[excluded]; held {
+			t.Fatalf("unkept pull #%d appeared in missing: %v", excluded, missing)
 		}
 	}
-	const moments = 2*maxCachedViews + 8
-	var latest *cachedView
-	for i := range moments {
-		at := w.From.Add(time.Duration(i) * 2 * time.Minute)
-		got := r.viewAt(repository, at)
-		if got == nil {
-			t.Fatalf("no projection at %v", at)
+
+	pullsWithErr := []sim.QueuePull{
+		{Number: 20, Head: "h0000004", WorkAt: later},
+		{Number: 60, Head: "h0000060", WorkAt: moment(t, "14:00:01")},
+		{Number: 10, Head: "h0000001"},
+	}
+	inErr, missingErr := r.snapshot(q, pullsWithErr, nil, at)
+	if inErr.ReadAt != nil {
+		t.Fatalf("out-of-reach pull kept ReadAt = %v", inErr.ReadAt)
+	}
+	numbers = numbers[:0]
+	for _, p := range inErr.PullRequests {
+		numbers = append(numbers, p.Number)
+	}
+	if !slices.Equal(numbers, []int{20, 60, 10}) {
+		t.Fatalf("pull order with errored moment = %v; want [20 60 10]", numbers)
+	}
+	if inErr.PullRequests[0].FactsHead != "h0000004" || inErr.PullRequests[1].FactsHead != "" || inErr.PullRequests[2].FactsHead != "h0000001" {
+		t.Fatalf("errored moment corrupted sibling pulls: %+v", inErr.PullRequests)
+	}
+	for _, field := range []string{"head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"} {
+		if !slices.Contains(missingErr[60], field) {
+			t.Errorf("errored pull missing = %v; want %s", missingErr[60], field)
 		}
-		projected, err := r.feeds[repository].At(at)
-		if err != nil || len(projected) != 1 {
-			t.Fatalf("feed at %v: %v, %d projections", at, err, len(projected))
+	}
+
+	missingIn, missingRepo := r.snapshot(sim.Queue{Repo: "acme/missing"}, []sim.QueuePull{{Number: 10, Head: "h0000001"}}, nil, at)
+	if missingIn.ReadAt != nil {
+		t.Fatalf("unrecorded repository kept ReadAt = %v", missingIn.ReadAt)
+	}
+	for _, field := range []string{"observation_coverage", "head_sha", "base_branch", "open", "issue_attribution_and_rank", "queue_head_sha"} {
+		if !slices.Contains(missingRepo[10], field) {
+			t.Errorf("unrecorded repository missing = %v; want %s", missingRepo[10], field)
 		}
-		want := &projected[0]
-		if got.baseBranch != want.BaseBranch || got.baseSHA != want.BaseSHA || !reflect.DeepEqual(got.missing, want.Missing) || len(got.pulls) != len(want.PullRequests) {
-			t.Fatalf("repository projection at %v = %+v; want %+v", at, got, want)
-		}
-		for _, p := range want.PullRequests {
-			expected := cachedPull{
-				headSHA: p.HeadSHA, recordedBase: p.RecordedBase, open: p.Open, merged: p.Merged,
-				missing: slices.Clone(p.Missing),
-			}
-			if p.Issue != nil {
-				facts, missing := issueFacts(p.Issue)
-				expected.issueKey, expected.issueFacts = p.Issue.Key, &facts
-				expected.missing = append(expected.missing, missing...)
-			}
-			if observed, held := got.pulls[p.Number]; !held || !reflect.DeepEqual(observed, expected) {
-				t.Fatalf("pull #%d at %v = %+v; want %+v", p.Number, at, observed, expected)
-			}
-		}
-		checkBound()
-		latest = got
 	}
-	cache := r.views[repository]
-	if len(cache.entries) != maxCachedViews {
-		t.Fatalf("cache has %d entries; want %d", len(cache.entries), maxCachedViews)
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if _, held := cache.entries[w.From]; held {
-		t.Fatal("oldest projection was not evicted")
+	if r.created != nil {
+		t.Fatal("Close retained creation times")
 	}
-	oldest := w.From.Add(time.Duration(moments-maxCachedViews) * 2 * time.Minute)
-	if !cache.order[0].Equal(oldest) {
-		t.Fatalf("oldest retained moment = %v; want %v", cache.order[0], oldest)
-	}
-	latestAt := w.From.Add(time.Duration(moments-1) * 2 * time.Minute)
-	if got := r.viewAt(repository, latestAt.In(time.FixedZone("offset", 3600))); got != latest {
-		t.Fatal("retained moment did not reuse its projection")
-	}
-	for i := range moments {
-		at := w.End().Add(time.Duration(i+1) * time.Second)
-		if got := r.viewAt(repository, at); got != nil {
-			t.Fatalf("outside-reach moment %v supplied a projection", at)
-		}
-		if got, held := cache.entries[at]; !held || got != nil {
-			t.Fatalf("outside-reach miss at %v was not cached", at)
-		}
-		checkBound()
-	}
-	if _, held := cache.entries[w.End().Add(time.Second)]; held {
-		t.Fatal("oldest missing projection was not evicted")
-	}
-	missingAt := w.From.Add(time.Nanosecond)
-	feed := r.feeds[repository]
-	r.feeds[repository] = nil
-	if got := r.viewAt(repository, missingAt); got != nil {
-		t.Fatal("missing feed supplied a projection")
-	}
-	r.feeds[repository] = feed
-	if got, held := cache.entries[missingAt]; !held || got != nil {
-		t.Fatal("missing-feed observation was not cached")
-	}
-	if got := r.viewAt(repository, missingAt); got != nil {
-		t.Fatal("cached miss was recomputed after the feed returned")
-	}
-	for i := range maxCachedViews {
-		at := w.From.Add(time.Duration(i) * time.Minute)
-		if got := r.viewAt(repository, at); got == nil {
-			t.Fatalf("eviction changed the projection at %v", at)
-		}
-		checkBound()
-	}
-	if _, held := cache.entries[missingAt]; held {
-		t.Fatal("oldest cached miss was not evicted")
-	}
-	if got := r.viewAt(repository, missingAt); got == nil {
-		t.Fatal("evicted miss was not recomputed from the restored feed")
-	}
-	checkBound()
 }
 
 // hookRule supplies optional hooks without changing the wrapped queue rule.
@@ -1117,7 +1061,7 @@ func TestConfigureGitDirsCleansPartialFailureAndCloseIsIdempotent(t *testing.T) 
 	if err := r.ConfigureGitDirs(map[string]string{"a/repo": source, "z/repo": filepath.Join(parent, "missing")}); err == nil {
 		t.Fatal("invalid second clone was accepted")
 	}
-	if r.scratchParent != "" || len(r.readers) != 0 || r.views != nil {
+	if r.scratchParent != "" || len(r.readers) != 0 {
 		t.Fatalf("partial failure kept owned resources: %+v", r)
 	}
 	if err := r.Close(); err != nil {
