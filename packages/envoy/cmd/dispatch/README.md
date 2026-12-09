@@ -3096,7 +3096,8 @@ A process that finds it held tries again
 - The embedding coverage pass (`embedqueue.Cover`, Search below) runs at start, with no lease, on a process with an embedder.
   Each step reads its table in primary-key order, at most 500 keys per statement, and changes the rows that need work in separate statements.
   A clean or locked window does not stop the walk or hide later work.
-  Changes that keep vectors limit HNSW inserts using the rows locked for that change, so a concurrent embed cannot exceed the statement's insert budget.
+  Changes that keep vectors limit HNSW inserts using each row's vector as the change reads it, and the update skips a row an embed gave a vector after that read, leaving it to the next pass, so a concurrent embed cannot exceed the statement's insert budget.
+  The repair of stale issue rows takes no row lock but its update's own: its statement reads `issues`, which no statement locks outside the owner lock's own code, and its update checks again on each row's newest version the content_hash it compares and the vector it weighed.
   A coverage pass that fails runs again whole every `identityRecheckInterval`, plus up to a tenth again, until it succeeds.
   After a coverage pass that succeeds, only its identity steps and the step that records issues' inputs (`recordIssueSources`) run again:
   at once when this process's queue first embeds successfully after the pass skipped the identity steps for a canary the embedder did not answer, and every `identityRecheckInterval` (10 minutes, plus up to a tenth again) for as long as the process runs, so a vector an old-configuration process commits during a roll is dropped, and the inputs of an issue edited since the run before are recorded, so the refresh of its state row stops building and hashing its text.
@@ -3228,7 +3229,8 @@ A failure is logged at ERROR and the process serves on, and a record that is gon
 Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
 it fills the coverage counts where no fill has ended, then folds the writes' delta rows into them every 10 s, plus up to 1 s, and recounts them, each recount starting 11 minutes less `coverageRecountTimeout` after the one before started (with a jitter while that bound is under a minute), so a write the triggers missed is counted within 11 minutes.
 Folds and base replacements take the counts advisory lock inside their short transactions.
-Window repairs, and the repairs of the document versions, results and handoffs, take transaction locks of their own, one fixed primary-key range at a time, so they do not hold up a fold for the full scan.
+Window repairs, and the repairs of the document versions, results and handoffs, each take the transaction lock of its own fixed primary-key range, so they do not hold up a fold for the full scan, and two processes' passes repair each range one after the other while they repair different ranges at once.
+A pass runs at most four of its transactions at once, each on a connection of the shared pool (`countsPassWorkers`, Search below).
 
 **The keyword fill** (`textversions.Run`) is a held duty, not a loop woken per pass, and it has none of the three shapes above.
 It writes `search_text_versions`, the keyword table of each past version of the searchable text, from the event log (Search, below).
@@ -6844,14 +6846,17 @@ It first refreshes stale issue state rows and recounts the issue and the compone
 The component is counted whole: an import replaces a source's components, one for each of at most 1,000 notes, so `components` does not grow with time.
 Window kinds use `search_coverage_window_parts`, an insert-only ledger of each class's effects in each of 256 fixed id ranges per kind.
 The embeddings triggers write the ledger and the original delta rows in the writer's transaction, taking no row lock on a shared counter.
-Each repair counts one range through `embeddings_pkey` and replaces only that range's visible ledger rows, at one snapshot and under a separate advisory lock.
+Each repair counts one range through `embeddings_pkey` and replaces only that range's visible ledger rows, at one snapshot and under that range's own advisory lock, which it takes before it counts, so its snapshot follows the commit of any earlier repair of the range, another process's included, and two repairs of one range never both count it.
 An open writer's row changes and ledger inserts are both invisible to that snapshot: its inserts survive the repair and apply when it commits.
 Thus every repaired range follows triggered writes regardless of when they commit, and a pass that repairs every range also follows writes made with triggers disabled.
 The document versions, the results and the handoffs use `search_coverage_row_parts` the same way, an insert-only ledger of each kind's row effects in each of 256 ranges of its table's uuid primary key:
 `artifact_versions`, `check_results` and `handoffs` gain a row with every version, run result or handoff written and keep it, and one count of the whole of `artifact_versions` ran past the 3.5-second budget below at 865,656 versions.
-Their insert and delete triggers write that ledger beside the delta rows, and each repair counts one range through the table's primary key and replaces that range's visible ledger rows at one snapshot, under an advisory lock of its own.
+Their insert and delete triggers write that ledger beside the delta rows, and each repair counts one range through the table's primary key and replaces that range's visible ledger rows at one snapshot, under that range's own advisory lock.
 The ids are random uuids (`gen_random_uuid()`), so a range holds about 1/256 of its table: 2,353 versions on average at production's 602,385, and 3,381 at the 865,656 of `coverage-scale.sh`'s scale 4.
-A failed range is retried once; a second failure ends the pass without reconciliation or a completed-fill marker.
+A pass runs at most four of its transactions at once (`countsPassWorkers`), each on a connection of the shared pool: the refresh's batches of at most 10 issues, each page of stale issues found before its batches start, and then the 1,792 range repairs, the window kinds' first.
+Each holds its connection for one transaction of at most 4 seconds and takes no other connection while it holds it, so a pass holds at most four of the shared pool's 63 connections at once, and at most four of the database's backends work for it.
+The issue and the component are recounted once every refresh has ended, and the reconciliation below runs once every range repair has ended.
+A failed range is retried once; a second failure stops the pass from starting another transaction, and once the ones it started have ended the pass ends without reconciliation or a completed-fill marker.
 After all 1,792 range transactions commit, 1,024 of the window kinds and 768 of the three row kinds, one short reconciliation takes the counts lock, replaces the base of those seven kinds with their ledgers' sums and deletes their visible deltas at the same snapshot.
 A fold cannot overlap that base replacement, while writers still insert ledger and delta rows together; base plus visible deltas therefore remains exact.
 The reconciliation first takes `ACCESS SHARE` on `artifact_versions`, `embeddings`, `check_results` and `handoffs`, so a truncate cannot clear a ledger between its snapshot and its base writes.
@@ -6865,7 +6870,7 @@ The log names the fill's start and its end with its length (`coverage counts fil
 Each window repair pass logs one `window coverage ledger repair summary` with `complete`, `parts_with_drift`, `empty_parts_with_drift` and `drift_by_class`.
 The class totals include kind, model, matched and dead, the number of drifting parts, the signed `drift_items` and separate `added_items` and `removed_items`, so opposite drifts cannot cancel out of the record.
 An incomplete pass's summary covers only its committed repairs and sets `complete=false`.
-Per-part, per-class `window coverage ledger repaired` WARNs are kept only for parts that held ledger rows before their repair.
+Per-part, per-class `window coverage ledger repaired` WARNs are kept only for parts that held ledger rows before their repair, each logged as its part's repair commits.
 The first pass after the window-ledger migration fills empty parts and records all their drift in the summary instead of warning for every part.
 The row repairs log no drift of their own.
 

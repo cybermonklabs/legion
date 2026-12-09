@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The embedding coverage pass's repair of stale issue rows no longer locks the rows `for update` in
+  the statement that reads their issues' titles. Its update takes the row lock it needs, and it
+  skips a row that a commit gave a vector after the statement read it, leaving it to the next pass,
+  so a statement still makes at most four HNSW inserts; a row whose text a trigger rewrote
+  meanwhile is still skipped as before.
+time: 2026-12-09T14:14:40Z
+custom:
+    Issue: LINUX-2878

@@ -189,11 +189,12 @@ var issueTextHash = contentHash(issueText)
 // it was found at (seen, null where change takes none) and a vector flag used to size changes.
 //
 // change tests again what made each key owed. Its parameters are all of the step's own, then the
-// keys and, where seen, their original content_hash values. A change that keeps vectors locks and
-// weighs the rows before updating them (retainedVectorChange). It also takes statementInserts and
+// keys and, where seen, their original content_hash values. A change that keeps vectors weighs
+// the rows before updating them (retainedVectorChange). It also takes statementInserts and
 // hnswInserts(kind), and returns the number changed and the first key past that insert budget.
-// The next change resumes at that key, using the same original hashes. This weighs the locked
-// row's vector, not an earlier snapshot's: a worker may commit a vector between find and change.
+// The next change resumes at that key, using the same original hashes. This weighs each row's
+// vector as the change reads it, and its update checks it again on the row's newest version, not
+// the find's: a worker may commit a vector between find and change, or during the change.
 // A change that clears vectors, or writes no embeddings, takes the window's keys in one statement.
 type coverStatement struct {
 	find     string
@@ -239,23 +240,28 @@ func issuesWindow(limit, after, first string) string {
 		order by i.key limit ` + limit
 }
 
-// retainedVectorChange renders a change that keeps vectors. locked selects the candidate rows,
-// locked before their vector flags are read, as (kind, id, vector, ...); budget and weight are
-// the parameters for statementInserts and hnswInserts(kind). The update's SET and any additional
-// predicate use the weighed row w. A locked row beyond the budget is not changed; the result
-// returns its first key so the next statement resumes there. Rows skipped by locked's SKIP LOCKED
-// are left for the next pass. Locking never replaces a repair's original seen hash.
-func retainedVectorChange(locked, set, guard, budget, weight string) string {
+// retainedVectorChange renders a change that keeps vectors. candidates selects the rows to change,
+// as (kind, id, vector, ...) in id order; budget and weight are the parameters for statementInserts
+// and hnswInserts(kind). The update's SET and any additional predicate use the weighed row w. A
+// row beyond the budget is not changed; the result returns its first key so the next statement
+// resumes there. The update changes a row only where its newest version holds a vector only if
+// the weighed one did (w.vector or e.embedding is null): under READ COMMITTED an update that meets
+// a row committed after the statement's snapshot checks its WHERE again against that newest
+// version, so a row a worker gave a vector after the snapshot, which the budget did not weigh, is
+// left for the next pass. A candidates select that locks its rows (for update skip locked) reads
+// their newest versions already; rows it skips are left for the next pass. Never replaces a
+// repair's original seen hash.
+func retainedVectorChange(candidates, set, guard, budget, weight string) string {
 	return `
-	with locked as materialized (` + locked + `),
+	with candidates as materialized (` + candidates + `),
 	weighed as materialized (
-		select locked.*, sum(case when vector then ` + weight + ` else 0 end) over (order by id) as inserts
-		from locked
+		select candidates.*, sum(case when vector then ` + weight + ` else 0 end) over (order by id) as inserts
+		from candidates
 	),
 	changed as (
 		update embeddings e set ` + set + `
 		from weighed w
-		where e.kind = w.kind and e.id = w.id and w.inserts <= ` + budget + guard + `
+		where e.kind = w.kind and e.id = w.id and w.inserts <= ` + budget + ` and (w.vector or e.embedding is null)` + guard + `
 		returning 1
 	)
 	select (select count(*) from changed),
@@ -295,9 +301,20 @@ var insertMissingIssues = coverStatement{
 // update writes only where the row still holds seen and is still stale. Under READ COMMITTED an
 // update that finds its row changed since the statement's snapshot re-checks its WHERE against the
 // newest version, so a trigger write committing after the find or the update's read makes the
-// update skip that row, keeping the trigger's text, hash, claim and counters. The change locks
-// only rows still holding the find's original seen hash; it never replaces seen with the newest
-// row's hash. A repaired row keeps its vector, weighed after that lock (retainedVectorChange).
+// update skip that row, keeping the trigger's text, hash, claim and counters. It never replaces
+// seen with the newest row's hash. A repaired row keeps its vector, weighed within the statement's
+// HNSW insert budget (retainedVectorChange).
+//
+// The change takes no row lock but its update's own, FOR NO KEY UPDATE, since it changes no key
+// column of embeddings, and it locks no issue: its select reads the issues' titles, and a
+// statement that reads issues, artifacts or projects takes no row lock at all outside the owner
+// lock's own code (api's TestNoForUpdateOnOwnerTables). The rows it must keep stable are the
+// embeddings rows it writes, from its weighing to its write: their content_hash, the swap's
+// guard, and whether they hold a vector, the budget's weight. Its update reads both again on the
+// newest version of each row (the guard and retainedVectorChange's vector test), so a row a
+// commit changed since the snapshot is skipped rather than written past either, and the issue
+// rows it reads need no lock, since a write of an issue's text with its trigger on rewrites the
+// row's content_hash, and one with its trigger off is the next pass's to repair.
 var repairStaleIssues = coverStatement{
 	find: coverFind(issuesWindow("$2", "$3", "$4"), `
 		select e.id as key, e.content_hash as seen, e.embedding is not null as vector
@@ -311,8 +328,7 @@ var repairStaleIssues = coverStatement{
 		join (`+issueRows("issues i", `i.key = any($2::text[])`)+`) item on item.id = found.id
 		join embeddings e on e.kind = $1::text and e.id = found.id
 		where e.content_hash = found.seen and e.content_hash <> item.hash
-		order by e.id
-		for update of e`, `
+		order by e.id`, `
 		text_snapshot = w.text, content_hash = w.hash, attempt_count = 0,
 		confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
 		pending_since = now()`, ` and e.content_hash = w.seen`, "$4", "$5"),
@@ -618,9 +634,9 @@ func (s coverStatement) read(ctx context.Context, q coverQuerier, own []any, lim
 	return window, nil
 }
 
-// changeEnd sizes a change using the find's vector flags, so a normal change locks only the rows
+// changeEnd sizes a change using the find's vector flags, so a normal change takes only the rows
 // it can update within the HNSW insert budget. These flags are hints: retainedVectorChange checks
-// the budget again using the locked rows, in case a worker has committed a vector since the find.
+// the budget again on the rows it reads, in case a worker has committed a vector since the find.
 func (window coverWindow) changeEnd(start int, kind string) int {
 	inserts := 0
 	for i := start; i < len(window.keys); i++ {
