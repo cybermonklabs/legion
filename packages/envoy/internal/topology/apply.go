@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // Change is one change Apply made to the hub: a stream or a consumer it made (Field ""), or a field
@@ -33,8 +34,7 @@ func (c Change) String() string {
 // Refusal is a difference Apply leaves as the hub holds it, sending no request for it, and the
 // reason: a byte limit, a message limit, a per-subject message limit, an age or a replica count
 // above the declared one, which a lower value would cut; a change of retention, which could delete
-// stored messages; a change nats-server makes on no update; or, in the fresh consumer-name mode,
-// any field of a declared consumer, to which Apply then sends no create or update.
+// stored messages; or a change nats-server makes on no update.
 type Refusal struct {
 	Difference
 	// Reason is why Apply leaves the difference.
@@ -46,9 +46,15 @@ func (r *Refusal) Error() string {
 	return r.Difference.String() + ": " + r.Reason
 }
 
-// Apply makes, through js, each stream of stores and each declared consumer that the hub lacks, a
-// stream before its consumers, and returns one change for each it made. For a stream or consumer
-// the hub holds, it compares the fields Check compares (streamFields, consumerFields), and where
+// ConsumerUpdater updates an existing consumer and never creates a missing one.
+// jetstream.JetStream supplies the server-enforced update action.
+type ConsumerUpdater interface {
+	UpdateConsumer(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error)
+}
+
+// Apply makes, through js, each stream of stores and, in fixed mode, each declared consumer the hub
+// lacks, a stream before its consumers, and returns one change for each it made. For a stream or
+// consumer the hub holds, it compares the fields Check compares (streamFields, consumerFields), and where
 // some field differs that Apply may set, it sends one update: the hub's configuration, which keeps
 // every field the server sets, with the declared value of each such field, one change for each.
 // It raises a limit or a replica count below the declared one, sets the subjects, the discard
@@ -68,21 +74,18 @@ func (r *Refusal) Error() string {
 // deletes nothing, and where nothing differs it sends no request but the reads. Any other error
 // ends it at once, with the changes it made so far. ctx bounds each request.
 //
-// In the fixed consumer-name mode (FixedNames) it works on consumers as above. In the fresh mode
-// (FreshNames) it makes no declared consumer and sends no consumer request but the reads: it never
-// makes one under its declared name, whether it just made the consumer's stream or the hub held
-// it, since a creator in that mode never makes a consumer again under its old name, and Dispatch
-// makes its durable under a fresh name. A declared consumer the hub holds under its declared name
-// it compares as above, and returns each field that differs as a Refusal, sending no update:
-// nats.go v1.55.0's JetStreamContext.UpdateConsumer sends no update action
-// (createConsumerRequest, jsm.go:432-435), so nats-server takes it as a create-or-update, which
-// would make the consumer again under its declared name were it deleted between the read and the
-// update.
-func Apply(ctx context.Context, js nats.JetStreamContext, stores []Store, names ConsumerNames) ([]Change, error) {
+// Existing consumers are updated only through updater, in both naming modes. Its update-only
+// action cannot recreate a consumer that vanished after the read: Apply reports that outcome and
+// makes nothing under its name. The next fresh-mode Check reports the missing durable as owed.
+// In the fresh consumer-name mode (FreshNames), Apply never creates a declared consumer, whether
+// it just made the consumer's stream or the hub held it already: Dispatch makes its durable under
+// a fresh name. In fixed mode (FixedNames), js creates a declared consumer that the read found
+// missing.
+func Apply(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, stores []Store, names ConsumerNames) ([]Change, error) {
 	var changes []Change
 	var refusals []error
 	for _, store := range stores {
-		made, refused, err := applyStore(ctx, js, store, names)
+		made, refused, err := applyStore(ctx, js, updater, store, names)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -94,7 +97,7 @@ func Apply(ctx context.Context, js nats.JetStreamContext, stores []Store, names 
 
 // applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
 // the differences it refused, and the error that ended it.
-func applyStore(ctx context.Context, js nats.JetStreamContext, store Store, names ConsumerNames) ([]Change, []error, error) {
+func applyStore(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, store Store, names ConsumerNames) ([]Change, []error, error) {
 	name := store.Name()
 	declared := store.Config()
 	info, err := js.StreamInfo(name, nats.Context(ctx))
@@ -126,7 +129,7 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, store Store, name
 		}
 	}
 	for _, consumer := range store.Consumers {
-		made, refused, err := applyConsumer(ctx, js, name, update.Replicas, consumer, names)
+		made, refused, err := applyConsumer(ctx, js, updater, name, update.Replicas, consumer, names)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -138,7 +141,7 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, store Store, name
 
 // applyConsumer is Apply's work on one declared consumer of the stream named stream, which holds
 // streamReplicas copies, in the consumer-name mode names.
-func applyConsumer(ctx context.Context, js nats.JetStreamContext, stream string, streamReplicas int, consumer Consumer, names ConsumerNames) ([]Change, []error, error) {
+func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, stream string, streamReplicas int, consumer Consumer, names ConsumerNames) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
 	info, err := js.ConsumerInfo(stream, durable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
@@ -155,26 +158,46 @@ func applyConsumer(ctx context.Context, js nats.JetStreamContext, stream string,
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
 	}
 	f := consumerFields(consumer.Config, info.Config, streamReplicas)
-	if names == FreshNames {
-		f.refuseAll(freshNamesUpdate)
-	}
 	update := info.Config
 	changes, refusals := setFields(f, stream, durable, &update)
 	if len(changes) > 0 {
-		if _, err := js.UpdateConsumer(stream, &update, nats.Context(ctx)); err != nil {
+		if _, err := updater.UpdateConsumer(ctx, stream, consumerUpdate(update)); err != nil {
+			if errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
+				return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
+			}
 			return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
 		}
 	}
 	return changes, refusals, nil
 }
 
-// refuseAll refuses each field of f that Apply would set, for the reason refused, so that Apply
-// sends no update for any of them; a field already refused keeps its own reason.
-func (f fields[C]) refuseAll(refused string) {
-	for i := range f {
-		if f[i].refused == "" {
-			f[i].refused = refused
-		}
+// consumerUpdate maps every field of nats.go v1.55.0's legacy ConsumerConfig to the same wire field
+// in jetstream.ConsumerConfig, including the fields Check ignores and the defaults the hub filled
+// in. The synchronous update can reuse the configuration's slices, map and start-time pointer.
+// DeliverPolicy and ReplayPolicy have the same numeric values in both APIs; AckPolicy's explicit
+// and none values are reversed, while all and flow-control keep their values.
+func consumerUpdate(c nats.ConsumerConfig) jetstream.ConsumerConfig {
+	ack := jetstream.AckPolicy(c.AckPolicy)
+	switch c.AckPolicy {
+	case nats.AckNonePolicy:
+		ack = jetstream.AckNonePolicy
+	case nats.AckExplicitPolicy:
+		ack = jetstream.AckExplicitPolicy
+	}
+	return jetstream.ConsumerConfig{
+		Durable: c.Durable, Name: c.Name, Description: c.Description,
+		DeliverPolicy: jetstream.DeliverPolicy(c.DeliverPolicy),
+		OptStartSeq:   c.OptStartSeq, OptStartTime: c.OptStartTime,
+		AckPolicy: ack, AckWait: c.AckWait,
+		MaxDeliver: c.MaxDeliver, BackOff: c.BackOff,
+		FilterSubject: c.FilterSubject, FilterSubjects: c.FilterSubjects,
+		ReplayPolicy: jetstream.ReplayPolicy(c.ReplayPolicy), RateLimit: c.RateLimit,
+		SampleFrequency: c.SampleFrequency, MaxWaiting: c.MaxWaiting, MaxAckPending: c.MaxAckPending,
+		FlowControl: c.FlowControl, IdleHeartbeat: c.Heartbeat, HeadersOnly: c.HeadersOnly,
+		MaxRequestBatch: c.MaxRequestBatch, MaxRequestExpires: c.MaxRequestExpires, MaxRequestMaxBytes: c.MaxRequestMaxBytes,
+		DeliverSubject: c.DeliverSubject, DeliverGroup: c.DeliverGroup,
+		InactiveThreshold: c.InactiveThreshold, Replicas: c.Replicas, MemoryStorage: c.MemoryStorage,
+		Metadata: c.Metadata,
 	}
 }
 

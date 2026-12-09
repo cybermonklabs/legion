@@ -181,7 +181,6 @@ const (
 	pushOrPull        = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy  = "nats-server changes no consumer's ack policy in place"
 	changedConsumer   = "nats-server changes no consumer's storage in place"
-	freshNamesUpdate  = "Apply sends no consumer create or update in the fresh consumer-name mode: nats.go's consumer update is a create-or-update, which would make the consumer again under its declared name were it deleted meanwhile"
 )
 
 // streamFields are the fields of step 6 of the table's rules in which deployed, a stream's

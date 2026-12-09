@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -93,7 +94,9 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
 	if prepare {
-		_, err := topology.Apply(testwait.Context(t), js, topology.Declared(), topology.FixedNames)
+		updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
+		require.NoError(t, err)
+		_, err = topology.Apply(testwait.Context(t), js, updater, topology.Declared(), topology.FixedNames)
 		require.NoError(t, err)
 		h.settle(t, topology.FixedNames)
 	}

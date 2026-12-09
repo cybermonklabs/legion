@@ -112,8 +112,8 @@ type Consumer struct {
 
 // ConsumerNames is the consumer-name mode Apply and Check run in: how the consumer creators of the
 // hub name the consumers they make, which the topology commands read from ENVOY_CONSUMER_NAMES as
-// those creators do. It has exactly two values: FixedNames, its zero value and the mode while
-// ENVOY_CONSUMER_NAMES is unset, and FreshNames.
+// those creators do. Both modes update existing declared consumers only in place. It has exactly
+// two values: FixedNames, its zero value and the mode while ENVOY_CONSUMER_NAMES is unset, and FreshNames.
 type ConsumerNames bool
 
 const (
@@ -124,8 +124,8 @@ const (
 	// it, and never makes a consumer again under its old name, as INFRA-4015's approved
 	// R-fresh-name requires. Dispatch then makes its durable itself, as
 	// DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply makes no declared
-	// consumer and sends no consumer create or update, and Check owes a declared consumer the hub
-	// lacks to Dispatch (Owed) rather than counting it a difference.
+	// consumer. It only updates an existing one in place, never recreating one that vanishes.
+	// Check owes a declared consumer the hub lacks to Dispatch (Owed) rather than counting it a difference.
 	FreshNames ConsumerNames = true
 )
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -127,7 +128,12 @@ func CommandWithEnv(ctx context.Context, args []string, stdout, stderr io.Writer
 		return 1
 	}
 	if word == "apply" {
-		changes, err := topology.Apply(work, js, topology.Declared(), names)
+		updater, err := jetstream.New(conn)
+		if err != nil {
+			printErrors(stderr, program, err)
+			return 1
+		}
+		changes, err := topology.Apply(work, js, updater, topology.Declared(), names)
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}

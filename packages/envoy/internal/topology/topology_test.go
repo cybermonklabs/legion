@@ -1,6 +1,7 @@
 package topology_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -270,6 +271,8 @@ type hub struct {
 	// js is the topology's connection's JetStream context. Its connection is to member 0, where
 	// the write watch listens (watchWrites).
 	js nats.JetStreamContext
+	// updater sends update-only consumer requests on the same connection as js.
+	updater topology.ConsumerUpdater
 	// admin is the test's own JetStream context, through which it makes the state it starts from
 	// and reads what the topology made.
 	admin nats.JetStreamContext
@@ -279,7 +282,17 @@ type hub struct {
 func startHub(t *testing.T) *hub {
 	t.Helper()
 	cluster := testnats.FileStoreLimit(fileStoreLimit).StartCluster(t, 3)
-	return &hub{cluster: cluster, js: jetStreamOn(t, cluster.Servers[0].URL()), admin: jetStreamOn(t, cluster.URL())}
+	conn := testnats.Connect(t, cluster.Servers[0].URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open update-only JetStream: %v", err)
+	}
+	return &hub{cluster: cluster, js: js, updater: updater, admin: jetStreamOn(t, cluster.URL())}
 }
 
 // jetStreamOn is a JetStream context of a connection of its own to url, closed when t ends.
@@ -303,7 +316,7 @@ func (h *hub) apply(t *testing.T, stores []topology.Store) ([]topology.Change, e
 // applyIn applies stores to the hub in the consumer-name mode names.
 func (h *hub) applyIn(t *testing.T, stores []topology.Store, names topology.ConsumerNames) ([]topology.Change, error) {
 	t.Helper()
-	return topology.Apply(testwait.Context(t), h.js, stores, names)
+	return topology.Apply(testwait.Context(t), h.js, h.updater, stores, names)
 }
 
 // applied applies stores to the hub, fails t on an error, and waits until every member answers
@@ -1114,6 +1127,13 @@ func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 		t.Fatalf("after the fresh-mode apply %s holds the consumers %v, want none", topology.CIRevisionsStream, consumers)
 	}
 
+	watch := h.watchWrites(t)
+	changes, err = h.applyIn(t, topology.Declared(), topology.FreshNames)
+	if err != nil || len(changes) > 0 {
+		t.Fatalf("a second fresh-mode apply returned changes %v and error %v, want neither", changes, err)
+	}
+	watch.requireNone(t, "a fresh-mode apply with every declared consumer missing")
+
 	differences, owed := h.checkIn(t, topology.Declared(), topology.FreshNames)
 	if len(differences) > 0 {
 		t.Fatalf("Check in the fresh mode returned the differences %v, want none", differences)
@@ -1142,11 +1162,9 @@ func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 	h.settle(t, []topology.Store{row})
 }
 
-// In the fresh consumer-name mode Check compares a durable of the fixed name that the hub holds
-// field by field, as in the fixed mode: one the admin made with the row's settings differs in
-// nothing and is owed to no one, and one it made with an ack wait of 1 minute differs in that field
-// alone. Apply in the fresh mode leaves that ack wait as the hub holds it: it returns the field as
-// its one refusal, sends no request, and the durable keeps 1 minute.
+// In the fresh consumer-name mode Check compares an existing fixed-name durable as in the fixed
+// mode. Apply reconciles a differing ack wait in place, keeping the consumer's creation time and
+// every other setting, and Check then reports neither a difference nor an owed consumer.
 func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 	t.Parallel()
 	t.Run("the row's settings", func(t *testing.T) {
@@ -1163,7 +1181,15 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 	t.Run("an ack wait of 1 minute", func(t *testing.T) {
 		t.Parallel()
 		h := startHub(t)
-		h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
+		h.durableMade(t, func(c *nats.ConsumerConfig) {
+			c.AckWait = time.Minute
+			c.Description = "kept through an in-place update"
+			c.MaxWaiting, c.MaxAckPending = 17, 23
+			c.MaxRequestBatch, c.MaxRequestMaxBytes = 31, 4096
+			c.MaxRequestExpires = time.Minute
+			c.HeadersOnly = true
+			c.Metadata = map[string]string{"topology-test": "kept"}
+		})
 		watch := h.watchWrites(t)
 		differences, owed := h.checkIn(t, []topology.Store{revisionsRow(t)}, topology.FreshNames)
 		watch.requireNone(t, "Check in the fresh mode")
@@ -1178,19 +1204,89 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 			t.Fatalf("Check in the fresh mode returned the differences %v, want exactly %v", differences, want)
 		}
 
+		before, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
+		if err != nil {
+			t.Fatalf("read the durable before Apply: %v", err)
+		}
 		changes, err := h.applyIn(t, []topology.Store{revisionsRow(t)}, topology.FreshNames)
-		watch.requireNone(t, "Apply in the fresh mode")
-		var refusal *topology.Refusal
-		if !errors.As(err, &refusal) || refusal.Difference != want || err.Error() != refusal.Error() {
-			t.Fatalf("Apply in the fresh mode returned the error %v, want one refusal of %v", err, want)
+		if err != nil {
+			t.Fatalf("Apply in the fresh mode: %v", err)
 		}
-		if len(changes) > 0 {
-			t.Fatalf("Apply in the fresh mode returned the changes %v with its refusal, want none", changes)
+		wantChange := topology.Change{
+			Stream: want.Stream, Consumer: want.Consumer, Field: want.Field,
+			From: want.Deployed, To: want.Declared,
 		}
-		if held := h.consumer(t, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable).AckWait; held != time.Minute {
-			t.Fatalf("after the fresh-mode apply the durable's ack wait is %s, want it kept at 1m0s", held)
+		if !slices.Equal(changes, []topology.Change{wantChange}) {
+			t.Fatalf("Apply in the fresh mode returned %v, want only %v", changes, wantChange)
+		}
+		after, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
+		if err != nil {
+			t.Fatalf("read the durable after Apply: %v", err)
+		}
+		if !after.Created.Equal(before.Created) {
+			t.Fatalf("Apply recreated the durable: created at %s before, %s afterwards", before.Created, after.Created)
+		}
+		wantConfig := before.Config
+		wantConfig.AckWait = revisionsRow(t).Consumers[0].Config.AckWait
+		if !reflect.DeepEqual(after.Config, wantConfig) {
+			t.Fatalf("after Apply the durable holds %+v, want the row's ack wait with every other field kept: %+v", after.Config, wantConfig)
+		}
+		differences, owed = h.checkIn(t, []topology.Store{revisionsRow(t)}, topology.FreshNames)
+		if len(differences) > 0 || len(owed) > 0 {
+			t.Fatalf("after Apply Check returned differences %v and owed %v, want neither", differences, owed)
 		}
 	})
+}
+
+// deleteBeforeUpdate removes the durable after Apply's read and before forwarding its update.
+// The admin's acknowledged delete fixes the order without a sleep or a scheduling race.
+type deleteBeforeUpdate struct {
+	topology.ConsumerUpdater
+	admin  nats.JetStreamContext
+	called bool
+}
+
+func (u *deleteBeforeUpdate) UpdateConsumer(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	u.called = true
+	if err := u.admin.DeleteConsumer(stream, cfg.Durable, nats.Context(ctx)); err != nil {
+		return nil, fmt.Errorf("delete the durable before its update: %w", err)
+	}
+	return u.ConsumerUpdater.UpdateConsumer(ctx, stream, cfg)
+}
+
+// An existing durable that vanishes before its update is not recreated, in either naming mode.
+// A subsequent fresh-mode Check owes it to Dispatch and reports no difference.
+func TestAnUpdateOfAVanishedDurableMakesNothing(t *testing.T) {
+	t.Parallel()
+	for _, names := range []topology.ConsumerNames{topology.FreshNames, topology.FixedNames} {
+		t.Run(names.String(), func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
+			updater := &deleteBeforeUpdate{ConsumerUpdater: h.updater, admin: h.admin}
+			h.updater = updater
+			stores := []topology.Store{revisionsRow(t)}
+			changes, err := h.applyIn(t, stores, names)
+			if !updater.called {
+				t.Errorf("Apply never called the update-only client: changes %v, error %v", changes, err)
+			}
+			if !errors.Is(err, jetstream.ErrConsumerDoesNotExist) || !strings.Contains(err.Error(), topology.DispatchCIRevisionsDurable) ||
+				!strings.Contains(err.Error(), "vanished") || !strings.Contains(err.Error(), "nothing was made under its name") {
+				t.Errorf("Apply returned %v, want the vanished-consumer error naming %s and saying nothing was made under its name", err, topology.DispatchCIRevisionsDurable)
+			}
+			if len(changes) > 0 {
+				t.Errorf("Apply returned changes %v for a vanished durable, want none", changes)
+			}
+			if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
+				t.Errorf("after Apply the stream holds consumers %v, want none", consumers)
+			}
+			differences, owed := h.checkIn(t, stores, topology.FreshNames)
+			wantOwed := []topology.Owed{{Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable}}
+			if len(differences) > 0 || !slices.Equal(owed, wantOwed) {
+				t.Errorf("after Apply fresh-mode Check returned differences %v and owed %v, want no difference and owed %v", differences, owed, wantOwed)
+			}
+		})
+	}
 }
 
 // revisionSubject is the subject of the revision of pull request number n of a test repository.

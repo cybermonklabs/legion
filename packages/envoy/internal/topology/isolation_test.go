@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -228,7 +229,9 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
 	js := isolationJetStream(t, conn)
-	changes, err := topology.Apply(testwait.Context(t), js, topology.Declared(), topology.FixedNames)
+	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	changes, err := topology.Apply(testwait.Context(t), js, updater, topology.Declared(), topology.FixedNames)
 	require.NoError(t, err)
 	require.Equal(t, []topology.Change{
 		{Stream: topology.CIRevisionsStream},
@@ -248,11 +251,13 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t))))
 	limited, errs := connectIsolationStatic(t, h.cluster.Servers[0].URL(), control)
 	limitedJS := isolationJetStream(t, limited)
+	limitedUpdater, err := jetstream.New(limited, testnats.RequestTimeout(t))
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := topology.Apply(ctx, limitedJS, topology.Declared(), topology.FixedNames)
+		_, err := topology.Apply(ctx, limitedJS, limitedUpdater, topology.Declared(), topology.FixedNames)
 		returned <- err
 	}()
 	create := revisionsRequests(t, 1)[0].subject
