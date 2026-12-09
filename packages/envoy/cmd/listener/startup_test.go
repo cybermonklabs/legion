@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -46,7 +47,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		role      = "bind-window-role"
 	)
 	uri := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -180,7 +181,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		role      = "two-tasks-role"
 		messages  = 64
 	)
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -374,7 +375,9 @@ func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan
 		t.Fatalf("subscribe as %s: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription as %s: %v", sessionID, err)
 	}
 	return frames
@@ -414,7 +417,8 @@ func countRecords(p *listenerProcess, name string, match func(map[string]any) bo
 // keep every listener from starting.
 func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	binary := cmdtest.Build(t, "envoy-listener")
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -440,9 +444,12 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 			t.Fatalf("store the %d-byte %s key: %v", len(key), kv.Bucket(), err)
 		}
 	}
-	now := time.Now().UnixMilli()
+	// The seeded row is restored, never refreshed by a post-start registration. Its timestamp
+	// and retention leave liveness outside every shared wait, including a slow child start.
+	retention := untilGiveUp(t)
+	now := time.Now().Add(retention).UnixMilli()
 	roles, interests := bucket(bus.RoleClaimBucket, 0), bucket(bus.InterestBucket, 0)
-	sessions, records := bucket(bus.SessionBucket, 5*time.Minute), bucket(bus.CIStateBucket, 0)
+	sessions, records := bucket(bus.SessionBucket, retention), bucket(bus.CIStateBucket, 0)
 	put(roles, "reviewer", store.RoleClaim{HolderSessionID: "ses_live", ClaimedAt: now})
 	put(interests, "ses_live", store.Interest{SessionID: "ses_live", MachineID: "startup-legacy", Topics: []string{contracts.LegacyAgentSubject("ses_live")}, UpdatedAt: now})
 	// Written straight to the bucket as an earlier build's listener wrote it, serving port and
@@ -465,7 +472,8 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 		}
 	}
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), client.Conn.ConnectedUrl(), "startup-legacy", githubWebhookEnv...)
+	listener := startListenerProcess(t, binary, client.Conn.ConnectedUrl(), "startup-legacy",
+		append([]string{"ENVOY_SESSION_LIVE_WINDOW=" + retention.String(), "ENVOY_SESSION_GONE_HORIZON=" + retention.String()}, githubWebhookEnv...)...)
 	listener.waitHealthy(t)
 	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/v1/roles/reviewer", nil)
 	if err != nil {
@@ -659,12 +667,12 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	const machineID = "logger-split"
 	const instance = "logger-split-pod"
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}

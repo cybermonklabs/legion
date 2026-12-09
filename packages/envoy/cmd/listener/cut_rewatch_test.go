@@ -56,7 +56,7 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	// The main client is named `envoy-listener <instance>` (connectListenerBus).
 	const mainClient = "envoy-listener " + instance
 	server, uri := testnats.StartConfig(t, "", []string{"-DV", "-js"}, true)
-	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch", "ENVOY_INSTANCE_ID="+instance)
+	listener := startListenerProcess(t, promptListenerBinary(t), uri, "cut-rewatch", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
 	// This check covers startup through the first healthy response, not a full ping cycle.

@@ -19,7 +19,7 @@ import (
 // reached, young as the last write is.
 func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const a, b, role = "ses_rw_a", "ses_rw_b", "rw"
 	rig.gone(a)
 	rig.claim(rig.away, a, role)

@@ -4,16 +4,15 @@ package main
 // pass that comes late writes nothing over another pass's newer body or over the record's removal.
 
 import (
-	"context"
 	"errors"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -31,8 +30,7 @@ const (
 // as the stream holds it.
 func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, bus.StoredTakeoverRecord) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+termRole, "term-row."+id.New())
 	if _, err := harness.client.JS().Publish(contracts.LegacyAgentSubject(termPrevious), marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store a role message of %s on %s's subject: %v", termRole, termPrevious, err)
@@ -40,7 +38,7 @@ func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, b
 	if _, err := harness.registry.SetRole(termTaker, "test-machine", termRole, false); err != nil {
 		t.Fatalf("%s claims %s: %v", termTaker, termRole, err)
 	}
-	record := bus.TakeoverRecord{Role: termRole, Previous: termPrevious, ClaimedAt: time.Now().UnixMilli(), FloorMissed: true}
+	record := bus.TakeoverRecord{Role: termRole, Previous: termPrevious, ClaimedAt: harness.config.clk().Now().UnixMilli(), FloorMissed: true}
 	if err := harness.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(termRole, termPrevious, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record of %s: %v", termRole, err)
 	}
@@ -54,8 +52,7 @@ func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, b
 // termRecords is every takeover record of termRole the stream holds.
 func termRecords(t *testing.T, harness listenerDeliveryHarness) []bus.StoredTakeoverRecord {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	records, err := harness.client.TakeoverRecords(ctx, termRole)
 	if err != nil {
 		t.Fatalf("read the takeover records of %s: %v", termRole, err)
@@ -80,7 +77,7 @@ func TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead(t
 		{
 			name: "another pass wrote the record",
 			late: func(t *testing.T, harness listenerDeliveryHarness, stored bus.StoredTakeoverRecord) {
-				if _, err := harness.client.WriteTakeoverRecordAt(context.Background(), stored, newer); err != nil {
+				if _, err := harness.client.WriteTakeoverRecordAt(testwait.Context(t), stored, newer); err != nil {
 					t.Errorf("another pass writes the record: %v", err)
 				}
 			},
@@ -98,6 +95,7 @@ func TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
+			holdHarnessDeliveryBounds(t, &harness)
 			_, stored := startTermTakeover(t, harness)
 			writes := 0
 			setTakeoverFaults(t, harness.config, takeoverFaultSet{
@@ -109,8 +107,7 @@ func TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead(t
 				},
 			})
 
-			ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
-			defer cancel()
+			ctx := testwait.Context(t)
 			result, err := runTakeoverPass(ctx, harness.config, stored)
 			passed := result.record
 			if writes == 0 {

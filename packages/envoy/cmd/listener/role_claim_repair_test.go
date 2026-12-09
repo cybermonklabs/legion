@@ -188,11 +188,12 @@ func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T)
 	surplus := []string{"healthz-repair-surplus-a", "healthz-repair-surplus-b"}
 	rig := newHealthzRepairRig(t, consumer)
 
+	rig.seed(t, holder, lost)
 	// A listener whose copy has completed no whole read: the view refuses, which /healthz names,
 	// and the repair's field names no read.
-	restarted := unreadRegistry(t, rig.client, rig.clock)
-	unread := reportsOver(&listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions,
-		caches: listenerCaches(restarted, rig.deps.sessions, nil), consumer: consumer})
+	restarted := unreadRegistry(t, rig.client, rig.clock, rig.deps.clock)
+	unread := reportsOver(holdRouteBounds(&listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions,
+		caches: listenerCaches(restarted, rig.deps.sessions, nil), consumer: consumer}))
 	answer := unread.health(t, "no whole read of the role claims completed")
 	if reported, _ := answer.body["error"].(string); answer.code != http.StatusOK || answer.body["status"] != "degraded" ||
 		!strings.HasPrefix(reported, "role claim view unavailable: ") {
@@ -202,7 +203,6 @@ func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T)
 	unread.requireNoRepairSamples(t)
 
 	reports := reportsOver(rig.deps)
-	rig.seed(t, holder, lost)
 	started := rig.deps.registry.RoleClaimRepair()
 	answer = reports.health(t, "after the start's whole read")
 	requireHealthy(t, answer, "the start's read completed and nothing is late")
@@ -375,8 +375,9 @@ func TestALostRoleClaimIsNotPutBackByARecordTheWatcherStillHeld(t *testing.T) {
 	roleCopy.Remove(role)
 	guard.Unlock()
 	release()
-	testwait.Eventually(t, "control: the record the watcher held to put the removed claim back in the copy", func() bool {
-		return inCopy() == holder
+	testwait.Until(t, "control: the record the watcher held to put the removed claim back in the copy", func() (string, bool) {
+		named := inCopy()
+		return named, named == holder
 	})
 	if now := rig.deps.registry.RoleClaimRepair().Completed; now != completed {
 		t.Fatalf("control: %d whole reads completed while the removed claim came back, want none: a read put it back, not the record the watcher held", now-completed)
@@ -388,19 +389,20 @@ func TestALostRoleClaimIsNotPutBackByARecordTheWatcherStillHeld(t *testing.T) {
 	}
 	readsBefore := watcher.StreamReads()
 	var returned atomic.Bool
-	began := make(chan bool, 1)
-	// Eventually's bound, a minute or what the binary's deadline leaves less a second, for a read
-	// that must begin; the goroutine answers rather than fails, and the row reads the answer.
-	bound := testwait.Bounded(t, time.Minute, time.Second)
+	lost := make(chan struct{})
 	go func() {
-		// A read reads the bucket's stream before it waits for the applying (kvwatch's watch).
-		testwait.Holds(bound, testwait.Poll, func() bool { return watcher.StreamReads() > readsBefore || returned.Load() })
-		began <- watcher.StreamReads() > readsBefore
-		release()
+		defer close(lost)
+		defer returned.Store(true)
+		rig.loseRoleFromCopy(t, role)
 	}()
-	rig.loseRoleFromCopy(t, role)
-	returned.Store(true)
-	if !<-began {
+	// A read reads the bucket's stream before it waits for the applying (kvwatch's watch).
+	began := testwait.Until(t, "a whole read to begin before removing the held claim", func() (bool, bool) {
+		reading := watcher.StreamReads() > readsBefore
+		return reading, reading || returned.Load()
+	})
+	release()
+	testwait.Receive(t, "the claim's removal after its whole read", lost)
+	if !began {
 		t.Fatalf("loseRoleFromCopy took %s out of the copy with no read of the bucket begun while the watcher held the claim's record at revision %d, which then puts the claim back before any read",
 			role, second.Revision)
 	}

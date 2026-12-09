@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A takeover record whose claim never landed waits while its previous holder A keeps the role, and
@@ -68,9 +70,9 @@ func TestATakeoverRecordThatWaitedWhileItsHolderKeptTheRoleCopiesNoOlderHour(t *
 			if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 				t.Fatalf("delete %s's consumer: %v", a, err)
 			}
-			waitFor(t, a+"'s consumer gone", func() bool {
+			testwait.Until(t, a+"'s consumer gone", func() (error, bool) {
 				_, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, consumer)
-				return err != nil
+				return err, errors.Is(err, natsgo.ErrConsumerNotFound)
 			})
 			rig.relayed(c, answerDone)
 			rig.claim(rig.mux, c, role)

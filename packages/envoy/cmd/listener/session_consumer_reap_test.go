@@ -28,6 +28,8 @@ import (
 // both, which is the deployed shape - and a clock the test moves rather than waits out. consumers
 // is the test's own view of the session consumers, so what it reads of them is what the server
 // holds and not what the listener believes.
+// Its answered clients and registries wait to the shared give-up; route and consumer-call bounds
+// are held before the first registration (holdRouteBounds), separately from the session-age clock.
 type sessionConsumerReapRig struct {
 	sessions  *session.SessionRegistry
 	delivery  *sessionDelivery
@@ -40,12 +42,12 @@ type sessionConsumerReapRig struct {
 func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -53,6 +55,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)),
 		session.WithSessionTTL(time.Hour),
 		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(time.Minute),
@@ -64,20 +67,20 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	waitForSessions(t, sessions)
 	logger := logging.NewWithWriter("test", io.Discard)
 	delivery, err := connectSessionDelivery([]string{url},
-		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, logger)
+		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, logger, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.relay = &recordingRelay{}
-	consumers, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	consumers, err := bus.ConnectSessionConsumers([]string{url}, 0, nil, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
 	mux := http.NewServeMux()
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery})
 	registerV1Routes(mux, deps, "test-machine", logger)
 	return &sessionConsumerReapRig{sessions: sessions, delivery: delivery, deps: deps, consumers: consumers, mux: mux, now: now}
 }

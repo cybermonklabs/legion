@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -65,7 +66,9 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe to the relay subjects: %v", err)
 	}
-	if err := reader.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := reader.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the relay subjects' subscription: %v", err)
 	}
 	ctx := testwait.Context(t)
@@ -151,7 +154,7 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 		if err := forger.Publish(subject, []byte(relayReplyDone)); err != nil {
 			t.Fatalf("publish done on %s: %v", subject, err)
 		}
-		if err := forger.Flush(); err != nil {
+		if err := forger.FlushWithContext(flushCtx); err != nil {
 			t.Fatalf("flush the done on %s: %v", subject, err)
 		}
 	}
@@ -163,8 +166,9 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 		t.Helper()
 		acker := &tokenRowAcker{}
 		done(victimReply(publish(1, acker)))
-		testwait.Eventually(t, "the relay to acknowledge the barrier frame's done", func() bool {
-			return acker.acks.Load() == 1
+		testwait.Until(t, "the relay to acknowledge the barrier frame's done", func() (int32, bool) {
+			acks := acker.acks.Load()
+			return acks, acks == 1
 		})
 	}
 	open := func(token string) bool {

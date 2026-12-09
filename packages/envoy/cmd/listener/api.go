@@ -1374,9 +1374,10 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		// The daemon's clean stop is decided before sessionNotBound, which logs every refusal it
 		// makes, so the stop it admits writes no line calling it another session's act. The moment
-		// is read once, so the check and the delete act on the same one.
+		// is read once, so the check and the delete act on the same one, and it is judged against
+		// the listener's clock, as the request budget below is timed on it.
 		moment, named, valid := notRegisteredAfter(r)
-		if !daemonCleanStop(r, moment, valid, time.Now()) {
+		if !daemonCleanStop(r, moment, valid, d.clk().Now()) {
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 				return
@@ -1816,8 +1817,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
-		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+		publish := storedPublish(func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			return d.client.PublishAckOn(ctx, item, jetStream)
+		})
+		if d.publishAck != nil {
+			publish = d.publishAck
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
 		if err != nil {
@@ -2022,7 +2026,7 @@ func includes(r *http.Request, value string) bool {
 // the refilling 503 (writeListRefilling), never a list that could be missing a live agent.
 // repositories is the edge listener's repository reader, nil on every other listener: at the edge
 // a row shows only the topics of the token's projects (edgeShownTopics).
-func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories) http.HandlerFunc {
+func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2055,7 +2059,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 		// leader did not answer is this route's bus-unavailable 503 inside that bound, never a
 		// session silently dropped from the list.
 		scope := edgeScopeOf(r, repositories)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
+		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
@@ -2665,7 +2669,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		}
 		var roleWarning string
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
-		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+		budgetEnds := d.clk().Now().Add(listenerSendRequestBudget)
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetEnds)
+		defer cancelBudget()
+		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
 		// The claimant's registration is the record this listener's cache holds (Get), in any
 		// state, until the bucket's maximum age would drop it: a claimant whose last registration
@@ -3028,7 +3035,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			// before it is answered, within this route's budget (narrowFormerHolder), so a notice
 			// published once this claim is answered reaches the new holder alone.
 			if tries.replaced != "" {
-				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
+				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced, budgetEnds)
 			}
 			if handoverErr != nil {
 				logger.Warn("listener role claim landed, but the handover of the session it replaces was not judged or its record did not store; the claim is answered 503 so its client claims again",
@@ -3640,7 +3647,7 @@ func (d *listenerDeps) registerSession(
 		body.SessionID, store.ErrInterestPlanConflict, registrationPlanAttempts)
 }
 
-// withoutCancel keeps the earlier of the registration budget and the caller's deadline, but
+// withoutCancel keeps the earlier of the request budget and the caller's deadline, but
 // not the caller's cancel. The budget is explicit because a fake clock's context does not
 // report its own deadline.
 func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (context.Context, context.CancelFunc) {
@@ -4408,7 +4415,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		recordFollowedTopics(ctx, d, sessionID, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger))
-	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories))
+	v1.Handle("/v1/sessions", sessionsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))

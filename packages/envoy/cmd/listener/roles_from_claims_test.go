@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
@@ -39,7 +40,9 @@ func publishedSender(t *testing.T, state *listenerDeps, source, target string) *
 		t.Fatalf("subscribe to %s: %v", target, err)
 	}
 	defer func() { _ = probe.Unsubscribe() }()
-	if err := state.client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := state.client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	recorder := httptest.NewRecorder()
@@ -74,7 +77,7 @@ func publishedSender(t *testing.T, state *listenerDeps, source, target string) *
 func sessionRows(t *testing.T, registry *store.Registry, state *listenerDeps) map[string]listenerwire.SessionInfo {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	sessionsHandler(registry, state.sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(routesTimeouts{state}, registry, state.sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 	}
@@ -133,9 +136,21 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 		target = "ses_claims_target"
 	)
 	client := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t,
+	seeding, sessions := setupSessionsTest(t,
 		map[string][]string{stale: {contracts.RoleTopicPrefix + "reviewer"}, holder: nil, target: nil},
 		[]string{stale, holder, bare, target})
+	// Seed through the shared fixture, then read through a registry whose scheduled repair
+	// is held. Only the incremental watch can apply the claims written after its first read.
+	seeding.EndWatch(testwait.Context(t))
+	reads := &kvwatchtest.Waits{}
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
+		store.WithTimerClock(heldToTheGiveUp(t)), store.WithRequestWait(untilGiveUp(t)),
+		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After)))
+	if err != nil {
+		t.Fatalf("open the registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	waitForRegistry(t, registry)
 	// The claims go in as another listener's claim would, straight to the role bucket, so no record
 	// gains a topic on the way.
 	roles, err := client.JS().KeyValue(bus.RoleClaimBucket)
@@ -147,10 +162,11 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 			t.Fatalf("store %s's claim naming %s: %v", role, session, err)
 		}
 	}
-	testwait.Eventually(t, "the claims to reach the registry's view", func() bool {
+	testwait.Until(t, "the claims to reach the registry's view", func() (string, bool) {
 		a, errA := registry.RolesHeldBy(holder)
 		b, errB := registry.RolesHeldBy(bare)
-		return errA == nil && errB == nil && slices.Equal(a, []string{"reviewer"}) && slices.Equal(b, []string{"planner"})
+		return fmt.Sprintf("%s: %v (%v); %s: %v (%v)", holder, a, errA, bare, b, errB),
+			errA == nil && errB == nil && slices.Equal(a, []string{"reviewer"}) && slices.Equal(b, []string{"planner"})
 	})
 	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
 	want := map[string][]string{stale: {}, holder: {"reviewer"}, bare: {"planner"}}
@@ -213,7 +229,7 @@ func TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes(t *te
 		path    string
 		handler http.Handler
 	}{
-		{"/v1/sessions", sessionsHandler(registry, sessions, nil)},
+		{"/v1/sessions", sessionsHandler(routesTimeouts{state}, registry, sessions, nil)},
 		{"/v1/registry/" + sender, sessionEntryHandler(state)},
 	} {
 		recorder := httptest.NewRecorder()
@@ -398,7 +414,7 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 		path    string
 		handler http.Handler
 	}{
-		{"/v1/sessions", sessionsHandler(registry, sessions, nil)},
+		{"/v1/sessions", sessionsHandler(routesTimeouts{state}, registry, sessions, nil)},
 		{"/v1/registry/" + holder, sessionEntryHandler(state)},
 	} {
 		recorder := httptest.NewRecorder()
@@ -448,14 +464,12 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // consumer.
 //
 // The read under test, the Rewatch's watch on a connection of the row's own, waits on four things
-// in turn: the server's answer to the watch's create, which nats.go waits 5 s for (the JetStream
-// request wait, bus.KeyValue.WatchKeys); each release of the stand-in; the end of its scan,
-// nats.go's nil after the last record; then its read of the bucket's stream, which the watcher
-// makes once the scan has ended (kvwatch's completeRead) and waits 10 s for (bus.RequestTimeout).
-// Both limits run on the machine's clock, the second since no bus client owns the connection, and
-// no hold falls in front of either answer: the create has been answered before the watch installs
-// the read, and the stream read is sent only once the scan has ended. The row's waits name these
-// in turn. The scan's idle wait (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
+// in turn: the server's answer to the watch's create; each release of the stand-in; the end of its
+// scan, nats.go's nil after the last record; then its read of the bucket's stream, which the watcher
+// makes once the scan has ended (kvwatch's completeRead). The replacement connection has a held
+// bus owner and answered request policy, so neither management request ends before the shared
+// give-up. The row's waits name these in turn. The scan's idle wait
+// (kvwatch.ScanIdleTimeout, 10 s) is held as well: the registry's
 // role watch arms it through a watcherWaits the row never fires (kvwatch.WithScanIdleAfterFunc). A
 // hold does not count toward that wait, since the watcher takes an entry as the scan's last from
 // the moment the stand-in returns, but a scan whose records stopped coming would time out, and the
@@ -516,11 +530,15 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		map[string][]string{holder: nil, target: nil},
 		[]string{holder, target})
 	seeding.EndWatch(testwait.Context(t))
-	rewatchConn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(rewatchConn.Close)
+	rewatchClient, err := bus.Connect([]string{testnats.URL(t)}, heldClient(t)...)
+	if err != nil {
+		t.Fatalf("connect the replacement bus: %v", err)
+	}
+	t.Cleanup(rewatchClient.Close)
+	rewatchConn := rewatchClient.Conn
 	applies := newApplyHolds(t, 1, entries-1)
 	reads, idleWaits := &kvwatchtest.Waits{}, &watcherWaits{}
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithTimerClock(heldToTheGiveUp(t)),
 		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After),
 			kvwatch.WithScanIdleAfterFunc(idleWaits.after), kvwatch.WithBeforeApply(applies.before)), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
@@ -643,7 +661,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		entry := sessionEntryRoute(t, state, holder)
 		entryAnswered := requireRolesOrUnanswered(t, "GET /v1/registry/"+holder, entry, want, kept, entryRoles)
 		list := httptest.NewRecorder()
-		sessionsHandler(registry, sessions, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+		sessionsHandler(routesTimeouts{state}, registry, sessions, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 		listAnswered := requireRolesOrUnanswered(t, "GET /v1/sessions", list, want, kept, listedRoles)
 		return entryAnswered && listAnswered
 	}

@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -167,11 +170,15 @@ func (s *repositoryStandIn) lastBearer() string {
 	return s.bearers[len(s.bearers)-1]
 }
 
-// edgeClock is the clock the rows' repository reader dates its answers by: the real one, moved
-// on by what a row adds, so a row ages an answer past its life without waiting it out.
-type edgeClock struct{ ahead atomic.Int64 }
+// edgeClock is the clock the rows' repository reader dates its answers by: the moment the rig
+// started, moved on only by what a row adds, so a row ages an answer past its life without waiting
+// it out, and no answer ages while a loaded machine runs the row.
+type edgeClock struct {
+	start time.Time
+	ahead atomic.Int64
+}
 
-func (c *edgeClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+func (c *edgeClock) now() time.Time { return c.start.Add(time.Duration(c.ahead.Load())) }
 
 func (c *edgeClock) advance(d time.Duration) { c.ahead.Add(int64(d)) }
 
@@ -213,6 +220,9 @@ func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*
 func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
 	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...)
+	// A success-path rig never expires a relay receipt or restart bound. Callers that test one
+	// install and advance their own clock through configureRelay before ownership starts.
+	rig.relays.clock = newRelayBounds()
 	for _, configure := range configureRelay {
 		configure(rig.relays)
 	}
@@ -221,11 +231,13 @@ func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.Connec
 	withPublishRoute(t, rig.deps)
 	met := metrics.New()
 	stand := newRepositoryStandIn(t, []string{"PRIV"}, edgeRepositoryFixture())
-	clock := &edgeClock{}
+	clock := &edgeClock{start: time.Now()}
 	logger := rig.harness.config.logger
 	reader := newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(met), logger)
 	reader.now = clock.now
-	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1), legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
+	reader.clock = heldToTheGiveUp(t)
+	reader.client.Timeout = untilGiveUp(t)
+	agents, err := legionagents.Open(testwait.Context(t), rig.harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -253,7 +265,7 @@ func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.Connec
 		}()
 		t.Cleanup(func() {
 			cancel()
-			<-done
+			testwait.Receive(t, "the repository refresh loop to stop", done)
 		})
 	}
 	rig.relays.setOwned(true)
@@ -266,19 +278,19 @@ func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.Connec
 // edgeOn reports whether the rig's listener is in edge mode: false under the control.
 func (r *edgeRig) edgeOn() bool { return len(r.projects) > 0 }
 
-// tick runs one pass of the listener's repository refresh and waits for it to finish.
+// tick runs one pass of the listener's repository refresh and waits for it to finish: the loop's
+// take of the tick, then its count of finished passes past the one read before the tick.
 func (r *edgeRig) tick(t *testing.T) {
 	t.Helper()
 	if !r.edgeOn() {
 		return
 	}
 	before := r.reader.passes.Load()
-	select {
-	case r.ticks <- time.Now():
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("the repository refresh loop took no tick in time")
-	}
-	testwait.Eventually(t, "the repository refresh pass to finish", func() bool { return r.reader.passes.Load() > before })
+	testwait.Returns(t, "the repository refresh loop to take a tick", func() { r.ticks <- time.Now() })
+	testwait.Until(t, "the repository refresh pass to finish", func() (uint64, bool) {
+		passes := r.reader.passes.Load()
+		return passes, passes > before
+	})
 }
 
 // personToken is a token the broker answers as session's, acting for a person, of project scope
@@ -350,7 +362,7 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 	item := listenerTestEnvelope(subject, "edge-github-"+id.New())
 	item.Source = "github"
 	item.Payload = fmt.Sprintf(`{"kind":"pr","action":"opened","repo":%q}`, repository)
-	if _, err := r.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	if _, err := r.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testnats.Context(t))); err != nil {
 		t.Fatalf("store a GitHub event of %s on %s: %v", repository, subject, err)
 	}
 	return item
@@ -491,7 +503,7 @@ func storedEdgeSessionEntry(t *testing.T, rig *edgeRig, sessionID string) sessio
 // not by a clock.
 func storedEdgeSessionRecord(t *testing.T, rig *edgeRig, sessionID string) (session.SessionEntry, uint64) {
 	t.Helper()
-	sessions, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	sessions, err := testJetStream(t, rig.harness.client.Conn).KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
@@ -504,6 +516,18 @@ func storedEdgeSessionRecord(t *testing.T, rig *edgeRig, sessionID string) (sess
 		t.Fatalf("decode %s's session entry %s: %v", sessionID, stored.Value(), err)
 	}
 	return entry, stored.Revision()
+}
+
+// testJetStream is a JetStream context on the raw conn whose requests, a KeyValue handle's among
+// them, wait as long as a wait of the test does (testnats.MaxWait). A caller can use it without a
+// bus client of its own with that request wait.
+func testJetStream(t testing.TB, conn *natsgo.Conn) natsgo.JetStreamContext {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("a JetStream context on the test's connection: %v", err)
+	}
+	return js
 }
 
 // registrationWarnings is the warnings of answer, a registration's 200

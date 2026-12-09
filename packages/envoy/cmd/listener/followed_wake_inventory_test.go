@@ -35,6 +35,7 @@ func TestAnEdgeListenerRaisesNoFollowedWake(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	putWakeFollower(t, harness, "ses_stopped_edge", followedTeamTopic, true)
 	cfg := harness.config
+	holdDeliveryBounds(&cfg)
 	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1); !needed {
 		t.Error("shared durable does not need the subject that only the stopped row follows")
 	}
@@ -60,6 +61,7 @@ func TestADurableSkipsFollowedMessagesAfterTheIntervalsWakeIsStored(t *testing.T
 	rig := newSessionConsumerRig(t)
 	putWakeFollower(t, rig.harness, "ses_already_woken", followedTeamTopic, true)
 	cfg := rig.harness.config
+	holdDeliveryBounds(&cfg)
 	now := time.Now().Truncate(followedWakeInterval)
 	cfg.now = func() time.Time { return now }
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
@@ -104,6 +106,7 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	const sessionID = "ses_burst_follower"
 	putWakeFollower(t, harness, sessionID, followedTeamTopic, true)
 	cfg := harness.config
+	holdDeliveryBounds(&cfg)
 	const interval = 5 * time.Minute
 	start := time.Now().Truncate(interval)
 	now := start.Add(time.Second)
@@ -144,6 +147,9 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 // TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack runs the real durable against a
 // listener grant that refuses wake publishes, then either gives the grant back or keeps it
 // denied through the final delivery. An unparseable delivery count cannot request redelivery.
+// The handler sends the denied delivery back for the standard retry delay (durableRetryDelay),
+// which the row reads in its NAK and does not wait out: once the grant is back, it asks the
+// server for the redelivery at once (ackWatch.redeliverNow).
 func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 	t.Parallel()
 	const warn = "listener followed-topic wake not stored"
@@ -155,15 +161,18 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
-			client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, bus.WithReplicas(1))
+			uri = asListenerUser(t, uri)
+			client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
 			}
 			t.Cleanup(client.Close)
 			harness := newListenerDeliveryHarnessOn(t, client)
+			acks := watchAcks(t, uri)
 			const sessionID = "ses_followed_grant"
 			putWakeFollower(t, harness, sessionID, followedTeamTopic, true)
 			cfg := harness.config
+			holdDeliveryBounds(&cfg)
 			handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 			seen := make(chan *natsgo.MsgMetadata, 2)
 			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")
@@ -194,9 +203,14 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 				if first.NumDelivered != 1 || info.NumAckPending != 1 {
 					t.Fatalf("delivery %d left %d ack pending, want delivery 1 left pending for redelivery", first.NumDelivered, info.NumAckPending)
 				}
+				sentBack := acks.answer(t, run.consumer, run.seq, 1)
+				if !sentBack.waited(durableRetryDelay) {
+					t.Fatalf("the handler sent %s to the denied delivery, want a NAK asking the server to wait the retry delay, %s", sentBack, durableRetryDelay)
+				}
 				if err := server.Reload(t, listenerGrant()); err != nil {
 					t.Fatalf("give the listener its wake grant: %v", err)
 				}
+				acks.redeliverNow(t, sentBack)
 				second := testwait.Receive(t, "the handler to settle the redelivery", seen)
 				if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
 					t.Errorf("redelivery = %+v, want the second delivery of stream seq %d", second, first.Sequence.Stream)

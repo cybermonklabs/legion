@@ -61,7 +61,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		{
 			name: "sessions", path: "/v1/sessions", missStatus: http.StatusOK, list: true,
 			handler: func(state *listenerDeps) http.HandlerFunc {
-				return sessionsHandler(state.registry, state.sessions, nil)
+				return sessionsHandler(routesTimeouts{state}, state.registry, state.sessions, nil)
 			},
 		},
 		{
@@ -78,7 +78,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			relay := startListenerRelay(t, testnats.URL(t))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+			client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}

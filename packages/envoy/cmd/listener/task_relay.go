@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
@@ -135,7 +136,8 @@ type taskRelay struct {
 	logger   *logging.Logger
 	// interval is taskRelayInterval, readInterval taskRelayReadInterval, and openWait the
 	// JetStream wait of each lookup of the bucket (bus.RequestTimeout); a test shortens them. Set
-	// before run starts and read-only after.
+	// before run starts and read-only after. interval and readInterval run on the relays'
+	// configuration clock (run, open).
 	interval     time.Duration
 	readInterval time.Duration
 	openWait     time.Duration
@@ -219,7 +221,10 @@ func startTaskRelay(relays *sessionRelays, interval, readInterval, openWait time
 
 // run waits until the listener gives consumer delivery, then opens and watches the bucket,
 // repairs the watch every interval and after each reconnect, and relays the keys pending whenever
-// a record or a role's holder changes, until stop.
+// a record or a role's holder changes, until stop. The interval runs on the relays' configuration
+// clock (listenerDeliveryHandlerConfig.clk), the real clock in main.go, and arms each tick only
+// once the tick before it has been repaired and relayed (clock.Ticker), so a test that moves a
+// clocktest.Fake and sees the next tick armed knows the work of the one it fired has returned.
 func (r *taskRelay) run() {
 	select {
 	case <-r.ctx.Done():
@@ -227,13 +232,16 @@ func (r *taskRelay) run() {
 	case <-r.relays.delivery.consumerGrantHeld():
 	}
 	r.repair(false)
-	tick := time.NewTicker(r.interval)
-	defer tick.Stop()
+	ticks := clock.NewTicker(r.relays.cfg.clk(), r.interval, false)
+	defer ticks.Stop()
 	for {
+		ticked := false
 		select {
 		case <-r.ctx.Done():
 			return
-		case <-tick.C:
+		case <-ticks.C():
+			ticks.Took()
+			ticked = true
 			r.refusalLogged = false
 			r.repair(false)
 		case <-r.reconnected:
@@ -241,6 +249,9 @@ func (r *taskRelay) run() {
 		case <-r.wake:
 		}
 		r.relayPending()
+		if ticked {
+			ticks.Next()
+		}
 	}
 }
 
@@ -272,7 +283,10 @@ func (r *taskRelay) repair(reconnected bool) {
 
 // open opens the bucket on conn, never creating it, makes its watcher, registers the role change
 // hook and starts the watch, whose first read delivers every key the bucket holds, and which
-// reads the bucket whole again readInterval after each read that completed.
+// reads the bucket whole again readInterval after each read that completed. The watcher arms that
+// wait, and every other wait of its own (kvwatch.WithAfterFunc), on the relays' configuration
+// clock (listenerDeliveryHandlerConfig.clk), as run arms the interval: the real clock in main.go,
+// and a clocktest.Fake in a test, which fires the scheduled read by moving the fake to it.
 func (r *taskRelay) open(conn *nats.Conn) error {
 	js, err := conn.JetStream(nats.MaxWait(r.openWait))
 	if err != nil {
@@ -282,7 +296,10 @@ func (r *taskRelay) open(conn *nats.Conn) error {
 	if err != nil {
 		return err
 	}
-	w := kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(r.logger.Slog()), kvwatch.WithScheduledRead(r.readInterval))
+	clk := r.relays.cfg.clk()
+	w := kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(r.logger.Slog()), kvwatch.WithScheduledRead(r.readInterval),
+		kvwatch.WithRequestWait(r.openWait),
+		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return clk.AfterFunc(d, f) }))
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
@@ -453,7 +470,7 @@ func (r *taskRelay) publish(key, holder, epoch string, record taskRecord) error 
 	header.Set(legiontasks.HeaderEpoch, epoch)
 	header.Set(legiontasks.HeaderRevision, strconv.FormatUint(record.revision, 10))
 	header.Set(legiontasks.HeaderOp, record.op)
-	ctx, cancel := context.WithTimeout(r.ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(r.relays.cfg.clk(), r.ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	return r.relays.publishTaskFrame(ctx, holder, header, record.value)
 }

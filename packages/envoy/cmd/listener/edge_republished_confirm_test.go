@@ -24,21 +24,22 @@ import (
 )
 
 // republishSessionRecord stores, by a RePublish of another stream, a session record at sessionID's
-// key that names the key, a machine, a time and projects, with that stream's headers, and waits
-// until the registry's cache has taken it as a record listing projects[0]. A direct get and the
-// cache read it as a registration of sessionID; only the stream's leader's headers tell it from a
-// writer's record (session.SessionRegistry.StoredByWriter).
+// key that names the key, a machine, the moment of the rig's session clock (which judges it) and
+// projects, with that stream's headers, and waits until the registry's cache has taken it as a
+// record listing projects[0]. A direct get and the cache read it as a registration of sessionID;
+// only the stream's leader's headers tell it from a writer's record
+// (session.SessionRegistry.StoredByWriter).
 func republishSessionRecord(t *testing.T, rig *edgeRig, sessionID string, projects ...string) {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"session_id": sessionID, "machine_id": "shared-listener", "updated_at": time.Now().UnixMilli(),
+	body, err := json.Marshal(map[string]any{"session_id": sessionID, "machine_id": "shared-listener", "updated_at": rig.harness.sessionClock.Now().UnixMilli(),
 		"projects": projects, "self_subscribed": true, "title": "a title its writer chose"})
 	if err != nil {
 		t.Fatalf("encode the republished record: %v", err)
 	}
 	testnats.RepublishesKey(t, rig.harness.client.Conn, bus.SessionBucket, sessionID, body)
-	testwait.Eventually(t, "the session cache to take the republished record of "+sessionID, func() bool {
-		entry, _ := rig.deps.sessions.Lookup(sessionID)
-		return len(projects) > 0 && slices.Contains(entry.Projects, projects[0])
+	testwait.Until(t, "the session cache to take the republished record of "+sessionID, func() (string, bool) {
+		entry, state := rig.deps.sessions.Lookup(sessionID)
+		return fmt.Sprintf("%s %+v", state, entry), len(projects) > 0 && slices.Contains(entry.Projects, projects[0])
 	})
 }
 
@@ -131,7 +132,7 @@ func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 	token := rig.personToken(outside, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
 	rig.placeElsewhere(t, live, "PRIV")
-	sessions, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	sessions, err := testJetStream(t, rig.harness.client.Conn).KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
 	}
@@ -143,11 +144,11 @@ func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 	if _, err := sessions.Put(gone, record); err != nil {
 		t.Fatalf("store %s's record: %v", gone, err)
 	}
-	testwait.Eventually(t, "the session cache to hold "+gone, func() bool {
+	testwait.Until(t, "the session cache to hold "+gone, func() (string, bool) {
 		entry, state := rig.deps.sessions.Lookup(gone)
-		return entry.SessionID == gone && state == session.Gone
+		return fmt.Sprintf("%s %+v", state, entry), entry.SessionID == gone && state == session.Gone
 	})
-	raw, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	raw, err := testJetStream(t, rig.harness.client.Conn).KeyValue(bus.LegionAgentBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
 	}
@@ -294,7 +295,7 @@ func TestAnEdgeShowsNoReplacementOverARepublishedRecord(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
 	rig.placeElsewhere(t, older, "PRIV")
 	rig.placeElsewhere(t, newer, "PRIV")
-	raw, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	raw, err := testJetStream(t, rig.harness.client.Conn).KeyValue(bus.LegionAgentBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
 	}
@@ -355,9 +356,9 @@ func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 		t.Fatalf("encode the past-window record: %v", err)
 	}
 	testnats.RepublishesKey(t, rig.harness.client.Conn, bus.SessionBucket, forged, body)
-	testwait.Eventually(t, "the cache to take the past-window record of "+forged, func() bool {
+	testwait.Until(t, "the cache to take the past-window record of "+forged, func() (string, bool) {
 		entry, state := rig.deps.sessions.Lookup(forged)
-		return entry.SessionID == forged && state != session.Live
+		return fmt.Sprintf("%s %+v", state, entry), entry.SessionID == forged && state != session.Live
 	})
 	if rec := rig.call(t, http.MethodGet, token, "/v1/registry/"+live, ""); rec.Code != http.StatusOK {
 		t.Fatalf("control, the live session %s: status %d (%s), want 200", live, rec.Code, rec.Body.String())

@@ -43,6 +43,7 @@ func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 	for _, project := range []string{"INFRA", contracts.NoProject} {
 		t.Run(project, func(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
+			holdHarnessDeliveryBounds(t, &harness)
 			wakes := agentWakeProbe(t, harness)
 			suffix := id.New()
 			recorded, elsewhere, absent := "ses_forms_recorded_"+suffix, "ses_forms_elsewhere_"+suffix, "ses_forms_absent_"+suffix

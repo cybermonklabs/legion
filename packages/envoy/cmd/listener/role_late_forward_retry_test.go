@@ -8,7 +8,6 @@ package main
 // (lateForwardHub), so what the route reads to find a withdrawal needs no grant beyond it.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -100,19 +100,26 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			if row.back {
 				holder, toHolder = a, comeBack(t, rig, a, role, message, withdrawn.seq, true)
 			}
+			// retryOn is the listener the retry goes to when it is not the rig's own: the row waits
+			// for its handovers before it reads a session's frames up to the markers, whose wait
+			// covers the handovers of the rig's own listener alone (crashRig.throughHandover).
+			var retryOn *listenerDeps
 			routes := rig.mux
 			switch row.retryOn {
 			case retryOnTheListenerStartedAgain:
-				routes = rig.routesOf(listenerURL, lateForwardMachine)
+				retryOn, routes = rig.listenerOn(listenerURL, lateForwardMachine)
 			case retryOnAnotherListener:
-				routes = rig.routesOf(listenerURL, "another-machine")
+				retryOn, routes = rig.listenerOn(listenerURL, "another-machine")
 			}
 			rig.clock.advance(row.later)
 
 			answer := requireAnswered(t, "the retry", rig.send(routes, http.MethodPost, "/v1/messages/publish", withdrawn.body), holder)
-			heardOnce(t, toHolder, holder, message, answer.EventID)
+			if retryOn != nil {
+				rig.idle(*retryOn.delivery, role)
+			}
+			heardOnce(t, rig, toHolder, holder, role, holder, message, answer.EventID)
 			if toB != nil && holder != b {
-				if extra := framesOf(crashDrain(toB, time.Second), message); len(extra) != 0 {
+				if extra := framesOf(rig.throughHandover(toB, b, role), message); len(extra) != 0 {
 					t.Fatalf("%s, which no longer holds the role, received the message %d times", b, len(extra))
 				}
 			}
@@ -134,7 +141,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 				t.Fatalf("%s's subject holds %d forwards past a withdrawn frame after the second retry, %d before it: the id past the withdrawn frame differs between listeners", a, got, past)
 			}
 			rig.idle(*third.delivery, role)
-			extra := framesOf(crashDrain(toHolder, 2*time.Second), message)
+			extra := framesOf(rig.throughHandover(toHolder, a, role), message)
 			t.Logf("after the second retry %s received the message %d more times", a, len(extra))
 			if len(extra) > 1 || (len(extra) == 1 && extra[0].item.EventID != answer.EventID) {
 				t.Fatalf("%s received the message under %v after the second retry, want at most once more, under %s", a, frameEvents(extra), answer.EventID)
@@ -163,7 +170,7 @@ func TestAForwardPastAWithdrawnFrameKeepsTheFramesEventID(t *testing.T) {
 	back := startSessionStandIn(t, rig.url, a, answerDone)
 	rig.register(rig.mux, a, "epoch-2")
 	got := framesOf(crashAwaitEvents(t, back, []string{withdrawn.eventID}, nil, a+", from its own consumer"), message)
-	got = append(got, framesOf(crashDrain(back, 3*time.Second), message)...)
+	got = append(got, framesOf(rig.throughHandover(back, a, role), message)...)
 	t.Logf("%s was sent the message %d times", a, len(got))
 	for _, frame := range got {
 		if frame.item.EventID != withdrawn.eventID {
@@ -189,7 +196,7 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	body := keyedRoleMessage(t, role, crashSender, message)
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeWithdraw: func(r string, _ uint64) {
 		if r == role {
-			rig.sweep(rig.cfg(), role)
+			sweepOnceOff(rig.ctx, rig.cfg())
 		}
 	}})
 	held, release := rig.holdForward(message)
@@ -203,21 +210,25 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	first := requireAnswered(t, "the held publish, whose forward a takeover copied first",
 		testwait.Receive(t, "the held publish's answer once its forward was released", answered), a)
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
-	heardOnce(t, toB, b+", from the takeover's copy", message, first.EventID)
+	heardOnce(t, rig, toB, b, role, b+", from the takeover's copy", message, first.EventID)
 	agent := contracts.LegacyAgentSubject(a)
 	back := comeBack(t, rig, a, role, message, rig.awaitStored(agent, first.EventID, "the late forward on "+a+"'s own subject").seq, true)
 
-	retry := requireAnswered(t, "the retry", rig.send(rig.routesOf(listenerURL, "another-machine"), http.MethodPost, "/v1/messages/publish", body), a)
+	another, anotherRoutes := rig.listenerOn(listenerURL, "another-machine")
+	retry := requireAnswered(t, "the retry", rig.send(anotherRoutes, http.MethodPost, "/v1/messages/publish", body), a)
 	if retry.EventID != first.EventID {
 		t.Fatalf("the retry's 200 names event %s, the copied forward's is %s", retry.EventID, first.EventID)
 	}
 	if got := copiesOf(rig.stored(agent), first.EventID); got != 1 {
 		t.Fatalf("%s's subject holds %d forwards of %s after the retry, want the one the takeover copied", a, got, first.EventID)
 	}
-	if got := framesOf(crashDrain(back, 2*time.Second), message); len(got) != 0 {
+	// The retry's copy meets the copy that stands, so the retry's listener starts a handover of
+	// the lane (lateFrameWithdrawn); the markers' wait covers the rig's own listener's alone.
+	rig.idle(*another.delivery, role)
+	if got := framesOf(rig.throughHandover(back, a, role), message); len(got) != 0 {
 		t.Fatalf("%s received the message %d times, want none: B had it from the copy", a, len(got))
 	}
-	if got := framesOf(crashDrain(toB, time.Second), message); len(got) != 0 {
+	if got := framesOf(rig.throughHandover(toB, b, role), message); len(got) != 0 {
 		t.Fatalf("%s received the message %d more times after the retry", b, len(got))
 	}
 }
@@ -253,15 +264,16 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 			past = held.item
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq); err != nil || !withdrawn {
+	if withdrawn, err := withdrawLateForward(rig.ctx, rig.cfg(), role, a, past, got[0].seq); err != nil || !withdrawn {
 		t.Fatalf("the forward past the first withdrawn frame was withdrawn %v (%v), want its mark stored", withdrawn, err)
 	}
 	rig.claim(rig.mux, a, role)
 
-	second := requireAnswered(t, "a retry on another listener", rig.send(rig.routesOf(listenerURL, "another-machine"), http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
-	heardOnce(t, back, a+", past the second withdrawn frame", message, withdrawn.eventID)
+	another, anotherRoutes := rig.listenerOn(listenerURL, "another-machine")
+	second := requireAnswered(t, "a retry on another listener", rig.send(anotherRoutes, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+	// The markers' wait covers the handovers of the rig's own listener alone.
+	rig.idle(*another.delivery, role)
+	heardOnce(t, rig, back, a, role, a+", past the second withdrawn frame", message, withdrawn.eventID)
 	if second.EventID != withdrawn.eventID {
 		t.Fatalf("the retry's 200 names event %s, want the frame's, %s", second.EventID, withdrawn.eventID)
 	}
@@ -311,7 +323,7 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 	}
 	answer := requireAnswered(t, "retry to the original role",
 		rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), b)
-	heardOnce(t, toB, b, message, answer.EventID)
+	heardOnce(t, rig, toB, b, role, b, message, answer.EventID)
 }
 
 // What a duplicate costs. A duplicate of a frame the stream stored promptly - a retry of a publish
@@ -332,11 +344,9 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	body := keyedRoleMessage(t, role, crashSender, message)
 	first := requireAnswered(t, "the first publish", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), a)
 	lane := bus.KeptRoleSubject(role)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
 	for i := range copies {
 		item := newEnvelope("agent", contracts.RoleTopicPrefix+role, "a kept copy "+strconv.Itoa(i))
-		if err := rig.harness.client.PublishStoredAs(ctx, lane, item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
+		if err := rig.harness.client.PublishStoredAs(rig.ctx, lane, item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
 			t.Fatalf("store kept copy %d: %v", i, err)
 		}
 	}
@@ -386,7 +396,7 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	if frameReads != 1 || laneReads > 1 || lanePublishes != 1 {
 		t.Fatalf("the duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 1, at most 1 and 1", frameReads, laneReads, lanePublishes)
 	}
-	heardOnce(t, back, lateA, lateMessage, answer.EventID)
+	heardOnce(t, rig, back, lateA, lateRole, lateA, lateMessage, answer.EventID)
 }
 
 // A late send that meets, as a duplicate, a frame another request stored in time withdraws
@@ -399,8 +409,8 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 // exactly once.
 //
 //   - The sender's retry, on another listener, resolves A, stores the frame and is answered 200.
-//     The rig reads that listener's store on the stream's own time, which is in time for the first
-//     publish's resolution.
+//     The rig holds that listener's issue and store times at the timeline's origin, so its
+//     store is in time for the first publish's resolution.
 //   - The frame is stored on the row's clock, and so late for the first publish's resolution, and
 //     issued on that clock just before: the stream stored it promptly after it was issued
 //     (frameStoredLate), which alone keeps the late send from withdrawing it.
@@ -426,7 +436,7 @@ func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) 
 			body := keyedRoleMessage(t, role, crashSender, message)
 			// The retry's listener is opened first, so the first publish waits for as little as
 			// the row needs, inside its own window.
-			another := rig.routesOf(listenerURL, "another-machine")
+			retryListener, another := rig.listenerOn(listenerURL, "another-machine")
 			held, release := rig.holdForward(message)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
@@ -452,9 +462,11 @@ func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) 
 
 			toB := rig.relayed(b, answerDone)
 			frame := rig.awaitStored(contracts.LegacyAgentSubject(a), frameEvent, "the other request's frame on "+a+"'s own subject")
+			// The markers' wait covers the handovers of the rig's own listener alone.
+			rig.idle(*retryListener.delivery, role)
 			comeBack(t, rig, a, role, message, frame.seq, false)
 			rig.claim(rig.mux, b, role)
-			heardOnce(t, toB, b, message, frameEvent)
+			heardOnce(t, rig, toB, b, role, b, message, frameEvent)
 		})
 	}
 }
@@ -477,13 +489,11 @@ func plantForwardOnRowClock(t *testing.T, rig *crashRig, a, role, body string) s
 	item.DedupeKey = roleForwardDedupePrefix + bus.PublishDedupePrefix + fields.IdempotencyKey
 	item.IssuedAt = rig.clock.Now().UnixMilli()
 	subject := contracts.LegacyAgentSubject(a)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	ack, err := rig.harness.client.PublishStoredAck(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject))
+	ack, err := rig.harness.client.PublishStoredAck(rig.ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject))
 	if err != nil || ack.Duplicate {
 		t.Fatalf("store the forward of another request on %s: %+v, %v; want it stored", subject, ack, err)
 	}
-	rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
+	rig.storeTimes.Store(ack.Sequence, rig.clock.Now())
 	return item.EventID
 }
 
@@ -509,7 +519,7 @@ func TestAKeptRetryDrainedIntoAWithdrawnFrameReachesTheHolder(t *testing.T) {
 	rig.idle(rig.cfg(), role)
 
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
-	heardOnce(t, back, a, message, withdrawn.eventID)
+	heardOnce(t, rig, back, a, role, a, message, withdrawn.eventID)
 	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 1 {
 		t.Fatalf("%s's subject holds %d forwards past the withdrawn frame, want the drain's one", a, n)
 	}
@@ -546,13 +556,11 @@ func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	cfg := rig.cfg()
 	setTakeoverFaults(t, cfg, takeoverFaultSet{skipClaimHandover: func(role string) bool { return role == second }})
 	rig.claim(rig.mux, a, second)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	head, err := readKeptLaneHead(ctx, cfg.client, second)
+	head, err := readKeptLaneHead(rig.ctx, cfg.client, second)
 	if err != nil || !head.left {
 		t.Fatalf("read the second role's kept copy: head=%+v err=%v", head, err)
 	}
-	if _, err := walkKeptRole(ctx, cfg, second, a, liveRoleActEntry, head, rig.clock.Now); err != nil {
+	if _, err := walkKeptRole(rig.ctx, cfg, second, a, liveRoleActEntry, head, rig.clock.Now); err != nil {
 		t.Fatalf("a permanent key conflict stopped the drain: %v", err)
 	}
 	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 0 {
@@ -632,7 +640,7 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	if answer.EventID != frame.item.EventID {
 		t.Fatalf("the second send's 200 names event %s, want the frame's, %s", answer.EventID, frame.item.EventID)
 	}
-	heardOnce(t, toB, b, message, frame.item.EventID)
+	heardOnce(t, rig, toB, b, role, b, message, frame.item.EventID)
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks, want the first send's one alone", marks)
 	}
@@ -656,20 +664,26 @@ func TestADrainDuplicateOfItsOwnForwardOfALongKeptCopyStoresNothingMore(t *testi
 	}
 	rig.clock.advance(55 * time.Minute)
 	var lost atomic.Bool
+	lostAck := make(chan struct{})
 	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
 		if item.EventID == kept.EventID && item.KeptAt != nil && !ack.Duplicate && lost.CompareAndSwap(false, true) {
+			close(lostAck)
 			return bus.StoredAck{}, fmt.Errorf("%w: the row lost the acknowledgement of a forward the stream stored", bus.ErrUnacknowledged)
 		}
 		return ack, nil
 	})
 	toA := rig.relayed(a, answerDone)
+	clk := clocktest.New(time.Now())
+	rig.deps.delivery.clock = clk
 	rig.claim(rig.mux, a, role)
+	testwait.Receive(t, "the drain's first stored forward losing its acknowledgement", lostAck)
+	passHandoverPause(t, clk, roleKeepDrainRetryPause)
 	rig.idle(rig.cfg(), role)
 	if !lost.Load() {
 		t.Fatal("the drain never forwarded the kept copy: the row loses no acknowledgement")
 	}
 	rig.sweep(rig.cfg(), role)
-	heardOnce(t, toA, a, message, kept.EventID)
+	heardOnce(t, rig, toA, a, role, a, message, kept.EventID)
 	if events := rig.kept(role); len(events) != 1 {
 		t.Fatalf("role %s's kept lane holds %v after the drain met its own forward as a duplicate, want the one kept copy", role, events)
 	}
@@ -716,7 +730,7 @@ func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testi
 	}
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
 	rig.sweep(rig.cfg(), role)
-	heardOnce(t, toB, b, message, first.EventID)
+	heardOnce(t, rig, toB, b, role, b, message, first.EventID)
 }
 
 // An edge listener stores nothing on a kept lane, so it cannot ask the stream whether a late frame
@@ -813,7 +827,7 @@ func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.
 
 			rig.claim(rig.mux, x, role)
 			rig.idle(rig.cfg(), role)
-			heardOnce(t, toX, x, message, first.EventID)
+			heardOnce(t, rig, toX, x, role, x, message, first.EventID)
 			back := comeBack(t, rig, h, role, message, frame.seq, true)
 			rig.idle(rig.cfg(), role)
 			rig.clock.advance(roleKeepWindow + time.Minute)
@@ -822,11 +836,10 @@ func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.
 			if retry.EventID != first.EventID {
 				t.Fatalf("the retry's 200 names event %s, want the frame's, %s", retry.EventID, first.EventID)
 			}
-			rig.idle(rig.cfg(), role)
-			if got := framesOf(crashDrain(back, 3*time.Second), message); len(got) != 0 {
+			if got := framesOf(rig.throughHandover(back, h, role), message); len(got) != 0 {
 				t.Fatalf("%s received the message %d times after the retry, want none: %s received it from the copy", h, len(got), x)
 			}
-			if got := framesOf(crashDrain(toX, time.Second), message); len(got) != 0 {
+			if got := framesOf(rig.throughHandover(toX, x, role), message); len(got) != 0 {
 				t.Fatalf("%s received the message %d more times after the retry", x, len(got))
 			}
 			if n := pastForwards(t, rig, contracts.LegacyAgentSubject(h)); n != 0 {

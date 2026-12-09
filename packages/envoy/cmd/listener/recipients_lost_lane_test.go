@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -361,13 +363,12 @@ func TestATakeoverNarrowsTheFormerHoldersFilterAtOnce(t *testing.T) {
 // the former holder and the claimant, since the lane then stays on the former holder's consumer
 // until its next registration or relay restart. Here a registration of the former holder holds its
 // session lock across the claim, as a registration does across its consumer call and its writes,
-// so the narrowing's wait for that lock runs out with the claim route's budget, and the claim is
-// still answered inside that budget. Before, the narrowing waited on the lock with no bound, and a
-// failed narrowing said nothing that named the role or the lane. Control: with the lock free the
-// same takeover narrows the filter and logs no such line.
+// so the narrowing's wait for that lock ends at the claim route's production budget on the
+// test's clock. The claim is unanswered one nanosecond before that budget and answered exactly
+// at it, while the lock is still held. Control: with the lock free the same takeover narrows the
+// filter and logs no such line.
 func TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo(t *testing.T) {
-	// Not parallel: it requires the claim to answer within 1 s past sendRequestBudget (3.5 s),
-	// the budget its narrowing waits out on the former holder's lock.
+	t.Parallel()
 	const message = "listener role takeover left the former holder's consumer filter unnarrowed; the role's notice lane may reach that session until its next registration or relay restart"
 	for _, held := range []bool{false, true} {
 		name := "control: the former holder's lock is free"
@@ -375,6 +376,7 @@ func TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo(t *testing.T) {
 			name = "a registration holds the former holder's lock through the claim"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newLostLaneRig(t)
 			const former, next = "ses_takeover_said_former", "ses_takeover_said_next"
 			rig.subscribe(t, consumerRegistration(former, "epoch-1"))
@@ -390,25 +392,47 @@ func TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo(t *testing.T) {
 				requireFilters(t, rig.sessionConsumerRig, former)
 				return
 			}
-			// The lock is let go 2 s past the route's budget whatever the claim does, so a
-			// narrowing that waits on it with no bound answers late rather than never.
+			fake := clocktest.New(time.Unix(0, 0))
+			rig.deps.clock, rig.deps.consumers.clock = fake, fake
+			budgetEnds := fake.Now().Add(sendRequestBudget)
+			locks := &rig.deps.consumers.locks
+			unlock := locks.lock(former)
 			var once sync.Once
-			unlock := rig.deps.consumers.locks.lock(former)
 			release := func() { once.Do(unlock) }
-			timer := time.AfterFunc(sendRequestBudget+2*time.Second, release)
-			defer timer.Stop()
-			// The claim's budget on the real clock is this row's verdict, a bound on a production
-			// budget, so this claim's routes run on the real clock; every call before it ran on
-			// the rig's held clock.
-			rig.deps.clock, rig.deps.consumers.clock = nil, nil
-			started := time.Now()
-			claimThroughRoute(t, rig, next, lostLaneRole)
-			took := time.Since(started)
-			filters := rig.filters(t, former)
-			release()
-			if took > sendRequestBudget+time.Second {
-				t.Errorf("the claim was answered %s after it was sent, past the route's budget of %s: the narrowing's wait for the former holder's lock is not bounded by it", took, sendRequestBudget)
-			} else if !slices.Contains(filters, lostLane) {
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			recorder := &roleBudgetResponse{ResponseRecorder: httptest.NewRecorder(), now: fake.Now}
+			answered := make(chan struct{})
+			go func() {
+				defer close(answered)
+				rig.mux.ServeHTTP(recorder, postJSON("/v1/roles/set",
+					`{"session_id":"`+next+`","role":"`+lostLaneRole+`"}`).WithContext(ctx))
+			}()
+			t.Cleanup(func() {
+				release()
+				cancel()
+				testwait.Receive(t, "the takeover claim to return after the former holder's lock is released", answered)
+				awaitLockUsers(t, locks, former, 0)
+			})
+			awaitLockUsers(t, locks, former, 2)
+			fake.AwaitArmedCountAt(t, "the claim route's and its detached narrowing's budgets", budgetEnds, 2)
+			fake.Set(budgetEnds.Add(-time.Nanosecond))
+			if armed := fake.Armed(); !slices.ContainsFunc(armed, budgetEnds.Equal) {
+				t.Fatalf("the claim's budget at %v is no longer armed one nanosecond before it: %v", budgetEnds, armed)
+			}
+			select {
+			case <-answered:
+				t.Fatalf("the takeover claim answered %d %s before its route budget ended, with the former holder's lock still held", recorder.Code, recorder.Body.String())
+			default:
+			}
+			fake.Set(budgetEnds)
+			testwait.Receive(t, "the takeover claim to answer at its route budget while the former holder's lock is held", answered)
+			if recorder.Code != 200 {
+				t.Fatalf("the takeover claim answered %d %s at its route budget, want 200", recorder.Code, recorder.Body.String())
+			}
+			if !recorder.writtenAt.Equal(budgetEnds) {
+				t.Errorf("the takeover claim wrote its answer at %v, want exactly its route budget %v", recorder.writtenAt, budgetEnds)
+			}
+			if filters := rig.filters(t, former); !slices.Contains(filters, lostLane) {
 				t.Fatalf("UNKNOWN: with the former holder's lock held through the claim, its consumer filters on %v, not on %s, so nothing was left to log", filters, lostLane)
 			}
 			rig.requireOneLogLine(t, "WARN", message, former, map[string]any{

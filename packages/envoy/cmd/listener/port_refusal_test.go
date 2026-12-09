@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -68,6 +67,7 @@ func TestARegistrationWithAPortIsAnswered400NamingThePortField(t *testing.T) {
 func TestARegistrationWithNoPortIsAcceptedAndListedAtPortZero(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
 	// The list is joined from the interest copy and the session copy, and each answers the
 	// refilling 503 rather than a list that could be missing a live agent until it has completed
 	// a read of its bucket (sessionsHandler). Both reads are waited out here, before the
@@ -135,7 +135,7 @@ func TestAListenerStartedWithTheDeletedVariablesWarnsOncePerVariableAndServes(t 
 	t.Parallel()
 	uri := testnats.URL(t)
 	machineID := "ignored-env-" + id.New()
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
+	listener := startListenerProcess(t, aloneListenerBinary(t), uri, machineID,
 		"ENVOY_HOST_BRIDGE=anything", "ENVOY_SUBSCRIBE_ALL_TOPICS=anything")
 	listener.waitHealthy(t)
 

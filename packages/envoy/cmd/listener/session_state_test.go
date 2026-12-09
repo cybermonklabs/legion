@@ -76,22 +76,19 @@ func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 	return stalledSessionsRigOn(t, testnats.URL(t))
 }
 
-// stalledSessionsRigOn is stalledSessionsRig on the server uri names, one the test can stop
-// answering under live connections (testnats.Server.Freeze). Its bus client takes heldClient's
-// options first, so its calls are answered and its own bounds held while the server stays live,
-// and options after them: a row that freezes the server and needs the client's own bounds to end
-// passes bus.WithClock(clock.Real()), bus.WithPublishAcknowledgementClock(clock.Real()) and
-// bus.WithRequestWait(0) among them. Its two registries wait as its bus client does
-// (client.RequestWait()): to the shared give-up under heldClient's wait, and at their own 10 s
-// default where a row's bus.WithRequestWait(0) leaves the client none.
-func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
+// stalledSessionsRigOn is stalledSessionsRig on the server uri names, which a test may put behind
+// a listenerRelay to hold selected answers. Its bus client takes heldClient's options: requests
+// wait to the shared give-up, and the client's own bounds, acknowledgement wait and pull stall are
+// held. Its two registries take the client's request wait; the interest registry's claim timers
+// are held to the give-up too.
+func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -109,7 +106,7 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 	}
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
-	return &listenerDeps{client: client, registry: registry, sessions: sessions}, now
+	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions}), now
 }
 
 // register writes sessionID's registration as its plugin's heartbeat does, and answers the
@@ -141,7 +138,7 @@ func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *t
 	listed := func(query string) []listenerwire.SessionInfo {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		sessionsHandler(d.registry, d.sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
+		sessionsHandler(routesTimeouts{d}, d.registry, d.sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("GET /v1/sessions%s: status %d, body %s", query, recorder.Code, recorder.Body.String())
 		}

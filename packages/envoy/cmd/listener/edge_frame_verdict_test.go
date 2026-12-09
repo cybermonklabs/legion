@@ -106,8 +106,11 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	const github = "notifications.github.acme.pub.pr.1"
 	projects := []string{"PRIV"}
-	repositories := &edgeRepositories{now: time.Now, answers: map[string]repositoryAnswer{
-		"PRIV": {repositories: []string{"acme/pub"}, readAt: time.Now()},
+	// The reader's clock stands at the moment the answer was read, so the answer is fresh however
+	// long the rows take.
+	read := time.Now()
+	repositories := &edgeRepositories{now: func() time.Time { return read }, answers: map[string]repositoryAnswer{
+		"PRIV": {repositories: []string{"acme/pub"}, readAt: read},
 	}}
 
 	// object writes a JSON object of fields in order, each a key's text as it sits between its

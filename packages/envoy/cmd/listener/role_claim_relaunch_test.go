@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,12 +32,18 @@ type roleClaimRelaunchRig struct {
 // newRoleClaimRelaunchRig builds the routes over an empty pair of buckets. Nothing is registered
 // and no role is claimed: each stage below goes through the route a client or the daemon uses,
 // because what this case is about is what those routes leave in the bucket.
+// Claim-renewal and session ages stay fixed; the registry's claim timers share the route clock.
 func newRoleClaimRelaunchRig(t *testing.T, sessionID, role string) *roleClaimRelaunchRig {
 	t.Helper()
-	registry, sessions := setupSessionsTest(t, nil, nil)
 	client := setupPublishTestClient(t)
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
-	holdDeliveryBounds(deps.delivery)
+	deps := holdRouteBounds(&listenerDeps{client: client})
+	harness := newListenerDeliveryHarnessWith(t, client, []store.OpenOption{
+		store.WithClock(clocktest.New(time.Now()).Now), store.WithTimerClock(deps.clock),
+	})
+	deps.registry, deps.sessions = harness.registry, harness.sessions
+	deps.consumers = setupSessionConsumers(t, client)
+	deps.consumers.clock = deps.clock
+	withRoleClaimDrain(t, deps)
 	routes := http.NewServeMux()
 	registerV1Routes(routes, deps, "test-machine", logging.New("test"))
 	return &roleClaimRelaunchRig{
@@ -74,7 +81,7 @@ func (r *roleClaimRelaunchRig) claim(instance string) *httptest.ResponseRecorder
 // /v1/sessions/<session_id>?if_not_registered_after=<the moment the probe judged the process
 // gone> (packages/daemon/internal/notify.HTTPPublisher.DeleteSession). The route weighs goneAt
 // against the moment the session registry stamped the registration with (the entry's UpdatedAt,
-// session.DeleteConditions.NotRegisteredAfter), and setupSessionsTest opens that registry on a
+// session.DeleteConditions.NotRegisteredAfter), and the harness opens that registry on a
 // clock that stands where the test opened it (session.WithSessionClock), so a moment a caller
 // reads later on the wall clock is after every stamp. It returns once the consumer delete that a
 // stop removing the registration starts after its answer has ended (awaitConsumerDeletes), so the

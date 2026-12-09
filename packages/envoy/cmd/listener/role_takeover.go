@@ -287,6 +287,11 @@ type takeoverFaultHooks struct {
 	// clock. It is set apart from the fault set, which a row replaces as it goes, so it holds for
 	// the whole row.
 	storedAt atomic.Pointer[func(subject string, seq uint64, at time.Time) time.Time]
+	// recordWritten translates a record's server-written time into a test's logical clock frame.
+	// recordCommitted supplies the committed revision and its logical write time to that test.
+	// Both are nil in production; a translation must remain stable for a committed revision.
+	recordWritten   atomic.Pointer[func(bus.StoredTakeoverRecord) time.Time]
+	recordCommitted atomic.Pointer[func(subject string, revision uint64, at time.Time)]
 }
 
 // faults is the seam set in force on h, never nil.
@@ -355,10 +360,11 @@ func (t *takeoverTries) beforeTry(ctx context.Context, read store.RoleClaim) err
 // bucket stream's leader, names claimant now (storedRowFilter). The route runs it before it
 // answers, so a notice published once the claim is answered reaches the new holder alone.
 //
-// Both run within ctx's deadline, the claim route's budget (sendRequestBudget): the record
-// within ctx itself, and the filter on a context detached from the request, so a client that
-// hangs up does not cut the write short, bounded by that same deadline and by
-// sessionConsumerCallTimeout, the wait for former's session lock included (storedFilterWrite). So
+// Both run within the claim route's original budgetEnds (sendRequestBudget): the record within
+// ctx itself, and the filter on a context detached from the request, so a client that hangs up
+// does not cut the write short. withoutCancel keeps the earlier parent deadline and arms the
+// original budget on the listener's clock; sessionConsumerCallTimeout also bounds the write,
+// the wait for former's session lock included (storedFilterWrite). So
 // the window in which a notice on the lane can still reach former runs from the claim's write to,
 // at the latest, the end of the claim route's budget, 3.5 s after the request arrived. Every end
 // that may leave the lane on former's consumer - the lock not free in time, the row or the claim
@@ -368,18 +374,14 @@ func (t *takeoverTries) beforeTry(ctx context.Context, read store.RoleClaim) err
 // contracts.SessionHeartbeat) or its relay's restart. The filter write does not read former's
 // session entry, so a session this listener's cache does not hold is narrowed all the same, and a
 // session with no consumer is answered as having none to narrow.
-func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Logger, role, claimant, former string) {
+func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Logger, role, claimant, former string, budgetEnds time.Time) {
 	lane, controller := bus.ControllerNoticeLane(role)
 	if !controller {
 		return
 	}
 	recordFollowedTopics(ctx, d, former, logger)
-	narrowCtx := context.WithoutCancel(ctx)
-	if deadline, bounded := ctx.Deadline(); bounded {
-		var cancel context.CancelFunc
-		narrowCtx, cancel = context.WithDeadline(narrowCtx, deadline)
-		defer cancel()
-	}
+	narrowCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
+	defer cancel()
 	if err := d.consumers.storedFilterWrite(narrowCtx, d.registry, former, filterAfterTakeover); err != nil {
 		logger.Warn("listener role takeover left the former holder's consumer filter unnarrowed; the role's notice lane may reach that session until its next registration or relay restart",
 			slog.String("role", role),
@@ -458,7 +460,18 @@ func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role st
 	if !cfg.holdsConsumerGrant(ctx) {
 		return nil, nil
 	}
-	return cfg.client.TakeoverRecords(ctx, role)
+	records, err := cfg.client.TakeoverRecords(ctx, role)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.takeoverFaults != nil {
+		if translate := cfg.takeoverFaults.recordWritten.Load(); translate != nil {
+			for i := range records {
+				records[i].Written = (*translate)(records[i])
+			}
+		}
+	}
+	return records, nil
 }
 
 // runTakeoverPasses runs passes of each of records that is not finished, each record's until one
@@ -886,7 +899,13 @@ func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	}
 	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverRecordWindow)
 	defer cancel()
-	return cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
+	revision, err := cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
+	if err == nil && cfg.takeoverFaults != nil {
+		if committed := cfg.takeoverFaults.recordCommitted.Load(); committed != nil {
+			(*committed)(stored.Subject, revision, cfg.now())
+		}
+	}
+	return revision, err
 }
 
 // roleOfLaneTopic is the key of the claim a role lane's topic names (store.RoleClaimKeyOf), and

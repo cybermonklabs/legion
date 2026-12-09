@@ -56,17 +56,12 @@ var listenerKVWatchers = []string{"interest registry", "role claims", "session r
 //     the subscription. nats.go deletes that one once the answer comes and it finds the
 //     subscription closed (nats.go v1.55.0 js.go, resetOrderedConsumer), but in a goroutine nothing
 //     waits for, so a connection closed first leaves it for the server to remove once its interest
-//     is gone. So that row requires no empty bucket, only that End met no consumer gone. Its time
-//     is nats.go's: the replacement comes only from the activity check, which runs every hbcThresh
-//     (2) × the ordered consumer's 5 s idle heartbeat (orderedHeartbeatsInterval, js.go:222-226,
-//     2505-2550) and resets a consumer only once a whole check heard nothing, so 5 to 20 s after
-//     the delete, 10 s in CI. Nothing shortens it: jetstream's KV Watch builds its subscribe
-//     options itself and takes no heartbeat (nats.go v1.55.0 jetstream/kv.go:1335-1348), and the
-//     reset a delivery out of sequence starts at once (js.go, checkOrderedDelivery) cannot be sent
-//     by a client, since nats-server refuses a client's publish whose reply is a JetStream ack
-//     subject ($JS.ACK., nats-server v2.15.1 server/client.go:4467-4471, isReservedReply), the one
-//     reply nats.go reads a delivery's sequences from. So the row waits for the replacements
-//     through testwait, beside the other rows.
+//     is gone. So that row requires no empty bucket, only that End met no consumer gone. Before
+//     deleting each consumer it reads testnats.OrderedConsumerGap, then sends that gap heartbeat
+//     after the deletion to make nats.go reset at once rather than wait for its heartbeat check.
+//     The bucket stays idle from the read to the send. The ready child has already installed its
+//     watcher's subscription on this running server, so the fixture's admin connection can send
+//     the heartbeat: no reconnect's subscription replay needs ordering on the child's connection.
 //   - Connection reconnecting at the drain: the server stops answering until the listener's
 //     connection reads as lost, which the main client's pings find 2 to 3 s into the freeze
 //     (bus.WithSilentCutDetection), and is then stopped, so the drain runs its hooks on a context
@@ -139,13 +134,16 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 					holds[cacheWatcher[bucket]] = testnats.HoldConsumerLost(t, admin, stream, cacheWatcherConsumer(t, js, stream))
 				case test.replaced:
 					watcher := cacheWatcherConsumer(t, js, stream)
+					gap := testnats.OrderedConsumerGap(t, admin, stream, watcher)
 					deleted[bucket] = watcher
-					if err := js.DeleteConsumer(t.Context(), stream, watcher); err != nil {
+					if err := js.DeleteConsumer(testnats.Context(t), stream, watcher); err != nil {
 						t.Fatalf("delete %s's watcher consumer %s: %v", bucket, watcher, err)
 					}
+					gap.Send(t, admin)
 				}
 			}
-			// Each bucket's replacement is waited for once both are lost, so the waits overlap.
+			// Both gap heartbeats are sent before waiting for either replacement, so the resets
+			// can proceed together.
 			if test.replaced {
 				for _, bucket := range buckets {
 					awaitReplacedConsumer(t, js, listener, instance, "KV_"+bucket, deleted[bucket])
@@ -375,7 +373,7 @@ func TestTheShutdownTestReadsTheMainConnectionAtTheDrain(t *testing.T) {
 // (consumerInfos).
 func streamConsumerInfos(t *testing.T, js jetstream.JetStream, name string) []*jetstream.ConsumerInfo {
 	t.Helper()
-	stream, err := js.Stream(t.Context(), name)
+	stream, err := js.Stream(testnats.Context(t), name)
 	if err != nil {
 		t.Fatalf("read stream %s: %v", name, err)
 	}
@@ -387,7 +385,7 @@ func streamConsumerInfos(t *testing.T, js jetstream.JetStream, name string) []*j
 // channel and says nothing), so a listing that read nothing is never taken for an empty stream.
 func consumerInfos(t *testing.T, stream jetstream.Stream) []*jetstream.ConsumerInfo {
 	t.Helper()
-	lister := stream.ListConsumers(t.Context())
+	lister := stream.ListConsumers(testnats.Context(t))
 	var infos []*jetstream.ConsumerInfo
 	for info := range lister.Info() {
 		infos = append(infos, info)

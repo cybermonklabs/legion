@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/alonetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -66,7 +67,7 @@ func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	clock := &listenerClock{now: time.Now()}
 	stores := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
 	}
@@ -95,10 +96,9 @@ func roleClaimRenewalRigOver(t *testing.T, client *bus.Client, registry *store.R
 	// withRoleClaimDrain, because a registration that makes its session live again hands that
 	// session the kept lane of each role whose claim record it read for it (runKeptRoleDrain),
 	// and the first registration of every holder here is one: the rig's session cache has never
-	// seen it. That handover's bounds hold on a clock nothing moves (holdDeliveryBounds), as the
+	// seen it. That handover's bounds hold on a clock nothing moves (withRoleClaimDrain), as the
 	// routes' do (holdRouteBounds).
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}))
-	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRenewalRig{
 		t:         t,
 		deps:      deps,
@@ -367,7 +367,9 @@ func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *con
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 		w.subs = append(w.subs, sub)
 	}
-	if err := conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the consumer create subscriptions: %v", err)
 	}
 	return w
@@ -382,7 +384,9 @@ func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *con
 // request answered so far is in the subscriptions' queues.
 func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
 	t.Helper()
-	if err := w.conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := w.conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the consumer create subscriptions: %v", err)
 	}
 	ctx := testwait.Context(t)

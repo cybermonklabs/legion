@@ -62,8 +62,9 @@ func (r *hourRig) expiryNotices(role string) []storedNotice {
 // waits here first.
 func (r *hourRig) waitReported(role, name string, n int) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("%d lines %q for role %s", n, name, role), func() bool {
-		return len(r.lines(name, map[string]any{"role": role})) >= n
+	testwait.Until(r.t, fmt.Sprintf("%d lines %q for role %s", n, name, role), func() (int, bool) {
+		lines := len(r.lines(name, map[string]any{"role": role}))
+		return lines, lines >= n
 	})
 }
 
@@ -114,6 +115,7 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		first := rig.keep(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event routed to the role"))
 		again := rig.keepAttempt(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again"), 2)
 		listened := rig.keep(role, listenerCopy(role, "ses_listener_told_sender", "a publish the listener kept"))
+		rig.holdClock(first.stored)
 		// Both listeners walk the lane together each time, so their walks race for its cursor and,
 		// once the clock is past the copies' hour, take each other's claims over.
 		rig.driveClocks()
@@ -122,15 +124,14 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 			t.Fatalf("inside the copies' hour the stream holds expiry notices %+v, want none", notices)
 		}
 
-		before := rig.now()
-		rig.moveClock(time.Hour + time.Minute)
-		droppedAfter := before.Add(time.Hour)
+		droppedAfter := listened.stored.Add(time.Hour)
+		droppedBy := droppedAfter.Add(time.Minute)
+		rig.holdClock(droppedBy)
 		rig.sweepTogether()
 		rig.waitPassed(role, listened.sequence)
 		rig.waitDeadLetter(listened)
 		rig.waitReported(role, expiryNoticeLine, 2)
 		rig.sweepTogether()
-		droppedBy := rig.now()
 
 		notices := rig.expiryNotices(role)
 		if len(notices) != 2 {
@@ -161,6 +162,7 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-outbox-stale"
 		held := rig.keep(role, outboxCopy(role, "ses_outbox_stale_sender", "a Dispatch event nobody walked"))
+		rig.holdClock(held.stored)
 		// The clock moves 3 h on below, so every claim reads older than bus.KeptRoleClaimWindow to
 		// the listeners the moment it is written: the second listener's walk could take over the
 		// first walk's claim while that walk's publish is in flight, judge the copy claimed and so
@@ -174,7 +176,7 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		}
 		defer release()
 		before := rig.now()
-		rig.moveClock(3 * time.Hour)
+		rig.holdClock(before.Add(3 * time.Hour))
 		rig.sweep()
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
@@ -272,6 +274,7 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 			rig := newHourRig(t)
 			role := "hour-outbox-stopped-" + strconv.Itoa(int(row.stop))
 			held := rig.keep(role, outboxCopy(role, "ses_outbox_stopped_sender", "a Dispatch event whose notice a listener stops in"))
+			rig.holdClock(held.stored)
 			// The second listener walks first and stops; the first takes its claim over. The first
 			// listener's guard is held until the stop, so its passes pass the lane over until then.
 			release, taken := rig.listeners[0].cfg.roleKeepDrains.hold(context.Background(), role)
@@ -304,12 +307,12 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 			// where this one left the walk's start (keptRoleSweep.from).
 			sweepPassEnded(rig.ctx, rig.listeners[0].cfg, rig.listeners[0].sweep)
 			before := rig.now()
-			rig.moveClock(time.Hour + time.Minute)
+			rig.holdClock(before.Add(time.Hour + time.Minute))
 			stoppedPass = make(chan struct{})
 			stopping := rig.listeners[1].cfg
 			go func() {
 				defer close(stoppedPass)
-				sweepOnce(passCtx, stopping)
+				sweepOnceOff(passCtx, stopping)
 			}()
 			testwait.Receive(t, "the second listener's walk to stop in the notice's publish", stopped)
 			// The first listener's pass takes the stopped walk's claim over; the second listener's

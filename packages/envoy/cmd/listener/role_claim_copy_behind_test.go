@@ -1,14 +1,13 @@
 package main
 
 import (
-	"context"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,10 +41,9 @@ func (kv *staleClaimKV) Get(key string) (natsgo.KeyValueEntry, error) {
 // hands that holder the message: the sender got its answer, and the new holder never receives it.
 // The kept lane's handover that follows the relay's copy resolves the holder from the claim too,
 // and a stale read there walks the lane for the previous holder and gives the copy up until the
-// next sweep. The copy stays behind through the relay's judgement and the handover's resolutions,
-// until the new holder has received the message or the row's 30 s have passed: a copy that caught
-// up while the handover was still resolving would let a handover that reads it pass. Control: with
-// a current copy the message reaches the new holder, and not the previous one.
+// next sweep. The copy stays behind through the relay's judgement, every handover and forward,
+// and ordered markers on both holders' subjects. Control: with a current copy the message reaches
+// the new holder, and not the previous one.
 func TestARoleMessageForThePreviousHolderReachesTheNewHolderWhileTheClaimsCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -86,26 +84,44 @@ func TestARoleMessageForThePreviousHolderReachesTheNewHolderWhileTheClaimsCopyIs
 				copyBehind.fallBehind(stale)
 			}
 			want := map[bool]string{true: previous, false: next}[tc.behind]
-			if claim, err := rig.harness.registry.RoleClaim(context.Background(), role); err != nil || claim.HolderSessionID != want {
+			if claim, err := rig.harness.registry.RoleClaim(testwait.Context(t), role); err != nil || claim.HolderSessionID != want {
 				t.Fatalf("the registry's direct read of %s's claim names %q (%v), want %q: the copy is not as the row needs it", role, claim.HolderSessionID, err, want)
 			}
 
 			event := rig.storeDispatchMessage(t, previous, role)
 			if tc.behind {
-				if !testwait.Holds(listenerWaitBound(t), 20*time.Millisecond, func() bool {
-					return rig.copies.Load() > 0 || heardPrevious.count(event) > 0
-				}) {
+				ctx := testwait.Context(t)
+				testwait.Until(t, "the previous holder's relay to copy or hand over "+event, func() (int64, bool) {
+					copied := rig.copies.Load()
+					return copied, copied > 0 || heardPrevious.count(event) > 0 || ctx.Err() != nil
+				})
+				if rig.copies.Load() == 0 && heardPrevious.count(event) == 0 {
 					t.Fatalf("the previous holder's relay neither copied the role message %s to the kept lane nor handed it to %s in time: no read the copy behind is there for was made", event, previous)
 				}
 			}
-			heard := heardNext.await(30*time.Second, event)
-			copyBehind.catchUp()
+			throughMarker := func(sessionID string, heard *heardFrames) {
+				t.Helper()
+				subject := contracts.LegacyAgentSubject(sessionID)
+				marker := newEnvelope("agent", subject, "a marker to "+sessionID)
+				rig.storeOn(t, sessionID, marker)
+				heard.awaitEach(t, sessionID+" to receive the marker "+marker.EventID+" on its own subject", marker.EventID)
+			}
+			// The source relay has judged every earlier frame and started its handover before
+			// reading this marker. Keep the stale reads installed until all resulting work ends
+			// and both holders have read final markers stored after its forwards.
+			throughMarker(previous, heardPrevious)
+			awaitKeptHandoversIdle(t, &rig.harness.config, role)
+			rig.harness.config.roleForwards.settled(t)
+			throughMarker(previous, heardPrevious)
+			throughMarker(next, heardNext)
+			heard := heardNext.count(event) > 0
 			if !heard {
 				t.Errorf("the new holder %s received %v in time, want the role message %s", next, heardNext.all(), event)
 			} else if n := heardNext.count(event); n != 1 {
 				t.Errorf("the new holder %s received the role message %s %d times, want once", next, event, n)
 			}
 			requireNoneHeard(t, heardPrevious, "the previous holder "+previous, event)
+			copyBehind.catchUp()
 		})
 	}
 }

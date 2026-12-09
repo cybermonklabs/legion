@@ -181,7 +181,9 @@ func TestARoleLaneDropOfALegionRoleOfAnotherProjectReportsNoHolder(t *testing.T)
 		t.Fatalf("subscribe to the role lanes' exceptions: %v", err)
 	}
 	t.Cleanup(func() { _ = exceptions.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 	cfg := wireTestRoleForwarder(t, rig.harness.config)

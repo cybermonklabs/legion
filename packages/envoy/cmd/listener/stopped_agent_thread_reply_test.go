@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A reply on a stopped Legion agent's ask reaches it as a message on its own agent topic, and
@@ -34,11 +34,11 @@ import (
 func TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemon(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	holdHarnessDeliveryBounds(t, &harness)
+	ctx := testwait.Context(t)
 	const sessionID = "ses-stopped-architect"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(ctx, harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -56,10 +56,11 @@ func TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemo
 	}
 
 	cfg := harness.config
+	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wrapped := newLegionAgentRegistry(agents)
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: wrapped, logger: logging.NewWithWriter("test", harness.logs),
+		agents: wrapped, logger: logging.NewWithWriter("test", harness.logs), clock: heldToTheGiveUp(t),
 	}
 	handler := durableTestHandler(t, cfg)
 

@@ -1087,7 +1087,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			}
 			continue
 		}
-		removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
+		removeCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, listenerSendRequestBudget)
 		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{})
 		if err != nil {
 			cancel()

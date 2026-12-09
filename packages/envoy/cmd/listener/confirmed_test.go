@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -36,7 +37,7 @@ func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.
 	if err := client.PublishCoreContext(ctx, subject, item); err != nil {
 		t.Fatalf("publish %s to %s: %v", item.Topic, subject, err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publish to %s: %v", subject, err)
 	}
 }
@@ -46,20 +47,19 @@ func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.
 // route.
 func (h listenerDeliveryHarness) publishDeps(t *testing.T) *listenerDeps {
 	t.Helper()
-	return &listenerDeps{
+	return holdRouteBounds(&listenerDeps{
 		client:    h.client,
 		registry:  h.registry,
 		sessions:  h.sessions,
 		delivery:  &h.config,
 		confirmed: newConfirmedRecord(t),
-	}
+	})
 }
 
-// newConfirmedRecord is the publish route's own confirmation record as main makes it, stopped
-// when the test ends.
+// newConfirmedRecord holds confirmations inside their lifetime until the test ends.
 func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 	t.Helper()
-	confirmed := dedupe.New(10 * time.Minute)
+	confirmed := dedupe.NewWithClock(10*time.Minute, clocktest.New(time.Now()).Now)
 	t.Cleanup(confirmed.Stop)
 	return confirmed
 }
@@ -68,10 +68,10 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 //
 // The delivery configuration a route runs a kept-lane drain on: a config over d's stores with
 // the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
-// startRoleForward over d's client on the real clock as the forward, a logger, a delivered counter, the drain's
+// startRoleForward over d's client as the forward, a logger, a delivered counter, the drain's
 // kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
-// it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
-// listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
+// it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards), and a
+// stationary copy-age clock. POST /v1/roles/set hands this config to the
 // handovers it starts - a granted claim's, for the role it took (runTakenRoleDrain), and one for
 // each other role of a claimant it read not live before its refresh (runKeptRoleDrain) - and so
 // does POST /v1/interests/subscribe for a registration that makes its session live again while
@@ -84,11 +84,22 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 // through session.SessionRegistry.Windows) and the registration route when it reads whether the
 // session was live (listenerDeps.registerPass), so a test's routes and its registry are held to
 // one window with nothing to keep in step by hand.
+//
+// The configuration's own bounds are held on a clock nothing moves (holdDeliveryBounds), set
+// before anything copies the configuration, and the forward is built on it: a takeover or
+// handover record's write window (takeoverRecordWindow), each holder and claim read bound
+// (roleHolderReadTimeout), a keep's and each forward's window (roleKeepPublishWindow,
+// roleForwardTimeout) and the kept lane's holder resolutions and handovers (roleKeepHolderWindow,
+// roleKeepHandoverWindow) end no work a row needs answered because the machine is slow. Its pauses
+// still run on the real clock (heldBounds). A row whose verdict needs one of those bounds to end
+// puts a clocktest.Fake of its own in d.delivery.clock, with the forward built again on it where
+// the bound is a forward's, and moves that fake past the bound.
 func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
-	cache := dedupe.New(10 * time.Minute)
+	still := clocktest.New(time.Now())
+	cache := dedupe.NewWithClock(10*time.Minute, still.Now)
 	t.Cleanup(cache.Stop)
-	attempts := dedupe.New(5 * time.Minute)
+	attempts := dedupe.NewWithClock(5*time.Minute, still.Now)
 	t.Cleanup(attempts.Stop)
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
@@ -98,7 +109,6 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	})
 	d.delivery = &listenerDeliveryHandlerConfig{
 		client:              d.client,
-		forwardRole:         startRoleForward(d.client, clock.Real()),
 		registry:            d.registry,
 		sessions:            d.sessions,
 		dedupeCache:         cache,
@@ -113,10 +123,14 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		keepPublish:         d.client.PublishStoredAck,
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
-		now:                 time.Now,
+		now:                 still.Now,
 		// Whether the rig's NATS user holds the session consumers' calls, asked of the server at
 		// each call: the rig opens no session delivery, whose answer main.go wires.
 		consumerGrant: answeredBy(func(ctx context.Context) bool { return d.client.ProbeConsumerCalls(ctx) == nil }),
+	}
+	holdDeliveryBounds(d.delivery)
+	if d.clock == nil {
+		holdRouteBounds(d)
 	}
 	return d
 }
@@ -151,7 +165,7 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 		t.Fatalf("stand-in %s subscribe: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("stand-in %s flush: %v", sessionID, err)
 	}
 	return frames
@@ -412,36 +426,62 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 }
 
 // A role-claim read that cannot finish, the server having stopped answering under a live
-// connection, ends the send's first resolution at sendRequestBudget with the answer GET
-// /v1/roles/<role> gives the same stalled read - the bus-unavailable 503 with Retry-After: 1,
-// naming the read - rather than holding the sender past its window.
+// connection, ends the send's first resolution at the arrival plus listenerSendRequestBudget on
+// the route's clock. It gets the answer GET /v1/roles/<role> gives the same stalled read: the
+// bus-unavailable 503 with Retry-After: 1, naming the read.
 func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
-	// Not parallel: it requires the 503 at sendRequestBudget (3.5 s) and inside 4.5 s, a bound
-	// one second past what it waits for.
+	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	const role = "frozen-hub"
 	claimRoleFor(t, registry, sessions, "ses_holder", role, nil)
 	startStandIn(t, uri, "ses_holder")
-	deps := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	fake := clocktest.New(time.Now())
+	deps := onStillClock(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), fake)
 
 	thaw := srv.Freeze(t)
 	t.Cleanup(thaw)
-	recorder, elapsed := publishThrough(deps, `{"topic":"`+contracts.RoleTopicPrefix+role+`","message":"through a frozen hub"}`)
-	if recorder.Code != http.StatusServiceUnavailable || elapsed < sendRequestBudget || elapsed > 4500*time.Millisecond {
-		t.Fatalf("status %d after %s, want 503 at sendRequestBudget (%s) and inside 4.5s; body %s", recorder.Code, elapsed, sendRequestBudget, recorder.Body.String())
+	deadline := fake.Now().Add(listenerSendRequestBudget)
+	answered := routeAnswer(t, publishHandler(deps, logging.New("test")),
+		postJSON("/v1/messages/publish", `{"topic":"`+contracts.RoleTopicPrefix+role+`","message":"through a frozen hub"}`))
+	fake.AwaitArmedAt(t, "the publish route's budget", deadline)
+	// The route's budget and its first resolution's budget share the arrival. Wait for both:
+	// moving after the first arm could end the second before its claim read even starts.
+	fake.AwaitArmedCountAt(t, "the route's and the first resolution's budgets", deadline, 2)
+	// One nanosecond short of the budget both are still armed and the publish is unanswered, so the
+	// 503 does not come before the budget ends.
+	fake.Set(deadline.Add(-time.Nanosecond))
+	armedAtDeadline := 0
+	for _, at := range fake.Armed() {
+		if at.Equal(deadline) {
+			armedAtDeadline++
+		}
+	}
+	if armedAtDeadline < 2 {
+		t.Fatalf("the route's and the first resolution's budgets were not both still armed at %v one nanosecond short of it: %v", deadline, fake.Armed())
+	}
+	select {
+	case early := <-answered:
+		t.Fatalf("the publish was answered %d %s one nanosecond short of the route's budget", early.Code, early.Body.String())
+	default:
+	}
+	fake.Set(deadline)
+	recorder := testwait.Receive(t, "the frozen claim read's 503 at the route's budget", answered)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d at the arrival plus listenerSendRequestBudget (%s), want 503; body %s", recorder.Code, listenerSendRequestBudget, recorder.Body.String())
 	}
 	if got := recorder.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After = %q, want 1", got)
@@ -488,7 +528,9 @@ func TestPublishRouteSendsNothingToASenderHoldingTheRole(t *testing.T) {
 		t.Fatalf("subscribe to the role lane: %v", err)
 	}
 	t.Cleanup(func() { _ = lane.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := harness.client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the lane probe: %v", err)
 	}
 

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -31,7 +32,7 @@ import (
 // clock, against no moment the test took.
 func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -60,7 +61,17 @@ func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	}
 }
 
-// awaitEarlierBuildRecord waits until registry reads sessionID's record as live and naming no key.
+// earlierBuildRecordRead is a reading for testwait.Until of what registry holds for sessionID,
+// which holds once it reads the record an earlier build wrote: live and naming no key.
+func earlierBuildRecordRead(registry *session.SessionRegistry, sessionID string) func() (string, bool) {
+	return func() (string, bool) {
+		entry, state := registry.Lookup(sessionID)
+		return fmt.Sprintf("%s %+v", state, entry), state == session.Live && entry.SessionID == "" && entry.MachineID != ""
+	}
+}
+
+// awaitEarlierBuildRecord waits, through testwait, until registry reads sessionID's record as live
+// and naming no key (earlierBuildRecordRead).
 func awaitEarlierBuildRecord(t *testing.T, registry *session.SessionRegistry, sessionID string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the registry to read %s as the earlier build's record, live and naming no key", sessionID), func() (string, bool) {

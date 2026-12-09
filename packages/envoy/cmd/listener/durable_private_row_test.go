@@ -1,17 +1,16 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The durable path over a stored row naming another session's private subjects: the session's own
@@ -27,7 +26,12 @@ import (
 // first frame, so its relay is live.
 func TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	// The relays' receipt wait and restart budgets are held (newRelayBounds) before the relays
+	// gain the binding, so no restart a loaded machine set off stands between the forbidden frames
+	// and the session's own one, which must be its first frame.
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig.relays.clock = newRelayBounds()
+	rig.relays.setOwned(true)
 	const (
 		sessionID = "ses_durable_forged_pub"
 		victim    = "ses_durable_forged_priv"
@@ -36,7 +40,7 @@ func TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession(t 
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
-	row, _, err := rig.harness.registry.RefreshAt(context.Background(), sessionID)
+	row, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read %s's interest row: %v", sessionID, err)
 	}
@@ -53,9 +57,9 @@ func TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession(t 
 	if _, err := interests.Put(sessionID, value); err != nil {
 		t.Fatalf("store %s's row naming %s's inbox and %s: %v", sessionID, victim, otherLane, err)
 	}
-	waitFor(t, "the registry's copy to hold the stored row", func() bool {
+	testwait.Until(t, "the registry's copy to hold the stored row naming "+otherLane, func() ([]string, bool) {
 		cached, ok := rig.harness.registry.Cached(sessionID)
-		return ok && strings.Contains(strings.Join(cached.Topics, " "), otherLane)
+		return cached.Topics, ok && strings.Contains(strings.Join(cached.Topics, " "), otherLane)
 	})
 
 	skipped := func() int {
@@ -81,6 +85,6 @@ func TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession(t 
 		t.Fatalf("the fan-out skipped %d deliveries for the messages, want 1, the lane's for %s: the durable did not read the stored row, so this row shows nothing", got-before, sessionID)
 	}
 	mine, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), mine)
+	requireFrames(t, standIn.receive(t, 1), mine)
 	requireFilters(t, rig.sessionConsumerRig, sessionID)
 }

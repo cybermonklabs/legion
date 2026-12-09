@@ -36,7 +36,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		t.Helper()
 		relay := startListenerRelay(t, url)
 		fake := clocktest.New(time.Unix(0, 0))
-		client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
+		client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))...)
 		if err != nil {
 			t.Fatalf("connect the listener through the relay: %v", err)
 		}

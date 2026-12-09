@@ -3,11 +3,17 @@ package main
 import (
 	"bytes"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -27,7 +33,7 @@ const unreadableLegionRecord = "not a registry record"
 func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -92,6 +98,14 @@ func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 	}
 
 	server.Stop(t)
+	// Wait for the transport failure, not the registry handle's request guard: a read sent
+	// before this connection sees the stop can otherwise wait on the dead socket. The routes'
+	// read bound is held (newLegionListener), so each 503 below is the failed transport's and
+	// never that bound's.
+	testwait.Until(t, "the client to see the stopped server", func() (string, bool) {
+		status := client.Conn.Status()
+		return status.String(), status != nats.CONNECTED
+	})
 	for _, tc := range requests {
 		if !tc.read {
 			continue
@@ -106,6 +120,61 @@ func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 		}
 		if failure.Code != "" {
 			t.Fatalf("%s with NATS stopped: the answer's code is %q, want none: a read the bucket did not answer is retried", tc.name, failure.Code)
+		}
+	}
+}
+
+// A listing the bucket does not answer, a frozen server's on a connection that stays CONNECTED, is
+// the 503 to retry at its read bound (legionAgentReadContext): legionagents.ReadTimeout from the
+// request's arrival on the listener's clock, a fake here, and the one deadline armed on it. The
+// issue listing and the role token's listing each wait on their watch of the bucket, which takes
+// the read's context (legionagents.Store.list), until the row moves the fake to that bound. A
+// bound armed on the machine's clock arms nothing on the fake, and one of another length is a
+// deadline at another moment; either fails the row. A session's entry is not among the reads: its
+// key is read through the store's handle, which takes no context and waits the store's own wait
+// (legionagents.WithReadWait, the give-up here). The control is the same listings before the
+// freeze, each a 200.
+func TestALegionListingTheBucketDoesNotAnswerIsA503AtItsReadBound(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	client, err := bus.Connect([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	l := newLegionListener(t, client)
+	routes := clocktest.New(time.Unix(0, 0))
+	l.deps.clock = routes
+	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-frozen", legionEntry("ses-frozen", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
+	listings := []struct{ name, target string }{
+		{"an issue listing", "/v1/legion/agents?issue=INFRA-448"},
+		{"a role token's listing", "/v1/legion/agents/roles/legion-infra-infra-448-tester"},
+	}
+	for _, listing := range listings {
+		if ids := legionIDs(t, l.want(t, http.StatusOK, http.MethodGet, listing.target, "")); len(ids) != 1 || ids[0] != "ses-frozen" {
+			t.Fatalf("%s with the bucket answering lists %v, want ses-frozen", listing.name, ids)
+		}
+	}
+
+	// Cleanups run last-in first-out, so the thaw precedes the client's Close.
+	t.Cleanup(server.Freeze(t))
+	for _, listing := range listings {
+		end := routes.Now().Add(legionagents.ReadTimeout)
+		answered := routeAnswer(t, l.mux.ServeHTTP, httptest.NewRequest(http.MethodGet, listing.target, nil))
+		if armed := routes.AwaitArmedAt(t, listing.name+"'s read bound", end); len(armed) != 1 {
+			t.Fatalf("%s with the bucket frozen armed %v on the listener's clock, want its read bound alone, due at its arrival plus %s: %v", listing.name, armed, legionagents.ReadTimeout, end)
+		}
+		routes.Set(end)
+		recorder := testwait.Receive(t, listing.name+" with the bucket frozen to answer at its read bound", answered)
+		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
+			t.Fatalf("%s with the bucket frozen: %d (Retry-After %q) %s, want a 503 to retry", listing.name, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
+		}
+		failure := decodeLegion[listenerwire.APIError](t, recorder.Body.String())
+		if !strings.HasPrefix(failure.Error, "envoy: the legion agent registry did not answer: ") {
+			t.Fatalf("%s with the bucket frozen: the answer reads %q, want the registry that did not answer", listing.name, failure.Error)
+		}
+		if failure.Code != "" {
+			t.Fatalf("%s with the bucket frozen: the answer's code is %q, want none: a read the bucket did not answer is retried", listing.name, failure.Code)
 		}
 	}
 }

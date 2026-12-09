@@ -34,7 +34,7 @@ import (
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	t.Helper()
 	logger := r.harness.config.logger
-	deps := withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions})
+	deps := withRoleClaimDrain(t, holdRouteBounds(&listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions}))
 	bare = roleSetHandler(deps, "shared-listener", logger)
 	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
 }
@@ -56,13 +56,13 @@ func (r *edgeRig) claimThrough(t *testing.T, handler http.Handler, token, sessio
 	handler.ServeHTTP(recorder, request)
 	t.Logf("%s's claim of %s through the shared listener: status %d %s", sessionID, role, recorder.Code, strings.TrimSpace(recorder.Body.String()))
 	var renewed session.SessionEntry
-	testwait.Eventually(t, sessionID+"'s record to be renewed by its claim of "+role, func() bool {
-		if testnats.LastSequence(t, conn, bus.SessionBucket, sessionID) <= before {
-			return false
+	testwait.Until(t, sessionID+"'s record to be renewed by its claim of "+role, func() (string, bool) {
+		if last := testnats.LastSequence(t, conn, bus.SessionBucket, sessionID); last <= before {
+			return fmt.Sprintf("the record's stream sequence is %d, not past %d", last, before), false
 		}
 		entry, state := r.deps.sessions.Lookup(sessionID)
 		renewed = entry
-		return state == session.Live && entry.SessionID == sessionID
+		return fmt.Sprintf("%s %+v", state, entry), state == session.Live && entry.SessionID == sessionID
 	})
 	return renewed
 }
@@ -115,9 +115,9 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	rewriteAsEarlierBuild(t, conn, source)
 	awaitEarlierBuildRecord(t, rig.deps.sessions, source)
 	testnats.ServerCopiesKey(t, conn, bus.SessionBucket, pub, bus.SessionBucket, source)
-	testwait.Eventually(t, "the session registry to read the copy of S_source's record at S_pub's key", func() bool {
+	testwait.Until(t, "the session registry to read the copy of S_source's record at S_pub's key", func() (string, bool) {
 		entry, state := rig.deps.sessions.Lookup(pub)
-		return state == session.Live && entry.SessionID == "" && slices.Contains(entry.Projects, "PRIV")
+		return fmt.Sprintf("%s %+v", state, entry), state == session.Live && entry.SessionID == "" && slices.Contains(entry.Projects, "PRIV")
 	})
 	rig.requireHidden(t, token, priv, "after the copy of S_source's earlier-build record onto S_pub's key", pub)
 
@@ -217,9 +217,9 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark"); err != nil {
 		t.Fatalf("store the forged gap mark for %s: %v", claimant, err)
 	}
-	testwait.Eventually(t, "the cache to hold the forged gap mark", func() bool {
+	testwait.Until(t, "the cache to hold the forged gap mark", func() (string, bool) {
 		entry, _ := rig.deps.sessions.Lookup(claimant)
-		return entry.RepositoryGap == "forged-mark"
+		return entry.RepositoryGap, entry.RepositoryGap == "forged-mark"
 	})
 	_, byToken := rig.sharedRoleClaims(t)
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant, session.SessionEntry{}, false, nil)

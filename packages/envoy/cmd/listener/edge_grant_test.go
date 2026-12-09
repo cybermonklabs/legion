@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -187,7 +188,9 @@ func TestAnEdgePublishToAnUnheldRoleIsRefusedAndKeptNowhere(t *testing.T) {
 		t.Fatalf("subscribe to the exception lanes: %v", err)
 	}
 	t.Cleanup(func() { _ = exceptions.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 
@@ -235,7 +238,9 @@ func TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold(t *testin
 		t.Fatalf("subscribe to the exception lanes: %v", err)
 	}
 	t.Cleanup(func() { _ = exceptions.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := harness.client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 	const recipient = "ses_edge_refused"

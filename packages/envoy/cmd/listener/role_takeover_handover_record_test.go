@@ -53,7 +53,7 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 		// sweep runs the record's passes again.
 		rig.claimReplacing(t, handoverNew, handoverRole, handoverOld, "")
 		rig.awaitHandoverIdle(t, handoverRole)
-		rig.sweepPass()
+		rig.sweepPass(t)
 		rig.awaitHandoverIdle(t, handoverRole)
 
 		t.Run("case: the role holds one handover record from the replaced session to the claimant", func(t *testing.T) {

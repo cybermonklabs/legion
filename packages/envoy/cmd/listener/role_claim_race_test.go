@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // claimRace has every id in ids claim role through handler at the same moment, and returns each
@@ -29,7 +30,8 @@ func claimRace(t *testing.T, handler http.HandlerFunc, ids []string, role string
 // claimRaceBodies posts every request in requests to handler at the same moment, and returns each
 // answer's status and body in the order of requests. It is claimRace for a race whose claimants
 // differ in more than their session id - the processes of one session id, each stating a client
-// instance of its own.
+// instance of its own. It waits for every claimant's answer with the test binary's deadline as its
+// only bound (testwait.Returns), so a claim the route never answers fails the row naming the burst.
 func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) (codes []int, bodies []string) {
 	t.Helper()
 	codes = make([]int, len(requests))
@@ -47,7 +49,7 @@ func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) 
 		}()
 	}
 	close(start)
-	wg.Wait()
+	testwait.Returns(t, fmt.Sprintf("the answers of all %d claims of the burst", len(requests)), wg.Wait)
 	return codes, bodies
 }
 
@@ -92,11 +94,15 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
-			d := withRoleClaimDrain(t, &listenerDeps{
+			// The route's budget is held too (holdRouteBounds), as the drain's bounds are
+			// (withRoleClaimDrain): every claim of the burst, and the takeover record each try
+			// writes, is answered by the bus and the code under test, never by a bound a loaded
+			// machine outlasted.
+			d := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
 				client:   setupPublishTestClient(t),
 				registry: registry,
 				sessions: sessions,
-			})
+			}))
 			ids := registerClaimants(t, sessions, claimants)
 
 			codes, bodies := claimRace(t, roleSetHandler(d, "test-machine", logging.New("test")), ids, tc.role, tc.soft)
@@ -207,11 +213,13 @@ func TestConcurrentSoftClaimsOfOneUnheldRoleAreGrantedToExactlyOneProcess(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
-			d := withRoleClaimDrain(t, &listenerDeps{
+			// The route's budget and the drain's bounds are held, as in the hard and soft bursts
+			// above (holdRouteBounds, withRoleClaimDrain).
+			d := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
 				client:   setupPublishTestClient(t),
 				registry: registry,
 				sessions: sessions,
-			})
+			}))
 			claimants := tc.racers(t, sessions)
 			requests := make([]string, len(claimants))
 			for i, claimant := range claimants {

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -88,19 +87,17 @@ func (taken takenRole) requireNoHandoff(t *testing.T, stopped, next string) {
 	}
 }
 
-// requireReachedNext fails the test unless next, the session that took the role, received
-// eventID exactly once within 30 s. The copy stays as the row placed it until then: a copy that
-// caught up while the message was still on its way would let a read that a stale copy misleads
-// pass.
+// requireReachedNext waits for eventID and the handover's later session marker while the claims
+// copy stays as the row placed it. A catch-up before that barrier would let a stale-read defect
+// pass. The exact count is checked before catch-up too.
 func (taken takenRole) requireReachedNext(t *testing.T, next, eventID string) {
 	t.Helper()
-	heard := taken.heardNext.await(30*time.Second, eventID)
-	taken.copyBehind.catchUp()
-	if !heard {
-		t.Errorf("the session %s that took the role received %v in time, want the role message %s", next, taken.heardNext.all(), eventID)
-	} else if n := taken.heardNext.count(eventID); n != 1 {
+	taken.heardNext.awaitEach(t, "the session "+next+" that took the role to receive "+eventID, eventID)
+	taken.awaitHandoverReceived(t, taken.role, next, taken.heardNext)
+	if n := taken.heardNext.count(eventID); n != 1 {
 		t.Errorf("the session %s that took the role received the role message %s %d times, want once", next, eventID, n)
 	}
+	taken.copyBehind.catchUp()
 }
 
 // Dispatch marks a send with a Legion role and aims it at the role's stopped agent, after another

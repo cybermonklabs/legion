@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -48,6 +49,10 @@ func TestRedTeamUnlistedGoogleIdentityAsJWSJSON(t *testing.T) {
 			met := metrics.New()
 			auth := tc.auth
 			auth.logger = logging.NewWithWriter("test-machine", &logged)
+			// identityBudget is armed on a clock nothing moves (clocktest.Held), so the check of each
+			// token against the stand-in issuer ends at the verifier's verdict, never at a budget a
+			// loaded machine outlasted, whose 503 would stand in place of either 401.
+			auth.clock = clocktest.Held()
 			auth.requests = newListenerRequests(met)
 
 			control := httptest.NewRecorder()

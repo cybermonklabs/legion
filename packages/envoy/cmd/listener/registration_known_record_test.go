@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -83,7 +84,7 @@ func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientTo
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := startListenerRelay(t, url)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
@@ -119,14 +120,17 @@ func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientTo
 // manifest have landed. The registration also leaves no record of the session that reads as
 // written: the manifest is written after every chunk, so a reader of the bucket, and the
 // listener's own copy, find no record rather than part of one. The relay swallows the first chunk
-// write of the known-session bucket and everything after it. The control is
-// TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted, where a known-session record of the
-// same size is written in chunks, answered 200, and read back with every topic.
+// write of the known-session bucket and everything after it. The row's server is its own, with a
+// max payload of chunkRowMaxPayload, so a record a few dozen wide topics long is past it and
+// stored in chunks: a chunk's size is read from the connection's max payload (kvchunk), and the
+// listener's work on the record, which grows with its size, stays small. The control is
+// TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted, where a known-session record past
+// the server's max payload is written in chunks, answered 200, and read back with every topic.
 func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoRecord(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", chunkRowMaxPayload), []string{"-js"}, true)
 	relay := startListenerRelay(t, url)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
@@ -134,9 +138,9 @@ func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoReco
 	rig := newKnownSessionRigOn(t, client, url)
 	clock := rig.stillClock()
 	const sessionID = "ses_record_chunk_unwritten"
-	// The wide topics of the size rows, past the server's max payload, less their last topic, a
-	// role lane, which would make the registration a claim of that role too.
-	wide := wideTopics(300, 3900, "legion-controller")
+	// Wide topics past the server's max payload, less their last topic, a role lane, which would
+	// make the registration a claim of that role too.
+	wide := wideTopics(25, 3900, "legion-controller")
 	topics := wide[:len(wide)-1]
 	direct := testnats.Connect(t, url)
 	t.Cleanup(direct.Close)
@@ -164,7 +168,7 @@ func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoReco
 	}
 	wantWriteBusUnanswered(t, "POST /v1/interests/subscribe with a chunk of its record unwritten", recorder)
 
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open a JetStream context on a connection of the test's own: %v", err)
 	}
@@ -179,3 +183,8 @@ func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoReco
 		t.Fatalf("the listener's copy holds %s's record %+v after a chunk of it was not written, want none", sessionID, record)
 	}
 }
+
+// chunkRowMaxPayload is the max payload of the server of
+// TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoRecord: a sixteenth of
+// the server's default 1 MiB, so its record is chunked at a sixteenth of the size.
+const chunkRowMaxPayload = 64 << 10

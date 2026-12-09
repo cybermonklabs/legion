@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // finishedLegionRole is the role token of a Legion phase worker whose issue has left the
@@ -24,15 +24,17 @@ const finishedLegionRole = "legion-infra-infra-205-reviewer"
 const finishedRoleSession = "ses-old-reviewer"
 
 // withFinishedHandoff is withAuditHandoff's opposite number: the registry holds one stopped agent
-// of finishedLegionRole, and the project answers for it.
+// of finishedLegionRole, and the project answers for it. The registry store opens with
+// handoffRegistryOptions, its writes here end where the shared wait gives up (testwait.Context),
+// and the hand-off's own read bounds are on a clock held to the give-up (heldToTheGiveUp), so no
+// bound of the store's or the hand-off's own ends a write or a read a row needs answered.
 func withFinishedHandoff(t *testing.T, d *listenerDeps) {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), d.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), d.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := agents.Put(ctx, legionagents.Entry{
 		SessionID: finishedRoleSession, LegionProject: "infra", Issue: "INFRA-205", Role: "reviewer",
 		RoleToken: finishedLegionRole, Title: "Legion reviewer · INFRA-205", Harness: "omp",
@@ -47,7 +49,7 @@ func withFinishedHandoff(t *testing.T, d *listenerDeps) {
 	}
 	wrapped := newLegionAgentRegistry(agents)
 	d.legionAgents = wrapped
-	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("finished-role")}
+	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("finished-role"), clock: heldToTheGiveUp(t)}
 	d.delivery.handoff = d.handoff
 }
 

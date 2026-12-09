@@ -514,20 +514,6 @@ func (h *heardFrames) all() []string {
 	return events
 }
 
-// await waits up to within for the session to have received a frame of each of eventIDs, and
-// reports whether it did. It is the old form, whose bound is its caller's; awaitEach has none of
-// its own. Callers not yet moved to awaitEach still use this; it goes with its last caller.
-func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
-	return testwait.Holds(within, 20*time.Millisecond, func() bool {
-		for _, eventID := range eventIDs {
-			if h.count(eventID) == 0 {
-				return false
-			}
-		}
-		return true
-	})
-}
-
 // awaitEach waits until the session has received a frame of each of eventIDs, with the test
 // binary's deadline as its only bound (testwait.Until); its failure names what it waited for
 // (what), the events it still missed and every event it received.
@@ -585,13 +571,16 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 	}); err != nil {
 		t.Fatalf("subscribe %s's process to its relay subject: %v", sessionID, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s's subscription: %v", sessionID, err)
 	}
 	t.Cleanup(func() {
 		silent.Store(true)
 		if err := conn.Drain(); err == nil {
-			testwait.Eventually(t, "the connection of "+sessionID+"'s process to close once drained", conn.IsClosed)
+			testwait.Until(t, "the connection of "+sessionID+"'s process to close once drained", func() (bool, bool) {
+				closed := conn.IsClosed()
+				return closed, closed
+			})
 		}
 	})
 	return heard
@@ -669,9 +658,9 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // (roleForwardTimeout, the forward holdDeliveryBounds builds on this clock). A takeover pass, a
 // handover's resolution, a keep and a forward are answered by the bus and the code under test,
 // however long a loaded machine takes over them, and never by one of those bounds that machine
-// outlasted: each product timer a row depends on reads the row's clock. Other bounds read no clock
-// of the configuration. A kept-lane walk's and lane read's window (roleKeepDrainWindow) runs on the
-// machine's clock, as its claim's hold does (its doc says why). The session relays' own bounds - a
+// outlasted: each product timer a row depends on reads the row's clock. Lane-head and wake-read
+// bounds use it too. Only a kept-lane walk's lifetime (roleKeepDrainWindow) stays on the machine's
+// clock, as its server-stamped claim's hold does (its doc says why). The session relays' own bounds - a
 // frame's receipt wait (relayReceiptWait), the budget of each consumer call
 // (sessionConsumerCallTimeout) and of each gap-mark write (repositoryGapWriteTimeout) - read the
 // relays' clock (sessionRelays.clock), which the crash, copies, deliverer and lost-lane rigs and
@@ -744,6 +733,16 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 	return append([]bus.ConnectOption{answeredRequests(t)}, options...)
 }
 
+// sessionConsumerAckWait puts the server's acknowledgement wait past the test binary's deadline:
+// an hour beyond the shared give-up, which is 30 s before that deadline, or untilGiveUp's far-future
+// span under -timeout 0. The two-day floor keeps it distinct from the cold socket row's 24 h
+// nakRowAckWait, even when an unusual test deadline would otherwise give exactly that value.
+// That row's server update must remain distinguishable from a consumer created again by the rig.
+func sessionConsumerAckWait(t testing.TB) time.Duration {
+	t.Helper()
+	return max(48*time.Hour, untilGiveUp(t)+time.Hour)
+}
+
 // heldClient is answeredClient with the client's own bounds held to the give-up as well, for a bus
 // client whose calls a row needs answered: each runs on a clock nothing moves before the shared
 // give-up, where on the machine's clock a loaded runner could pass it and fail a correct row.
@@ -764,27 +763,34 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 // and the deadlines armed on the client's clock, and then moves that clock past every one of them,
 // so the call ends with its bound's error, a start with its hang guard's, and not at the binary's
 // -timeout.
+// bus.WithWindowClock holds confirmation flushes, including a core subscription's confirmation,
+// to the give-up while still letting the caller's context end a flush.
 //
 // For a session-consumer connection it also holds each pull's stall (bus.WithPullClock on a
 // clocktest.New fake nothing moves, whose Now stands still and whose timers never fire): a pull
 // whose server stays live never calls itself stalled because a loaded machine delayed the
 // server's heartbeats, since a restart at the ack floor sends a session its unanswered frames again
 // and a row that counts each frame once would fail.
+// The server's own acknowledgement wait is past the binary's deadline
+// (bus.WithSessionConsumerAckWait, sessionConsumerAckWait), including after a consumer's settings
+// change or it is created again. Holding the relay's receipt clock or a pull's stall does not hold
+// that server timer: without the option an unanswered message could be delivered again on a loaded
+// machine and add a frame to an exact-once or stream-order count.
 //
-// options apply after these, and an option replaces an earlier one of its kind: a row that needs
-// one of these bounds to end, as one that freezes the server does, passes the real clock there,
-// bus.WithClock(clock.Real()) for the client's own bounds and
-// bus.WithPublishAcknowledgementClock(clock.Real()) for a stored publish's bound and a publish
-// window's acknowledgement wait. A row that puts back the real clock and needs the bus's own 36 s
-// start's hang guard on it passes bus.WithStartHangGuard(0) too, in place of startGuardAtGiveUp,
-// as stored_copy_answer_test.go's frozen row does.
+// options apply after these, and an option replaces an earlier one of its kind. A row that needs
+// a client's own bound to end passes bus.WithClock(clock.Real()); one that needs a stored publish
+// or its acknowledgement wait to end passes bus.WithPublishAcknowledgementClock(clock.Real()).
+// bus.WithWindowClock(clock.Real()) restores the confirmation flush's real bound as well.
+// The start guard still runs to the shared give-up unless the row explicitly replaces it.
 func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	t.Helper()
 	return answeredClient(t, append([]bus.ConnectOption{
 		startGuardAtGiveUp(t),
 		bus.WithClock(heldBoundsToTheGiveUp(t)),
+		bus.WithWindowClock(heldBoundsToTheGiveUp(t)),
 		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
 		bus.WithPullClock(clocktest.New(time.Now())),
+		bus.WithSessionConsumerAckWait(sessionConsumerAckWait(t)),
 	}, options...)...)
 }
 

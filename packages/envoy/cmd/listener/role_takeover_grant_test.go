@@ -59,16 +59,12 @@ func answeredBy(holds func(context.Context) bool) *consumerGrantAnswer {
 }
 
 // dispatchListener is a listener of the rig's deployment that connects as the grant hub's dispatch
-// user, on the row's clock and with the rig's takeover seams (depsOn), its own bounds held on a
-// clock of its own that nothing moves (holdDeliveryBounds). Its takeover grant's answer is a session
-// delivery of its own, on that user, as main.go wires it.
+// user, on the row's clock and with the rig's takeover seams (depsOn), its own bounds held on
+// clocks of its own that nothing moves (depsOn holds them before it wires the forwarder). Its
+// takeover grant's answer is a session delivery of its own, on that user, as main.go wires it.
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
-	// Held after depsOn wired the forwarder, so the forward is built again on the held clock
-	// (holdDeliveryBounds) and the forwarder wired with it, as holdHarnessDeliveryBounds does.
-	holdDeliveryBounds(&cfg)
-	return wireTestRoleForwarder(rig.t, cfg)
+	return *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
 }
 
 // refusedProbes counts the dispatch user's consumer list requests the server refused.
@@ -102,7 +98,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
 
-	sweepOnce(rig.ctx, dispatch)
+	sweepOnce(t, rig.ctx, dispatch)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the sweep of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
@@ -114,7 +110,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 		t.Fatalf("the server refused no consumer list of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
 	}
 
-	sweepOnce(rig.ctx, rig.cfg())
+	sweepOnce(t, rig.ctx, rig.cfg())
 	if reads := wire.count(rig.cfg().client); reads.records < records || reads.previous < records {
 		t.Fatalf("control: the sweep of the listener with the grant read %d takeover records and %d previous holders' subjects, want at least %d of each", reads.records, reads.previous, records)
 	}
@@ -170,7 +166,7 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	t.Parallel()
 	server, listenerURL, dispatchURL := grantHub(t)
-	var clock stateClock
+	clock := stateClock{at: time.Unix(1, 0)}
 	delivery := func(url string) *sessionDelivery {
 		t.Helper()
 		client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)

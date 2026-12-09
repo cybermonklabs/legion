@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -49,7 +50,9 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 	subscribe(bus.DispatchTopicPrefix+">", onLanes)
 	subscribe(contracts.GithubTopicPrefix+">", onLanes)
 	subscribe(team, onTeam)
-	if err := harness.client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := harness.client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 	d := harness.publishDeps(t)

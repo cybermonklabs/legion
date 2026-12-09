@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -44,7 +46,17 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	)
 	sessionOf := func(index int) string { return fmt.Sprintf("ses_heartbeat_%02d", index) }
 	roleOf := func(index int) string { return fmt.Sprintf("heartbeat-role-%02d", index) }
-	registry, sessions := setupSessionsTest(t, nil, nil)
+	// The interest and role claim registry stamps and judges each interest row on a clock that
+	// stands where the row's first write was stamped (store.WithClock), so every heartbeat below is
+	// inside store.InterestRefreshAge of that write however long a loaded machine takes over the
+	// rounds. Its own timers (store.WithTimerClock) run on the routes' clock, bounds, a
+	// clocktest.Held fake nothing moves (onStillClock), so the tries of each claim below and of
+	// each claim the routes make end only where their caller's context does, at the shared
+	// give-up.
+	bounds := clocktest.Held()
+	harness := newListenerDeliveryHarnessWith(t, setupPublishTestClient(t),
+		[]store.OpenOption{store.WithClock(clocktest.New(time.Now()).Now), store.WithTimerClock(bounds)})
+	registry, sessions := harness.registry, harness.sessions
 	ctx := testwait.Context(t)
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("interest cache not ready: %v", err)
@@ -56,15 +68,16 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	// withRoleClaimDrain, because each session's first registration here makes it live and so
 	// hands it the kept lane of the role whose claim record it read (runKeptRoleDrain). That
 	// handover reads the empty lane and writes no bucket, and the heartbeats counted below, of
-	// sessions live already, start none. Its bounds hold on a clock nothing moves
-	// (holdDeliveryBounds), as the routes' do (holdRouteBounds).
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}))
-	holdDeliveryBounds(deps.delivery)
+	// sessions live already, start none. withRoleClaimDrain holds its bounds on a clock nothing
+	// moves, as onStillClock holds the routes' on bounds.
+	deps := onStillClock(withRoleClaimDrain(t, &listenerDeps{client: harness.client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}), bounds)
 	registerV1Routes(routes, deps, "test-machine", logging.NewWithWriter("test", io.Discard))
 
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	// The stream reads below wait for the server's answer as long as the shared wait does
+	// (testnats.MaxWait), not nats.go's own five seconds, which a loaded machine can pass.
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

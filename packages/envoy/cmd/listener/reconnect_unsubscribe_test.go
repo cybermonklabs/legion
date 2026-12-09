@@ -77,23 +77,24 @@ func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 }
 
 // newPromptSessionConsumerRig opens both listener connections with prompt reconnect.
-// It waits for the registries' first scans through the shared test deadline.
+// Its answered clients, registry handles and first scans wait to the shared give-up.
+// Route and consumer-call bounds are held before the first registration (holdRouteBounds).
 func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *sessionConsumerRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{streamURL}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	client, err := bus.ConnectOwningStream([]string{streamURL}, heldClient(t, bus.WithReplicas(1), bus.WithPromptReconnect())...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm interest and role claim caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -111,13 +112,13 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }}
 	delivery, err := connectSessionDelivery([]string{consumerURL},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
+		client, logger, heldClient(t, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))...)
 	if err != nil {
 		t.Fatalf("connect the listener's session consumers: %v", err)
 	}
 	t.Cleanup(delivery.close)
 	delivery.relay = &recordingRelay{}
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, cfg.machineID, logger)
 	return &sessionConsumerRig{

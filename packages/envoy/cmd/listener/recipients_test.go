@@ -574,15 +574,15 @@ func (p *jetStreamAPIProbe) callsBeforeControl(t *testing.T, js natsgo.JetStream
 	}
 	subject := "$JS.API.STREAM.INFO." + jetStreamAPIControlStream
 	var before []string
-	testwait.Eventually(t, "the probe to see the control call on "+subject+", without which it watches nothing", func() bool {
+	testwait.Until(t, "the probe to see the control call on "+subject+", without which it watches nothing", func() ([]string, bool) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		index := slices.Index(p.observed, subject)
 		if index < 0 {
-			return false
+			return slices.Clone(p.observed), false
 		}
 		before = slices.Clone(p.observed[:index])
-		return true
+		return before, true
 	})
 	return before
 }

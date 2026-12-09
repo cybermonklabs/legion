@@ -1,16 +1,15 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBackWhenWoken
@@ -25,6 +24,8 @@ import (
 func TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBackWhenWoken(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	const (
 		id      = "ses_released_follower"
 		role    = "released-follower-worker"
@@ -69,8 +70,7 @@ func TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBac
 		rig.store(t, "notifications.github.acme.widgets.pr.3370.comment"),
 		rig.store(t, "notifications.github.acme.tools.pr.205.comment"),
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	pull, err := rig.consumers.Pull(ctx, id)
 	if err != nil {
 		t.Fatalf("pull the resumed session's consumer: %v", err)

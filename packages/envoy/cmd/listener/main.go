@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -135,6 +136,22 @@ type listenerDeps struct {
 	// the test's work, which a loaded machine slows as it slows the bus; a test build of the
 	// listener's binary sets it from storeRequestWaitBuild.
 	registrationBudget time.Duration
+	// publishAck, storedCopyReader and claimStore are nil in production and in every test that
+	// does not hold one of the publish route's reads at its call: each, when set, replaces what
+	// one call of the route reads through, and is handed exactly the context the route passes, so
+	// a row that drives the route's window or budget on a clocktest.Fake (clock) holds that call
+	// until its context ends, at the moment the row moves the fake to.
+	//
+	// publishAck stands in for the bus client's publish of an ordinary topic (publishHandler).
+	publishAck storedPublish
+	// storedCopyReader replaces the bus client as the reader of a role send's stored forward
+	// (roleSend.heldCopy, readStoredFrame).
+	storedCopyReader storedReader
+	// claimStore replaces the interest registry as the store a role send's resolution of its
+	// holder reads the role's claim from (roleSend.resolve, roles.ResolveHolder): its first
+	// resolution and every retry's. A send resolved from the buckets' leaders
+	// (resolveRoleHolderFromLeaders) reads it not.
+	claimStore roles.ClaimStore
 }
 
 // registrationBudgetOr is the registration's budget: the listener's route budget unless
@@ -154,6 +171,24 @@ func (d *listenerDeps) clk() clock.Clock {
 		return clock.Real()
 	}
 	return d.clock
+}
+
+// storedCopyReaderOr is the reader of a role send's stored forward: storedCopyReader when a test
+// set one, and the bus client otherwise.
+func (d *listenerDeps) storedCopyReaderOr() storedReader {
+	if d.storedCopyReader == nil {
+		return d.client
+	}
+	return d.storedCopyReader
+}
+
+// claimStoreOr is the store a role send's resolution reads the role's claim from: claimStore when
+// a test set one, and the interest registry otherwise.
+func (d *listenerDeps) claimStoreOr() roles.ClaimStore {
+	if d.claimStore == nil {
+		return d.registry
+	}
+	return d.claimStore
 }
 
 // routesTimeouts is d's routes' clock (clk) read at each call, for a handler that takes its clock
@@ -431,8 +466,10 @@ func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []li
 // consumer rather than the gap in which the subscription is being replaced. rebound, when not nil,
 // is called once the server reports the durable bound to this listener again: the task holds its
 // machine's durable binding once more (sessionRelays.setOwned).
+// The caller supplies the clock of the rebind's read bounds and elapsed deadline.
 func rebuildListenerDependencies(
 	ctx context.Context,
+	clk clock.Clock,
 	client *bus.Client,
 	caches []listenerCache,
 	durableProbe func() error,
@@ -454,7 +491,7 @@ func rebuildListenerDependencies(
 	if _, durableErr := startListenerSubscription(client, consumer, handler); durableErr != nil {
 		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
 	}
-	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
+	if boundErr := awaitDurableBound(ctx, clk, client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
 		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
 	}
 	if rebound != nil {
@@ -2316,6 +2353,7 @@ func main() {
 			func() error {
 				return rebuildListenerDependencies(
 					monitorCtx,
+					clock.Real(),
 					client,
 					caches,
 					probeDurable,

@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // switchableSpentProofs is a spent-proof store that answers nothing and records nothing while it
@@ -51,13 +53,13 @@ func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 	retry := func(t *testing.T, handler http.Handler, p edgeLBPresentation, first int, between func()) {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, p.through("35.191.7.7:40001", forwardedFor("203.0.113.9")))
+		handler.ServeHTTP(recorder, p.through("35.191.7.7:40001", forwardedFor("203.0.113.9")).WithContext(testwait.Context(t)))
 		if recorder.Code != first {
 			t.Fatalf("the first presentation: status %d body %s, want %d", recorder.Code, recorder.Body.String(), first)
 		}
 		between()
 		recorder = httptest.NewRecorder()
-		handler.ServeHTTP(recorder, p.through("130.211.1.2:40002", forwardedFor("203.0.113.9")))
+		handler.ServeHTTP(recorder, p.through("130.211.1.2:40002", forwardedFor("203.0.113.9")).WithContext(testwait.Context(t)))
 		if recorder.Code != http.StatusNoContent {
 			t.Fatalf("the balancer's retry of the same proof: status %d body %s, want 204", recorder.Code, recorder.Body.String())
 		}
@@ -109,6 +111,7 @@ func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 type edgeLBRig struct {
 	handler http.Handler
 	caller  *ciphertokentest.Caller
+	ctx     context.Context
 }
 
 // faultOnce is a route that answers its first request with fault and every later one 204.
@@ -142,7 +145,8 @@ func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
 		t.Fatalf("write the listener's own account token: %v", err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+	ctx := testwait.Context(t)
+	if err := tokens.open(ctx, client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	busFault := func(w http.ResponseWriter) { writeBusUnavailable(w, errors.New("nats: timeout")) }
@@ -159,13 +163,14 @@ func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
 	if edge {
 		auth = edgeLBAuth(tokens, logger)
 	}
-	return &edgeLBRig{handler: v1API(auth, gate), caller: caller}
+	auth.clock = heldToTheGiveUp(t)
+	return &edgeLBRig{handler: v1API(auth, gate), caller: caller, ctx: ctx}
 }
 
 // send is p as Google's balancer delivers it, through the proxy peer.
 func (r *edgeLBRig) send(p edgeLBPresentation, peer string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	r.handler.ServeHTTP(recorder, p.through(peer, forwardedFor("203.0.113.9")))
+	r.handler.ServeHTTP(recorder, p.through(peer, forwardedFor("203.0.113.9")).WithContext(r.ctx))
 	return recorder
 }
 
@@ -278,11 +283,12 @@ func (k lostCreate) Create(string, []byte) (uint64, error) {
 func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t, bus.WithStreamMessageReads())
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	kv, err := ensureSpentProofBucket(t.Context(), client.Conn, js, 1)
+	ctx := testwait.Context(t)
+	kv, err := ensureSpentProofBucket(ctx, client.Conn, js, 1)
 	if err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
@@ -297,19 +303,19 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 		return spent
 	}
 	spend := &proofSpend{}
-	if present(withProofSpend(t.Context(), spend)) {
+	if present(withProofSpend(ctx, spend)) {
 		t.Fatal("the first presentation read as a replay")
 	}
 	if err := kv.Delete(spend.key); err != nil {
 		t.Fatalf("let the first record leave the bucket: %v", err)
 	}
-	if present(t.Context()) {
+	if present(ctx) {
 		t.Fatal("the presentation after the first record left read as a replay")
 	}
 	// The first request's route answers 503 now. Its release is made against its own record's
 	// revision, which the key is no longer at, so the bucket refuses it.
-	_ = spend.release(t.Context())
-	if !present(t.Context()) {
+	_ = spend.release(ctx, heldToTheGiveUp(t))
+	if !present(ctx) {
 		t.Fatal("the proof reads unspent after the first request's release: the release deleted a record its request did not write")
 	}
 }
@@ -328,17 +334,23 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+	ctx := testwait.Context(t)
+	if err := tokens.open(ctx, client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatal(err)
 	}
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered := make(chan struct{})
+	held, release := newRelease(t)
 	first := true
 	routes := http.NewServeMux()
-	routes.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+	routes.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, r *http.Request) {
 		if first {
 			first = false
 			close(entered)
-			<-release
+			select {
+			case <-held:
+			case <-r.Context().Done():
+				return
+			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -347,18 +359,28 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 	routes.Handle("GET /v1/registry/{session}", noContent)
 	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
 	gate.open(routes)
-	rig := &edgeLBRig{handler: v1API(edgeLBAuth(tokens, logging.NewWithWriter("test-machine", io.Discard)), gate), caller: caller}
+	auth := edgeLBAuth(tokens, logging.NewWithWriter("test-machine", io.Discard))
+	auth.clock = heldToTheGiveUp(t)
+	rig := &edgeLBRig{handler: v1API(auth, gate), caller: caller, ctx: ctx}
 
 	a := presentEdgeLB(t, caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
 	b := presentEdgeLB(t, caller, http.MethodGet, "/v1/registry/ses_collaborator", edgeLBToken, "")
-	aDone := make(chan int)
-	go func() { aDone <- rig.send(a, "35.191.7.7:40001").Code }()
-	<-entered
+	aDone := make(chan int, 1)
+	joined := make(chan struct{})
+	t.Cleanup(func() {
+		release()
+		testwait.Receive(t, "A's handler to return after release", joined)
+	})
+	go func() {
+		defer close(joined)
+		aDone <- rig.send(a, "35.191.7.7:40001").Code
+	}()
+	testwait.Receive(t, "A to enter its route", entered)
 	if got := rig.send(b, "35.191.7.7:40002").Code; got != http.StatusNoContent {
 		t.Fatalf("B: %d, want 204", got)
 	}
-	close(release)
-	if got := <-aDone; got != http.StatusServiceUnavailable {
+	release()
+	if got := testwait.Receive(t, "A's 503 after B was served", aDone); got != http.StatusServiceUnavailable {
 		t.Fatalf("A: %d, want 503", got)
 	}
 	if got := rig.send(b, "130.211.1.2:40003").Code; got != http.StatusUnauthorized {

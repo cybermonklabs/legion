@@ -2,10 +2,10 @@ package main
 
 import (
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,13 +40,16 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if err != nil || stored.Sequence != ack.Sequence {
 		t.Fatalf("read the copy back at sequence %d: %v (read sequence %d)", ack.Sequence, err, stored.Sequence)
 	}
+	still := clocktest.New(stored.Time)
+	cfg := harness.config
+	cfg.now = still.Now
 
 	walk := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, "", session.SessionEntry{}, stored,
-		keptCopyClaimOf(bus.KeptRoleCursor{}, stored.Sequence), time.Now, func(string, string) bool { return false })
+		keptCopyClaimOf(bus.KeptRoleCursor{}, stored.Sequence), still.Now, func(string, string) bool { return false })
 	if walk.step != keptCopyWait {
 		t.Errorf("the walk with no holder judges the copy as step %d, want %d: it waits for the role's next holder", walk.step, keptCopyWait)
 	}
-	kept, held, err := heldKeptRoleCopy(ctx, harness.config, role, ack.Sequence)
+	kept, held, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
 	if err != nil {
 		t.Fatalf("judge the copy a duplicate keep met: %v", err)
 	}
@@ -55,7 +58,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	} else if kept.sequence != ack.Sequence {
 		t.Errorf("the keep holds the copy at sequence %d, want %d", kept.sequence, ack.Sequence)
 	}
-	wakes, err := keptLaneWakesItsRole(ctx, harness.client, role, ack.Sequence, time.Now(), roleKeepScanMax)
+	wakes, err := keptLaneWakesItsRole(ctx, harness.client, role, ack.Sequence, still.Now(), roleKeepScanMax)
 	if err != nil {
 		t.Fatalf("scan role %s's kept lane: %v", role, err)
 	}

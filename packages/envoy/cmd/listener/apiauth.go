@@ -495,7 +495,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				ctx = withEdgeHold(ctx, auth.logger)
 			}
 			if spend != nil {
-				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
+				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, clock: auth.clk(), logger: auth.logger}
 			}
 			admit(w, r.WithContext(ctx), credentialBroker)
 			return

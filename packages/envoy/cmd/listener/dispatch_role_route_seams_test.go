@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
@@ -29,6 +30,6 @@ func dispatchsListener(t *testing.T, d *listenerDeps, routes http.Handler) (http
 	t.Helper()
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	issuer := newClusterIssuer(t)
-	listener := apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "listener auth")}, routes)
+	listener := apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "listener auth"), clock: clocktest.Held()}, routes)
 	return listener, accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
 }

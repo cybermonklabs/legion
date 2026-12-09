@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,16 +49,17 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	)
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, newer)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithPromptReconnect())...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	readDeployedCaptureAfterReconnect(t, client, true, pairFoo, pairBar, stored)
 	rig := newSessionConsumerRigOn(t, client, url)
+	holdRouteBounds(rig.deps)
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
-	js, err := raw.JetStream()
+	js, err := raw.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -294,7 +296,9 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 				t.Fatalf("subscribe the info requests of %s: %v", name, err)
 			}
 			defer func() { _ = infos.Unsubscribe() }()
-			if err := raw.Flush(); err != nil {
+			flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+			defer releaseFlush()
+			if err := raw.FlushWithContext(flushCtx); err != nil {
 				t.Fatalf("flush the subscription of the info requests: %v", err)
 			}
 			before := rig.harness.logs.Len()
@@ -303,7 +307,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			}
 			// The server took each request the restart sent before it answered it, so it sends
 			// this connection the copy before it answers this flush.
-			if err := raw.Flush(); err != nil {
+			if err := raw.FlushWithContext(flushCtx); err != nil {
 				t.Fatalf("flush after the restart: %v", err)
 			}
 			if taken, _, err := infos.Pending(); err != nil || taken != tc.infoRequests {
@@ -428,8 +432,9 @@ func readDeployedCaptureAfterReconnect(t *testing.T, client *bus.Client, capture
 	if err := client.Connection().ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the listener to read the deployed subjects: %v", err)
 	}
-	testwait.Eventually(t, "the listener's reconnect hooks to read the deployed subjects", func() bool {
-		return client.HookedConnectionEvents() > before
+	testwait.Until(t, "the listener's reconnect hooks to read the deployed subjects", func() (uint64, bool) {
+		hooked := client.HookedConnectionEvents()
+		return hooked, hooked > before
 	})
 	for _, topic := range topics {
 		if got := client.DeployedStreamCaptures(topic); got != captures {

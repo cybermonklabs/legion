@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // endedContext is a context that has already ended, as the shutdown's is when its HTTP window was
@@ -52,7 +53,7 @@ func TestAShutdownWaitReadsWorkThatEndedAsEndedWhenItsContextHasEndedToo(t *test
 		t.Fatal("a goroutine still running read as finished")
 	}
 	close(release)
-	work.Wait()
+	testwait.Returns(t, "the released shutdown work to finish", work.Wait)
 	if !work.wait(endedContext()) {
 		t.Fatal("a goroutine that returned read as still running")
 	}

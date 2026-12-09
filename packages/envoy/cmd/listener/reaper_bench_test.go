@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -35,14 +37,23 @@ func BenchmarkReap(b *testing.B) {
 
 // benchmarkReap seeds n live sessions and stopped rows past the grace allowance but within their
 // retention. It checks the copy has all rows before timing the pass and requires an empty sweep.
+// Every registry here stamps and judges on one clock that stands still (still), so no row ages
+// past the grace allowance or its retention however long the benchmark runs, and each pass is
+// the same pass.
+// The bus client and every store it opens wait for each JetStream answer until the shared wait
+// gives up (answeredRequests, untilGiveUp), not for the bus's and the stores' own waits, which one
+// late answer among the setup's tens of thousands of writes and its cache reads could pass. The
+// client's own bounds are held too (heldClient): its start's hang guard is the time left to the
+// give-up, and its stream ensure and every bound it arms run on a clock nothing moves before then.
 func benchmarkReap(b *testing.B, n, stopped int) {
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(b)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(b)}, heldClient(b, bus.WithReplicas(1))...)
 	if err != nil {
 		b.Fatalf("connect bus: %v", err)
 	}
 	b.Cleanup(func() { bustest.Close(b, client) })
 	quiet := slog.New(slog.DiscardHandler)
-	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
+	still := clocktest.New(time.Now())
+	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)), store.WithClock(still.Now), store.WithTimerClock(heldToTheGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open registry: %v", err)
 	}
@@ -50,7 +61,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	// Every session stays live through every pass on a clock that stands still, however long the
 	// benchmark runs, so each pass reaps nothing.
 	sessions, err := session.OpenSessionRegistry(b.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(quiet),
-		session.WithSessionClock(clocktest.New(time.Now()).Now))
+		session.WithSessionClock(still.Now), session.WithSessionRequestWait(untilGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open session registry: %v", err)
 	}
@@ -72,7 +83,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	stoppedAt := time.Now().Add(-time.Hour).UnixMilli()
+	stoppedAt := still.Now().Add(-time.Hour).UnixMilli()
 
 	// Register the sessions from a few goroutines, so setup does not wait out 2n round trips one
 	// after another. A worker that fails keeps draining ids, so the feed below never blocks.
@@ -132,7 +143,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	}
 	// Complete a scan so the benchmark does not measure a pass over only a fraction of the rows.
 	if stopped != 0 {
-		observer, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
+		observer, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)), store.WithClock(still.Now), store.WithTimerClock(heldToTheGiveUp(b)))
 		if err != nil {
 			b.Fatalf("open a registry over the seeded rows: %v", err)
 		}
@@ -142,9 +153,20 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 		}
 		registry = observer
 	}
-	if rows, err := registry.List(); err != nil || len(rows) != n+stopped {
-		b.Fatalf("interest cache holds %d rows (%v), want %d", len(rows), err, n+stopped)
-	}
+	// The interest copy's readiness also ends at a scan that timed out, which the watcher reads
+	// again itself, so the rows are counted once the copy serves (List refuses with
+	// kvwatch.ErrRefilling until a read of the bucket has completed). Incomplete counts remain
+	// pending; any other read error fails immediately.
+	testwait.Until(b, fmt.Sprintf("the interest copy to complete a read of its %d seeded rows", n+stopped), func() (string, bool) {
+		rows, err := registry.List()
+		if errors.Is(err, kvwatch.ErrRefilling) {
+			return err.Error(), false
+		}
+		if err != nil {
+			b.Fatalf("list the seeded interest cache: %v", err)
+		}
+		return fmt.Sprintf("%d rows, want %d", len(rows), n+stopped), len(rows) == n+stopped
+	})
 
 	isAlive := func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, id) }
 	b.ReportAllocs()

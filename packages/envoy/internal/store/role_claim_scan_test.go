@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -468,6 +470,201 @@ func TestARoleClaimScanWhoseWatchCannotBeMadeNamesTheScan(t *testing.T) {
 		t.Fatalf("Open made %d runs of a scan whose watch could not be made, with no reconnect; want 1", runs)
 	}
 }
+
+// The startup scan's idle bound follows the registry's timer clock. A healthy connected scan
+// may outlast the reconnect deadline while delivering entries, and its completion needs no
+// movement of that clock after the last entry.
+func TestTheRegistryScanUsesItsTimerClockWithoutBoundingAHealthyScan(t *testing.T) {
+	t.Parallel()
+	for _, stalled := range []bool{false, true} {
+		name := "a healthy scan passes the reconnect deadline"
+		if stalled {
+			name = "a stalled scan ends at its idle bound"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := startRoleScanServer(t, claimsOnly(9))
+			conn := connectForScan(t, server.uri)
+			fake := clocktest.New(time.Unix(0, 0))
+			ctx := testwait.Context(t)
+			handed := make(chan int, 1)
+			next := make(chan struct{})
+			seams := roleScanSeams{handed: func(_, claims int) {
+				handed <- claims
+				if !stalled {
+					select {
+					case <-next:
+					case <-ctx.Done():
+					}
+				}
+			}}
+			if stalled {
+				seams.watch = func(kv bus.KeyValue) bus.KeyValue {
+					return bus.NewKeyValue(kv.Legacy(), earlyEndKV{KeyValue: kv.WatchHandle(), after: 1}, kv.Streams())
+				}
+			}
+			done := make(chan openResult, 1)
+			go func() {
+				registry, err := Open(ctx, conn, WithTimerClock(fake), withRoleScanSeams(seams))
+				done <- openResult{registry: registry, err: err}
+			}()
+			if stalled {
+				testwait.Receive(t, "the scan's first claim before it stalls", handed)
+				end := fake.Now().Add(kvwatch.ScanIdleTimeout)
+				fake.AwaitArmedAt(t, "the startup scan's idle bound", end)
+				fake.Set(end.Add(-time.Nanosecond))
+				select {
+				case result := <-done:
+					t.Fatalf("the stalled scan ended before its idle bound: %v", result.err)
+				default:
+				}
+				fake.Set(end)
+			} else {
+				for claims := 1; claims <= len(server.revisions); claims++ {
+					if got := testwait.Receive(t, "the next claim of the healthy scan", handed); got != claims {
+						t.Fatalf("the scan handed claim %d, want %d", got, claims)
+					}
+					fake.AwaitArmedAt(t, "the reset idle bound after the claim", fake.Now().Add(kvwatch.ScanIdleTimeout))
+					fake.Advance(kvwatch.ScanIdleTimeout - time.Second)
+					testwait.Returns(t, "the scan to take its next entry", func() { next <- struct{}{} })
+				}
+			}
+			result := testwait.Receive(t, "the startup scan to finish on its timer clock", done)
+			if result.registry != nil {
+				t.Cleanup(result.registry.StopWatch)
+			}
+			if stalled {
+				if !errors.Is(result.err, kvwatch.ErrScanTimedOut) {
+					t.Fatalf("the stalled scan returned %v, want %v at its idle bound", result.err, kvwatch.ErrScanTimedOut)
+				}
+			} else {
+				if result.err != nil {
+					t.Fatalf("the healthy scan failed after passing the reconnect deadline: %v", result.err)
+				}
+				requireRevisions(t, result.registry.restoredRoleRevisions, server.revisions, "the healthy bucket's")
+			}
+		})
+	}
+}
+
+// The startup scan's timer clock may stand at the zero time (clocktest.New(time.Time{})), so the
+// moment the scan saw a reconnect cannot say whether it saw one. A reconnect seen at that origin
+// holds the scan to its deadline as one seen at any other moment does: the wait for the
+// connection's first reading after a run ended, whichever of the run, a reading or a connection
+// notice showed the reconnect, and a run still in progress. A connection whose lock a handshake
+// holds gives no reading, and a scan whose watch never answers gives no end, and neither may hold
+// the start past the deadline. The rows drive roleClaimScan.after and roleClaimScan.run directly
+// to control the reconnect observation and clock origin independently of network scheduling.
+func TestAReconnectSeenAtTheClockOriginStillHoldsTheScanToItsDeadline(t *testing.T) {
+	t.Parallel()
+	const bound = time.Minute
+	newScan := func() (*roleClaimScan, *clocktest.Fake, chan connReading, time.Time) {
+		fake := clocktest.New(time.Time{})
+		readings := make(chan connReading)
+		deadline := fake.Now().Add(bound)
+		return &roleClaimScan{
+			timers: fake, log: slog.New(slog.DiscardHandler), bound: bound, deadline: deadline,
+			readings: readings, readNow: make(chan struct{}, 1), changes: &connChanges{changed: make(chan struct{}, 1)},
+		}, fake, readings, deadline
+	}
+	requireEndsAtDeadline := func(t *testing.T, err error) {
+		t.Helper()
+		requireScanFailure(t, err)
+		if !errors.Is(err, errRoleClaimScanDeadline) || !strings.Contains(err.Error(), "deadline") {
+			t.Fatalf("the scan ended with %v, want its deadline's error (%v)", err, errRoleClaimScanDeadline)
+		}
+	}
+
+	for _, row := range []struct {
+		name string
+		// run is what the run that ended saw, reading the first reading begun before that end,
+		// and notice whether a connection notice of a departure follows it.
+		run     roleClaimRun
+		reading connReading
+		notice  bool
+	}{
+		{name: "the run saw it", run: roleClaimRun{reconnected: true}},
+		{name: "a reading begun before the run ended shows it", reading: connReading{reconnects: 1}},
+		{name: "a connection notice shows it", notice: true},
+	} {
+		t.Run("the wait for a reading after a run ended: "+row.name, func(t *testing.T) {
+			t.Parallel()
+			scan, fake, readings, deadline := newScan()
+			done := make(chan struct{})
+			result := make(chan error, 1)
+			go func() {
+				defer close(done)
+				_, err := scan.after(1, connReading{}, row.run)
+				result <- err
+			}()
+			t.Cleanup(func() {
+				// A wait the row left standing is given the reading it waits for.
+				select {
+				case readings <- connReading{order: 1 << 62, status: natsgo.CONNECTED}:
+				case <-done:
+				}
+			})
+			if row.notice {
+				scan.changes.mu.Lock()
+				scan.changes.left++
+				scan.changes.mu.Unlock()
+				scan.changes.changed <- struct{}{}
+				testwait.Until(t, "the scan to take the connection's notice", func() (int, bool) {
+					pending := len(scan.changes.changed)
+					return pending, pending == 0
+				})
+			}
+			// The scan takes a reading only in its wait, after it has acted on what showed a
+			// reconnect, and one reading begun before its run ended (order 0) completes no run.
+			// The second reading is taken only once the first's reconnect, if it showed one,
+			// has been acted on.
+			for _, reading := range []connReading{row.reading, {}} {
+				testwait.Returns(t, "the scan to take a reading begun before its run ended", func() { readings <- reading })
+			}
+			if armed := fake.Armed(); !slices.ContainsFunc(armed, deadline.Equal) {
+				t.Fatalf("a reconnect seen at the timer clock's zero time armed no deadline on the scan's wait for its connection's first reading: armed %v, want %s", armed, deadline)
+			}
+			fake.Set(deadline)
+			requireEndsAtDeadline(t, testwait.Receive(t, "the scan's wait to end at its deadline", result))
+		})
+	}
+
+	t.Run("a run in progress", func(t *testing.T) {
+		t.Parallel()
+		scan, fake, _, deadline := newScan()
+		scan.kv = bus.NewKeyValue(namedBucket{}, blockedWatchKV{}, nil)
+		scan.idle = kvwatch.ScanIdleTimeout
+		result := make(chan error, 1)
+		go func() {
+			// A run that begins while the connection is not connected is taken for one a reconnect
+			// spans, seen at the clock's origin.
+			_, err := scan.run(1, connReading{status: natsgo.RECONNECTING})
+			result <- err
+		}()
+		fake.AwaitArmedAt(t, "the run's deadline", deadline)
+		fake.Set(deadline)
+		requireEndsAtDeadline(t, testwait.Receive(t, "the run in progress to end at the scan's deadline", result))
+	})
+}
+
+// blockedWatchKV holds every watch until its context ends, as a server that never answers the
+// watch's consumer create does, so a run over it ends only where the scan ends the run.
+type blockedWatchKV struct {
+	jetstream.KeyValue
+}
+
+func (blockedWatchKV) Watch(ctx context.Context, _ string, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// namedBucket is a legacy handle that names the role claim bucket and nothing else, for a handle
+// whose watches are the only calls a row makes.
+type namedBucket struct {
+	natsgo.KeyValue
+}
+
+func (namedBucket) Bucket() string { return bus.RoleClaimBucket }
 
 // unmadeWatchKV refuses every watch with err, as a server that refuses the watch's consumer create
 // does.

@@ -94,8 +94,8 @@ func hookStallFixture(t *testing.T, consumer string) (*bus.Client, *clocktest.Fa
 	t.Helper()
 	clock := clocktest.New(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)},
-		bus.WithReplicas(1),
-		bus.WithReconnectErrClock(clock.Now))
+		heldClient(t, bus.WithReplicas(1),
+			bus.WithReconnectErrClock(clock.Now))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}

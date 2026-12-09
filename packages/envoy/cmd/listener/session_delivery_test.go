@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -43,7 +44,7 @@ func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegist
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	return newSessionConsumerRigOn(t, client, url, sessionOptions...)
 }
 
@@ -63,6 +64,7 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 
 // newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
 // harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
+// Route budgets and consumer-call bounds are held before the first registration (holdRouteBounds).
 func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
 	t.Helper()
 	client := harness.client
@@ -84,7 +86,7 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	delivery.relay = &recordingRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
-	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux, consumers: observer}
@@ -927,14 +929,14 @@ func TestSessionConsumerRoleClaimKeepsConsumerDelivery(t *testing.T) {
 // never receives it after the heartbeat.
 func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig, _ := newRelayRigOnFakeClock(t)
 	const sessionID = "ses_claim_over_missing"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	// The relay is pulling: a message stored now reaches the session, which answers it.
 	first, firstSeq := rig.storeEvent(t, agent)
-	requireFrames(t, standIn.collect(t, 1, 5*time.Second), first)
+	requireFrames(t, standIn.receive(t, 1), first)
 
 	// The record leaves the bucket with no delete marker, as the bucket's maximum age removes one
 	// (a purge of the key's subject on the bucket's stream, which a KV bucket's DenyDelete leaves
@@ -947,9 +949,9 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	}
 
 	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"claim-over-missing"}`)
-	waitFor(t, "the cache to read the claim's bare record of "+sessionID, func() bool {
+	testwait.Until(t, "the cache to read the claim's bare record of "+sessionID, func() (string, bool) {
 		entry, err := rig.harness.sessions.Get(sessionID)
-		return err == nil && entry.Delivery == ""
+		return fmt.Sprintf("entry %+v, error %v", entry, err), err == nil && entry.Delivery == ""
 	})
 	bare := rig.entry(t, sessionID)
 	if bare.MachineID != "test-machine" || !bare.SelfSubscribed || bare.Epoch != "" || bare.ConsumerStart != 0 || bare.Title != "" {
@@ -957,15 +959,21 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	}
 	// The relay stops for the bare record: its hand-over line is written once the run has returned.
 	stopped, _ := relayHandOverLines(relayCancelNotOurs)
-	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
-		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": sessionID, "reason": relayCancelNotOurs.String()})) > 0
-	}) {
-		t.Errorf("the relay of %s did not stop for the bare record within 5 s", sessionID)
-	}
+	testwait.Until(t, "the relay of "+sessionID+" to stop for the bare record", func() (int, bool) {
+		count := len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": sessionID, "reason": relayCancelNotOurs.String()}))
+		return count, count > 0
+	})
 
 	sent, _ := rig.storeEvent(t, agent)
-	standIn.none(t, time.Second)
 	rig.awaitPending(t, sessionID, 1)
+	if wanted, why := rig.relays.wanted(sessionID); wanted || why != relayCancelNotOurs {
+		t.Fatalf("the relay wants %s: %t (%s), want it stopped for the bare record", sessionID, wanted, why)
+	}
+	select {
+	case frame := <-standIn.frames:
+		t.Fatalf("the stopped relay delivered seq %d event %s before the heartbeat", frame.seq, frame.item.EventID)
+	default:
+	}
 
 	// The heartbeat, carrying the resume point of the last frame the session received.
 	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
@@ -973,8 +981,10 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer {
 		t.Fatalf("the heartbeat left the record %+v, want consumer delivery", entry)
 	}
-	requireFrames(t, standIn.collect(t, 1, 5*time.Second), sent)
-	standIn.none(t, time.Second)
+	frames := standIn.receive(t, 1)
+	requireFrames(t, frames, sent)
+	awaitAcked(t, rig.consumers, sessionID, frames[0].seq)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 // recordingRelay records what the session-consumer manager tells the relay.
@@ -1270,7 +1280,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
 	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
+	client, err := bus.ConnectOwningStream([]string{grant.URL}, heldClient(t, bus.WithReplicas(1), credentials[0])...)
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -1321,7 +1331,7 @@ func cappedNotificationStream(t *testing.T, uri string, limit int) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream to create the capped stream: %v", err)
 	}
@@ -1373,7 +1383,7 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 	// bus.Connect, not bus.ConnectOwningStream: an owning client's start raises the cap to the
 	// 24000 the binary compiles, on a server at or above the floor as this one is, and the
 	// server then refuses no create at all (cappedNotificationStream).
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

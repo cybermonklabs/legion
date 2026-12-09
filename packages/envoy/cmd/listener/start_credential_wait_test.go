@@ -101,7 +101,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: untilGiveUp(t)}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return "http://" + listener.Addr().String()
@@ -555,7 +555,8 @@ func heldStartWaiting(t *testing.T, seed string, wait time.Duration) (*natsStart
 	t.Cleanup(func() { clock.release(t) })
 	start := newNATSStart(wait)
 	start.clock = clock.reads
-	start.extra = append(start.extra, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStartClock(fake))
+	start.extra = append(start.extra, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStartClock(fake),
+		bus.WithClock(heldBoundsToTheGiveUp(t)), startGuardAtGiveUp(t))
 	return start, clock
 }
 
@@ -748,7 +749,7 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 			if got.err != nil {
 				t.Fatalf("the listener's start returned %v %s after its first try on its clock, want it to connect once the server admits it", got.err, got.took)
 			}
-			if _, err := got.client.JS().StreamInfo(bus.Stream); err != nil {
+			if _, err := got.client.JS().StreamInfo(bus.Stream, nats.Context(testnats.Context(t))); err != nil {
 				t.Fatalf("read the %s stream the start reconciled: %v", bus.Stream, err)
 			}
 			if status, fields := probe(t, base, "/healthz"); status != http.StatusOK || fields["status"] != "starting" {
@@ -785,7 +786,7 @@ func startEdgeStartServer(t *testing.T, authorization func(public, fallback stri
 	rig.seed, rig.public = testnats.User(t)
 	_, rig.fallback = testnats.User(t)
 	rig.server, rig.uri = testnats.StartConfig(t, authorization(rig.public, rig.fallback), []string{"-js"}, true)
-	owner, err := bus.ConnectOwningStream([]string{rig.uri}, bus.WithName("stream-owner"))
+	owner, err := bus.ConnectOwningStream([]string{rig.uri}, heldClient(t, bus.WithName("stream-owner"))...)
 	if err != nil {
 		t.Fatalf("create the %s stream as the server's no_auth_user: %v", bus.Stream, err)
 	}
@@ -1292,7 +1293,7 @@ func TestTheListenerStartConnectsOnceTheServersHaveReloaded(t *testing.T) {
 			if got.err != nil {
 				t.Fatalf("the listener's start returned %v %s after its first try on its clock, want it to connect once a server admits it", got.err, got.took)
 			}
-			if _, err := got.client.JS().StreamInfo(bus.Stream); err != nil {
+			if _, err := got.client.JS().StreamInfo(bus.Stream, nats.Context(testnats.Context(t))); err != nil {
 				t.Fatalf("read the %s stream the start reconciled: %v", bus.Stream, err)
 			}
 			server, after := got.client.Conn.ConnectedServerName(), got.took-row.reloads[0].at

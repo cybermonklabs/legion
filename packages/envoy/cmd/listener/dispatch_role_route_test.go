@@ -139,7 +139,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 		t.Fatalf("write the listener's own account token: %v", err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), cold.client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), cold.client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	issuer := newClusterIssuer(t)
@@ -151,6 +151,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 		accounts: []string{rigDispatchPrincipal, listenerListedSubject},
 		brokers:  tokens,
 		logger:   listenerRigLogger(t, "cold listener auth"),
+		clock:    clocktest.Held(),
 	}, routes)
 	sends := &sendWatch{}
 	server := httptest.NewServer(sends.wrap(listener))
@@ -238,6 +239,7 @@ func roleRouteDispatchMux(
 	input := dispatchapi.DepsInput{
 		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
 		EnvoyURL: envoyURL, Docs: documents, Events: broker, AgentPublisher: publisher,
+		Clock: heldToTheGiveUpOn(t, clocktest.Held()),
 	}
 	configure(&input)
 	deps, err := dispatchapi.NewDeps(input)
@@ -584,7 +586,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		unconfigured := *rig.cold
 		useDispatchPrincipal(&unconfigured, "")
 		refusedForRole(t, "a send with role from Dispatch's principal to a listener that names no Dispatch principal",
-			listenerSend(apiAuth(listenerAPIAuth{verifier: rig.issuer.verifier, logger: listenerRigLogger(t, "unconfigured listener auth")}, v1Routes(t, &unconfigured)),
+			listenerSend(apiAuth(listenerAPIAuth{verifier: rig.issuer.verifier, logger: listenerRigLogger(t, "unconfigured listener auth"), clock: clocktest.Held()}, v1Routes(t, &unconfigured)),
 				holder.id, role, "principal-unconfigured", "Bearer "+rig.issuer.token(t, rigDispatchPrincipal), false))
 		if accepted := listenerSend(rig.listener, holder.id, role, "principal-dispatch", "Bearer "+rig.issuer.token(t, rigDispatchPrincipal), false); accepted.Code != http.StatusOK {
 			t.Fatalf("a send with role from Dispatch's principal: status %d body %s, want 200", accepted.Code, accepted.Body.String())
@@ -856,8 +858,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 					t.Fatalf("create comment: status %d, body %s", response.Code, response.Body.String())
 				}
 				comment := decodeRigBody[rigComment](t, response)
-				testwait.Eventually(t, "the listener answers the comment's first send", func() bool {
-					return len(rig.sends.answered()) > before
+				testwait.Until(t, "the listener answers the comment's first send", func() ([]watchedSend, bool) {
+					answered := rig.sends.answered()
+					return answered, len(answered) > before
 				})
 				if err := testwait.Receive(t, "the delete of "+role+"'s claim, made before the mention's send reached the listener", released); err != nil {
 					t.Fatalf("delete role claim before send: %v", err)
@@ -875,9 +878,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 						t.Fatalf("read the mention attempt: %v", err)
 					}
 				}
-				testwait.Eventually(t, "the mention gives back its claim or settles", func() bool {
+				testwait.Until(t, "the mention gives back its claim or settles", func() (string, bool) {
 					readAttempt()
-					return free || state != "pending"
+					return fmt.Sprintf("state %s, error %v, claim free=%t", state, failure, free), free || state != "pending"
 				})
 				if state != "pending" || !free || failure != nil {
 					t.Fatalf("after the refusal: state %s, claim free=%t, error %v; want the original attempt pending and unclaimed", state, free, failure)

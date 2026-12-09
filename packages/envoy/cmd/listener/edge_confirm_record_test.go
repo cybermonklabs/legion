@@ -4,9 +4,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -17,14 +17,15 @@ import (
 )
 
 // republishSessionRecordListingPRIV stores, at sessionID's own session key, a body a RePublish of
-// another stream gave: it reads as sessionID's record naming its key, a machine, a time and PRIV as
-// its projects, with the stream's own headers (a server-written message). The session cache takes
-// it as a PRIV session, so every edge decision that asks the cache alone would grant the session to
-// a PRIV token. It waits for the cache to hold it.
+// another stream gave: it reads as sessionID's record naming its key, a machine, the moment of the
+// rig's session clock (which judges it) and PRIV as its projects, with the stream's own headers (a
+// server-written message). The session cache takes it as a PRIV session, so every edge decision
+// that asks the cache alone would grant the session to a PRIV token. It waits for the cache to hold
+// it.
 func republishSessionRecordListingPRIV(t *testing.T, rig *edgeRig, sessionID string, extra map[string]any) {
 	t.Helper()
 	fields := map[string]any{
-		"session_id": sessionID, "machine_id": "shared-listener", "updated_at": time.Now().UnixMilli(),
+		"session_id": sessionID, "machine_id": "shared-listener", "updated_at": rig.harness.sessionClock.Now().UnixMilli(),
 		"projects": []string{"PRIV"}, "self_subscribed": true,
 	}
 	for k, v := range extra {
@@ -35,9 +36,9 @@ func republishSessionRecordListingPRIV(t *testing.T, rig *edgeRig, sessionID str
 		t.Fatalf("encode the republished record of %s: %v", sessionID, err)
 	}
 	testnats.RepublishesKey(t, rig.harness.client.Conn, bus.SessionBucket, sessionID, body)
-	testwait.Eventually(t, "the session cache to take the republished record of "+sessionID, func() bool {
+	testwait.Until(t, "the session cache to take the republished record of "+sessionID, func() (string, bool) {
 		entry, state := rig.deps.sessions.Lookup(sessionID)
-		return state != session.Gone && len(entry.Projects) == 1 && entry.Projects[0] == "PRIV"
+		return fmt.Sprintf("%s %+v", state, entry), state != session.Gone && len(entry.Projects) == 1 && entry.Projects[0] == "PRIV"
 	})
 }
 
@@ -55,7 +56,7 @@ func TestAnEdgeConfirmsALegionAgentByItsStoredRecord(t *testing.T) {
 	token := rig.personToken(outside, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
 	rig.placeElsewhere(t, inHouse, "PUB")
-	raw, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	raw, err := testJetStream(t, rig.harness.client.Conn).KeyValue(bus.LegionAgentBucket)
 	if err != nil {
 		t.Fatalf("open the legion agent bucket: %v", err)
 	}

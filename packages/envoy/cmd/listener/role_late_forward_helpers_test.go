@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -47,10 +48,11 @@ func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL stri
 
 // newLateForwardRig is a crash rig whose listener connects as lateForwardHub's listener user, and
 // the URL of that user, on which a row starts the listener again or another one (routesOf).
+// The listener's age clock stands still between the row's explicit advances (crashHeldClock).
 func newLateForwardRig(t *testing.T) (*crashRig, string) {
 	t.Helper()
 	listenerURL, sessionsURL := lateForwardHub(t, lateForwardMachine)
-	rig := newCrashRigAs(t, listenerURL, sessionsURL)
+	rig := newCrashRigAs(t, listenerURL, sessionsURL, crashHeldClock())
 	if machine := rig.cfg().machineID; machine != lateForwardMachine {
 		t.Fatalf("the rig's listener runs as machine %q, and its grant is rendered for %q", machine, lateForwardMachine)
 	}
@@ -61,9 +63,13 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 // user it carries, as machine: a connection, caches, a session delivery and a route record of its
 // own, on the row's clock and with the rig's takeover seams, and with its session registry on the
 // rig's session clock, so it judges each session the rig's registry stamped as the rig's registry
-// does. Its takeover grant's answer is its own session delivery's, as main.go wires it. The rig
-// records no store of its forwards, so the listener reads the stream's own time for each
-// (crashRig.storedAt).
+// does. Its bounds, the route's and its delivery's, are held on clocks of their own that nothing
+// moves (holdRouteBounds, holdDeliveryBounds), as a second process has its own, so no row of a
+// retry is answered by a bound a loaded machine outlasted. Its takeover grant's answer is its own
+// session delivery's, as main.go wires it. This listener's forwards are not delayed, so their
+// stores use each event's issue anchor. The first listener's elapsed clock models its held
+// forward, not latency here. New events take this listener's creation time; existing events keep
+// their original issue anchors (anchorIssueTimes), including forwards past withdrawals.
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
@@ -76,16 +82,32 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	cfg.now = rig.clock.Now
 	cfg.machineID = machine
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
-	delivery, err := connectSessionDelivery([]string{url}, 0, client, cfg.logger)
+	delivery, err := connectSessionDelivery([]string{url}, 0, client, cfg.logger, heldClient(rig.t)...)
 	if err != nil {
 		rig.t.Fatalf("open listener %s's session delivery: %v", machine, err)
 	}
 	rig.t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	holdDeliveryBounds(&cfg)
+	if rig.holdClock {
+		at := rig.clock.Now()
+		now := func() time.Time { return at }
+		rig.anchorIssueTimes(&cfg, now)
+		forward := cfg.forwardRole
+		cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+			wait, err := forward(subject, item, msgID, timeout)
+			if err != nil {
+				return nil, err
+			}
+			issuedAt, _ := rig.issueTimes.Load(item.EventID) // forward applied anchorIssueTimes.
+			storedAt := time.UnixMilli(issuedAt.(int64))
+			return rig.recordStore(wait, func() time.Time { return storedAt }), nil
+		}
+	}
 	cfg = wireTestRoleForwarder(rig.t, cfg)
-	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
-		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)}
+	return holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
+		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)})
 }
 
 // routesOf is the /v1 routes of another listener over the server listenerURL names, as machine
@@ -188,34 +210,20 @@ func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 // own listener, and returns its stand-in. Its relay meets the forward at seq while another
 // session, or none, holds the role: it copies the frame to the kept lane, which the stream answers
 // a duplicate of the mark or the copy already there, and acknowledges it, so a receives nothing of
-// it. Only then does a claim the role, unless claim is false.
+// it before the markers stored on its own subject around a handover of role
+// (crashRig.throughHandover). Only then does a claim the role, unless claim is false.
 func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, claim bool) *sessionStandIn {
 	t.Helper()
 	back := startSessionStandIn(t, rig.url, a, answerDone)
 	rig.register(rig.mux, a, "epoch-2")
 	awaitAcked(t, rig.consumers, a, seq)
-	if got := framesOf(crashDrain(back, time.Second), message); len(got) != 0 {
+	if got := framesOf(rig.throughHandover(back, a, role), message); len(got) != 0 {
 		t.Fatalf("%s received the forward %d times from its own subject, want none: the row loses nothing to retry for", a, len(got))
 	}
 	if claim {
 		rig.claim(rig.mux, a, role)
 	}
 	return back
-}
-
-// crashDrain reads standIn's frames until none arrives for quiet. The late-forward rows of these
-// files read with it; no row of the crash rig's own files does since they read up to a marker
-// (crashRig.throughHandover), so it stands here beside its callers.
-func crashDrain(standIn *sessionStandIn, quiet time.Duration) []relayedFrame {
-	var got []relayedFrame
-	for {
-		select {
-		case frame := <-standIn.frames:
-			got = append(got, frame)
-		case <-time.After(quiet):
-			return got
-		}
-	}
 }
 
 // framesOf is the frames of got that carry message.
@@ -229,12 +237,14 @@ func framesOf(got []relayedFrame, message string) []relayedFrame {
 	return of
 }
 
-// heardOnce waits for standIn to receive eventID's frame of message, then for quiet, and fails
-// t unless it received message exactly once, under eventID.
-func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID string) {
+// heardOnce waits for standIn, sessionID's process on the rig's own listener, to receive eventID's
+// frame of message, then reads its frames up to the markers stored on sessionID's own subject
+// around a handover of role (crashRig.throughHandover), and fails t unless it received message
+// exactly once, under eventID. who is the session as the failure names it.
+func heardOnce(t *testing.T, rig *crashRig, standIn *sessionStandIn, sessionID, role, who, message, eventID string) {
 	t.Helper()
 	got := framesOf(crashAwaitEvents(t, standIn, []string{eventID}, nil, who), message)
-	got = append(got, framesOf(crashDrain(standIn, 2*time.Second), message)...)
+	got = append(got, framesOf(rig.throughHandover(standIn, sessionID, role), message)...)
 	if len(got) != 1 || got[0].item.EventID != eventID {
 		events := make([]string, len(got))
 		for i, frame := range got {
@@ -287,7 +297,9 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		t.Fatalf("watch the publishes on %s: %v", lane, err)
 	}
 	t.Cleanup(func() { _ = publishes.Unsubscribe() })
-	if err := rig.lane.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := rig.lane.FlushWithContext(flushCtx); err != nil {
 		t.Fatal(err)
 	}
 	return cost
@@ -296,7 +308,9 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 // counts waits for the watch's subscription handlers before reading their counters.
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {
 	t.Helper()
-	if err := rig.lane.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := rig.lane.FlushWithContext(flushCtx); err != nil {
 		t.Fatal(err)
 	}
 	handled := make(chan struct{})

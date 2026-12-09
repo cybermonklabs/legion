@@ -40,7 +40,7 @@ func TestTheKeptLaneSweepHandsACopyToAHolderWhileTheSessionsCopyIsBehind(t *test
 				t.Fatalf("the observer's session cache holds %s, so the handover's read of the bucket is not under test", holder)
 			}
 
-			sweepOnce(testwait.Context(t), *observer.delivery)
+			sweepOnce(t, testwait.Context(t), *observer.delivery)
 			held := storedEnvelopes(t, observer.client, contracts.LegacyAgentSubject(holder))
 			if n := copiesOf(held, kept.item.EventID); n != 1 {
 				t.Fatalf("after one sweep the stream holds %d forwards of the kept copy %s on %s's agent subject, want 1: %s holds %s live",

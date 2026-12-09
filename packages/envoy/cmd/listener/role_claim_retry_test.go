@@ -15,12 +15,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // roleClaimRetryRig is one listener's claim route over a bus reached through a relay, beside a
@@ -45,35 +48,42 @@ type roleClaimRetryRig struct {
 // newRoleClaimRetryRig registers every session in sessionIDs as live and returns the route over
 // the stores they live in. A session the caller leaves out is one nothing is live under, which is
 // a holder a soft claim may supersede.
+// The registry's claim timers share the held route-budget clock.
 func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig {
 	t.Helper()
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	deps := holdRouteBounds(&listenerDeps{client: client})
+	registry, err := store.Open(testwait.Context(t), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(deps.clock))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	for _, sessionID := range sessionIDs {
 		if err := sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 	}
-	outside, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1))
+	outside, err := store.Open(testwait.Context(t), setupPublishTestClient(t).Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
+	t.Cleanup(outside.StopWatch)
 	waitForRegistry(t, outside)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	deps.registry, deps.sessions = registry, sessions
+	withRoleClaimDrain(t, deps)
 	return &roleClaimRetryRig{
 		t:        t,
 		relay:    relay,
@@ -104,7 +114,7 @@ func (r *roleClaimRetryRig) landsDuringTheClaimsWrite(claimant, winner, role str
 func (r *roleClaimRetryRig) claim(body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(body))
+	request := httptest.NewRequestWithContext(testwait.Context(r.t), http.MethodPost, "/v1/roles/set", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	r.set.ServeHTTP(recorder, request)
 	if !r.raced.Load() {
@@ -117,7 +127,7 @@ func (r *roleClaimRetryRig) claim(body string) *httptest.ResponseRecorder {
 // through: its holder and the revision a conditional claim must name.
 func (r *roleClaimRetryRig) standingClaim(role string) store.RoleClaim {
 	r.t.Helper()
-	claim, err := r.registry.RoleClaim(r.t.Context(), role)
+	claim, err := r.registry.RoleClaim(testwait.Context(r.t), role)
 	if err != nil {
 		r.t.Fatalf("read role %s's claim: %v", role, err)
 	}

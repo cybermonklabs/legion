@@ -31,13 +31,6 @@ func promptListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, "")
 }
 
-// silentCutListenerBinary builds the listener with promptListenerBuildFlags and
-// silentCutPingIntervalBuild=250ms. Tests must not decide their verdict by any of their values.
-func silentCutListenerBinary(t testing.TB) string {
-	t.Helper()
-	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
-}
-
 // shortBudgetListenerBinary builds the listener with promptListenerBuildFlags and
 // sendRequestBudgetBuild=350ms, for rows whose request must run out of route budget. Tests must
 // not decide their verdict by any of their values.

@@ -6,6 +6,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // staleRoleKV is a copy of the role bucket one write behind for one role: a direct get of role
@@ -46,9 +47,9 @@ func holdRoleCopyBehind(t *testing.T, registry *store.Registry, role string) (re
 // copy is one write behind the claim, which is the state the row is about.
 func requireCopyBehind(t *testing.T, registry *store.Registry, former, next string) {
 	t.Helper()
-	waitFor(t, "the role claim view to name "+next, func() bool {
+	testwait.Until(t, "the role claim view to name "+next, func() ([]string, bool) {
 		held, err := registry.RolesHeldBy(next)
-		return err == nil && slices.Contains(held, lostLaneRole)
+		return held, err == nil && slices.Contains(held, lostLaneRole)
 	})
 	if claim, err := registry.RoleClaim(t.Context(), lostLaneRole); err != nil || claim.HolderSessionID != former {
 		t.Fatalf("UNKNOWN: a direct get of %s's claim answers %+v, %v, not the record naming %s, so no copy is behind and the row tests nothing", lostLaneRole, claim, err, former)

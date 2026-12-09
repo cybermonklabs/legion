@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -88,7 +89,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	t.Helper()
 	bindBoundDurable(t, client, consumer, handler)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -96,7 +97,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for interest cache: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -104,7 +105,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for session cache: %v", err)
 	}
-	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer}
+	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer})
 }
 
 // serveHealthz returns a get() that serves one /healthz request over deps, as the listener mounts
@@ -121,10 +122,9 @@ func serveHealthz(deps *listenerDeps) func() (int, map[string]any) {
 	}
 }
 
-// unboundMonitorInterval is the tick of the self-health monitor startUnboundDurableMonitor runs:
-// the test's own, as main passes the monitor its own. Each tick is one probe, and every row here
-// waits for the probes or the repair it reads, so the tick only paces them.
-const unboundMonitorInterval = 10 * time.Millisecond
+// unboundMonitorInterval is the production self-health interval. The test drives each tick
+// only after the preceding pass has completed and armed the next one.
+const unboundMonitorInterval = 30 * time.Second
 
 // unboundMonitor is a self-health monitor startUnboundDurableMonitor started: terminated is the
 // flag its terminate callback sets, probes counts the durable probes it has made, and stop ends it
@@ -132,6 +132,7 @@ const unboundMonitorInterval = 10 * time.Millisecond
 type unboundMonitor struct {
 	terminated *atomic.Bool
 	probes     *atomic.Int64
+	clock      *clocktest.Fake
 	stop       func()
 }
 
@@ -142,7 +143,9 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 	t.Helper()
 	caches := []listenerCache{}
 	ctx, cancel := context.WithCancel(context.Background())
-	monitor := unboundMonitor{terminated: &atomic.Bool{}, probes: &atomic.Int64{}}
+	monitor := unboundMonitor{terminated: &atomic.Bool{}, probes: &atomic.Int64{}, clock: clocktest.New(time.Unix(0, 0))}
+	// The rebind's elapsed-time test stands still, but its retry sleeps still progress.
+	bounds := newRelayBounds()
 	probe := func() error {
 		defer monitor.probes.Add(1)
 		return durableProbe(ctx, client, consumer)
@@ -152,12 +155,14 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 		defer close(done)
 		runSelfHealthMonitor(
 			ctx,
-			clock.Real(),
+			monitor.clock,
 			logger,
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
 			client.Connected,
-			func() error { return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil) },
+			func() error {
+				return rebuildListenerDependencies(ctx, bounds, client, caches, probe, consumer, handler, nil)
+			},
 			func() { monitor.terminated.Store(true) },
 			unboundMonitorInterval,
 			3,
@@ -221,6 +226,11 @@ func TestTheSelfHealthMonitorRebindsARecreatedDurable(t *testing.T) {
 			t.Fatal("the monitor terminated the listener instead of rebinding its durable")
 		}
 		n := delivered.Load()
+		if n == 0 {
+			if armed := monitor.clock.Armed(); len(armed) > 0 {
+				monitor.clock.Set(armed[0])
+			}
+		}
 		return n, n > 0
 	})
 	if monitor.terminated.Load() {
@@ -262,6 +272,11 @@ func TestABoundDurableNeverFailsItsProbe(t *testing.T) {
 			t.Fatalf("with nothing wrong: /healthz = %d %v, want 200 healthy", code, body)
 		}
 		n := monitor.probes.Load()
+		if n < boundProbes {
+			if armed := monitor.clock.Armed(); len(armed) > 0 {
+				monitor.clock.Set(armed[0])
+			}
+		}
 		return n, n >= boundProbes
 	})
 	monitor.stop()

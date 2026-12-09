@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -73,6 +74,23 @@ func listenerBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker) *bro
 	return listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{})
 }
 
+// brokerHTTPTransport keeps real broker requests on the test binary's shared context.
+type brokerHTTPTransport struct {
+	ctx       context.Context
+	transport *http.Transport
+}
+
+func (b brokerHTTPTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return b.transport.RoundTrip(request.WithContext(b.ctx))
+}
+
+func listenerBrokerHTTP(t *testing.T) *http.Client {
+	t.Helper()
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: brokerHTTPTransport{ctx: testwait.Context(t), transport: transport}}
+}
+
 // listenerBrokerTokensOver is the same credential over the broker at brokerURL and the spent-proof
 // store named, which is how the outcomes of that store reach apiAuth. Each of adjust changes the
 // verifier's options before it is built, as a row that needs its own clock or bucket sets them.
@@ -89,6 +107,7 @@ func listenerBrokerTokensOver(t *testing.T, brokerURL string, replay rfc9449.DPo
 		Origins:   []string{listenerBrokerOrigin},
 		Replay:    replay,
 		Address:   listenerSourceAddress,
+		HTTP:      listenerBrokerHTTP(t),
 	}
 	for _, change := range adjust {
 		change(&options)

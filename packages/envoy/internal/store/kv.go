@@ -251,14 +251,13 @@ func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
 }
 
-// WithTimerClock sets the clock the registry's own timers run on: a claim's tries
-// (claimTriesContext) read the time left to their caller's deadline on it and arm their own deadline
-// on it, since it is to be the clock that armed the caller's deadline. It is a test seam: the
-// listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
-// budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
-// the registry the same fake, so a claim those routes make ends its tries only where the test moves
-// that fake. WithClock is the
-// time the registry records and judges windows by.
+// WithTimerClock sets the clock of the registry's startup role scan, claim tries and cleanup.
+// The scan's resettable idle bound and conditional reconnect deadline run on it. Claim tries
+// (claimTriesContext) and their detached cleanup (claimCleanupContext) read their caller's deadline
+// and arm their own deadlines on this clock, which must be the clock that armed the caller's
+// deadline. Cleanup without a caller deadline arms claimCleanupWindow on it instead. The default
+// is clock.Real(). A test can hold or drive these bounds without changing their durations.
+// WithClock remains the separate time the registry records and judges windows by.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
 }
@@ -271,25 +270,20 @@ func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
 	return func(o *openOpts) { o.roleWatch = append(o.roleWatch, options...) }
 }
 
-// registryRequestWait is the wait every JetStream request the registry makes through the handles
-// it opens gets unless a test sets another (WithRequestWait), which no deployment does: the opens
-// of both buckets (Open), the role claim bucket's reopen and each watcher's move (Rewatch), and the
-// reads, writes and cache watches made through those handles, while callers' own contexts bound
-// them besides (bus.BoundedOn for reads and writes, and bus.Bounded for the two role-bucket scans).
-// The one exception is the delete-marker read of a key a read found missing (bus.KeyValue.GetLatest): it
-// waits the request wait of the bus client that owns the handle's connection (bus.WithRequestWait),
-// or bus.RequestTimeout where none does, so a test whose rows reach it gives that client the same
-// wait.
+// registryRequestWait is the JetStream wait of the legacy bucket handles Open and Rewatch open:
+// their bucket lookups, reads, writes and claims, unless WithRequestWait sets another. Callers'
+// own contexts bound them besides (bus.BoundedOn). Modern watch creates and GetLatest's
+// delete-marker read use the owning bus client's request wait instead (WithRequestWait).
 const registryRequestWait = 10 * time.Second
 
 // WithRequestWait sets the JetStream MaxWait of the interest and role claim bucket handles opened
-// by Open and Rewatch, including each watcher's move (kvwatch.Watcher.Rewatch). It bounds every
-// bucket open, read, write, claim and cache watch the registry makes on them, registryRequestWait
-// (10 s) unless a test sets it, except the delete-marker read of GetLatest on a key that is missing.
-// That read waits the owning bus client's request wait (bus.WithRequestWait), or bus.RequestTimeout
-// where none owns the connection. A test whose rows need each call answered sets the time left to
-// its shared give-up here and on that client, so a call the server answers late is not ended at
-// 10 s. A d of zero or less keeps registryRequestWait. No deployment sets it.
+// by Open and Rewatch, including each watcher's bucket lookup on a move (kvwatch.Watcher.Rewatch).
+// It bounds legacy bucket opens, reads, writes and claims, registryRequestWait (10 s) unless a
+// test sets it. Modern watch creation and GetLatest's delete-marker read instead use the owning
+// bus client's explicit request wait (bus.WithRequestWait); without that option, watch creation
+// keeps nats.go's own wait and the marker read keeps bus.RequestTimeout. A test whose calls need
+// answers sets the time left to its shared give-up both here and on that client. A d of zero or
+// less keeps registryRequestWait. No deployment sets it.
 func WithRequestWait(d time.Duration) OpenOption {
 	return func(o *openOpts) {
 		if d > 0 {
@@ -340,7 +334,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	restoredRoleRevisions, err := scanRoleClaims(conn, roleKV, kvwatch.ScanIdleTimeout, opts.log, opts.roleScan)
+	restoredRoleRevisions, err := scanRoleClaims(conn, roleKV, kvwatch.ScanIdleTimeout, opts.timers, opts.log, opts.roleScan)
 	if err != nil {
 		return nil, err
 	}

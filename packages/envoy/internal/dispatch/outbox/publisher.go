@@ -140,18 +140,18 @@ type Deps struct {
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
 	// claimTimeout, through context.WithTimeout) run on the wall clock, and the publisher hold's
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
-	// clock below).
+	// ForwardClock below).
 	Clock clock.Clock
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
 	// this package's tests run it - counts and reports nothing.
 	held *heldCopies
-	// clock is the role-forward clock: it judges a resolution's fence and the
-	// stream's acknowledgement (roleForward.forward), and sets the timestamp
-	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
-	// past the forward's fence or acknowledgement window while the forward waits.
-	clock func() time.Time
+	// ForwardClock is the role-forward clock: it judges a resolution's fence and the stream's
+	// acknowledgement (roleForward.forward), and stamps kept copies and handover resolutions.
+	// Nil uses time.Now. A test can hold it still or move it past the fence or acknowledgement
+	// window while a forward waits. It is separate from Clock, which controls timers.
+	ForwardClock func() time.Time
 	// holdRead, when set, runs inside a holder transaction right after its first, unlocked read of
 	// the publisher hold found the hold this process's (inHolderTransaction), before the
 	// transaction writes anything. A test takes the hold over there, so the transaction's final
@@ -173,8 +173,8 @@ type Deps struct {
 
 // now reads the role-forward clock, or time.Now unless a test set one.
 func (d Deps) now() time.Time {
-	if d.clock != nil {
-		return d.clock()
+	if d.ForwardClock != nil {
+		return d.ForwardClock()
 	}
 	return time.Now()
 }

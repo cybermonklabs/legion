@@ -265,15 +265,20 @@ func (kv KeyValue) Bucket() string {
 // and subscription lifetime (js.go:2072-2077). The watcher ends at ctx's deadline, so one that
 // follows the bucket takes a ctx without one, and the caller cancels ctx once it has stopped the
 // watcher, or the goroutine nats.go parks on ctx.Done() outlives the watch. A ctx without a
-// deadline still bounds the create by the JetStream request wait of the handle's legacy push
-// context, 5 s (js.go:303, jsm.go:1844-1846). The watcher sends a nil entry once it has delivered
-// every existing key, and closes its updates only once its subscription has ended; whoever stops it
-// keeps reading it until then, since nats.go's delivery blocks on a full 256-entry buffer.
+// deadline still bounds the create by the handle's legacy push context's 5 s wait, unless the
+// owning client explicitly set WithRequestWait. That override bounds creation only, on the
+// owner's clock (watchWithinRequestWait), and never limits a healthy installed watch's life.
+// The watcher sends a nil entry after the existing keys and closes its updates once its subscription
+// ends; whoever stops it keeps reading until then, since delivery blocks on a full 256-entry buffer.
 func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
 		return nil, err
 	}
-	watcher, err := kv.watchRefused(kv.watchCreate([]string{keys}), func() (jetstream.KeyWatcher, error) { return kv.watch.Watch(ctx, keys, opts...) })
+	watcher, err := kv.watchRefused(kv.watchCreate([]string{keys}), func() (jetstream.KeyWatcher, error) {
+		return kv.watchWithinRequestWait(ctx, func(ctx context.Context) (jetstream.KeyWatcher, error) {
+			return kv.watch.Watch(ctx, keys, opts...)
+		})
+	})
 	return watcher, kvAnswer(keys, err)
 }
 
@@ -287,8 +292,46 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 			return nil, err
 		}
 	}
-	watcher, err := kv.watchRefused(kv.watchCreate(keys), func() (jetstream.KeyWatcher, error) { return kv.watch.WatchFiltered(ctx, keys, opts...) })
+	watcher, err := kv.watchRefused(kv.watchCreate(keys), func() (jetstream.KeyWatcher, error) {
+		return kv.watchWithinRequestWait(ctx, func(ctx context.Context) (jetstream.KeyWatcher, error) {
+			return kv.watch.WatchFiltered(ctx, keys, opts...)
+		})
+	})
 	return watcher, kvAnswer(keys, err)
+}
+
+// watchWithinRequestWait gives an explicit owner request-wait override to the consumer create,
+// without giving the installed subscription that deadline. The shown lifetime context bypasses
+// nats.go's legacy push context's separate 5 s fallback. Only construction is connected to the
+// owner's clock; after it returns, the caller's context alone owns the watch's lifetime and the
+// caller cancels that context after stopping the watch, as WatchKeys requires.
+// A zero override keeps nats.go's production path unchanged.
+func (kv KeyValue) watchWithinRequestWait(ctx context.Context, watch func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
+	wait := kv.owner.RequestWait()
+	if wait <= 0 {
+		return watch(ctx)
+	}
+	lifetime, cancel := context.WithCancel(ctx)
+	shown, _ := clock.WithShownDeadline(lifetime)
+	creating, finish := kv.owner.ownClock().WithTimeout(ctx, wait)
+	defer finish()
+	abandon := context.AfterFunc(creating, cancel)
+	watcher, err := watch(shown)
+	stopped := abandon()
+	if ended := creating.Err(); !stopped || ended != nil {
+		cancel()
+		if err == nil {
+			go func() {
+				_ = watcher.Stop()
+				DrainWatcher(watcher)
+			}()
+		}
+		return nil, ended
+	}
+	if err != nil {
+		cancel()
+	}
+	return watcher, err
 }
 
 // The subjects nats.go builds from a key of bucket, each as the bytes it puts around the key. A put

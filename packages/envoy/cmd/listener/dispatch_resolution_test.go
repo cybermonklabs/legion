@@ -122,9 +122,8 @@ type dispatchRig struct {
 	// deliveryLog is the warm listener's delivery log, which a test reads for the lines its
 	// delivery of a copy writes.
 	deliveryLog *cmdtest.LockedBuffer
-	// clock is the fake Dispatch's bounds and pauses run on when a test gave the rig one
-	// (newDispatchRigOn), and the cold listener's too with rigClock.cold, which the test moves
-	// (step); nil for a rig whose Dispatch runs on the real clock.
+	// clock is the explicitly driven fake for Dispatch's bounds and pauses (newDispatchRigOn),
+	// and the cold listener's too with rigClock.cold. Nil keeps Dispatch's default held clock.
 	clock *clocktest.Fake
 	// sessionClock is the clock both listeners' session registries stamp each registration with
 	// and judge each session's state by (trailingListenersOn), and both listeners' routes bound
@@ -145,7 +144,7 @@ type rigClock struct {
 // newDispatchRig builds both services: one NATS, two listeners over it, the cold one served over
 // HTTP behind the API auth of a listener that names Dispatch's principal (dispatchsListener), one
 // migrated Postgres with the person who writes, and Dispatch pointed at the cold listener on its
-// own identity, publishing on the rig's NATS. Dispatch's bounds run on the real clock, and the
+// own identity, publishing on the rig's NATS. Dispatch's bounds run on a held clock, and the
 // listeners' routes on the rig's still session clock (stillRouteListeners).
 func newDispatchRig(t *testing.T) *dispatchRig {
 	t.Helper()
@@ -158,7 +157,7 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 	t.Helper()
 	warm, cold, sessionClock := stillRouteListeners(t)
 	deliveryLog := startListenerDelivery(t, warm)
-	var dispatchClock clock.Clock
+	var dispatchClock clock.Clock = clocktest.Held()
 	if clocked.fake != nil {
 		dispatchClock = clocked.fake
 		if clocked.cold {
@@ -187,7 +186,7 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 // route's role delivery window (publishDeliveryWindow) among them. A bound a route times on the
 // wall clock (GET /v1/sessions' read bound) runs as it does in production. A row
 // that asserts one of the bounds on the fake gives the listener a fake of its own and moves it
-// (rigClock.cold); trailingListeners leaves the routes on the real clock.
+// (rigClock.cold); trailingListeners otherwise holds each route's failure bounds.
 //
 // The bus client both listeners share (trailingListenersOn) waits for the stream's
 // acknowledgement of each stored publish on a clocktest.Fake of its own that nothing moves
@@ -289,7 +288,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 	// (inactiveThresholdFor): nothing here waits one out, but no rig creates a consumer under a
 	// threshold the deployment would not.
 	delivery, err := connectSessionDelivery([]string{testnats.URL(t)},
-		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.logger)
+		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.logger, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -305,6 +304,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
+	relays.clock = newRelayBounds()
 	// The relays stop within the shared wait's bound: a relay still running there is warned of
 	// in the delivery log, which a failed test prints.
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })

@@ -508,6 +508,7 @@ type openOpts struct {
 	replicas        int
 	ttl             time.Duration
 	clock           clock.Clock
+	requestWait     time.Duration
 	verify          bool
 	summaryObserver SummaryObserver
 }
@@ -545,6 +546,19 @@ func WithClock(c clock.Clock) Option {
 	}
 }
 
+// WithRequestWait sets the legacy bucket handle's JetStream MaxWait at Open and Rewatch,
+// including the watcher's replacement lookup. The default is ten seconds; a nonpositive d
+// keeps it. Modern watch creates use the owning bus client's explicit request wait instead,
+// so a test whose requests need answers sets the give-up wait both here and on that client.
+// No deployment sets it.
+func WithRequestWait(d time.Duration) Option {
+	return func(o *openOpts) {
+		if d > 0 {
+			o.requestWait = d
+		}
+	}
+}
+
 // WithVerify turns on the listener's verify-before-announce (ENVOY_CI_VERIFY=on): the summary
 // loop publishes a head's settlement only after Dispatch's CI reconcile has read the head from
 // GitHub after the loop asked (verify.go).
@@ -565,11 +579,11 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 // so Open never blocks on per-key Gets. The store and its cache watcher log through logger.
 // ctx bounds the bucket's open (bus.EnsureKeyValue).
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
-	o := openOpts{replicas: 1, ttl: 7 * 24 * time.Hour, clock: clock.Real()}
+	o := openOpts{replicas: 1, ttl: 7 * 24 * time.Hour, clock: clock.Real(), requestWait: 10 * time.Second}
 	for _, f := range opts {
 		f(&o)
 	}
-	js, err := nc.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := nc.JetStream(nats.MaxWait(o.requestWait))
 	if err != nil {
 		return nil, err
 	}
@@ -593,7 +607,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		ttl:             o.ttl,
 	}
 	s.cache = newCICopy(s)
-	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
+	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()), kvwatch.WithRequestWait(o.requestWait))
 	// The cache watcher holds the handle, so the seam asks it on every call: Rewatch moves the
 	// watcher's handle to the new connection on every reconnect. It reads the field rather than
 	// holding the watcher, as the calls it replaced did, so a watcher rebuilt over the same store

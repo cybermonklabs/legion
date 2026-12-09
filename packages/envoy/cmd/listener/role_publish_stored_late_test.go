@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,7 +61,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCrashRig(t)
+			rig := newCrashRig(t, crashHeldClock())
 			const a, b, role = "ses_publate_a", "ses_publate_b", "publate"
 			const message = "a publish whose forward waits past its fence"
 			rig.gone(a)
@@ -72,7 +73,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			faults.beforeWithdraw = func(string, uint64) {
 				withdrawals++
 				if tc.takenFirst {
-					rig.sweep(rig.cfg(), role)
+					sweepOnceOff(rig.ctx, rig.cfg())
 				}
 			}
 			if tc.markError != nil {
@@ -179,7 +180,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 // it.
 func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const a, b, role = "ses_publate_same_a", "ses_publate_same_b", "publate-same"
 	const message = "a late forward to a holder that keeps its role"
 	rig.gone(a)
@@ -227,14 +228,16 @@ func heardUnder(t *testing.T, got []relayedFrame, message, eventID, who string) 
 // ended that copy as a mark, so the session never received it.
 func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const b, role = "ses_forged_mark_b", "forged-mark"
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, withdrawnFrameKeyPrefix+uuid.NewString())
 	item.PayloadSummary = "a message whose key looks like a mark's"
 	if err := rig.lane.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.lane.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := rig.lane.FlushWithContext(flushCtx); err != nil {
 		t.Fatal(err)
 	}
 	waitForKeptRoleMessage(t, rig.harness.client, role, item.EventID)

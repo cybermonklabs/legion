@@ -105,7 +105,8 @@ type hourListener struct {
 	// lane is the role lane's handler over cfg: a raw role publish handed to it is one the lane
 	// took on its own subscription.
 	lane natsgo.MsgHandler
-	// clock is the fake clock cfg runs on (driveClock), nil while cfg runs on the real one.
+	// clock is the driven fake: all bounds and pauses under driveClock, only pauses under
+	// driveClocks, and nil before either driver is installed.
 	clock *clocktest.Fake
 	// sweep is the state of the listener's one sweep loop (newKeptRoleSweep), which the rig's own
 	// passes (sweep, startPass, sweepTogether) carry on, as main.go's loop carries its own across
@@ -118,10 +119,12 @@ func newHourRig(t *testing.T) *hourRig {
 	t.Helper()
 	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
+		// Stream resets and restores must not race a keeper's metadata repair.
+		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepClock(clocktest.Held())), session.WithSessionClock(rig.sessionClock.Now))
+		holdHarnessDeliveryBounds(t, &harness)
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
-		l.route = harness.publishDeps(t)
+		l.route = holdRouteBounds(harness.publishDeps(t))
 		l.route.delivery = &l.cfg
 		l.rewire(t)
 		rig.listeners[i] = l
@@ -151,12 +154,27 @@ func (l *hourListener) driveClock(t *testing.T) *clocktest.Fake {
 	return l.clock
 }
 
-// driveClocks sets a fake clock on both listeners' configurations (driveClock), for a row whose
-// passes walk a lane together (sweepTogether).
+// hourSweepClock keeps the configuration's existing held bounds, while the simultaneous-sweep
+// driver advances only Sleep pauses. A lane-head read and a busy-lane pause are both one minute;
+// putting their timers on one fake lets endedOrPaused mistake the read for the pause.
+type hourSweepClock struct {
+	clock.Clock
+	pauses *clocktest.Fake
+}
+
+func (c hourSweepClock) Sleep(ctx context.Context, d time.Duration) error {
+	return c.pauses.Sleep(ctx, d)
+}
+
+// driveClocks gives both listeners a pause-only fake for sweepTogether. Read, holder, forward
+// and handover deadlines keep the held clocks the harness supplied; driveClock remains the
+// separate driver for rows that intentionally expire those bounds.
 func (r *hourRig) driveClocks() {
 	r.t.Helper()
 	for _, l := range r.listeners {
-		l.driveClock(r.t)
+		l.clock = clocktest.New(time.Now())
+		l.cfg.clock = hourSweepClock{Clock: l.cfg.clk(), pauses: l.clock}
+		l.rewire(r.t)
 	}
 }
 
@@ -198,12 +216,6 @@ func (r *hourRig) holdClock(at time.Time) { r.setting.Store(&hourClock{held: tru
 // client is the first listener's connection, which the tests read the stream through.
 func (r *hourRig) client() *bus.Client { return r.listeners[0].harness.client }
 
-// hourSweepInterval is the interval of the sweep loop that
-// TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore starts on this rig
-// (startKeptRoleSweep), where main.go's loop passes every roleWakeInterval: the loop's first pass
-// comes within one interval of its start (untilPhase), so that row waits at most that long for it.
-const hourSweepInterval = 200 * time.Millisecond
-
 // sweep makes one pass of each listener's sweep of the kept lanes, the first listener's and then
 // the second's, each the next pass of that listener's loop (hourListener.sweep), as main.go's loop
 // makes one (startKeptRoleSweep), and returns once each pass has ended with every handover it
@@ -238,13 +250,11 @@ func (r *hourRig) startPass(i int) <-chan error {
 // sweepTogether makes one pass of each listener's kept-lane sweep at once, for a row about both
 // listeners walking one lane, and returns once both passes have ended with every handover each
 // started. Two walks of a lane at once race for its cursor, and the walk whose write loses ends as
-// one that found the lane busy: its handover waits bus.KeptRoleClaimWindow on the clock its
-// listener's bounds and pauses run on (cfg.clock) before it walks the lane again
-// (handOverKeptRole). Both listeners run on fake clocks for that (driveClocks): once a listener's
-// handover has armed that wait (endedOrPaused), this moves its fake past it, and the handover walks
-// the lane again, as it would a minute later, from where the other walk left it. A row that sweeps
-// together walks one lane, so nothing else is armed on a listener's fake while its one handover
-// waits there.
+// one that found the lane busy: its handover waits bus.KeptRoleClaimWindow before walking again
+// (handOverKeptRole). driveClocks puts only Sleep pauses on each listener's driven fake, leaving
+// every read and delivery bound held separately. Once the handover arms that pause
+// (endedOrPaused), this moves the fake past it and the handover walks from where the other walk
+// left the lane. A deadline armed while real NATS work is pending is never read as a pause.
 func (r *hourRig) sweepTogether() {
 	r.t.Helper()
 	for i, l := range r.listeners {
@@ -349,9 +359,11 @@ func (r *hourRig) claim(l *hourListener, sessionID, role string, entry session.S
 // (store.Registry.SetRole), the way a client's heartbeat renews the claim naming its own process;
 // one stating a process the claim does not name renews nothing, as a new process that resumed the
 // session renews nothing of the claim the process before it made (store.Registry.RenewRoleClaims).
+// The new connection's consumer-call bounds share the route's held clock.
 func (r *hourRig) register(l *hourListener, sessionID, instance string) {
 	r.t.Helper()
 	l.route.consumers = setupSessionConsumers(r.t, l.harness.client)
+	l.route.consumers.clock = l.route.clock
 	registerThrough(r.t, subscribeHandler(l.route, "test-machine", logging.New("test")), sessionID, instance)
 }
 
@@ -560,8 +572,9 @@ func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
 // (sweep) it holds at once; a handover a route started is waited for here.
 func (r *hourRig) waitPassed(role string, seq uint64) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("role %s's cursor passing its copy at %d", role, seq), func() bool {
-		return r.cursor(role).Kept >= seq
+	testwait.Until(r.t, fmt.Sprintf("role %s's cursor passing its copy at %d", role, seq), func() (uint64, bool) {
+		passed := r.cursor(role).Kept
+		return passed, passed >= seq
 	})
 }
 
@@ -569,8 +582,9 @@ func (r *hourRig) waitPassed(role string, seq uint64) {
 // subject.
 func (r *hourRig) waitDeadLetter(held laneCopy) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the dead letter of event "+held.item.EventID, func() bool {
-		return len(r.deadLetters(held.item.SourceSession, held.item.EventID)) > 0
+	testwait.Until(r.t, "the dead letter of event "+held.item.EventID, func() (int, bool) {
+		letters := len(r.deadLetters(held.item.SourceSession, held.item.EventID))
+		return letters, letters > 0
 	})
 }
 
@@ -2466,7 +2480,8 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// again) and the row's own writes and reads (harness.registry). No other part of the first
 		// listener judges the claim.
 		claims := clocktest.New(time.Now())
-		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now))
+		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now),
+			store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(first.route.clock))
 		if err != nil {
 			t.Fatalf("open the first listener's role-claim store on the row's clock: %v", err)
 		}

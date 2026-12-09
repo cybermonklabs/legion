@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+  The listener writes its line "listener: relay socket closed" once the close frame's write has
+  returned, not before it, and the line now says whether the frame was written (`written`), when
+  the close began (`began`) and when the write returned (`written_at`), so an operator reads a
+  close that was decided in time but written late, and one that was never written, from the line
+  itself.
+  More of the listener's tests wait for their fact up to the test command's own deadline rather
+  than for a span of their own, and hold the bounds of the clients, relays, routes, forwards and
+  Dispatch outbox they drive on clocks the tests control, so a loaded machine slows them without
+  failing them; a bound whose end a test asserts ends where the test moves its clock.
+  Tests keep interest ages, deduplication records and forward freshness on fixed clocks, wait
+  for complete consumer delivery and handover histories, and drive refusal and deadline paths
+  without elapsed-time assertions. Bucket-read clocks, outbox forward timestamps, subject-refresh
+  ticks and subscription-confirmation flushes now have per-instance clock controls; their
+  production clocks and durations are unchanged.
+  Successful test flushes use the shared deadline, including benchmark setup with no test timeout.
+  Task-relay rigs keep the normal maintenance period: they create required buckets before the first
+  pass or drive an armed pass on their own clock. Registry claim tries and self-health role-lane
+  confirmation flushes use held clocks too.
+  Identity-token fixtures hold the listener's identity-check budget while the real verifier reads
+  their issuer and keys. Failed key reads still produce the unavailable response.
+  Role-lane isolation and claim-budget tests use held forwards and exact clock boundaries.
+  Role-claim narrowing preserves the original deadline on the listener's clock, and subscription
+  detach uses the client's clock for its failure bound without delaying successful drains.
+  Simultaneous-sweep tests drive handover pauses separately from read deadlines.
+time: 2026-11-28T23:34:20Z
+custom:
+    Issue: INFRA-6345

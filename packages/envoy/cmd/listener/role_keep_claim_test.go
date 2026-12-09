@@ -84,7 +84,7 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 	// pass comes after the pause the failed walk earns, waited on the handover's clock, which the
 	// test moves past it once it is armed. That its first walk ended on that forward is what
 	// attempted says below, and what the next drain is handed.
-	ended := startDrain(ctx, failing, role, time.Now)
+	ended := startDrain(ctx, failing, role, harness.config.now)
 	testwait.Receive(t, "the first walk's second forward, which fails", failedForward)
 	passHandoverPause(t, clk, roleKeepDrainRetryPause)
 	if err := testwait.Receive(t, "the drain whose second forward failed to end", ended); err != nil {
@@ -104,7 +104,7 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 		return nil
 	})
 	claimRoleWith(t, harness, holder, role, entry)
-	if err := drainKeptRole(ctx, next, role, time.Now); err != nil {
+	if err := drainKeptRole(ctx, next, role, harness.config.now); err != nil {
 		t.Fatalf("the next drain of role %s's kept lane: %v", role, err)
 	}
 	if !slices.Equal(handed, keys[1:]) {
@@ -165,7 +165,7 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	// The listener ends here: its forward is published and stored, and the confirm it would
 	// write next reaches nothing.
 	lost.forwardRole = record(harness.config, cancelDying)
-	if err := drainKeptRole(dying, lost, role, time.Now); err == nil {
+	if err := drainKeptRole(dying, lost, role, harness.config.now); err == nil {
 		t.Fatalf("the drain that ended after its forward reported no error, so this test no longer reaches the moment it is about")
 	}
 
@@ -175,15 +175,19 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	// over from being handed over again. It drains on a clock past bus.KeptRoleClaimWindow -
 	// which is roleKeepDrainWindow, the whole of a drain's life - so the claim the drain above
 	// left behind is one no drain can still be forwarding.
-	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
+	cursor, err := harness.client.ReadKeptRoleCursor(ctx, role)
+	if err != nil {
+		t.Fatalf("read role %s's abandoned cursor claim: %v", role, err)
+	}
+	past := clocktest.New(cursor.Written.Add(roleKeepDrainWindow + time.Minute))
 	next := harness.config
 	next.roleKeepDrains = newRoleKeepGuards()
-	next.dedupeCache = dedupe.New(10 * time.Minute)
+	next.dedupeCache = dedupe.NewWithClock(10*time.Minute, past.Now)
 	t.Cleanup(next.dedupeCache.Stop)
-	next.attemptCache = dedupe.New(5 * time.Minute)
+	next.attemptCache = dedupe.NewWithClock(5*time.Minute, past.Now)
 	t.Cleanup(next.attemptCache.Stop)
 	next.forwardRole = record(harness.config, func() {})
-	if err := drainKeptRole(ctx, next, role, past); err != nil {
+	if err := drainKeptRole(ctx, next, role, past.Now); err != nil {
 		t.Fatalf("the next drain of role %s's kept lane: %v", role, err)
 	}
 	if !slices.Equal(handed, []string{key, key}) {
@@ -267,8 +271,12 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 
 	// Past bus.KeptRoleClaimWindow - which is roleKeepDrainWindow, the whole of a drain's life -
 	// the claim belongs to a drain that has ended, and the copy is the next drain's to forward.
-	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
-	if err := drainKeptRole(ctx, cfg, role, past); err != nil {
+	cursor, err := harness.client.ReadKeptRoleCursor(ctx, role)
+	if err != nil {
+		t.Fatalf("read role %s's abandoned cursor claim: %v", role, err)
+	}
+	past := clocktest.New(cursor.Written.Add(roleKeepDrainWindow + time.Minute))
+	if err := drainKeptRole(ctx, cfg, role, past.Now); err != nil {
 		t.Fatalf("the drain that took the abandoned claim over: %v", err)
 	}
 	if !slices.Equal(handed, []string{key}) {

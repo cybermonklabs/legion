@@ -314,7 +314,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 // (hideHolder); a confirmation read that does not answer fails closed to naming no holder, as
 // shownHolder does.
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, time.Time, bool) {
-	held, storedAt, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+	held, storedAt, err := readStoredFrame(ctx, s.d.storedCopyReaderOr(), s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
 	if err == nil {
 		return held, storedAt, true
 	}
@@ -399,7 +399,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	if s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
-	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
+	return roles.ResolveHolder(ctx, s.d.claimStoreOr(), roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 }
 
 // noHolder answers a role with no live holder. A Legion role whose newest session's daemon

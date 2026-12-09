@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -19,7 +18,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -226,32 +227,32 @@ func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID
 	return nil
 }
 
-// roleLaneFrame is a forward a holder stand-in received, with the time it arrived.
+// roleLaneFrame is a forward a holder stand-in received.
 type roleLaneFrame struct {
-	item    contracts.Envelope
-	arrived time.Time
+	item contracts.Envelope
 }
 
 // receiveRoleForwards stands in for sessionID's agent pump on conn: it hands every forward it
-// receives to the returned channel, with its arrival time, and answers nothing, as a session
-// answers no forward (startRoleForward).
+// receives to the returned channel and answers nothing, as a session answers no forward
+// (startRoleForward).
 func receiveRoleForwards(t *testing.T, conn *natsgo.Conn, sessionID string) <-chan roleLaneFrame {
 	t.Helper()
 	frames := make(chan roleLaneFrame, 1024)
 	subscription, err := conn.Subscribe(contracts.LegacyAgentSubject(sessionID), func(msg *natsgo.Msg) {
-		arrived := time.Now()
 		var item contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Errorf("decode a forward to %s: %v", sessionID, err)
 			return
 		}
-		frames <- roleLaneFrame{item: item, arrived: arrived}
+		frames <- roleLaneFrame{item: item}
 	})
 	if err != nil {
 		t.Fatalf("subscribe as %s: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription as %s: %v", sessionID, err)
 	}
 	return frames
@@ -348,11 +349,11 @@ func (r roleLaneTally) String() string {
 	return fmt.Sprintf("%d role messages taken, %d forwards delivered, %d failed", r.received, r.forwarded, r.failed)
 }
 
-// roleLaneLogged is what listener logged of role's messages, counted in one pass over its output.
-func roleLaneLogged(listener *listenerProcess, role string) roleLaneTally {
+// roleLaneLogged is what output logged of role's messages, counted in one pass.
+func roleLaneLogged(output, role string) roleLaneTally {
 	topic := contracts.RoleTopicPrefix + role
 	var tally roleLaneTally
-	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		var record map[string]any
 		if json.Unmarshal([]byte(line), &record) != nil || record["topic"] != topic {
 			continue
@@ -390,7 +391,7 @@ func settledRoleForwards(t *testing.T, role string, received int, listeners ...*
 		var total roleLaneTally
 		settled := true
 		for _, listener := range listeners {
-			logged := roleLaneLogged(listener, role)
+			logged := roleLaneLogged(listener.Output.String(), role)
 			total.received += logged.received
 			total.forwarded += logged.forwarded
 			total.failed += logged.failed
@@ -467,7 +468,9 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 	for i := range messages {
 		published = append(published, publishRoleMessage(t, client.Conn, role, "role lane message "+strconv.Itoa(i)))
 	}
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the role messages: %v", err)
 	}
 	frames := gatherForwards(t, holderFrames, messages)
@@ -481,92 +484,111 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 	noForwardPast(t, holderFrames, messages)
 }
 
-// The role lane forwards off its handler, so one role's messages do not wait behind another's:
-// across two listeners, the busier of two roles takes 40 messages a second for 10 s while the
-// other takes one for every four of them, and each of the busier role's messages reaches its
-// holder within 1 s of its publish at the 99th percentile. The role lane queues what it has not
-// handled rather than dropping it, so every message arrives and neither listener reports a slow
-// consumer. A handler that forwarded inline, waiting for the stream's acknowledgement of each
-// message before reading the next, stalls behind every one.
+// A role's held forward cannot delay another role's lane: the live holder receives all 400
+// forwards and each settles while the other holder's first publish is still held. Releasing it
+// then delivers that holder's 100 messages too, with every message forwarded and stored once,
+// each holder's messages in order, and no loss or slow consumer on the real NATS role lane.
 //
-// The load is 400 messages over 10 s. A forward slow enough that the two listeners together fall
-// behind the rate builds a backlog that grows with the load's length: over 10 s it pushes the 99th
-// percentile past 1 s, where over a quarter of that, 100 messages in 2.5 s, it does not. The
-// gathering ends on the count, and that no forward comes past them is read from what the listeners
-// report once settled, as the row of each message once across two listeners reads it.
+// The lane, its handler and its forwarder are production's (startRoleLane,
+// coreNATSDeliveryHandler, wireTestRoleForwarder). Only the first publish to the other holder is
+// gated, before calling the real forward (startRoleForward), as holdRoleLaneForward gates one.
+// The harness holds delivery bounds and session time, so progress depends on the gate and the
+// bus's answers, never a ticker or a latency reading. The two-listener row above checks the
+// cross-listener queue group; this row keeps the listener in process so the test owns the gate.
 func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
-	// Not parallel: it requires the busier role's forwards to reach their holder within 1 s of
-	// their publish at the 99th percentile.
-	const (
-		rate     = 40
-		duration = 10 * time.Second
-		messages = rate * int(duration/time.Second)
-	)
-	uri := testnats.URL(t)
-	machines := []string{"role-lane-busy-a", "role-lane-busy-b"}
-	listeners := startRoleLaneListeners(t, uri, nil, machines...)
-	for i, listener := range listeners {
-		requireRoleLaneQueue(t, listener, machines[i], bus.RoleLaneQueue)
-	}
+	t.Parallel()
+	const messages, otherMessages = 400, 100
+	harness := newListenerDeliveryHarness(t)
 	otherRole, liveRole := "role-lane-other-"+id.New(), "role-lane-live-"+id.New()
-	otherID := claimRoleThrough(t, listeners[0], otherRole)
-	keepRegistered(t, listeners[0], otherID)
-	liveID := claimRoleThrough(t, listeners[1], liveRole)
-	keepRegistered(t, listeners[1], liveID)
-	holders := connectPublisher(t, uri)
-	otherFrames := receiveRoleForwards(t, holders.Conn, otherID)
-	liveFrames := receiveRoleForwards(t, holders.Conn, liveID)
-	publisher := testnats.Connect(t, uri)
-	t.Cleanup(publisher.Close)
+	const otherID, liveID = "ses_role_lane_other", "ses_role_lane_live"
+	claimRoleWith(t, harness, otherID, otherRole, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+	claimRoleWith(t, harness, liveID, liveRole, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+	holders := testnats.Connect(t, testnats.URL(t))
+	otherFrames := receiveRoleForwards(t, holders, otherID)
+	liveFrames := receiveRoleForwards(t, holders, liveID)
+	publisher := testnats.Connect(t, testnats.URL(t))
 
-	publishedAt := map[string]time.Time{}
+	started, released := make(chan struct{}), make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	releaseForward := func() { releaseOnce.Do(func() { close(released) }) }
+	cfg := harness.config
+	forward := cfg.forwardRole
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+		if subject == contracts.LegacyAgentSubject(otherID) {
+			startOnce.Do(func() { close(started); <-released })
+		}
+		return forward(subject, item, msgID, timeout)
+	}
+	cfg = wireTestRoleForwarder(t, cfg)
+	t.Cleanup(func() { releaseForward(); cfg.roleForwards.settled(t) })
+	start := &natsStart{wait: listenerCredentialWait, clock: cfg.clk(), extra: heldClient(t)}
+	lane, err := startRoleLane(config.Service{MachineID: "test-machine", NATSURLs: []string{testnats.URL(t)}},
+		nil, coreNATSDeliveryHandler(cfg), cfg.roleForwards, harness.metrics, cfg.logger, start)
+	if err != nil {
+		t.Fatalf("start the role lane: %v", err)
+	}
+	t.Cleanup(lane.stopWatch)
+	t.Cleanup(func() { bustest.Close(t, lane.client) })
+	t.Cleanup(releaseForward)
+
+	otherPublished := make([]contracts.Envelope, 0, otherMessages)
+	otherPublished = append(otherPublished, publishRoleMessage(t, publisher, otherRole, "for the other holder 0"))
+	testwait.Receive(t, "the other role's first forward to reach the held publish", started)
 	published := make([]contracts.Envelope, 0, messages)
-	ticker := time.NewTicker(time.Second / rate)
 	for i := range messages {
-		<-ticker.C
-		if i%4 == 0 {
-			publishRoleMessage(t, publisher, otherRole, "for the other holder "+strconv.Itoa(i))
+		if i > 0 && i%4 == 0 {
+			otherPublished = append(otherPublished, publishRoleMessage(t, publisher, otherRole, "for the other holder "+strconv.Itoa(i/4)))
 		}
-		item := newEnvelope("agent", contracts.RoleTopicPrefix+liveRole, "for the live holder "+strconv.Itoa(i))
-		data, err := json.Marshal(item)
-		if err != nil {
-			t.Fatalf("marshal a role message: %v", err)
-		}
-		publishedAt[item.EventID] = time.Now()
-		if err := publisher.Publish(item.Topic, data); err != nil {
-			t.Fatalf("publish a role message: %v", err)
-		}
-		published = append(published, item)
+		published = append(published, publishRoleMessage(t, publisher, liveRole, "for the live holder "+strconv.Itoa(i)))
 	}
-	ticker.Stop()
+	frames := make([]roleLaneFrame, 0, messages)
+	for i := range messages {
+		frames = append(frames, testwait.Receive(t,
+			fmt.Sprintf("live-role forward %d of %d while the other role's first forward is held", i+1, messages), liveFrames))
+	}
+	liveTally := testwait.Until(t, "all live-role forwards reported while the other role's first forward is held", func() (roleLaneTally, bool) {
+		tally := roleLaneLogged(harness.logs.String(), liveRole)
+		return tally, tally.received >= messages && tally.forwarded+tally.failed >= tally.received && cfg.roleForwards.outstanding() == otherMessages
+	})
+	if liveTally != (roleLaneTally{received: messages, forwarded: messages}) {
+		t.Fatalf("while the other role's first forward is held, the listener logged %s of the live role, want %d taken and forwarded, none failed", liveTally, messages)
+	}
+	if otherTally := roleLaneLogged(harness.logs.String(), otherRole); otherTally != (roleLaneTally{received: otherMessages}) {
+		t.Fatalf("while the other role's first forward is held, the listener logged %s of that role, want %d taken, none forwarded or failed", otherTally, otherMessages)
+	}
 
-	frames := gatherForwards(t, liveFrames, messages)
-	latencies := make([]time.Duration, 0, messages)
-	for _, frame := range frames {
-		latencies = append(latencies, frame.arrived.Sub(publishedAt[frame.item.EventID]))
-	}
-	slices.Sort(latencies)
-	p50 := latencies[len(latencies)/2]
-	p99 := latencies[int(math.Ceil(0.99*float64(len(latencies))))-1]
-	t.Logf("%d messages: forward latency p50 %s, p99 %s, slowest %s", messages, p50, p99, latencies[len(latencies)-1])
-	if p99 >= time.Second {
-		t.Fatalf("forward p99 %s while another role took its own messages, want under 1 s", p99)
-	}
-	requireOncePerMessage(t, frames, published)
-	testwait.Receive(t, "a forward to the other role's holder, without which the row proves nothing about two roles at once", otherFrames)
-	tally := settledRoleForwards(t, liveRole, messages, listeners...)
-	if tally.received != messages || tally.forwarded != messages || tally.failed != 0 {
-		t.Fatalf("the listeners logged %s of the busier role, want %d taken and forwarded, none failed", tally, messages)
-	}
-	noForwardPast(t, liveFrames, messages)
-	ctx := testwait.Context(t)
-	for i, listener := range listeners {
-		if slow := metricValue(ctx, t, listener, "envoy_role_lane_slow_consumers"); slow != 0 {
-			t.Fatalf("listener %d reports %d slow-consumer errors on its role lane, want 0", i, slow)
+	releaseForward()
+	otherReceived := gatherForwards(t, otherFrames, otherMessages)
+	cfg.roleForwards.settled(t)
+	for _, holder := range []struct {
+		role, sessionID string
+		frames          []roleLaneFrame
+		published       []contracts.Envelope
+		pending         <-chan roleLaneFrame
+	}{
+		{liveRole, liveID, frames, published, liveFrames},
+		{otherRole, otherID, otherReceived, otherPublished, otherFrames},
+	} {
+		want := len(holder.published)
+		if tally := roleLaneLogged(harness.logs.String(), holder.role); tally != (roleLaneTally{received: want, forwarded: want}) {
+			t.Fatalf("the listener logged %s of role %s, want %d taken and forwarded, none failed", tally, holder.role, want)
 		}
-		if countRecords(listener, "role lane slow consumers", func(map[string]any) bool { return true }) != 0 {
-			t.Fatalf("listener %d logged a role lane slow consumer:\n%s", i, listener.Output.String())
+		requireOncePerMessage(t, holder.frames, holder.published)
+		for i, frame := range holder.frames {
+			if frame.item.EventID != holder.published[i].EventID {
+				t.Fatalf("holder %s received event %s at position %d, want event %s in publish order", holder.sessionID, frame.item.EventID, i+1, holder.published[i].EventID)
+			}
 		}
+		if stored := storedForwards(t, harness.client, contracts.LegacyAgentSubject(holder.sessionID)); stored != uint64(want) {
+			t.Fatalf("the stream stores %d forwards for holder %s, want %d, one per role message", stored, holder.sessionID, want)
+		}
+		noForwardPast(t, holder.pending, want)
+	}
+	if slow := counterValue(t, metricsBody(t, harness), "envoy_role_lane_slow_consumers"); slow != 0 {
+		t.Fatalf("the listener reports %d slow-consumer errors on its role lane, want 0", slow)
+	}
+	if logs := harness.logs.String(); strings.Contains(logs, `"msg":"role lane slow consumers"`) {
+		t.Fatalf("the listener logged a role lane slow consumer:\n%s", logs)
 	}
 }
 
@@ -609,7 +631,9 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	for i := range messages {
 		published = append(published, publishRoleMessage(t, client.Conn, role, "machine group message "+strconv.Itoa(i)))
 	}
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the role messages: %v", err)
 	}
 	received := gatherForwards(t, frames, 2*messages)
@@ -685,7 +709,9 @@ func TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe to the role's exceptions: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
+	if err := client.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 

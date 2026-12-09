@@ -5,4 +5,5 @@ go_library(
     srcs = ["alonetest.go"],
     importpath = "github.com/sjawhar/envoy/internal/alonetest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/testwait"],
 )

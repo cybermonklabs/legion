@@ -42,7 +42,7 @@ const (
 func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 	t.Helper()
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", recordTestMaxPayload), []string{"-js"}, true)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect to the small-payload server: %v", err)
 	}
@@ -64,7 +64,7 @@ func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 func openRouteTestRegistries(t *testing.T, client *bus.Client, options ...store.OpenOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, options...)
+	registry, err := store.Open(ctx, client.Conn, append([]store.OpenOption{store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -72,7 +72,8 @@ func openRouteTestRegistries(t *testing.T, client *bus.Client, options ...store.
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the interest and role claim caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn)
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionRequestWait(untilGiveUp(t)),
+		session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -90,7 +91,7 @@ func recordSizeRegistration(t *testing.T, maxValue int32) (*listenerDeps, *clock
 	registry, sessions := openRouteTestRegistries(t, client, store.WithClock(fake.Now))
 	// Match the claim renewal rig's consumer and kept-role drain setup, on the
 	// server with the lower payload limit.
-	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, logging.NewWithWriter("test", io.Discard))
+	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}

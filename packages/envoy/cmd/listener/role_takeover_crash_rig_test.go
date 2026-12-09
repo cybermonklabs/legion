@@ -78,19 +78,35 @@ type crashRig struct {
 	// lane is a session's own connection, which publishes on role lanes and stores raw messages.
 	lane *natsgo.Conn
 	hold atomic.Pointer[func(contracts.Envelope)]
-	// storeOffsets is, for each forward of the listener's that the stream stored, by its stream
-	// sequence, how far the row's clock ran ahead of the stream's when it did (recordStore).
-	storeOffsets sync.Map
+	// storeTimes anchors each forward to the clock of the listener that stored it when the
+	// stream acknowledged it. A duplicate keeps the first store's anchor.
+	storeTimes sync.Map
+	// holdClock translates envelope and store timestamps to the row's held logical clock.
+	holdClock bool
+	// issueTimes anchors each event's first keep or forward. Forwarding a stored frame keeps its
+	// original issue time, even on another listener or under an id past a withdrawal.
+	issueTimes sync.Map
+	// recordTimes anchors each committed record revision in the logical clock frame. Raw server
+	// timestamps remain available through records; only the product's Written input is translated.
+	recordTimesMu sync.Mutex
+	recordTimes   map[uint64]crashRecordTime
 	// afterStore, when set, is the answer a forward of the listener's gives once the stream
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
 	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
 }
 
+type crashRecordTime struct {
+	subject string
+	raw     time.Time
+	at      time.Time
+}
+
 // crashRigSettings is what a row sets of the listener its crash rig builds (crashRigOption).
 type crashRigSettings struct {
 	keptScanMax int
 	routeClock  clock.Clock
+	holdClock   bool
 }
 
 // crashRigOption is one setting of the listener a crash rig builds, applied to its configuration
@@ -115,6 +131,11 @@ func crashKeptScanMax(n int) crashRigOption {
 // c does not move.
 func crashRouteClock(c clock.Clock) crashRigOption {
 	return func(s *crashRigSettings) { s.routeClock = c }
+}
+
+// crashHeldClock fixes record ages, refreshes and forward timestamps between the row's explicit steps.
+func crashHeldClock() crashRigOption {
+	return func(s *crashRigSettings) { s.holdClock = true }
 }
 
 func newCrashRig(t *testing.T, options ...crashRigOption) *crashRig {
@@ -143,11 +164,21 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := &crashRig{t: t, ctx: testwait.Context(t), url: sessionsURL, clock: &stateClock{}}
+	state := &stateClock{}
+	if settings.holdClock {
+		state = streamCreatedClock(t, client)
+	}
+	rig := &crashRig{t: t, ctx: testwait.Context(t), url: sessionsURL, clock: state, holdClock: settings.holdClock}
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
 	cfg.keptScanMax = settings.keptScanMax
+	if settings.holdClock {
+		rig.recordTimes = make(map[uint64]crashRecordTime)
+		written, committed := rig.recordWrittenAt, rig.recordCommittedAt
+		cfg.takeoverFaults.recordWritten.Store(&written)
+		cfg.takeoverFaults.recordCommitted.Store(&committed)
+	}
 	// Set before the forward is wrapped, since it builds the forward again on the held clock, and
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
@@ -160,7 +191,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		if err != nil {
 			return nil, err
 		}
-		stored := rig.recordStore(wait)
+		stored := rig.recordStore(wait, rig.clock.Now)
 		return func() (bus.StoredAck, error) {
 			ack, err := stored()
 			if after := rig.afterStore.Load(); after != nil && err == nil {
@@ -171,6 +202,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	}
 	storedAt := rig.storedAt
 	cfg.takeoverFaults.storedAt.Store(&storedAt)
+	rig.anchorIssueTimes(cfg, rig.clock.Now)
 	*cfg = wireTestRoleForwarder(t, *cfg)
 	delivery, err := connectSessionDelivery([]string{listenerURL},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
@@ -217,7 +249,9 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	t.Cleanup(func() { relays.stop(rig.ctx) })
 	relays.clock = newRelayBounds()
 	relays.setOwned(true)
-	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
+	// The role lane's subscription flush and its own bounds wait to the shared give-up and are held
+	// there (heldClient), as the listener's client's are.
+	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
@@ -227,14 +261,36 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	return rig
 }
 
-// recordStore is wait, the wait of a forward of the rig's listener, which records under the
-// stream sequence of a forward the stream stored how far the row's clock then ran ahead of the
-// stream's (storedAt). A duplicate names a frame stored earlier, so it records nothing.
-func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus.StoredAck, error) {
+// anchorIssueTimes puts cfg's envelope timestamps on now when the rig holds its clock. Each event
+// keeps the logical instant of its first keep or forward across every listener: forwarding a
+// withdrawn frame must not make that frame freshly issued. A kept copy is anchored at its keep,
+// not at the drain's later forward. A new request has its own event id and gets its own instant.
+func (rig *crashRig) anchorIssueTimes(cfg *listenerDeliveryHandlerConfig, now func() time.Time) {
+	if !rig.holdClock {
+		return
+	}
+	issuedAt := func(eventID string) int64 {
+		at, _ := rig.issueTimes.LoadOrStore(eventID, now().UnixMilli())
+		return at.(int64)
+	}
+	forward, keep := cfg.forwardRole, cfg.keepPublish
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+		item.IssuedAt = issuedAt(item.EventID)
+		return forward(subject, item, msgID, timeout)
+	}
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		item.IssuedAt = issuedAt(item.EventID)
+		return keep(ctx, subject, item, msgID)
+	}
+}
+
+// recordStore is wait, a forward's acknowledgement wait, which anchors a newly stored sequence at
+// now (storedAt). A duplicate keeps its original anchor.
+func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error), now func() time.Time) func() (bus.StoredAck, error) {
 	return func() (bus.StoredAck, error) {
 		ack, err := wait()
 		if err == nil && !ack.Duplicate {
-			rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
+			rig.storeTimes.LoadOrStore(ack.Sequence, now())
 		}
 		return ack, err
 	}
@@ -247,18 +303,45 @@ func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) 
 	rig.t.Cleanup(func() { rig.afterStore.Store(nil) })
 }
 
-// storedAt is the listener's read of the time the stream stored the message at seq, which the
-// stream answered as at (takeoverFaultHooks.storedAt): at moved by the offset recordStore recorded
-// for a forward of the rig's listener, so a forward stored while the row held the clock ahead is
-// as late by the stream's time as by the listener's, and at itself for every other message, a
-// forward of another listener (routesOf) among them. An envelope's issued_at keeps the real clock
-// (contracts.NowMillis), so an envelope built after the row moved the clock, and stored by this
-// listener, reads as stored that much after it was issued.
+// storedAt is the listener's read of the time the stream stored the message at seq
+// (takeoverFaultHooks.storedAt). Forwards use the fixed anchor captured by recordStore; other
+// messages keep their supplied server timestamp.
 func (rig *crashRig) storedAt(_ string, seq uint64, at time.Time) time.Time {
-	if offset, ok := rig.storeOffsets.Load(seq); ok {
-		return at.Add(offset.(time.Duration))
+	if stored, ok := rig.storeTimes.Load(seq); ok {
+		return stored.(time.Time)
 	}
 	return at
+}
+
+// recordCommittedAt captures a refresh write's logical moment using the revision the server
+// committed. A read may reuse that anchor but never move it.
+func (rig *crashRig) recordCommittedAt(subject string, revision uint64, at time.Time) {
+	rig.recordTimesMu.Lock()
+	anchor, exists := rig.recordTimes[revision]
+	if !exists {
+		rig.recordTimes[revision] = crashRecordTime{subject: subject, at: at}
+	}
+	rig.recordTimesMu.Unlock()
+	if exists && (anchor.subject != subject || !anchor.at.Equal(at)) {
+		rig.t.Errorf("record revision %d already has anchor %+v, cannot move it to %s at %s", revision, anchor, subject, at)
+	}
+}
+
+// recordWrittenAt translates the supplied server time by a revision's fixed offset. Initial
+// claim records are stamped by the same held clock, so ClaimedAt anchors their first revision;
+// refresh revisions use the moment captured by recordCommittedAt, not the time of a later read.
+func (rig *crashRig) recordWrittenAt(stored bus.StoredTakeoverRecord) time.Time {
+	rig.recordTimesMu.Lock()
+	defer rig.recordTimesMu.Unlock()
+	anchor, exists := rig.recordTimes[stored.Sequence]
+	if !exists {
+		anchor = crashRecordTime{subject: stored.Subject, at: time.UnixMilli(stored.Record.ClaimedAt)}
+	}
+	if anchor.raw.IsZero() {
+		anchor.raw = stored.Written
+		rig.recordTimes[stored.Sequence] = anchor
+	}
+	return stored.Written.Add(anchor.at.Sub(anchor.raw))
 }
 
 // cfg is the listener's configuration, as its routes, its relays and its sweep read it.
@@ -389,7 +472,7 @@ func (rig *crashRig) sendTo(holder, role string, n int, what string) []string {
 func (rig *crashRig) onLane(role, message string) contracts.Envelope {
 	rig.t.Helper()
 	item := publishRoleMessage(rig.t, rig.lane, role, message)
-	if err := rig.lane.Flush(); err != nil {
+	if err := rig.lane.FlushWithContext(testnats.Context(rig.t)); err != nil {
 		rig.t.Fatalf("flush the role publish: %v", err)
 	}
 	return item
@@ -514,6 +597,15 @@ func (rig *crashRig) records(role, previous string) []crashRecord {
 			rig.t.Fatalf("read the record on %s: %v", subject, err)
 		}
 		record := crashRecord{subject: subject, written: msg.Time}
+		if rig.recordTimes != nil {
+			rig.recordTimesMu.Lock()
+			anchor, exists := rig.recordTimes[msg.Sequence]
+			rig.recordTimesMu.Unlock()
+			if exists && !anchor.raw.IsZero() && (anchor.subject != subject || !anchor.raw.Equal(msg.Time)) {
+				rig.t.Fatalf("record revision %d translated server time %s on %s, but its raw metadata is %s on %s",
+					msg.Sequence, anchor.raw, anchor.subject, msg.Time, subject)
+			}
+		}
 		if err := json.Unmarshal(msg.Data, &record); err != nil {
 			rig.t.Fatalf("decode the record on %s: %v", subject, err)
 		}
@@ -562,7 +654,7 @@ func (g *roleKeepGuards) idle(role string) bool {
 func (rig *crashRig) sweep(cfg listenerDeliveryHandlerConfig, role string) {
 	rig.t.Helper()
 	rig.idle(cfg, role)
-	sweepOnce(rig.ctx, cfg)
+	sweepOnce(rig.t, rig.ctx, cfg)
 }
 
 // holdForward makes the forward of a role message whose summary is summary wait inside the

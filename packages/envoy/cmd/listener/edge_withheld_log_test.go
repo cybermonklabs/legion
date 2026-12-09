@@ -116,11 +116,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 
 	t.Run("the relay socket", func(t *testing.T) {
 		_, uri := testnats.Start(t)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-		if err != nil {
-			t.Fatalf("connect bus: %v", err)
-		}
-		t.Cleanup(client.Close)
+		client := setupPublishTestClientOn(t, uri)
 		frame := func(data []byte) *natsgo.Msg {
 			return &natsgo.Msg{Subject: "relay." + payloadSession, Reply: bus.RelayReplyPrefix + "m1.n1." + payloadSession + ".t1",
 				Header: natsgo.Header{relayHeaderSubject: []string{own}}, Data: data}

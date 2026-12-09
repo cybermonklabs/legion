@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A session that registers an issue's topic in the old form, the key alone, is answered with the
@@ -28,6 +29,7 @@ func TestARegistrationInTheOldFormIsToldTheNewFormAndReceivesEither(t *testing.T
 	t.Parallel()
 	const sessionID = "ses_old_form"
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
 	legacy := "notifications.dispatch.issue.INFRA-12.>"
 	current := contracts.DispatchIssueSubject("INFRA", "INFRA-12", ">")
 	body, err := json.Marshal(map[string]any{
@@ -73,6 +75,7 @@ func TestARegistrationInTheNewFormIsNamedInNoWarning(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_new_form"
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
 		"self_subscribed": true,
@@ -100,6 +103,8 @@ func TestARoleClaimedInEitherFormClaimsItsName(t *testing.T) {
 	const sessionID = "ses_role_forms"
 	const role = "legion-infra-infra-12-architect"
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	rig.register(t, sessionID, nil)
 
 	var old struct {
@@ -144,6 +149,8 @@ func TestARoleClaimUnderAProjectItDoesNotWorkForIsRefused(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_role_project"
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	rig.register(t, sessionID, nil)
 	claim := func(role string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
@@ -225,6 +232,7 @@ func TestARoleIsFoundByEitherFormOfItsName(t *testing.T) {
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	state := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	holdRouteBounds(state)
 	handler := publishHandler(state, logging.New("test"))
 	uri := testnats.URL(t)
 
@@ -292,10 +300,11 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	const holder = "ses_role_read_holder"
 	harness := newListenerDeliveryHarness(t)
 	counter := &legacyKinds{}
-	counting, err := store.Open(t.Context(), harness.client.Conn, store.WithReplicas(1), store.WithLegacySubjectCounter(counter))
+	counting, err := store.Open(testwait.Context(t), harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
+	t.Cleanup(counting.StopWatch)
 	waitForRegistry(t, counting)
 	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the holder: %v", err)
@@ -306,9 +315,11 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	startStandIn(t, testnats.URL(t), holder)
 
 	state := withPublishRoute(t, &listenerDeps{client: harness.client, registry: counting, sessions: harness.sessions})
+	holdRouteBounds(state)
 	publish := publishHandler(state, logging.New("test"))
 	laneConfig := harness.config
 	laneConfig.registry = counting
+	holdDeliveryBounds(&laneConfig)
 	laneConfig = wireTestRoleForwarder(t, laneConfig)
 	lane := coreNATSDeliveryHandler(laneConfig)
 
@@ -369,12 +380,14 @@ func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	const name = "Lead-Reviewer"
 	harness := newListenerDeliveryHarness(t)
 	counter := &legacyKinds{}
-	counting, err := store.Open(t.Context(), harness.client.Conn, store.WithReplicas(1), store.WithLegacySubjectCounter(counter))
+	counting, err := store.Open(testwait.Context(t), harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
+	t.Cleanup(counting.StopWatch)
 	waitForRegistry(t, counting)
 	state := withPublishRoute(t, &listenerDeps{client: harness.client, registry: counting, sessions: harness.sessions})
+	holdRouteBounds(state)
 
 	recorder := httptest.NewRecorder()
 	publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish",
@@ -391,6 +404,7 @@ func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	roleGetHandler(state, logging.New("test")).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/roles/"+name, nil))
 	laneConfig := harness.config
 	laneConfig.registry = counting
+	holdDeliveryBounds(&laneConfig)
 	laneConfig = wireTestRoleForwarder(t, laneConfig)
 	coreNATSDeliveryHandler(laneConfig)(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+name, "role-read-no-role"))})
 	laneConfig.roleForwards.settled(t)
@@ -430,6 +444,8 @@ func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testin
 	t.Parallel()
 	const sessionID = "ses_stored_old_form"
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	rig.register(t, sessionID, map[string]any{"topics": []string{"notifications.dispatch.issue.INFRA-12.>"}})
 	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"lead-reviewer"}`)
 	stored, err := rig.deps.registry.Get(context.Background(), sessionID)
@@ -443,10 +459,11 @@ func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testin
 	}
 
 	counter := &legacyKinds{}
-	counting, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithLegacySubjectCounter(counter))
+	counting, err := store.Open(testwait.Context(t), rig.harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
+	t.Cleanup(counting.StopWatch)
 	rig.deps.consumers.storedFilterWrite(context.Background(), counting, sessionID, "the test's write")
 	if got := counter.counted(); !slices.Equal(got, []string{"interest"}) {
 		t.Fatalf("a write of the stored row's filter counted %q, want one interest", got)

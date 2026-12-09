@@ -48,7 +48,7 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	// Each connection uses the bus client's prompt redial option. The test waits for what
 	// the reconnected clients can read, regardless of how long redial takes.
 	reconnect := bus.WithPromptReconnect()
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), reconnect)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), reconnect)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

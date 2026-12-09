@@ -30,6 +30,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -156,6 +157,8 @@ type spentProofOpts struct {
 	// requestWait is the JetStream MaxWait open gives the bucket's handle, spentProofRequestWait
 	// unless a test sets it (withSpentProofRequestWait).
 	requestWait time.Duration
+	// http is the verifier's client; nil keeps ciphertoken's production default.
+	http *http.Client
 }
 
 // withSpentProofRequestWait sets the JetStream MaxWait open gives the spent-proof bucket's handle,
@@ -171,6 +174,12 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 			o.requestWait = d
 		}
 	}
+}
+
+// withBrokerHTTP supplies the verifier's HTTP client without changing its real replay store.
+// No deployment sets it; tests use their shared request context for answered broker calls.
+func withBrokerHTTP(client *http.Client) spentProofOption {
+	return func(o *spentProofOpts) { o.http = client }
 }
 
 // open opens the spent-proof bucket on conn's JetStream (ensureSpentProofBucket) and, on a listener
@@ -210,6 +219,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Account:   b.config.account(),
 		Origins:   []string{strings.TrimSuffix(b.config.Origin, "/")},
 		Replay:    spentProofs{kv: kv},
+		HTTP:      opts.http,
 		// The listener trusts a forwarding header for this only where it is the edge behind
 		// Google's load balancer, and only from that balancer's own proxies (edgeCallerAddress,
 		// which apiAuth reads): a bucket keyed on a header any caller writes bounds nothing.
@@ -397,11 +407,11 @@ func withProofSpend(ctx context.Context, spend *proofSpend) context.Context {
 // more inside its window, as the first presentation could. It runs on a context the request's own
 // end does not cancel, bounded by proofReleaseBudget and by the connection the delete went out on
 // (bus.BoundedOn), and a spend with no record is no call.
-func (s *proofSpend) release(ctx context.Context) error {
+func (s *proofSpend) release(ctx context.Context, clk clock.Timeouts) error {
 	if s.key == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proofReleaseBudget)
+	ctx, cancel := clock.WithShownTimeout(clk, context.WithoutCancel(ctx), proofReleaseBudget)
 	defer cancel()
 	_, _, err := bus.BoundedOn(ctx, s.kv, func() (struct{}, error) {
 		return struct{}{}, s.kv.Delete(s.key, nats.LastRevision(s.revision))
@@ -469,6 +479,7 @@ type proofReleasingWriter struct {
 	http.ResponseWriter
 	r       *http.Request
 	spend   *proofSpend
+	clock   clock.Timeouts
 	logger  *logging.Logger
 	decided bool
 }
@@ -477,7 +488,7 @@ func (w *proofReleasingWriter) WriteHeader(status int) {
 	if !w.decided && status >= http.StatusOK {
 		w.decided = true
 		if status == http.StatusServiceUnavailable {
-			if err := w.spend.release(w.r.Context()); err != nil {
+			if err := w.spend.release(w.r.Context(), w.clock); err != nil {
 				w.logger.Warn("listener: a 503 could not give its request's DPoP proof back; the load balancer's retry of it is refused as a replay",
 					slog.String("path", w.r.URL.Path),
 					slog.String("error", err.Error()))

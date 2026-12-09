@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -39,7 +40,9 @@ func TestMessageCallerRecordsEveryAdmittedCredential(t *testing.T) {
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says(brokerSample, sessionAnswer(brokerSession, "caller@example.com", caller.JKT()))
-	closed := listenerAPIAuth{token: shared, verifier: cluster.verifier, google: google.identities, brokers: listenerBrokerTokens(t, broker)}
+	// Keep the identity budget from deciding the OIDC and Google credential rows.
+	// serveMessageCallerRequest preserves a supplied auth clock.
+	closed := listenerAPIAuth{token: shared, verifier: cluster.verifier, google: google.identities, brokers: listenerBrokerTokens(t, broker), clock: clocktest.Held()}
 	open := listenerAPIAuth{}
 
 	rows := []struct {

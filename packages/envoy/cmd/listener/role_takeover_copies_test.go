@@ -91,10 +91,11 @@ func (c *copiesClock) unpin() {
 
 // copiesRig is a relayRig - the listener's /v1 routes, its session consumers relayed to the
 // stand-ins of the sessions it serves as main relays them - with two clocks a row can move: the
-// session registry's (sessionClock), which judges a record live, unresponsive or gone on the
-// compiled windows, and the listener's (listenerClock), which the relays copy when they start, so
-// it is set before they do (startSessionRelays). The bounds of the listener's configuration - the
-// write window of a takeover or handover record, the read bound of a claim and of a session's
+// session registry's (sessionClock), held at stream creation until a row advances it, which judges
+// a record live, unresponsive or gone on the compiled windows, and the listener's (listenerClock),
+// which the relays copy when they start, so it is set before they do (startSessionRelays).
+// The bounds of the listener's configuration - the write window of a takeover or handover record,
+// the read bound of a claim and of a session's
 // record, a keep's, a holder resolution's and a handover's windows - hold on a third clock, which
 // nothing moves (holdRigDeliveryBounds), while the configuration's pauses run on the real clock;
 // it too is set before the relays start. The routes' own bounds hold the same way (holdRouteBounds). The
@@ -117,7 +118,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessionClock := &stateClock{}
+	sessionClock := streamCreatedClock(t, client)
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
 	listenerClock := &copiesClock{}
 	// The routes read the deps they were built over at each request, so the clocks and the
@@ -174,7 +175,10 @@ func startCopiesStandIn(t *testing.T, url, sessionID string, answer func(relayed
 	t.Cleanup(func() {
 		standIn.silent.Store(true)
 		if err := standIn.conn.Drain(); err == nil {
-			testwait.Eventually(t, "the connection of "+sessionID+"'s process to close once drained", standIn.conn.IsClosed)
+			testwait.Until(t, "the connection of "+sessionID+"'s process to close once drained", func() (bool, bool) {
+				closed := standIn.conn.IsClosed()
+				return closed, closed
+			})
 		}
 	})
 	return standIn
@@ -381,19 +385,20 @@ func (rig *copiesRig) watch(t *testing.T, standIn *sessionStandIn, sessionID, ro
 }
 
 // throughHandover counts into received every frame standIn, sessionID's process, receives until no
-// handover of role runs on this listener (testwait.Eventually), and then until a message stored on
+// handover of role runs on this listener (testwait.Until), and then until a message stored on
 // sessionID's own subject after that has arrived (copiesReceived.take), which it does not count; it
-// fails the row when a handover still runs once Eventually's minute has passed, or when that
-// message never arrives. Every copy a handover forwards to sessionID is stored on that subject
+// fails the row when a handover still runs, or that message has not arrived, once the shared wait
+// gives up. Every copy a handover forwards to sessionID is stored on that subject
 // before the handover ends, and sessionID's relay sends the subject in stream order, so what a row
 // counts after it holds every frame any handover so far sent sessionID, with no fixed wait. The
 // message is stored only once no handover runs: one stored while a handover still runs could
 // arrive before a copy that handover forwards later, which the row would then not count.
 func (rig *copiesRig) throughHandover(t *testing.T, standIn *sessionStandIn, sessionID, role string, received copiesReceived) {
 	t.Helper()
-	testwait.Eventually(t, fmt.Sprintf("no handover of role %s to run on the listener, so a copy one forwards to %s later is counted", role, sessionID), func() bool {
+	testwait.Until(t, fmt.Sprintf("no handover of role %s to run on the listener, so a copy one forwards to %s later is counted", role, sessionID), func() (bool, bool) {
 		received.drain(standIn)
-		return rig.handoverIdle(role)
+		idle := rig.handoverIdle(role)
+		return idle, idle
 	})
 	after := rig.sendToSession(t, sessionID)
 	for received[after] == 0 {
@@ -403,7 +408,7 @@ func (rig *copiesRig) throughHandover(t *testing.T, standIn *sessionStandIn, ses
 }
 
 // awaitHandoverIdle waits for no handover of role to run on this listener (awaitKeptHandoversIdle),
-// failing the row when one still runs once Eventually's minute has passed.
+// failing the row when one still runs once the shared wait gives up.
 func (rig *relayRig) awaitHandoverIdle(t *testing.T, role string) {
 	t.Helper()
 	awaitKeptHandoversIdle(t, rig.deps.delivery, role)
@@ -452,8 +457,9 @@ func copiesSignal(signal chan struct{}) {
 // sweepPass runs one pass of the kept lane's sweep over the listener's configuration, as the
 // sweep's loop runs each (sweepOnce), which also runs the passes of every takeover record that is
 // not finished, under the row's context (copiesRig.ctx).
-func (rig *copiesRig) sweepPass() {
-	sweepOnce(rig.ctx, *rig.deps.delivery)
+func (rig *copiesRig) sweepPass(t *testing.T) {
+	t.Helper()
+	sweepOnce(t, rig.ctx, *rig.deps.delivery)
 }
 
 // copiesRequireEach fails the row for each of eventIDs who did not receive.
@@ -567,9 +573,9 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		rig.awaitHandoverIdle(t, copiesRole)
 		lane.release()
 		agent := contracts.LegacyAgentSubject(copiesHolder)
-		testwait.Eventually(t, fmt.Sprintf("the stream to hold the forward of %s on %s once the role lane went on", late.EventID, agent), func() bool {
+		testwait.Until(t, fmt.Sprintf("the stream to hold the forward of %s on %s once the role lane went on", late.EventID, agent), func() (bool, bool) {
 			_, ok := copiesStoredEvent(rig.stored(t, agent), late.EventID)
-			return ok
+			return ok, ok
 		})
 		// The new holder has received everything the claim's handover sent it once a message to
 		// itself, stored after that handover ended, has arrived (throughHandover).
@@ -579,7 +585,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 			t.Fatalf("%s received %s before the sweep's next pass ran, %v: the row's order did not hold", copiesTaker, late.EventID, before)
 		}
 
-		rig.sweepPass()
+		rig.sweepPass(t)
 		received := rig.watch(t, taker, copiesTaker, copiesRole, late.EventID)
 
 		t.Run("case: it reaches the new holder by the sweep's next pass", func(t *testing.T) {
@@ -619,17 +625,31 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		holder := rig.startHolder(t, copiesHolder)
 		rig.claim(t, copiesHolder, copiesRole, false)
 		old := rig.publish(t, copiesRole, copiesSender, "a role message stored more than an hour before the takeover", copiesHolder)
-		// The fresh message is stored once the wall clock, which the row's in-process server stamps
-		// each message it stores by, has passed the old one's store time by copiesStoredApart, so
-		// the two store times are that far apart.
+		// Probe a separate session's subject until the server itself has stored a later message
+		// at least copiesStoredApart after the old one. Neither the role lane nor the sweep reads
+		// this subject, and no session follows it.
 		agent := contracts.LegacyAgentSubject(copiesHolder)
 		oldStored, okOld := copiesStoredEvent(rig.stored(t, agent), old)
 		if !okOld {
 			t.Fatalf("the holder's subject holds no message %s once the publish route answered", old)
 		}
-		apart := oldStored.at.Add(copiesStoredApart)
-		testwait.Eventually(t, fmt.Sprintf("the wall clock to pass %v, %s after the old message's store time", apart, copiesStoredApart), func() bool {
-			return !time.Now().Before(apart)
+		probe := contracts.LegacyAgentSubject("ses_copies_clock_probe_" + id.New())
+		js := rig.harness.client.JS()
+		t.Cleanup(func() {
+			if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: probe}, natsgo.Context(rig.ctx)); err != nil {
+				t.Errorf("remove the server-clock probes on %s: %v", probe, err)
+			}
+		})
+		testwait.Until(t, "the server to store a probe at least "+copiesStoredApart.String()+" after the old role message", func() (time.Time, bool) {
+			ack, err := js.Publish(probe, []byte("server-clock probe"), natsgo.Context(rig.ctx))
+			if err != nil {
+				t.Fatalf("store a server-clock probe on %s: %v", probe, err)
+			}
+			stored, err := js.GetMsg(bus.Stream, ack.Sequence, natsgo.Context(rig.ctx))
+			if err != nil {
+				t.Fatalf("read the server-clock probe at stream sequence %d: %v", ack.Sequence, err)
+			}
+			return stored.Time, stored.Time.Sub(oldStored.at) >= copiesStoredApart
 		})
 		fresh := rig.publish(t, copiesRole, copiesSender, "a role message stored inside the hour before the takeover", copiesHolder)
 		copiesSeqs(t, receiveFrames(t, holder, 2), old, fresh)
@@ -663,7 +683,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		received := rig.watch(t, taker, copiesTaker, copiesRole, fresh)
 		// A walk that drops a copy past its hour sends its dead letter; the sweep's pass is one
 		// more walk of the lane, and one more pass of the takeover record.
-		rig.sweepPass()
+		rig.sweepPass(t)
 		rig.throughHandover(t, taker, copiesTaker, copiesRole, received)
 
 		t.Run("case: the role message stored inside the hour before the takeover reaches the new holder", func(t *testing.T) {
@@ -759,7 +779,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		// once the claim's handover has given it back.
 		testwait.Receive(t, fmt.Sprintf("a takeover pass of %s from %s to write its record once the claim landed", copiesRole, copiesHolder), passWrote)
 		rig.awaitHandoverIdle(t, copiesRole)
-		rig.sweepPass()
+		rig.sweepPass(t)
 		all := append([]string{read}, unread...)
 		received := rig.watch(t, taker, copiesTaker, copiesRole, all...)
 
@@ -810,7 +830,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		})
 
 		refusing.Store(false)
-		rig.sweepPass()
+		rig.sweepPass(t)
 		received := rig.watch(t, taker, copiesTaker, copiesRole, unread...)
 
 		t.Run("case: the sweep's next pass, with the read allowed, copies them and the new holder receives each", func(t *testing.T) {

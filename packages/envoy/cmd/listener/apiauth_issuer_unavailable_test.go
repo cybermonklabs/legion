@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,8 +9,10 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,6 +56,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				token: rigSharedToken, verifier: issuer.verifier,
 				accounts: []string{rigDispatchPrincipal},
 				logger:   listenerRigLogger(t, "listener auth "+tag),
+				clock:    clocktest.Held(),
 			}, v1Routes(t, cold))
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				recorder := httptest.NewRecorder()
@@ -67,19 +71,42 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				_, _ = w.Write(recorder.Body.Bytes())
 			}))
 			t.Cleanup(server.Close)
+			clientClock := clocktest.New(time.Unix(0, 0))
 			client := dispatchenvoy.New(server.URL,
 				dispatchenvoy.WithAccountTokenFile(accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
-				dispatchenvoy.WithToken(rigSharedToken))
+				dispatchenvoy.WithToken(rigSharedToken),
+				dispatchenvoy.WithClock(clientClock))
 
 			a := rig.register(t, "ses_issuer_a_"+tag, "A")
 			rig.claim(t, a.id, role)
 			b := rig.register(t, "ses_issuer_b_"+tag, "B")
 			rig.claim(t, b.id, role)
 			text := "issuer message " + tag
-			result, err := client.Send(testwait.Context(t), dispatchenvoy.SendInput{
-				TargetSession: a.id, Message: text, Payload: json.RawMessage(`{}`),
-				IdempotencyKey: "issuer-" + tag, Role: role,
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			var result dispatchenvoy.SendResult
+			var err error
+			answered := make(chan struct{})
+			go func() {
+				defer close(answered)
+				result, err = client.Send(ctx, dispatchenvoy.SendInput{
+					TargetSession: a.id, Message: text, Payload: json.RawMessage(`{}`),
+					IdempotencyKey: "issuer-" + tag, Role: role,
+				})
+			}()
+			t.Cleanup(func() {
+				cancel()
+				testwait.Receive(t, "Dispatch's send to return after cancellation", answered)
 			})
+			if !keysServed {
+				// Each Retry-After stays one second, and the default window is unchanged.
+				// No further retry fits once only one Retry-After remains in that window.
+				for waited := time.Second; waited < dispatchenvoy.CallWindow; waited += time.Second {
+					clientClock.AwaitArmedAt(t, "Dispatch's Retry-After wait after an unchecked identity",
+						clientClock.Now().Add(time.Second))
+					clientClock.Advance(time.Second)
+				}
+			}
+			testwait.Receive(t, "Dispatch's send to return", answered)
 
 			if keysServed {
 				if err != nil || result.EnvelopeID == "" || result.State != "" {

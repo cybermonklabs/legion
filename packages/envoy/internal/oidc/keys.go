@@ -14,6 +14,7 @@ import (
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	jose "github.com/go-jose/go-jose/v4"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -88,6 +89,8 @@ type Keys struct {
 	// FetchTimeout bounds one key-set read, which runs detached from the caller that started it:
 	// a caller that hangs up ends only its own wait (DefaultKeysFetchTimeout).
 	FetchTimeout time.Duration
+	// FetchClock owns FetchTimeout, independently of the cache-age clock Now. Nil is real time.
+	FetchClock clock.Timeouts
 	// FailureSpacing is how long a failed read answers for, with no new read, until a read
 	// succeeds; and how soon after it a key id the failed read was looking for may prompt another
 	// read (DefaultKeysFailureSpacing).
@@ -98,8 +101,8 @@ type Keys struct {
 	// Now is the clock a set's age and the spacing of its reads are read on (Lifetime,
 	// MinRefresh, FailureSpacing): nil, as NewKeysAt leaves it, reads time.Now. A test that ages
 	// a set hands it a clocktest.Fake's Now and moves the fake past Lifetime + MinRefresh, rather
-	// than waiting that age out on the machine's own clock. FetchTimeout is not read on it: it
-	// bounds a real network read.
+	// than waiting that age out on the machine's own clock. FetchClock owns the independent
+	// FetchTimeout bound.
 	Now func() time.Time
 
 	jwksURI string
@@ -502,7 +505,11 @@ func (k *Keys) now() time.Time {
 // read fetches and parses the issuer's key set once, under FetchTimeout and the detached context
 // it is given (startReadLocked), never a caller's.
 func (k *Keys) read(ctx context.Context) ([]jose.JSONWebKey, error) {
-	ctx, cancel := context.WithTimeout(ctx, k.FetchTimeout)
+	timers := k.FetchClock
+	if timers == nil {
+		timers = clock.Real()
+	}
+	ctx, cancel := timers.WithTimeout(ctx, k.FetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.jwksURI, nil)
 	if err != nil {

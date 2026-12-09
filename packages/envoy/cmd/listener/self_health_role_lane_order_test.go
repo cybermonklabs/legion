@@ -7,10 +7,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests of how a role lane failure ranks among the self-health probe's other failures. They are
@@ -27,11 +30,14 @@ import (
 // the durable's. The lane is still sent again: checked after the durable, which returns early, it
 // would not be.
 func TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).
+	t.Parallel()
 	rig := newRoleLaneHealthRig(t, "role-lane-health-order")
 	rig.stop()
 	rig.revoke(t)
-	waitFor(t, "the role lane to read the revocation", func() bool { return !rig.lane.CoreSubOK() })
+	testwait.Until(t, "the role lane to read the revocation", func() (bool, bool) {
+		refused := !rig.lane.CoreSubOK()
+		return refused, refused
+	})
 	from := rig.traceFrom()
 	err := checkSelfHealth(rig.caches, rig.lane, func() error { return natsgo.ErrConsumerNotFound })
 	if !errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, errRoleLaneInactive) {
@@ -40,7 +46,7 @@ func TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSend
 	if !isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) {
 		t.Fatalf("the monitor would not rebuild for %v", err)
 	}
-	if err := rig.lane.Conn.Flush(); err != nil {
+	if err := rig.lane.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the role lane: %v", err)
 	}
 	if sent := rig.sent(from); sent != 2 {
@@ -71,7 +77,9 @@ func TestARoleLaneFailureIsNeverOneTheMonitorRebuilds(t *testing.T) {
 // stop the listener, naming the lane. Here every tick loses the durable again and every rebuild
 // repairs it, with the lane refused throughout: the monitor must run twenty probes without stopping
 // the listener, and must not log `self-health recovered`, since the lane never came back. The second
-// row runs the same ticks with a rebuild that repairs nothing, which the monitor must stop for.
+// row runs the same ticks with a rebuild that repairs nothing, which the monitor must stop for. The
+// monitor runs at main's period, roleLaneHealthPeriod, on a fake clock of the row's own, which the
+// row moves to each tick the monitor arms (probedUntil).
 func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -104,10 +112,11 @@ func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testi
 				return errRoleLaneInactive
 			}
 			ctx, cancel := context.WithCancel(context.Background())
+			monitor := clocktest.New(time.Now())
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", logs),
+				runSelfHealthMonitor(ctx, monitor, logging.NewWithWriter("test", logs),
 					probe,
 					func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, nil) },
 					client.Connected,
@@ -120,16 +129,17 @@ func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testi
 						return nil
 					},
 					func() { stopped.Store(true) },
-					roleLaneProbePeriod,
+					roleLaneHealthPeriod,
 					3,
 				)
 			}()
 			defer func() {
 				cancel()
-				<-done
+				testwait.Receive(t, "the self-health monitor to return after its cancel", done)
 			}()
-			waitFor(t, "twenty probes, or the monitor stopping the listener", func() bool {
-				return probes.Load() >= 20 || stopped.Load()
+			probedUntil(t, monitor, "twenty probes, or the monitor stopping the listener", func() (string, bool) {
+				n, ended := probes.Load(), stopped.Load()
+				return fmt.Sprintf("%d probes, stopped %t", n, ended), n >= 20 || ended
 			})
 			if got := stopped.Load(); got != row.wantStopped {
 				t.Fatalf("the monitor stopped the listener: %v after %d probes, want %v; it logged:\n%s", got, probes.Load(), row.wantStopped, logs.String())

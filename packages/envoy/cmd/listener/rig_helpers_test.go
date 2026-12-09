@@ -24,11 +24,11 @@ import (
 
 // connectPublisher opens a bus client of the test's own, apart from the listener's: a publish
 // through it reaches NATS as one from any session holding its own connection does, core NATS for a
-// topic the stream does not store and JetStream for one it does (bus.Client.Publish). Its JetStream
-// requests wait to the shared give-up (answeredRequests).
+// topic the stream does not store and JetStream for one it does (bus.Client.Publish). Its requests
+// wait to the shared give-up and both publish clocks are held (heldClient).
 func connectPublisher(t *testing.T, uri string) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{uri}, bus.WithName("listener-test-publisher"), answeredRequests(t))
+	client, err := bus.Connect([]string{uri}, heldClient(t, bus.WithName("listener-test-publisher"))...)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -125,10 +125,9 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 // connection d holds, if any (sessionDelivery.clock): every budget and read bound timed on either
 // clock then stands still, so none of them ends a request because the machine is slow, the send
 // route's budget (listenerSendRequestBudget) and the publish route's role delivery window
-// (publishDeliveryWindow) among them. A bound a route times on the wall clock (GET /v1/sessions'
-// read bound) runs as it does in production. It is called before d serves its first request. A row
-// that waits one of the bounds on still out passes a fake of its own and moves it itself. It
-// answers d.
+// (publishDeliveryWindow) and the session list's confirmation bound among them. It is called
+// before d serves its first request. A row that waits one of the bounds on still out passes a
+// fake of its own and moves it itself. It answers d.
 func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
 	d.clock = still
 	if d.consumers != nil {

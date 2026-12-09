@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,13 +11,17 @@ import (
 	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -392,6 +397,25 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	})
 }
 
+// heldPullInboxLog holds one real pull-inbox callback at its dropped-message record. nats.go
+// counts the callback as pending until it returns, so its drain cannot finish while this is held.
+type heldPullInboxLog struct {
+	io.Writer
+	entered  chan struct{}
+	released <-chan struct{}
+	once     sync.Once
+}
+
+func (w *heldPullInboxLog) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"msg":"session consumer pull dropped a message`)) {
+		w.once.Do(func() {
+			close(w.entered)
+			<-w.released
+		})
+	}
+	return w.Writer.Write(p)
+}
+
 // A session relay run through two NATS outages writes no line that holds nats.go's "outbound
 // buffer limit exceeded", and each send it makes in an outage that nats.go refuses names the
 // reconnect. The ack nats.go refused is not sent once the bus is back: the relay that takes the
@@ -423,9 +447,31 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	// its session-consumer connection alike. The session's stand-in reaches it directly, so it
 	// stays connected while the listener's connections are cut.
 	proxy := testnats.StartProxy(t, uri)
-	rig := newPromptSessionConsumerRig(t, proxy.URL(), proxy.URL())
+	detachClock := clocktest.New(time.Unix(0, 0))
+	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, heldClient(t, bus.WithReplicas(1), bus.WithPromptReconnect())...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	// The client's own timers run on detachClock. Its connection events must go to the
+	// harness logger that waitConsumerConnectionEvent reads.
+	harness := newListenerDeliveryHarnessOn(t, client)
+	inboxHeld, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseInbox := func() { releaseOnce.Do(func() { close(release) }) }
+	pullHarness := harness
+	pullHarness.config.logger = logging.NewWithWriter("test", &heldPullInboxLog{
+		Writer: harness.logs, entered: inboxHeld, released: release,
+	})
+	rig := newSessionConsumerRigOnHarness(t, pullHarness, proxy.URL(), proxy.URL(), nil,
+		[]bus.ConnectOption{bus.WithClock(detachClock), bus.WithPromptReconnect(), bus.WithLogger(harness.config.logger.Slog())})
+	// The held consumer logger must not hold the relay's ack-failure or cutoff record too.
+	rig.harness.config.logger = harness.config.logger
+	rig.deps.delivery.logger = harness.config.logger
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	ctx := testwait.Context(t)
-	observer, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bus.WithPromptReconnect())
+	observer, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, heldClient(t, bus.WithPromptReconnect())...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
@@ -440,6 +486,19 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	relays.setOwned(true)
 	sessionID := "ses_relay_reconnect_" + id.New()
 	standIn := startSessionStandIn(t, uri, sessionID, nil)
+	consumerName, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("session %q has no consumer name", sessionID)
+	}
+	// Observe the real pull request to find its inbox, as the lost-pull reconnect row does.
+	pulls, err := standIn.conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + consumerName)
+	if err != nil {
+		t.Fatalf("watch the relay's pull request for %s: %v", sessionID, err)
+	}
+	t.Cleanup(func() { _ = pulls.Unsubscribe() })
+	if err := standIn.conn.FlushWithContext(standIn.flushes); err != nil {
+		t.Fatalf("flush the watch of the relay's pull request for %s: %v", sessionID, err)
+	}
 	registerReconnectSession(t, rig, consumerRegistration(sessionID, "epoch-1"))
 	agent := contracts.LegacyAgentSubject(sessionID)
 	store := func() contracts.Envelope {
@@ -481,16 +540,45 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 
 	if !t.Run("an answer and a hand-over while the listener's connections are cut fail by name", func(t *testing.T) {
 		from := rig.harness.logs.Len()
+		t.Cleanup(releaseInbox)
+		request, err := pulls.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("read the relay's pull request: %v", err)
+		}
+		if request.Reply == "" {
+			t.Fatal("the relay's pull request names no inbox")
+		}
+		// This is no consumer delivery: its missing ack reply makes the real inbox callback
+		// drop it. Holding that callback keeps the library's pending count nonzero.
+		if err := standIn.conn.Publish(request.Reply, nil); err != nil {
+			t.Fatalf("publish the callback hold to the pull's inbox: %v", err)
+		}
+		testwait.Receive(t, "the pull's inbox callback to hold nats.go's drain open", inboxHeld)
 		proxy.Cut()
+		t.Cleanup(proxy.Restore)
 		waitConsumerConnectionEvent(t, rig, from, "envoy nats disconnected")
 		// The session's done for the first frame, handed to the relay as its reply subscription
 		// hands one on: with the listener's connections cut, no reply reaches it any other way.
 		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(relayReplyDone)})
 		relays.setOwned(false)
+		// The callback keeps the library drain pending even if its Flush fails. The module's
+		// one-second deadline, not a failed nak, must end Detach while the callback is held.
+		deadline := detachClock.Now().Add(time.Second)
+		detachClock.AwaitArmedAt(t, "the session pull's one-second detach failure deadline", deadline)
+		detachClock.Set(deadline.Add(-time.Nanosecond))
+		if failed := linesIn(rig.harness.logs.String()[from:], handOverFailed, map[string]any{"session_id": sessionID}); len(failed) != 0 {
+			t.Fatalf("the hand-over returned before the pull's detach deadline with its inbox callback still held: %v", failed)
+		}
+		detachClock.Set(deadline)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]
 			return logs, strings.Contains(logs, handOverFailed)
 		})
+		cutoff := fmt.Sprintf("the inbox subscription of the pull of consumer %q did not drain within %s", consumerName, time.Second)
+		if failed := linesIn(rig.harness.logs.String()[from:], handOverFailed, map[string]any{"session_id": sessionID}); len(failed) != 1 || !strings.Contains(fmt.Sprint(failed[0]["error"]), cutoff) {
+			t.Fatalf("the held pull's hand-over did not report its one-second drain cutoff; failed naks alone are no cutoff proof: %v", failed)
+		}
+		releaseInbox()
 		proxy.Restore()
 		reconnected(t, from)
 		relays.setOwned(true)

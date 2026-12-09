@@ -71,7 +71,7 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 		entered: make(chan struct{}), release: make(chan struct{})}
 	var offset atomic.Int64
 	deps := rig.publisherOn(publisher)
-	deps.clock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	deps.ForwardClock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
 	outbox := holding(t, deps)
 	scanned := make(chan struct{})
 	go func() {

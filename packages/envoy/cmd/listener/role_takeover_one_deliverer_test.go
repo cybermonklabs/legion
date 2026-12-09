@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -67,7 +68,7 @@ func newDelivererRig(t *testing.T) *delivererRig {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	clock := &stateClock{}
+	clock := streamCreatedClock(t, client)
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
 	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request,
 	// and so do the bounds of the listener's configuration (holdRigDeliveryBounds), set before the
@@ -571,11 +572,10 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 				if n := heard.countMark(frame.mark); n != 0 {
 					t.Errorf("the session %s, which does not hold role %s, received %q %d times, want none: it received %v", sessionID, role, frame, n, heard.allMarks())
 				}
-				// The holder answers each frame done at once, so its consumer sends a frame again
-				// only after its ack wait (bus.SessionConsumerAckWait, 60s) passes with no
-				// acknowledgement: a second frame here is a second copy forwarded, which the
-				// copy's message id rules out, and it would have reached the holder before the
-				// role message stored after the frames did.
+				// The rig keeps the server's ack wait past the test binary's deadline
+				// (heldClient, sessionConsumerAckWait), so a second frame here is a second copy
+				// forwarded, which the copy's message id rules out. It would have reached the
+				// holder before the role message stored after the frames did.
 				if n := heardHolder.countMark(frame.mark); n != 1 {
 					t.Errorf("the holder %s received %q %d times, want once: it received %v", holder, frame, n, heardHolder.allMarks())
 				}
@@ -639,10 +639,10 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 		}
 		for _, frame := range frames {
 			t.Run("case: "+frame.shape, func(t *testing.T) {
-				// The session answers each frame done at once, so its consumer sends a frame
-				// again only after its ack wait (bus.SessionConsumerAckWait, 60s) passes with no
-				// acknowledgement, and these counts are read once it has acknowledged every frame
-				// (awaitAckedThrough), after which it sends none again.
+				// The rig keeps the server's ack wait past the test binary's deadline
+				// (heldClient, sessionConsumerAckWait), so it sends no frame again while a done
+				// acknowledgement waits. These counts are read once it has acknowledged every
+				// frame (awaitAckedThrough), after which it sends none again.
 				if n := heard.countMark(frame.mark); n != 1 {
 					t.Errorf("the session %s received %q %d times, want once: it received %v", sessionID, frame, n, heard.allMarks())
 				}
@@ -742,7 +742,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	}
 	b.Cleanup(client.Close)
 	quiet := slog.New(slog.DiscardHandler)
-	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
+	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)), store.WithTimerClock(heldToTheGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open the interest registry: %v", err)
 	}
@@ -833,7 +833,9 @@ func newRelayBench(b *testing.B) *relayBench {
 	}); err != nil {
 		b.Fatalf("subscribe the stand-in to its relay subject: %v", err)
 	}
-	if err := standIn.Flush(); err != nil {
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(b))
+	defer releaseFlush()
+	if err := standIn.FlushWithContext(flushCtx); err != nil {
 		b.Fatalf("flush the stand-in's subscription: %v", err)
 	}
 	serve := func(path, body string) {

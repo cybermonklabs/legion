@@ -47,7 +47,7 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 		title     = "the sender's title"
 	)
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 	endCtx := testwait.Context(t)
 	registry.EndWatch(endCtx)
 	sessions.EndWatch(endCtx)
-	writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1))
+	writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the writing listener's registry: %v", err)
 	}

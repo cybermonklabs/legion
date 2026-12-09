@@ -68,7 +68,7 @@ func newGateRig(t *testing.T) *gateRig {
 		AccountTokenFile: accountFile,
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(testwait.Context(t), rig.harness.client.Conn, 1); err != nil {
+	if err := tokens.open(testwait.Context(t), rig.harness.client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	return &gateRig{
@@ -208,7 +208,7 @@ func (rig *gateRig) claimantReceives(t *testing.T, token string, claimsAs func()
 	}
 	warnings := rig.claimOn(t, token)
 	received := rig.watch(t, taker, gateClaimant, gateRole, want...)
-	rig.sweepPass()
+	rig.sweepPass(t)
 	for eventID, n := range rig.watch(t, taker, gateClaimant, gateRole) {
 		received[eventID] += n
 	}
@@ -621,7 +621,7 @@ func TestAHandoverEndsWhenTheReplacedSessionRegistersAsAnotherPrincipal(t *testi
 			rig.registerOn(t, rig.personToken(gateReplaced, row.registered), gateReplaced)
 			rig.crash(t, gateReplaced, standIn)
 			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
-			rig.sweepPass()
+			rig.sweepPass(t)
 			received := rig.watch(t, taker, gateClaimant, gateRole, wantIf(row.handedOver, unread)...)
 			successors, recorder := readSuccessors(t, rig.mux, gateReplaced)
 			requireStatus(t, recorder, http.StatusOK, "the successors of "+gateReplaced)
@@ -697,7 +697,7 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 			}})
 			rig.crash(t, gateReplaced, standIn)
 			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
-			rig.sweepPass()
+			rig.sweepPass(t)
 			if !registered {
 				t.Fatalf("the sweep's pass reached no copy of %s's messages", gateReplaced)
 			}
@@ -771,7 +771,7 @@ func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *tes
 			}})
 			rig.crash(t, gateReplaced, standIn)
 			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
-			rig.sweepPass()
+			rig.sweepPass(t)
 			if !reached {
 				t.Fatalf("the sweep's pass reached no copy of %s's messages", gateReplaced)
 			}
@@ -1143,7 +1143,7 @@ func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *tes
 			t.Cleanup(rig.listenerClock.unpin)
 			if row.pastTheLife {
 				rig.listenerClock.pin(claimed.Add(handoverRecordLife + time.Minute))
-				rig.sweepPass()
+				rig.sweepPass(t)
 				if _, state := rig.harness.sessions.Lookup(gateReplaced); state != session.Live {
 					t.Fatalf("%s reads %s at the pass past the record's life; the case needs it live", gateReplaced, state)
 				}
@@ -1153,7 +1153,7 @@ func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *tes
 			if row.pastTheLife {
 				rig.listenerClock.pin(claimed.Add(handoverRecordLife + 2*time.Minute))
 			}
-			rig.sweepPass()
+			rig.sweepPass(t)
 			received := rig.watch(t, taker, gateClaimant, gateRole, unread)
 			copiesRequireEach(t, received, gateClaimant, unread)
 			copiesRequireNone(t, received, gateClaimant, read)
@@ -1206,7 +1206,7 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 			claimed := rig.listenerClock.Now()
 			t.Cleanup(rig.listenerClock.unpin)
 			rig.listenerClock.pin(claimed.Add(row.after))
-			rig.sweepPass()
+			rig.sweepPass(t)
 			records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), gateRole)
 			if err != nil {
 				t.Fatalf("read role %s's takeover records: %v", gateRole, err)
@@ -1219,7 +1219,7 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 
 			unread := rig.sendDirect(t, gateReplaced, "dispatch", "a message to "+gateReplaced+" sent after the pass")
 			rig.listenerClock.pin(claimed.Add(row.after + 5*time.Minute))
-			rig.sweepPass()
+			rig.sweepPass(t)
 			received := rig.watch(t, taker, gateClaimant, gateRole, wantIf(row.handed, unread)...)
 			copiesRequireNone(t, received, gateClaimant, read)
 			if row.handed {
@@ -1283,8 +1283,8 @@ func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *te
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
-			rig.sweepPass()
-			rig.sweepPass()
+			rig.sweepPass(t)
+			rig.sweepPass(t)
 			received := rig.watch(t, taker, gateClaimant, gateRole, unread)
 			copiesRequireEach(t, received, gateClaimant, unread)
 		})

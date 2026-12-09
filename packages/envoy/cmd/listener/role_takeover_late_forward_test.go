@@ -28,7 +28,7 @@ import (
 // The control is the same rig with no hold: the forward is stored inside its wait and delivered.
 func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderOnce(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const a, b, role = "ses_late_a", "ses_late_b", "late"
 	previous := rig.relayed(a, answerDone)
 	heardA := hear(t, previous)
@@ -59,10 +59,11 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 	}
 	release()
 	answer := crashPublished{EventID: item.EventID}
-	// The released forward reporting its late store is a fact that must happen, and nothing here
-	// measures how long it takes, so the shared wait's bound is its only one.
-	testwait.Eventually(t, "the held forward reported", func() bool {
-		return strings.Contains(rig.harness.logs.String(), roles.ErrForwardStoredTooLate.Error())
+	// The rig's clock stands still between explicit moves, so no later wall-clock age can
+	// supply the late-store outcome if the move above did not cross the fence.
+	testwait.Until(t, "the held forward reported", func() (string, bool) {
+		logs := rig.harness.logs.String()
+		return logs, strings.Contains(logs, roles.ErrForwardStoredTooLate.Error())
 	})
 	if logs := rig.harness.logs.String(); strings.Contains(logs, `"listener role forwarded"`) &&
 		strings.Contains(logs, answer.EventID) && !strings.Contains(logs, roles.ErrForwardStoredTooLate.Error()) {
@@ -106,7 +107,7 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 // The control is a write at the subject's newest message, which lands.
 func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const a, b, role = "ses_moved_a", "ses_moved_b", "moved"
 	rig.gone(a)
 	rig.claim(rig.away, a, role)
@@ -158,7 +159,7 @@ func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 // moved the route off the forwarder would leave the rows above holding nothing.
 func TestTheHoldSeamIsOnThePathARolePublishTakes(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const holder, role = "ses_seam", "seam"
 	standIn := rig.relayed(holder, answerDone)
 	heard := hear(t, standIn)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The session reaper a started listener runs deletes the consumer of every record it reaps. A
@@ -40,7 +41,7 @@ func TestTheSessionReaperAStartedListenerRunsDeletesTheReapedSessionsConsumer(t 
 	listener.waitHealthy(t)
 	// The test's own view of the session consumers, so what it reads of them is what the server
 	// holds and not what the listener believes.
-	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
@@ -65,7 +66,7 @@ func TestTheSessionReaperAStartedListenerRunsDeletesTheReapedSessionsConsumer(t 
 	if output := listener.Output.String(); !strings.Contains(output, `"session_id":"`+sessionID+`"`) {
 		t.Fatalf("the pass the listener ran names no record of %s:\n%s", sessionID, output)
 	}
-	if info, err := consumers.Info(t.Context(), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+	if info, err := consumers.Info(testwait.Context(t), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 		t.Fatalf("the consumer of %s is still on the stream after the pass deleted its record: %+v, %v; want the reaper the listener itself starts deleting it with the record",
 			sessionID, info, err)
 	}

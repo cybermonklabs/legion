@@ -33,6 +33,8 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10))
 	rig := newSessionConsumerRigOn(t, client, testnats.URL(t))
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	const previous, claimant = "ses_full_stream_previous", "ses_full_stream_claimant"
 	rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
 	rig.subscribe(t, consumerRegistration(claimant, "epoch-1"))

@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
@@ -137,7 +138,7 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	holdInterestCache(t, registry)
 
 	// Another listener grants the role: the claim, and the lane topic on the bucket's row.
-	other, err := store.Open(t.Context(), rig.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	other, err := store.Open(t.Context(), rig.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
 	}
@@ -180,8 +181,10 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	// count is how many reads of the interest bucket the server has handed the watches: each read
 	// the registry made was answered, so the server had already copied it to a watch, and the
 	// flush has the connection read those copies before it reads the flush's answer.
+	flushCtx, releaseFlush := clock.WithShownDeadline(testwait.Context(t))
+	defer releaseFlush()
 	count := func() int {
-		if err := rig.client.Conn.Flush(); err != nil {
+		if err := rig.client.Conn.FlushWithContext(flushCtx); err != nil {
 			t.Errorf("flush the watches of the interest bucket's reads: %v", err)
 		}
 		total := 0

@@ -361,7 +361,7 @@ func TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent(t *testing.T) {
 		rig.deregister(t, handoverAddressed, "")
 		addressed.close()
 		rig.awaitNoConsumer(t, handoverAddressed)
-		rig.sweepPass()
+		rig.sweepPass(t)
 		after := rig.watch(t, heir, handoverHeir, handoverRole, direct...)
 		t.Run("case: once the session a person messaged has stopped, the session that named it receives its unread direct message", func(t *testing.T) {
 			copiesRequireEach(t, after, handoverHeir, direct...)

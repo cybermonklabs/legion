@@ -38,12 +38,12 @@ type writeRouteRig struct {
 func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	t.Helper()
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	stores := openStampRig(t, client)
+	stores := openStampRig(t, client, store.WithTimerClock(clk))
 	mux := http.NewServeMux()
 	// The session consumers connect to the server directly, not through the relay: the freeze
 	// under test is the store's, and a registration reaches the store only once it has its
@@ -328,17 +328,11 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 	} {
 		t.Run(freeze.name, func(t *testing.T) {
 			t.Parallel()
-			fake := clocktest.New(time.Unix(0, 0))
-			var clk clock.Clock = fake
-			if freeze.callerEndsWrite {
-				// The store's claimCleanupContext detaches cancellation and uses a wall-clock
-				// timer at the caller's deadline (or claimCleanupWindow without a deadline).
-				// The 500 ms deadline is allowed because every placement gives the same named 503.
-				// The caller may expire before the write. Check the response first and log
-				// whether the relay swallowed the write without waiting for that event.
-				clk = clock.Real()
-			}
-			rig := newRig(t, clk)
+			// Keep the fake's reported deadlines beyond the real give-up so nats.go cannot
+			// expire an answered request on them. The caller and store still share one
+			// timeline, and only the moves below end the claim and its detached cleanup.
+			fake := clocktest.New(time.Now().Add(untilGiveUp(t)))
+			rig := newRig(t, fake)
 			rig.relay.arm(freeze.trigger, 1)
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
@@ -350,19 +344,19 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 				}
 				return
 			}
+			deadline := fake.Now().Add(callerBudget)
 			answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
-				ctx, cancel := clock.WithShownTimeout(clk, r.Context(), callerBudget)
+				caller := drainDeadline{Context: testwait.Context(t), at: deadline}
+				ctx, cancel := fake.WithDeadline(caller, deadline)
 				defer cancel()
 				rig.mux.ServeHTTP(w, r.WithContext(ctx))
 			}, request)
+			fake.AwaitArmedAt(t, "the hard claim's caller deadline", deadline)
+			testwait.Receive(t, "the relay to swallow the hard claim's write", rig.relay.swallowed)
+			t.Logf("%s: the relay swallowed the write", freeze.name)
+			fake.Set(deadline)
 			recorder := testwait.Receive(t, "the hard claim to refuse the unanswered role store", answered)
 			wantWriteBusUnanswered(t, route+" with the role store silent", recorder)
-			select {
-			case <-rig.relay.swallowed:
-				t.Logf("%s: the relay swallowed the write", freeze.name)
-			default:
-				t.Logf("%s: the caller deadline expired before the relay reported swallowing the write", freeze.name)
-			}
 		})
 	}
 	t.Run("the claim's write, with the caller's deadline gone before it", func(t *testing.T) {
