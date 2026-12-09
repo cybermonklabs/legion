@@ -126,8 +126,9 @@ import { signIn } from "./users";
  * otherwise shows the edit beside the body, the record standing byte for byte as the older page
  * wrote it, so that page finds it again once the tab is rolled back to it. A save this tree's
  * page kept, held to the ETag its editor read, the previous build's page reloaded in the same tab
- * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and this
- * tree's page reloaded after that sends it held to that ETag again.
+ * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and,
+ * where that page keeps a kept request's headers, this tree's page reloaded after that sends it
+ * held to that ETag again.
  *
  * Each seed call names the process it runs on (`process` in e2e/api.ts, which pins its sign-in
  * there too), so the build that wrote a row and the build that reads it back are both known.
@@ -1016,6 +1017,22 @@ const noPreviousBuild =
         "editor. The comment edit rows need a build before those routes."
       : undefined;
 
+/** Why row (d) cannot run with the B this run was given beside `noPreviousBuild`, or undefined
+ *  where it can. B's page reads a kept write back from the tab whole and writes its record back
+ *  through its own `keptRequest` (web/src/features/writes/write-storage.ts). A page that keeps
+ *  only a kept request's body, method and path there drops the If-Match this tree's page kept with
+ *  a save; a page that keeps every field beside the body keeps it. The build that made a page send
+ *  a write's message source as the header "Dispatch-Message-Source" made it keep every field, so a
+ *  page of B before the comment body routes holds that header's name exactly when it keeps the
+ *  If-Match. */
+const dropsKeptHeaders =
+  noPreviousBuild === undefined && !assetsContain(webDistOf("b"), "Dispatch-Message-Source")
+    ? "Dispatch B's page keeps only a kept request's body, method and path when it rewrites the " +
+      "record, so it drops the If-Match this tree's page kept with the save, and this tree's " +
+      "page then never sends the save. Row (d) needs a previous build whose page keeps a kept " +
+      "request's headers."
+    : undefined;
+
 /** Project XB, an issue in it called `title`, and alice's comment on the issue as she first wrote
  *  it, each written through the server of `process`. */
 async function seedCommentEdit(process: DispatchProcess, title: string) {
@@ -1496,13 +1513,16 @@ async function keptBodySaves(page: Page, path: string): Promise<unknown[]> {
 // rollback and a roll back to this tree. Every attempt of the save fails at the connection, so it
 // reaches Dispatch nowhere, until the reader stops it once it is late. The tab's page then comes
 // from the previous build, its API from this tree's server, reloaded: its Pending changes lists
-// the save with Retry and Discard, and sends nothing of it. That build keeps no request headers,
-// so its Retry sends the kept PUT with no If-Match, which this tree's server refuses 400
-// PRECONDITION_REQUIRED: the body stays, and the save stays listed with Discard. Another session
-// then changes the body, and the tab's page comes from this tree again, reloaded: it takes the
-// save up and sends it held to the ETag the edit was made against, which the save kept through
-// the previous build's rewrite of its record. Dispatch refuses it 409 PRECONDITION_FAILED, the
-// other session's body stays, and the editor shows the edit beside it.
+// the save with Retry and Discard, and sends nothing of it. That build's client knows no If-Match,
+// so its Retry sends the kept PUT without one, which this tree's server refuses 400
+// PRECONDITION_REQUIRED: the body stays, and the save stays listed with Discard. The save keeps
+// its ETag through that build's rewrite of its record only where that build's page keeps a kept
+// request's headers: it reads the request back whole and writes back every field beside its body.
+// A build that keeps only the body, method and path drops the ETag, and the row skips there
+// (`dropsKeptHeaders`). Another session then changes the body, and the tab's page comes from this
+// tree again, reloaded: it takes the save up and sends it held to the ETag the edit was made
+// against. Dispatch refuses it 409 PRECONDITION_FAILED, the other session's body stays, and the
+// editor shows the edit beside it.
 // SLOW(>=2s): three page loads in one tab, and the save's deadline (`SEND_DEADLINE_MS`, 30 s) of
 // real time, tried again and again, before the reader's Stop trying.
 test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in the Pending changes of a page of ${builds.b} reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of ${builds.a} reloaded after it sends the save held to the ETag the edit was made against`, async ({
@@ -1517,6 +1537,8 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     "Row (d) checks the previous release.";
   if (firstRolloutCommit !== undefined) console.log(firstRolloutReason);
   test.skip(firstRolloutCommit !== undefined, firstRolloutReason);
+  if (dropsKeptHeaders !== undefined) console.log(dropsKeptHeaders);
+  test.skip(dropsKeptHeaders !== undefined, dropsKeptHeaders);
   const { comment, issue } = await seedCommentEdit("a", "A comment edit kept through a rollback");
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
   const proxiedSaves = async () =>
