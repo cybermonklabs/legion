@@ -242,8 +242,10 @@ table_present() {
 # alone: the session looks for the table and, only where it is there, counts the live processes
 # and those with no row, so the check starts one psql where a look and a count would start two.
 # A session that reaches no server (psql's exit status 2) answers no look for the table, and the
-# check fails on that as table_present does, after psql's own error; a session that fails
-# otherwise, a count that errs among them, exits with psql's status.
+# check fails on that as table_present does, after psql's own error. A session that fails
+# otherwise, a count that errs among them, exits 1 after psql's own error, as every other failure
+# of the check does, and not with psql's status, which is 3 for an error in a script psql reads
+# with ON_ERROR_STOP set.
 fleet_check() {
   local counts live unregistered status=0
   counts="$(psql_batch -f - <<'PSQL'
@@ -258,7 +260,7 @@ select 'absent';
 PSQL
 )" || status=$?
   ((status != 2)) || fail "to_regclass('public.server_process_excerpts_owed_by_document') answered '$counts'"
-  ((status == 0)) || exit "$status"
+  ((status == 0)) || exit 1
   if [[ "$counts" == absent ]]; then
     printf 'excerpt-writes: registration check skipped: the schema predates server_process_excerpts_owed_by_document\n'
     return 0
