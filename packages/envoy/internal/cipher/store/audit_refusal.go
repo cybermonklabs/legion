@@ -75,17 +75,27 @@ func CommitAudit(ctx context.Context, tx pgx.Tx) error {
 }
 
 // auditRefusalVisibleSQL probes the one position captured by the INSERT, and
-// auditRefusalBatchVisibleSQL only the paired positions of a captured batch.
-// Equality on both indexed columns uses audit_at_id; answer identity is checked
-// on those rows, never used to find surrounding history. A batch is one
+// auditRefusalBatchVisibleSQL each paired position of a captured batch. An
+// ordered seek on audit_at_id finds the first visible row at or after the
+// captured (at, id); equality on at and id, the kind and the answer ID then
+// judge only that row. The seek keeps the read on audit_at_id while another
+// index on audit also covers equality on (at, id). A row the read cannot see,
+// such as one whose transaction is still committing, makes the seek answer a
+// later row or none, which the equality rejects, so absence never confirms.
+// Answer identity is never used to find surrounding history. A batch is one
 // transaction's rows, so a visible matching row shows that transaction durable.
 const (
-	auditRefusalVisibleSQL = `select exists (select from audit
-		where at = $1 and id = $2 and kind = $3 and detail->>'answer_id' = $4)`
+	auditRefusalVisibleSQL = `select exists (
+		select from (
+			select at, id, kind, detail from audit
+			where (at, id) >= ($1, $2) order by at, id limit 1) a
+		where a.at = $1 and a.id = $2 and a.kind = $3 and a.detail->>'answer_id' = $4)`
 	auditRefusalBatchVisibleSQL = `select exists (
 		select from unnest($1::timestamptz[], $2::bigint[]) as p(at, id)
-		join audit a on a.at = p.at and a.id = p.id
-		where a.kind = $3 and a.detail->>'answer_id' = $4)`
+		cross join lateral (
+			select at, id, kind, detail from audit a
+			where (a.at, a.id) >= (p.at, p.id) order by a.at, a.id limit 1) a
+		where a.at = p.at and a.id = p.id and a.kind = $3 and a.detail->>'answer_id' = $4)`
 )
 
 // AuditRefusalVisible makes one request-pool read under the caller's remaining

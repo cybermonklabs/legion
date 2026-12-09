@@ -447,7 +447,7 @@ func TestUnknownCommitReconcilesWithoutReplay(t *testing.T) {
 
 	t.Run("the real position observation is an exact indexed lookup", func(t *testing.T) {
 		// Populate and analyze real writer rows, leaving every planner choice
-		// enabled. Both predicates must use the actual audit_at_id index.
+		// enabled. Both reads' seeks must use the actual audit_at_id index.
 		tx := beginRefusalTest(t, s)
 		events := make([]audit.Event, 4096)
 		for i := range events {
@@ -477,14 +477,14 @@ func TestUnknownCommitReconcilesWithoutReplay(t *testing.T) {
 			plan := explaintest.OnePlan(t, raw)
 			indexed := false
 			for _, node := range explaintest.Nodes(t, plan) {
-				atID := node.Index == "audit_at_id" && strings.Contains(node.IndexCond, "(at = ") && strings.Contains(node.IndexCond, "(id = ")
+				atID := node.Index == "audit_at_id" && strings.Contains(node.IndexCond, "ROW(at, id) >= ROW(")
 				if atID && node.Rows <= lookup.rows {
 					indexed = true
 				}
 			}
 			sequential := explaintest.SeqScansRelation(t, plan, "audit")
 			if !indexed || sequential {
-				t.Errorf("%s reconciliation did not use audit_at_id with equality on both at and id: %s", lookup.name, raw)
+				t.Errorf("%s reconciliation did not seek audit_at_id from its (at, id) position: %s", lookup.name, raw)
 			}
 		}
 	})
