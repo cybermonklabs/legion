@@ -6586,6 +6586,17 @@ the node's `pin` carries the block's text at `N` and says whether the block is `
 A typed block's `block[]` attribute holds canonical block references joined by one space, and its `targets` limit the types of the blocks it points at:
 an agent's or API write introducing a pointer to an existing block of another type is refused, a browser's write never is, and every block-aware read lists a pointer's edge only while its target has an allowed type, so retyping the target hides or shows it.
 Text stored before the release, and text an earlier build writes during the roll, is indexed by the server's block-index reconciliation (lease `block-index`), with no command run.
+A version of more than 2,000 blocks leaves its blocks to the same reconciliation, and its document owes that version's block index until a pass writes it.
+An edit of the document (each `…/edits` route) and an upload over a non-retired document that exists (each `…/artifacts` upload route) pay that debt before they write the next version, through the document service's payment path (`docs.Service.WriteAfterPayingOwedBlockIndex`): before the write's transaction opens, the document service indexes the owed version through the reconciliation's own pass, in a transaction of its own under the document owner's lock, since the write's transaction holds that lock and the pool refuses a second transaction that waits for it (`store.ErrNestedAcquire`).
+The payment commits in its own transaction before the write's checks run, outside any `Idempotency-Key` commit mark (`store.WithoutBeforeCommit`), so an already-committed maintenance payment stands if a later check refuses the requested write, while a known retired document is refused without paying its debt.
+The write's transaction then takes that lock again and reads, before it writes anything, whether the latest version still owes its index (`docs.Service.OwesBlockIndex`): where it does, the write rolls back, pays again and tries again, and after three tries in all it is refused, with a log line naming the document.
+An upload makes that read for the document its transaction finds under the lock, even where the lookup before the transaction found none or another document: it rolls back without answering, and its next try pays the found document through the same payment path; an upload whose lookup found none makes its first try with no payment, and that try counts among the three.
+A payment that fails, including its first read of whether the document owes an index, refuses the write too: both refusals are `409 EARLIER_VERSION_INDEX_OWED` with `Retry-After: 1`, the requested next version is not written, and the same write can be sent again.
+So the owed version keeps its blocks' rows, texts and links at its own number (`document_indexed_versions` holds it, and a block reference pinned to it reads it), and the next version is indexed, or left owed itself, against them.
+A document that owes nothing costs an edit one read before its transaction and one under its lock, and an upload one more, since the upload first finds the document by its name outside the transaction.
+Two debts the reconciliation also leaves owed are not paid first, each with a log line naming the document, the version and the reason: a document whose live text is ahead of its latest version, whose write goes on, since that debt is paid once a version holds the live text; and a document holding an element this build cannot read, whose write meets the refusal every write of such a document meets (`DOC_NEWER_CONTENT`), so it and its versions stay as they were.
+The write's read under the lock passes over that one debt alone, the version the payment left: where another write has committed an owed version since, the write rolls back and pays it as any other debt.
+No other writer of a version pays first: a named version on its own, an accepted suggestion, a comment's anchor, a rebuild with supplied markdown (`api/artifact_rebuild.go`, `RebuildDocument`) and a settlement index their version over an owed one as the reconciliation does, dating its blocks to the version they write.
 
 A comment and a message are blocks too (migrations `0142`-`0144`).
 The server splits a body into its top-level blocks as the document parser reads them, each block the text as its author wrote it (a body the parser refuses, such as one holding block HTML, splits at blank lines into blocks of type `text`;
@@ -8338,6 +8349,16 @@ Each item below names a path with its method and identity, then its purpose.
 
   Disarm the pause and let the write parked there continue: `{"parked": bool}`, whether a write had parked.
   `404 PAUSE_NOT_ARMED` when no pause is armed.
+  Not mounted otherwise.
+
+- `/api/v1/artifacts/{id}/_test/owed-version-faults/{fault}` (PUT; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Arm a fault on this process's writes of the document's next version and on their payments of the block index its latest version still owes (`docs.Service.WriteAfterPayingOwedBlockIndex`, Reference graph, above):
+  `failed-payment` fails each pass that pays it once the pass has written the document's rows and before it commits, so the rows roll back and the write is refused `409 EARLIER_VERSION_INDEX_OWED`;
+  `paid-inside` has the write open its transaction with no payment before it and pay from its read of the debt under the owner lock instead, inside that transaction, where the pool refuses the payment's first read (`store.ErrNestedAcquire`);
+  and `gone-on` lets the write go on over a pass that failed to pay.
+  Faults armed for one document add up and stay armed until the process ends: `TestTheRoutesPayAnOwedVersionBeforeTheyWrite` arms `failed-payment` for one of its documents, and its two controls arm `paid-inside` for the edit route's document and `gone-on` beside `failed-payment`.
+  `204` once armed, an armed fault included, `400 FAULT_INPUT` for another fault.
   Not mounted otherwise.
 
 - `/api/v1/live/_test/disconnect` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
@@ -11364,6 +11385,17 @@ go vet ./...
 Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`: the argument replaces the image's own preload of `pg_textsearch`, so it names both); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where the server does not preload it.
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where either library is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with both preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
+
+`TestTheRoutesPayAnOwedVersionBeforeTheyWrite` (`owed_versions_routes_test.go`, untagged) starts this build against a database of its own for each of its three arms, on the server `DISPATCH_TEST_DATABASE_URL` names, or, where that is unset, on the one `LEGION_TEST_PG_DSN` names, as a Legion pod sets it; with neither set it fails rather than skips.
+Each arm holds the block-index reconciliation's lease (`block-index`) and keeps its settlement an hour away, and uploads three documents, each a paragraph its own write indexes and then a version of more than 2,000 blocks that adds a paragraph mentioning an issue, so that version 2 owes its block index at the deployed bound.
+It then writes each document's version 3 with nothing of its own between: through `POST /api/v1/artifacts/{id}/edits`, through `POST /api/v1/issues/{key}/artifacts`, and through that upload route again with `failed-payment` armed for the third document (Routes, `/api/v1/artifacts/{id}/_test/owed-version-faults/{fault}`).
+The first two must pay version 2's debt while their request runs, through their own route, so that the mention's `block_refs` rows carry `created_version` 2, `document_indexed_versions` holds 2 and version 3 stands; the third must answer `409 EARLIER_VERSION_INDEX_OWED` with `Retry-After: 1` and leave no version 3, no block-index row and no event of the write; and no request may meet the pool's refusal of a second connection (`store.ErrNestedAcquire`), which each route's request meets wherever it pays inside its own transaction, since every route runs with the pool's transaction tracking on.
+Its second arm, a control, arms `paid-inside` for the edit's document and must fail at that refusal or at version 2's rows; its third, a control too, arms `gone-on` beside `failed-payment` and must fail at the refusal.
+The test logs the head, each route's answer and each assertion; one command runs all three arms:
+
+```sh
+go test -timeout 30m ./cmd/dispatch -run '^TestTheRoutesPayAnOwedVersionBeforeTheyWrite$' -count=1 -v
+```
 
 Three suites build only under a tag, and the commands above run none of them.
 A claim about two processes, or two builds, on one database needs evidence from them.
