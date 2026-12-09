@@ -66,6 +66,7 @@ SQL
 Run the way back of `20261207134404_check_state_serials` last.
 It drops the table and deletes the migration's row; the roll-forward creates it empty and resets the catch-up cursor again.
 A rollback that also drops the check states and their cursor runs the ways back of `20261207134403_check_states_seq` and `20261207134402_check_states` after these three, newest first.
+This release, which holds `20261207134404_check_state_serials`, `20261207134405_phase_verdict_gone` and `20261207134406_phase_return_to`, reaches main after the release of those two and after that of `20261208143936_step_commits`, despite its lower stamps, so a rollback that also runs the ways back of either release runs these three before them, as this order already puts them before those two; they drop `check_state_serials`, `phases.return_to`, `phases.states_serial` and the default of `phases.verdict`, rewrite only the `verdict` and handoff columns of tester rows of `phases` and the keys `head`, `waits_for`, `waiting`, `failing`, `step_verdict` and `verdict` of queued `notice` rows of `outbox`, and delete their own version rows, and touch no column, table or outbox key of the step-commits release.
 
 ```sh
 psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
