@@ -29,9 +29,9 @@ import (
 
 // fakeGitHub is an httptest stand-in for the GitHub App and REST APIs a read of a head calls,
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
-// token mint, and over them the three reads this package makes of a commit -- its check runs,
-// check suites and commit statuses -- each paged as GitHub pages them, each answered with an ETag
-// of its own, and each recorded with the route it was answered by.
+// token mint, the named-pull read, and the three reads this package makes of a commit -- its check
+// runs, check suites and commit statuses -- each paged as GitHub pages them, each answered with an
+// ETag of its own, and each recorded with the route it was answered by.
 //
 // Its ETag is a digest of the body the URL (path and query together) would answer with, so the
 // ETag of a URL changes exactly when a test changes what that URL answers, and a request whose
@@ -49,6 +49,9 @@ type fakeGitHub struct {
 	// is not always the full_name the answer gives: a repository read under a name it has been
 	// renamed from answers with the name GitHub gives it now.
 	repos map[string]fakeRepository
+	// pulls holds raw named-pull answers by "owner/repo#number". Raw bodies allow missing fields,
+	// wrong numbers and malformed JSON; answerStatus controls the status independently.
+	pulls map[string]string
 	// runs, suites and statuses are keyed by "owner/repo@sha".
 	runs     map[string][]object
 	suites   map[string][]object
@@ -81,6 +84,9 @@ type fakeGitHub struct {
 	// moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil calls
 	// nothing, and the answer waits for its caller's end.
 	stalled func()
+	// beforeAnswer lets a test hold an HTTP read while another real writer changes its evidence.
+	// serve copies it under mu and calls it without the lock.
+	beforeAnswer func(*http.Request)
 	// clock is the moment every reset the stand-in answers is stamped from (X-RateLimit-Reset),
 	// and the clock its client reads a limit's wait against (client), so the wait a client reads
 	// is exactly the one the stand-in names. It stands at harnessStart and no test moves it.
@@ -127,6 +133,7 @@ const (
 	installationRoute = "GET /repos/{owner}/{repo}/installation"
 	tokenRoute        = "POST /app/installations/{id}/access_tokens"
 	repositoryRoute   = "GET /repos/{owner}/{repo}"
+	pullRoute         = "GET /repos/{owner}/{repo}/pulls/{number}"
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
@@ -140,6 +147,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		installID: 1,
 		clock:     clocktest.New(harnessStart),
 		repos:     map[string]fakeRepository{},
+		pulls:     map[string]string{},
 		runs:      map[string][]object{},
 		suites:    map[string][]object{},
 		statuses:  map[string][]object{},
@@ -229,6 +237,18 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			return
 		}
 		f.answer(w, r, map[string]any{"full_name": repository.fullName, "id": repository.id})
+	})
+	f.mux.HandleFunc(pullRoute, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("owner") + "/" + r.PathValue("repo") + "#" + r.PathValue("number")
+		f.mu.Lock()
+		body, known := f.pulls[key]
+		f.mu.Unlock()
+		if !known {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
 	})
 	// The App's installations: the one that covers every repository the stand-in knows, and after
 	// it each suspended one (suspendInstallation). The list GET /app/installations answers under
@@ -369,7 +389,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	stalled := f.stalled
 	status := f.answerCodes[r.URL.Path]
 	countable := f.countable
+	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
+	if beforeAnswer != nil {
+		beforeAnswer(r)
+	}
 	if countable {
 		w.Header().Set("X-RateLimit-Resource", "core")
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))
@@ -510,6 +534,22 @@ func (f *fakeGitHub) setRepository(name, fullName string, id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.repos[name] = fakeRepository{fullName: fullName, id: id}
+}
+
+// setPull makes one named-pull read answer with these fields.
+func (f *fakeGitHub) setPull(repository string, number int64, state, sha string) {
+	f.t.Helper()
+	body, err := json.Marshal(object{"number": number, "state": state, "head": object{"sha": sha}})
+	if err != nil {
+		f.t.Fatalf("encode a named pull request: %v", err)
+	}
+	f.setPullBody(repository, number, string(body))
+}
+
+func (f *fakeGitHub) setPullBody(repository string, number int64, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pulls[repository+"#"+strconv.FormatInt(number, 10)] = body
 }
 
 // setCheckRuns makes the check runs of one commit exactly these, which changes the ETag of the

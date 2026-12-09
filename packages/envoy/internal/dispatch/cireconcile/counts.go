@@ -35,8 +35,7 @@ type counts struct {
 	gaveUp int
 	// waiting counts the heads the pass read whose record carries nothing after the read -- no
 	// webhook writes it, as for a fork's head, or it holds no check run -- which it left unread to
-	// read again (waits.go): after a wait beside a listener that marks records, and at the next pass
-	// beside the older listener. held counts the heads it left out of this pass because they wait
+	// read again (waits.go). held counts the heads it left out of this pass because they wait
 	// still.
 	waiting int
 	held    int

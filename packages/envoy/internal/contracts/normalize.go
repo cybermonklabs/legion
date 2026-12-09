@@ -178,13 +178,18 @@ type CIHead struct {
 // until Dispatch's CI reconcile has read it from GitHub; the KV revision of the request as the
 // reconcile read it, which its answer carries back (cistore.Writer.MarkVerified); the settlement
 // episode it asks for, the generation of the claim it was written for, which every rewrite of one
-// episode shares; and the identity of the bucket's stream the revision is of (its creation time in
-// Unix nanoseconds), since a revision compares only with revisions of the same stream.
+// episode shares; the identity of the bucket's stream the revision is of (its creation time in
+// Unix nanoseconds), since a revision compares only with revisions of the same stream; and the ID
+// of the claim the request was written for, which binds it to one incarnation of the head's
+// record, since a record deleted and created again gets a new claim ID. ClaimID is empty for a
+// request that names none, as a listener that mints no claim ID writes, and such a request is
+// never retired (cistore.Writer.RetireVerify).
 type CIVerifyRequest struct {
 	Head     CIHead
 	Revision uint64
 	Episode  uint64
 	Stream   int64
+	ClaimID  string
 }
 
 // CIReadRequest is one read request of the CI store: a head whose record the listener holds on a
