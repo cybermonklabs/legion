@@ -194,20 +194,23 @@ internal/sessionproxy and internal/shimwire) and of the
 `daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
 whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
 forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
-`legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
-daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
+`legs` unit): forced-order.sh runs
+`go test -tags odatrace -race ./internal/testnats/ ./internal/intake/` in the daemon module, in a
+copy of go.work with absolute `use` paths and nats-server replaced by a hooked
 copy in a new temporary directory. Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
 fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
-odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
-standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
-variant and test main included, 37 neither belong to nats-server nor import it: they and the race
-standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
-race build compiles 1,474 packages outside the standard library, so most of it is read by no host
-go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
-writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
+odatrace` at all, since it calls the hooks the patch adds). Of the 925 packages outside the
+standard library that
+`go list -race -tags odatrace -deps -test ./internal/testnats/ ./internal/intake/` names, test
+variants and test mains included, 897 neither belong to nats-server nor import it: they and the
+race standard library, with their vet facts, are what the reader takes from this fill, and all
+of them are in the five packages' race build (`go list -race -deps -test` of both). That race
+build compiles 1,481 packages outside the standard library, so about three in five of them are
+read by a host go. The test binaries are compiled and never run (`go test -c -o /dev/null` links
+each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images
+and a Postgres
 service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
 daemon-go, plugin-pack, step-models-chain and pi-legion run on ubuntu-24.04; their tests are
 Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's

@@ -4,6 +4,7 @@ go_library(
     name = "testnats",
     srcs = [
         "container.go",
+        "cutproxy.go",
         "inprocess.go",
         "leakcheck.go",
         "loopback.go",

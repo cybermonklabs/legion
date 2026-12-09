@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "answers.go",
         "daemon.go",
+        "daemon_generation.go",
         "lanes.go",
         "natsgrant.go",
     ],
@@ -25,6 +26,8 @@ go_test(
     srcs = [
         "answers_test.go",
         "connection_reach_live_test.go",
+        "daemon_generation_live_test.go",
+        "daemon_generation_test.go",
         "daemon_table_test.go",
         "daemon_test.go",
         "edge_selection_test.go",
