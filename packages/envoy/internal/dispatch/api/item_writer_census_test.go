@@ -94,8 +94,10 @@ var itemRowWriters = map[string]map[string]string{
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
 	"internal/dispatch/api/asks.go": {
-		"openAsk":   "the owner's lock (requireOpenOwnerStatus)",
-		"rewordAsk": "the ask's owner lock, taken before the document's (requireOpenOwner)",
+		"openAsk": "the owner's lock (requireOpenOwnerStatus)",
+		"writeAskEdit": "the ask's owner lock, which every caller takes before it reads the ask it " +
+			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
+			"person's Rewrite as it applies (applyAskRewrite, rewriteDecisionBlock)",
 	},
 	"internal/dispatch/api/broadcasts.go": {
 		"writeBroadcast": "none, and none to take: each copy is a direct message, whose " +
