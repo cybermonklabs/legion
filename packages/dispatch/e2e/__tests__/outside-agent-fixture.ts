@@ -1,8 +1,8 @@
 /** What the outside agent's acceptance test files share: where the legs are, the rows each prints,
  *  and the helpers that copy a leg, make a PATH of text tools, give a leg its HOME and TMPDIR,
  *  and read a TSV. It runs no leg and imports no `bounded-subprocess.ts`: each test file runs its
- *  legs itself, through `runBounded`, so `e2e/row-limits.ts` reads every row that waits for one.
- *  `textToolPath` can still run `mise which` through `hostTool`. Each helper that makes a
+ *  legs itself, through `runBounded`. `textToolPath` can still
+ *  run `mise which` through `hostTool`. Each helper that makes a
  *  directory takes the test file's own `scratch`, whose directories that file's hooks remove. */
 
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
