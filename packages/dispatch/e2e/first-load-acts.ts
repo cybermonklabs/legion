@@ -145,9 +145,6 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
                     `[data-testid="issue-pins"] [data-pin="ask:${seed.pinnedAsk}"]`,
                     FIRST_LOAD_WORDS.pinnedAsk
                   ),
-              view === "plan"
-                ? framePaint("[data-event-seq]", FIRST_LOAD_WORDS.pinnedAsk, [asks])
-                : heldPaint("[data-event-seq]", FIRST_LOAD_WORDS.pinnedAsk),
               framePaint("[data-event-seq]", FIRST_LOAD_WORDS.refused, [refused]),
             ],
             async press() {
@@ -171,7 +168,6 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
             async drawn() {
               await expect(marginShell(page)).toBeVisible();
               await expect(historyPanel(page)).toContainText(FIRST_LOAD_WORDS.history);
-              await expect(historyPanel(page)).toContainText(FIRST_LOAD_WORDS.pinnedAsk);
               await expect(historyPanel(page)).toContainText(FIRST_LOAD_WORDS.refused);
               await expect(page.getByTestId("issue-pins")).toContainText(
                 FIRST_LOAD_WORDS.pinnedAsk
@@ -255,7 +251,7 @@ function earlierAct(addressed = false): FirstLoadAct {
 function transitionNames(
   seed: FirstLoadSeed,
   to: "conversation" | "spec" | "verification" | "decisions"
-): string {
+): string[] {
   const root = `dispatch://${seed.key}`;
   const statements = [
     "r1",
@@ -276,34 +272,46 @@ function transitionNames(
   // addDocumentBlocks keeps the summary callout at /artifact/<slug>, unlike requirements.
   const summary = `${root}/artifact/${seed.specSlug}#b-summary`;
   const decisions = seed.decisions.map((id) => `${root}/spec#b-${id}`);
-  const asks = [`${root}/ask/${seed.answeredAskId}`, `${root}/ask/${seed.openQuestion.askId}`];
+  const asks = [
+    `${root}/ask/${seed.answeredAskId}`,
+    `${root}/ask/${seed.openQuestion.askId}`,
+    `${root}/ask/${seed.pinnedAsk}`,
+    `${root}/ask/${seed.specDecisionAskId}`,
+  ];
   if (to === "spec")
-    return namesPath([root, summary, ...statements, cited, `${root}/ask/${seed.answeredAskId}`]);
-  if (to === "verification") return namesPath([root, ...statements, cited]);
+    return [
+      namesPath([root, summary, ...statements, `${root}/ask/${seed.answeredAskId}`]),
+      namesPath([cited]),
+    ];
+  if (to === "verification") return [namesPath([root, ...statements]), namesPath([cited])];
   if (to === "decisions")
-    return namesPath([
+    return [
+      namesPath([
+        root,
+        ...decisions,
+        ...asks,
+        ...["r1", "r2", "r3", "r4", "r5", "r6", "r9"].map((id) => `${root}/spec#b-${id}`),
+      ]),
+    ];
+  return [
+    namesPath([
       root,
+      summary,
+      ...statements,
+      cited,
+      // Opening the waiting question also draws the answered ask's decision.
       ...decisions,
       ...asks,
-      ...["r1", "r2", "r3", "r4", "r5", "r6"].map((id) => `${root}/spec#b-${id}`),
-    ]);
-  return namesPath([
-    root,
-    summary,
-    ...statements,
-    cited,
-    // Opening the waiting question also draws the answered ask's decision.
-    ...decisions,
-    ...asks,
-    ...["c2", "c3", "c4", "c5"].map((id) => `${root}/artifact/${seed.verificationSlug}#b-${id}`),
-    // Task 2's needs chip names task 1, even though task 1's own row is folded away.
-    ...["t1", "t2", "t3", "t4", "t5", "t9"].map(
-      (id) => `${root}/artifact/${seed.planSlug}#b-${id}`
-    ),
-    ...seed.comments.threads.map((id) => `${root}/comment/${id}`),
-    `${root}/comment/${seed.comments.anchored}`,
-    `${root}/message/${seed.messages.root}`,
-  ]);
+      ...["c2", "c3", "c4", "c5"].map((id) => `${root}/artifact/${seed.verificationSlug}#b-${id}`),
+      // Task 2's needs chip names task 1, even though task 1's own row is folded away.
+      ...["t1", "t2", "t3", "t4", "t5", "t9"].map(
+        (id) => `${root}/artifact/${seed.planSlug}#b-${id}`
+      ),
+      ...seed.comments.threads.map((id) => `${root}/comment/${id}`),
+      `${root}/comment/${seed.comments.anchored}`,
+      `${root}/message/${seed.messages.root}`,
+    ]),
+  ];
 }
 
 function viewAct(
@@ -334,9 +342,11 @@ function viewAct(
         path: viewPath(seed.key, from),
         async ready() {
           const input = await viewControl(page, to);
+          const personCell = `[data-spec-cell][data-said="you"][data-spec-statements~="${seed.specSlug}#b-r9"]`;
+          const names = transitionNames(seed, to);
           const reads = [
             ...issueReads(seed.key, paths),
-            transitionNames(seed, to),
+            ...names,
             ...(to === "conversation"
               ? issueReads(seed.key, ["events?limit=1&order=desc&fields=marks"])
               : []),
@@ -358,7 +368,7 @@ function viewAct(
             to === "conversation"
               ? issueReads(seed.key, ["comments"])
               : to === "spec"
-                ? [transitionNames(seed, to)]
+                ? [names[0] ?? ""]
                 : to === "verification"
                   ? issueReads(seed.key, ["results?results=drawn"])
                   : issueReads(seed.key, ["asks?state=all"]);
@@ -371,8 +381,8 @@ function viewAct(
               ...(to === "spec"
                 ? [
                     framePaint(
-                      "[data-spec-body]",
-                      "Draw the tree from one read",
+                      `${personCell} [data-spec-quote]`,
+                      "“All of them.”",
                       issueReads(seed.key, ["asks?state=all"])
                     ),
                   ]
@@ -387,10 +397,20 @@ function viewAct(
                   .first()
               ).toBeVisible();
               await expect(page.locator("[data-issue-page]")).toContainText(text);
-              if (to === "spec")
+              if (to === "spec") {
                 await expect(page.locator("[data-spec-body]")).toContainText(
                   "Draw the tree from one read"
                 );
+                const cell = page.locator(personCell);
+                await expect(cell).toHaveCount(1);
+                await expect(cell).toHaveAttribute("data-decision-id", seed.specDecisionAskId);
+                await expect(cell.locator("[data-spec-quote]")).toBeVisible();
+                await expect(cell.locator("[data-spec-quote]")).toHaveText("“All of them.”");
+                await expect(cell.locator("[data-spec-whole]")).toHaveAttribute(
+                  "href",
+                  `/issues/${seed.key}/asks/${seed.specDecisionAskId}`
+                );
+              }
             },
           };
         },
@@ -415,11 +435,14 @@ const unfold: FirstLoadAct = {
         const parentFold = parent.locator("[data-node-bullet]");
         if ((await parentFold.getAttribute("aria-expanded")) === "false") await parentFold.click();
         const row = nodeRow(page, id).first();
+        const phone = (page.viewportSize()?.width ?? 1440) < 768;
+        if (phone && (await row.count()) === 0) {
+          await page.locator("[data-branch-more]").first().click();
+        }
         await expect(row).toBeVisible();
         const control = row.locator("[data-node-bullet]");
         await expect(control).toHaveAttribute("aria-expanded", "false");
         const read = `/api/v1/issues/${seed.key}/results?check=${seed.checks.passed}`;
-        const phone = (page.viewportSize()?.width ?? 1440) < 768;
         if (phone) {
           const before = watchApiRequests(page);
           await control.click();
@@ -744,10 +767,12 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
           let press: () => Promise<void>;
           let source: string;
           if (place === "history") {
+            const opening = watchApiRequests(page);
             await page.locator(detailControl).click();
             await expect(historyItem(page, seed.pinnedMessage)).toContainText(
               FIRST_LOAD_WORDS.pinnedMessage
             );
+            await expectLoadSettled(opening);
             const control = historyItem(page, seed.pinnedMessage).getByRole("button", {
               exact: true,
               name: "Reply",

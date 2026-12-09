@@ -4,6 +4,7 @@ import type { Browser, Page } from "@playwright/test";
 import { pinnedItemMarker } from "../web/src/features/issue/pins";
 import type { Preset } from "../web/src/features/issue-page/page-words";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createMessage,
@@ -18,7 +19,7 @@ import {
 import { connectedDot, paste, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
-import { asPlanner, HEAD_SHA, recorderActor } from "./issue-layout-seed-support";
+import { asPlanner, awaitBlockAsk, HEAD_SHA, recorderActor } from "./issue-layout-seed-support";
 import { checkText, planTaskText, requirementText } from "./issue-layout-seed-text";
 import { marginShell, presetChooser, presetMenuItem, presetToggle } from "./issue-page";
 import { settledState } from "./settled";
@@ -45,6 +46,7 @@ export const FIRST_LOAD_WORDS = {
 
 export interface FirstLoadSeed extends WholeIssueSeed {
   readonly specSlug: string;
+  readonly specDecisionAskId: string;
   readonly verificationSlug: string;
   readonly planSlug: string;
   readonly pinnedAsk: string;
@@ -74,6 +76,25 @@ function recordFixtureResult(key: string, check: string, observed: string) {
 /** Additive to seedWholeIssue. The canonical inventory deliberately uses seedWholeIssue itself. */
 export async function seedFirstLoad(): Promise<FirstLoadSeed> {
   const seed = await seedWholeIssue();
+  await editArtifact(
+    seed.specArtifactId,
+    {
+      ops: [
+        {
+          op: "insert",
+          after: "end",
+          markdown: `:::ask{#q-first-load urgency="high" shaped="dispatch://${seed.key}/spec#b-r9"}\nWhich addresses must the new page still answer?\n:::\n`,
+        },
+      ],
+    },
+    asPlanner
+  );
+  const specDecisionAskId = await awaitBlockAsk(seed.key, "q-first-load");
+  await answerAsk(specDecisionAskId, {
+    expected_edited_at: null,
+    selected: [],
+    text: "All of them.",
+  });
   const issue = await getIssue(seed.key);
   const repository = issue.repo ?? "";
   if (repository === "")
@@ -123,6 +144,7 @@ export async function seedFirstLoad(): Promise<FirstLoadSeed> {
   return {
     ...seed,
     specSlug: artifactSlug(seed.specArtifactId),
+    specDecisionAskId,
     verificationSlug: artifactSlug(seed.verificationArtifactId),
     planSlug: artifactSlug(seed.planArtifactId),
     pinnedAsk: ask.id,

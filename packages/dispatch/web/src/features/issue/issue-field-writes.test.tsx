@@ -1,4 +1,5 @@
 import { expect, jest, mock, spyOn, test } from "bun:test";
+import type { IssueBriefDetail } from "@legion/contracts";
 import { focusManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -1689,6 +1690,54 @@ test("a refused priority pick with no newer live pick puts back the confirmed pr
     patchIssue.mockRestore();
   }
 });
+
+test.each(["detail", "list", "Inbox", "brief"] as const)(
+  "a refused priority pick restores the %s cache value with a retained brief",
+  async (source) => {
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
+    const briefKey = ["issue", issue.key, "brief"] as const;
+    const client = signedInHolding([
+      briefKey,
+      { ...details, artifacts: [], priority: 3 } satisfies IssueBriefDetail,
+    ]);
+    if (source === "detail") client.setQueryData(detailKey, { ...details, priority: 1 });
+    if (source === "detail" || source === "list")
+      client.setQueryData(listKey, [{ ...summary, priority: source === "detail" ? 2 : 1 }]);
+    if (source !== "brief")
+      client.setQueryData(inboxKey, [{ ...inboxRow, priority: source === "Inbox" ? 1 : 0 }]);
+    const expected = source === "brief" ? 3 : 1;
+    const picker = renderHook(() => useIssueFieldWrite(issue.key, "priority", expected), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    try {
+      await act(async () => {
+        picker.result.current.submit(0);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
+      expect(client.getQueryData<IssueBriefDetail>(briefKey)?.priority).toBe(0);
+      await act(async () => {
+        save.reject(closed());
+        await save.promise.catch(() => undefined);
+      });
+      await waitFor(() => expect(picker.result.current.failed).toBe(true));
+      expect(picker.result.current.retry).toBeDefined();
+      expect(client.getQueryData<IssueBriefDetail>(briefKey)?.priority).toBe(expected);
+      expect(cachedPriorities(client)).toEqual({
+        detail: source === "detail" ? 1 : undefined,
+        inbox: source === "brief" ? undefined : 1,
+        list: source === "detail" || source === "list" ? 1 : undefined,
+      });
+    } finally {
+      picker.unmount();
+      client.clear();
+      patchIssue.mockRestore();
+    }
+  }
+);
 
 // Case 1 of the roll-back row, the sequence that tells the value Dispatch last confirmed from the
 // value before a pick: P1 goes out, P2 waits behind it, P1 is refused while P2 is live, then P2 is

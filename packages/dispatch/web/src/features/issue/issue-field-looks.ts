@@ -201,21 +201,19 @@ function listedIssue(client: QueryClient, issueKey: string): IssueSummary | unde
   return undefined;
 }
 
-/** How `field` of `issueKey` shows in the client's caches now - its detail, else its brief read
- *  (`issueBriefQuery`), else its row of a list of issues, else an Inbox
- *  row of it - or undefined where none holds the issue. */
+/** How `field` of `issueKey` shows in the client's caches now - its detail, else its row of a
+ *  list of issues, else an Inbox row of it, with its brief read (`issueBriefQuery`) used only
+ *  where none of those carries the field. Undefined where none does. */
 export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
   const issue =
-    client.getQueryData<IssueDetails>(["issue", issueKey]) ??
-    client.getQueryData<IssueBriefDetail>(["issue", issueKey, "brief"]) ??
-    listedIssue(client, issueKey);
-  return lookOf(
-    field,
-    issue,
-    inboxRows(client).filter((row) => row.issue_key === issueKey)
+    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
+  const rows = inboxRows(client).filter((row) => row.issue_key === issueKey);
+  return (
+    lookOf(field, issue, rows) ??
+    lookOf(field, client.getQueryData<IssueBriefDetail>(["issue", issueKey, "brief"]), rows)
   );
 }
 

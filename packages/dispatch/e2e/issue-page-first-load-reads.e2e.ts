@@ -86,8 +86,8 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
       `${root}/comment/${seed.comments.anchored}`,
       `${root}/message/${seed.messages.root}`,
     ],
-    spec: [root, summary, ...requirements, cited, `${root}/ask/${seed.answeredAskId}`],
-    verification: [root, ...requirements, cited],
+    spec: [root, summary, ...requirements, `${root}/ask/${seed.answeredAskId}`],
+    verification: [root, ...requirements],
     plan: [root, ...allTasks, ...["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"].map(statement)],
     decisions: [
       root,
@@ -134,11 +134,14 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
       `GET /api/v1/issues/${key}/results?check_words=none&results=standing`,
       `GET /api/v1/issues/${key}/asks?state=all`,
       `GET /api/v1/issues/${key}/coverage?words=none`,
+      // Wordless coverage discovers citations inside requirement bodies on a second names read.
+      `GET ${namesPath([cited])}`,
     ],
     verification: [
       `GET /api/v1/issues/${key}/results?results=drawn`,
       `GET /api/v1/issues/${key}/asks?state=all&words=none`,
       `GET /api/v1/issues/${key}/coverage?words=none`,
+      `GET ${namesPath([cited])}`,
       // Verification's Author uses useAgentText's cached titles, not AgentName's registry read.
     ],
     plan: [
@@ -396,8 +399,9 @@ test("Conversation draws the cited document's own name from the issue read witho
   await gotoIssue(page, viewPath(seed.key, "conversation"));
   const row = nodeRow(page, blockNode(spec.slug, seed.documents.citingBlock)).first();
   await expect(row).toBeVisible();
-  await row.click();
-  await expect(page.locator("[data-issue-page]")).toContainText("notes.md");
+  await expect(
+    row.locator(`a[href="/issues/${seed.key}/artifacts/${seed.documents.cited}"]`).first()
+  ).toBeVisible();
   await expectLoadSettled(traffic);
   expect(traffic.requests.map(({ path }) => path)).toContain(
     `/api/v1/issues/${seed.key}?artifacts=brief`
@@ -497,7 +501,6 @@ test("after new-page narrowed answers, today's page sends its defaults and draws
     `/api/v1/issues/${seed.key}/coverage`,
     `/api/v1/issues/${seed.key}/asks?state=all`,
     `/api/v1/issues/${seed.key}/comments`,
-    `/api/v1/issues/${seed.key}/messages`,
     "/api/v1/agents",
   ])
     expect(paths).toContain(path);
@@ -512,6 +515,11 @@ test("after new-page narrowed answers, today's page sends its defaults and draws
   await expect(page.locator("body")).toContainText(
     "The newest result remains drawn before earlier results open."
   );
+  await page.getByRole("tab", { name: "Conversation", exact: true }).click();
+  await expectLoadSettled(traffic);
+  expect(
+    traffic.requests.filter(({ method }) => method === "GET").map(({ path }) => path)
+  ).toContain(`/api/v1/issues/${seed.key}/messages`);
 });
 
 // SLOW(>=2s): holds real answers, drops them to exercise failure, then retries the real route.

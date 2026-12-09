@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import type { IssueCoverageWordsOmitted } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -1021,6 +1022,93 @@ test("a published name of an ask is its citation, never its question's markdown"
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+test("Spec keeps a wordless requirement's full words, citations and document chip from its canonical reference", async () => {
+  const spec = issueDocument("artifact-spec", "spec-md", { primary: true });
+  const notes = issueDocument("artifact-notes", "notes-md");
+  const ownIssue: IssueDetails = {
+    ...issue,
+    artifacts: [spec, notes],
+    plan_artifact_id: "",
+    primary_artifact_id: spec.id,
+  };
+  const reference = `dispatch://${KEY}/spec#b-r1`;
+  const document = `dispatch://${KEY}/artifact/${notes.slug}`;
+  const opening = "The requirement keeps every word of its complete reading. ".repeat(12);
+  const words = `${opening}The last sentence cites the measurements.`;
+  const reading: DisplayTree = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: `${opening}The last sentence cites ` },
+          {
+            type: "text",
+            text: "the measurements",
+            marks: [{ type: "link", attrs: { href: document } }],
+          },
+          { type: "text", text: "." },
+        ],
+      },
+    ],
+  };
+  const coverage: IssueCoverageWordsOmitted = {
+    gaps: [],
+    has_plan: false,
+    issue: KEY,
+    requirements: [
+      { block_id: "r1", checks: 0, gaps: [], plan_tasks: 0, ref: reference, words_omitted: true },
+    ],
+    spec_artifact_id: spec.id,
+  };
+  const treeReads = spyTreeReads();
+  treeReads.coverageWithoutWords.mockResolvedValue(coverage);
+  const own = [
+    spyOn(api, "getArtifactBlocks").mockResolvedValue([
+      { ...task, id: "r1", token: "r1", type: "requirement" },
+    ]),
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+      targets: namedTargets(refs).targets.map((target) =>
+        target.ref === reference
+          ? { ...target, name: opening.slice(0, 480), text_tree: reading }
+          : target
+      ),
+    })),
+  ];
+  const address: ReadsAddress = {
+    filter: "",
+    item: undefined,
+    preset: "spec",
+    target: undefined,
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const view = renderHook(() => useViewTree(ownIssue, useViewReads(ownIssue, address)), {
+    wrapper,
+  });
+  try {
+    expect(opening.length).toBeGreaterThan(480);
+    await waitFor(() => expect(view.result.current.namesHeld).toBe(true));
+    const requirement = nodesInOrder(view.result.current.root).find(
+      (node) => node.id === "spec-md#b-r1"
+    );
+    expect(requirement?.text).toBe(words);
+    expect(requirement?.tree).toEqual(reading);
+    expect(requirement?.reference).toBe(reference);
+    expect(
+      requirement?.chips.map((chip) => ({ name: chip.reading?.chipWord, ref: chip.ref }))
+    ).toEqual([{ name: NODE_TYPE_NAMES.document, ref: document }]);
+  } finally {
+    view.unmount();
+    client.clear();
+    treeReads.restore();
+    for (const read of own) read.mockRestore();
   }
 });
 
