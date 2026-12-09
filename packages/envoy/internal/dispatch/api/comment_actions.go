@@ -615,6 +615,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
+					endBeforeLostEditRefusal(r.Context(), markErr, tx, ledger)
 					s.writeHandlerError(w, r, markErr)
 					return
 				}
