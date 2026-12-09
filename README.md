@@ -143,7 +143,7 @@ You need Bun at the version `.bun-version` pins, Go at the minimum version `go.w
 Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
 The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
-`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
+`packages/envoy`, `packages/envoy/infra` and `tools/`,
 so each resolves the same version of every module it shares with another. Its `replace` holds
 `github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
 (`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
@@ -172,7 +172,6 @@ bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or h
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
 bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
-go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
@@ -192,10 +191,9 @@ set, to CI. It names no other whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
 place of those heavy runs to the project's deployment instructions. These whole runs leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
-back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
-jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
-touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
-in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
+back, in the merge queue. CI runs the lanes of `packages/dispatch`'s `test` script as targets of
+`packages/dispatch/BUILD.bazel` in its shard jobs, which start a Postgres and hand its address to
+each test as `LEGION_TEST_PG_DSN` (`.bazelrc`'s ci configuration). Where the project's deployment instructions
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 

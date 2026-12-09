@@ -1,3 +1,6 @@
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/sh:defs.bzl", "step_test")
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -6,6 +9,187 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
+)
+
+# The steps of ci.yaml's formal-models job, each a test (the formal-models pattern sets of
+# .github/ci/configurations.json, which every run but a formal-models-deep dispatch requests):
+# models.sh runs the models command from the checkout. Its data is what that command reads, so a
+# change to any of it gives the target a new key:
+# - the command, built from the tools module's sources, and this package's tree: the manifest, each
+#   Quint model's directory and models.sh;
+# - every model's manifest-validation inputs, since the command validates the whole manifest, fault
+#   patches applied with git apply --check among it, before it does anything else: the airlock's
+#   directory, its code, its seeds and its fault patches (proxyrules' tree), the code paths fold
+#   and fixturelock, the airlock's axioms script, and the workspace's and each member's module
+#   files (//:go_work), which the Go SDK's `go mod edit` and `go work edit` read; the
+#   step-transitive-reads case of .github/scripts/ci-bazel-jobs.test.sh holds this list, as
+#   validate_test's data, to the paths the command's verb reads prints for each model, by the rule
+#   of each path's role;
+# - for a run, the installer and its pins, which it runs for a Quint model and copies into each Go
+#   tree, and the tools the run takes from the target and not the runner: Quint and its evaluator,
+#   with the Java runtime and Apalache for TLC, laid out as install-model-tools installs them, and
+#   Lean's lake;
+# - for a leg, the Go comparison's package and every package of this repository it imports. The
+#   command copies the other files of the workspace's members into each Go tree too, which no
+#   check reads. The airlock's leg fuzzes from the corpus @airlock_fuzz_corpus copies in.
+# They run from the checkout (no-sandbox) as the job's steps did, and they are manual, so a wildcard
+# runs none of them: a configuration names each.
+_MODELS_DATA = [
+    "models.sh",
+    ":tree",
+    "//:go_work",
+    "//packages/envoy/internal/cipher/proxyrules:tree",
+    "//packages/envoy/internal/fold:tree",
+    "//packages/envoy/modelreplay/fixturelock:tree",
+    "//packages/envoy/scripts:airlock-lean-axioms.sh",
+    "//tools/models/cmd/models",
+]
+
+_MODELS_ENV = {"MODELS_COMMAND": "$(rlocationpath //tools/models/cmd/models)"}
+
+_INSTALLER = [
+    "//:.github/ci-tools.yaml",
+    "//.github/actions/install-model-tools:all_files",
+    "//.github/scripts:ci-tools.sh",
+]
+
+_QUINT = [
+    "@quint//:root",
+    "@quint_evaluator//:root",
+]
+
+_QUINT_ENV = {
+    "MODELS_QUINT_EVALUATOR_ROOT": "$(rlocationpath @quint_evaluator//:root)",
+    "MODELS_QUINT_ROOT": "$(rlocationpath @quint//:root)",
+}
+
+# A leg runs alone (exclusive), as each leg had a runner of its own: its limit is measured against
+# a machine no other test shares. The go of the Go SDK each target holds needs the job's module
+# cache, and the proxy for a module it lacks (requires-network).
+_LEG_TAGS = [
+    "exclusive",
+    "manual",
+    "no-sandbox",
+    "requires-network",
+]
+
+# `models validate`: the manifest, its paths and declarations, its bounds, and that each fault
+# patch applies to the files it names.
+# keep
+step_test(
+    name = "validate_test",
+    timeout = "moderate",
+    command = [
+        "bash",
+        "tests/models/models.sh",
+        "validate",
+    ],
+    data = _MODELS_DATA,
+    env = _MODELS_ENV,
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = ["go"],
+)
+
+# The fixture's simulation with the seed, the samples and the steps a pod runs it with, and no Java.
+# keep
+step_test(
+    name = "fixture_sim_test",
+    timeout = "moderate",
+    command = [
+        "bash",
+        "tests/models/models.sh",
+        "run",
+        "fixture",
+        "--depth",
+        "sim",
+        "--seed",
+        "0x51a7",
+        "--samples",
+        "10000",
+        "--steps",
+        "12",
+    ],
+    data = _MODELS_DATA + _INSTALLER + _QUINT,
+    env = _MODELS_ENV | _QUINT_ENV,
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = ["go"],
+)
+
+# The fixture's Go comparison: fixturelock and modelreplay, which its test imports, with their
+# imports.
+go_srcs(
+    name = "fixture_go_srcs",
+    deps = [
+        "//packages/envoy/modelreplay",
+        "//packages/envoy/modelreplay/fixturelock",
+    ],
+)
+
+# The fixture's leg at the depth ci, whose exhaustive stage runs TLC (MODELS_JAVA=1), as the leg did
+# on its runner.
+# keep
+step_test(
+    name = "fixture_ci_test",
+    timeout = "long",
+    command = [
+        "bash",
+        "tests/models/models.sh",
+        "run",
+        "fixture",
+        "--depth",
+        "ci",
+        "--enforce-limit",
+        "--report",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/fixture.jsonl",
+        "--summary",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/fixture.md",
+    ],
+    data = _MODELS_DATA + _INSTALLER + _QUINT + [
+        ":fixture_go_srcs",
+        "@apalache//:root",
+        "@temurin_jre//:root",
+    ],
+    env = _MODELS_ENV | _QUINT_ENV | {
+        "MODELS_APALACHE_ROOT": "$(rlocationpath @apalache//:root)",
+        "MODELS_JAVA": "1",
+        "MODELS_JRE_ROOT": "$(rlocationpath @temurin_jre//:root)",
+    },
+    tags = _LEG_TAGS,
+    tools = ["go"],
+)
+
+# The airlock's leg at the depth ci. Its Go comparison is proxyrules and fold, which it imports;
+# both trees are in _MODELS_DATA.
+# keep
+step_test(
+    name = "airlock_ci_test",
+    timeout = "long",
+    command = [
+        "bash",
+        "tests/models/models.sh",
+        "run",
+        "airlock",
+        "--depth",
+        "ci",
+        "--enforce-limit",
+        "--report",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/airlock.jsonl",
+        "--summary",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/airlock.md",
+    ],
+    data = _MODELS_DATA + _INSTALLER + ["@airlock_fuzz_corpus//:root"],
+    env = _MODELS_ENV | {"MODELS_FUZZ_CORPUS": "$(rlocationpath @airlock_fuzz_corpus//:root)"},
+    tags = _LEG_TAGS,
+    tools = [
+        "go",
+        "lean",
     ],
 )
 

@@ -7,14 +7,21 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_deps install_fields.json, or -> <directory> [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
-#   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
-#                         command (one `bun test`, or a `bun run` of a script that is one `bun
-#                         test`: Bun gives the flags to the script's last command), as
-#                         .github/scripts/bun_test_run.py appends it in CI's steps today
+#   --junit               run the command (one `bun test`, or a `bun run` of a script that is one
+#                         `bun test`) under .github/scripts/bun_test_run.py, which appends Bun's
+#                         JUnit reporter (Bun gives the flags to a script's last command), exits
+#                         with Bun's status where Bun exits non-zero, and where Bun exits 0 exits
+#                         1 when the run breaks a clause of .github/scripts/bun_test_record.py's
+#                         rule: no report (Bun 1.4.4 writes none after a test calls process.exit),
+#                         a report that is not whole, or a hook or worker entry that failed. The
+#                         runner exits with the wrapper's status, and copies the report Bun wrote
+#                         to Bazel's $XML_OUTPUT_FILE: where the wrapper exited 0, it exits 1 when
+#                         that report is missing or the copy fails.
+#                         The target holds the two scripts (//bazel/bun:bun_test_run).
 #   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
 #   --checkout            run in the checkout itself, with no copy and no install: for a target
 #                         tagged no-sandbox that reads git's index of the whole tree (its data is
@@ -32,7 +39,7 @@
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
-deps_manifest=$2
+deps_fields=$2
 directory=$3
 shift 3
 junit=false
@@ -55,12 +62,25 @@ done
 shift
 
 if [ "$checkout" = true ]; then
-  [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
+  [ "$deps_fields" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   ws=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
   cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  # A workspace manifest the target holds only through its read fields
+  # (bun_manifest_fields of bazel/bun/defs.bzl: package_fields.json beside the package.json it is
+  # written from) takes that manifest's place, where bun install's links, Bun's resolution and
+  # bundler, tsc and the dashboard's notices read it. Where the target holds the manifest whole
+  # (its own workspace's, or one WHOLE_MANIFEST_READS of .github/scripts/ci-bazel-jobs.test.sh
+  # names), the whole one stays.
+  while IFS= read -r -d '' fields; do
+    if [ -e "${fields%/*}/package.json" ]; then
+      rm -f -- "$fields"
+    else
+      mv -- "$fields" "${fields%/*}/package.json"
+    fi
+  done < <(find "$ws" -name package_fields.json -type f -print0)
 fi
 
 if [ "$git_index" = true ]; then
@@ -74,12 +94,12 @@ if [ "$git_index" = true ]; then
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi
 
-# node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
-# the store (node_modules/.bun) reach the install through the one link below, and the links of
-# workspace packages land on the copy, which holds a workspace's files only where the target
-# declares them.
-if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
+# Extract only the declared install archive into this test's own directory.
+# Store links stay relative, and workspace links land on the target's declared workspace copy.
+if [ "$deps_fields" != - ]; then
+  deps="$TEST_TMPDIR/bun-install"
+  mkdir -p "$deps"
+  tar -xf "$TEST_SRCDIR/${deps_fields%/*}/install.tar" -C "$deps"
   mkdir -p "$ws/node_modules"
   if [ "$store_in_copy" = true ]; then
     cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {
@@ -142,14 +162,36 @@ if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
 fi
 
 command=("$@")
-[ "${command[0]}" = bun ] && command[0]=$bun
-if [ "$junit" = true ]; then
-  command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
-fi
-
 cd "$ws/$directory"
 status=0
-"${command[@]}" || status=$?
+if [ "$junit" = true ]; then
+  # The wrapper and the module of the rule it imports from beside it are the copy's real files
+  # (the checkout's, with --checkout), not links into the checkout. The command's first word stays
+  # `bun`, the one word the wrapper takes there, and the wrapper starts it by name, which PATH
+  # resolves to the pinned Bun. The wrapper writes its record under RUNNER_TEMP, at the working
+  # directory's path from GITHUB_WORKSPACE, and refuses a record another run left there: so
+  # RUNNER_TEMP is a new directory of this run's own, outside the copy (and its git index) and
+  # outside TMPDIR, which --tmpdir-left-empty reads.
+  runner_temp=$(mktemp -d "$TEST_TMPDIR/runner-temp.XXXXXX")
+  # The run's name, which the wrapper takes first and which names its report.
+  name='test'
+  GITHUB_WORKSPACE=$ws RUNNER_TEMP=$runner_temp \
+    python3 "$ws/.github/scripts/bun_test_run.py" "$name" "${command[@]}" || status=$?
+  # The wrapper exits 0 only where Bun wrote the report, so a report the runner does not find
+  # there, or cannot copy, fails the target. The path holds a copy of
+  # .github/scripts/bun_test_record.py's REPORTS_DIR and REPORT, which the runner's cases of
+  # .github/scripts/bun_test_reports.test.sh hold to the wrapper's.
+  report=$runner_temp/bun-test-reports/$directory/$name.xml
+  if [ -f "$report" ]; then
+    cp -- "$report" "$XML_OUTPUT_FILE" || [ "$status" -ne 0 ] || status=1
+  elif [ "$status" -eq 0 ]; then
+    echo "runner.sh: bun_test_run.py exited 0, and its report is not at $report" >&2
+    status=1
+  fi
+else
+  [ "${command[0]}" = bun ] && command[0]=$bun
+  "${command[@]}" || status=$?
+fi
 
 if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
   echo "runner.sh: the command left these in its TMPDIR ($TMPDIR):" >&2

@@ -4,8 +4,7 @@ of the first list is in the second (the check that no test is lost when the jobs
 through Bazel).
 
     coverage-list.py --from-run <dir> [--root <checkout>]
-    coverage-list.py --from-bep <dir> [--root <checkout>] [--units <file>]
-    coverage-list.py --from-graph [--root <checkout>] [--units <file>]
+    coverage-list.py --from-graph [--root <checkout>]
     coverage-list.py --compare <run list> <head list> [--root <checkout>]
 
 Each list is one test a line, four tab-separated fields: its kind, the test, where it ran or is
@@ -21,12 +20,11 @@ held, and a detail. A test is, by kind:
 
 In a run's list the third field is the ci.yaml job id of the job that ran the test, and the fourth
 the job's name or the file that recorded the test. In the head's list the third field is the
-`<job>/<unit>` that runs the target
-(.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel), or the job id
-of a job that runs in every merge group, and the fourth the target's label; a `job` line names
-each job of the head's ci.yaml that
-runs in a merge group, with why (its units, or the class ci-ok-classes.jq reads off its if:). A test
-target that no unit names runs in no job: --from-graph lists it on a `target` line, and each test it
+`<job>/<unit>` that the `from` of a pattern set of the head's .github/ci/configurations.json names
+for the set that holds the target, or the job id of a job that runs in every merge group, and the
+fourth the target's label; a `job` line names each job of the head's ci.yaml that runs in a merge
+group, with why (its units, or the class ci-ok-classes.jq reads off its if:). A test target that
+no pattern set holds runs in no job: --from-graph lists it on a `target` line, and each test it
 holds, with `no-unit` as the third field, which holds nothing in --compare.
 
 --from-run <dir>: the run's list, from what `gh run download` and `gh api` put in <dir> (the five
@@ -94,21 +92,14 @@ output shapes of the CI before Bazel chose the jobs' work):
       A harness the pool's entries name, or a file a report names, keeps that record's line.
   It exits 1, after the list, when a record is unreadable.
 
---from-bep <dir>: the head's list from a run under Bazel, from what `gh run download -p
-'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<unit>-<leg>/bep.json that
-.github/actions/bazel-test wrote, its job and unit read against the units (a job id and a unit
-name both hold dashes). Its testResult events are the targets the leg ran; its canonical command
-line, which holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`),
-says the tags and race those Go targets ran under. The tests each target holds are read from the
-head's graph, as --from-graph reads them (`bazel query` of those labels).
-
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
-'tests("//...")'` (each test target's srcs, data and args) and `bazel/bazel-select.sh units`, the
-first job's reader of the units (the patterns of each, read as bazel test reads them, and the flags
-of each bazel-test step that runs it). A target holds, by its rule:
-  go_test              its package, under each tag set and race flag a step of its unit gives it
-                       (the configurations of .bazelrc its --config flags name, --config=ci among
-                       them);
+'tests("//...")'` (each test target's srcs, data and args) and each pattern set of the head's
+.github/ci/configurations.json (bazel_patterns.pattern_sets: its patterns, read as bazel test
+reads them, under the `<job>/<unit>` its `from` names, and the flags of the configuration that
+holds it). A target holds, by its rule:
+  go_test              its package, under the tag set and race flag the flags of each
+                       configuration whose pattern set holds it give it (the configurations of
+                       .bazelrc its --config flags name, --config=ci among them);
   bun_test             (bazel/bun/runner.sh with --junit) the test files of its data its `bun test`
                        picks, as bun does: the words after `bun test`, through the package.json
                        script `bun run <script>` runs, are path filters from its directory;
@@ -122,17 +113,11 @@ of each bazel-test step that runs it). A target holds, by its rule:
                        command's words name from <dir>;
   job-steps.sh         each test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
-and any test target, each lean_exe and lean_lib of a lakefile in its data.
-Jobs in ci-ok's always_run class and native fallbacks from ci_ok_classes.native_fallbacks
-also hold the tests their native steps run.
-Only native execution units count here, not modelled siblings in the same reusable workflow.
-Native Go-leg commands run their real go_legs.py lister for every static leg, with the command's
-build flags; this includes packages the lister assigns to the last leg at run time.
-Native Bun commands use their package.json script and path filters.
-A native Playwright script runs `bun run <script> --list --reporter=json` to read its files and
-projects from Playwright itself, listed as `browser` tests.
-Pull-request-only fallbacks are labelled as such, not described as merge-group execution.
---units reads the units from a file of `bazel/bazel-select.sh units` instead.
+and any test target, each lean_exe and lean_lib of a lakefile in its data. With them, each job
+that runs in every merge group (always_run of ci-ok-classes.jq) holds each test file its steps'
+run: lines name (a word that is a file of the checkout, from the step's working-directory or the
+root). It exits 2 when the configurations file cannot be read, or a pattern set's `from` is no
+`<job>/<unit>` or its patterns name no target.
 
 --compare <run list> <head list>: each test of the run, one a line: `held` with the head's holders
 (`<job>/<unit> <label>`, or the job), `deleted` with the reason, where the head has no such file,
@@ -157,14 +142,13 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
 from fnmatch import fnmatch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent / ".github" / "scripts")]
+sys.path.insert(0, str(HERE))
 import bazel_patterns  # noqa: E402  (beside this script)
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
 
@@ -193,9 +177,8 @@ RUNNER_STEP = re.compile(
     r"|Run [\w.-]+/[\w./-]+@\S+|Run \./\.github/actions/\S+"
 )
 
-# rules_go's race and tags build settings, as .bazelrc writes them (`--@rules_go//...`) and as a
-# BEP file's canonical command line does (`--@@rules_go+//...=true`).
-GO_SETTING = re.compile(r"--@@?rules_go\+?//go/config:(race|tags)(?:=(.*))?")
+# rules_go's race and tags build settings, as .bazelrc writes them (`--@rules_go//...`).
+GO_SETTING = re.compile(r"--@rules_go//go/config:(race|tags)(?:=(.*))?")
 BUN_RUNNER = "//bazel/bun:runner.sh"
 PYTHON_UNITTEST = "//bazel/sh:python-unittest.sh"
 HARNESS_RUNNER = "//bazel/sh:harness.sh"
@@ -310,7 +293,6 @@ class Checkout:
         self._declarations = {}
         self._rc = None
         self._libs = None
-        self._native = {}
 
     def files(self):
         """Every file under the root but the ones no test is (.git, .jj, node_modules, .lake), as
@@ -408,7 +390,7 @@ class Checkout:
 
     def expand(self, flags):
         """The options a test command with these flags reads: the lines of no config, then
-        --config=ci's (bazel-test always passes it) and each --config's in its place."""
+        --config=ci's (bazel-shards passes it to each command) and each --config's in its place."""
         out = []
         seen = set()
 
@@ -876,7 +858,7 @@ def from_run(directory, checkout):
     return listing
 
 
-# ------------------------------------------------------------------- --from-graph, --from-bep
+# ------------------------------------------------------------------------------- --from-graph
 
 
 def query_rules(text):
@@ -898,13 +880,19 @@ def query_rules(text):
     return rules
 
 
-def load_units(checkout, units_file):
-    if units_file:
-        return json.loads(Path(units_file).read_text())
+def load_units(checkout):
+    """{job: {unit: [(patterns, flags), ...]}}: each pattern set of the checkout's
+    .github/ci/configurations.json (bazel_patterns.pattern_sets), under the `<job>/<unit>` its
+    `from` names, with the flags of the configuration that holds it. One unit may name sets of
+    several configurations, each run under its own flags."""
     try:
-        return bazel_patterns.read_units(cwd=checkout.root)
-    except bazel_patterns.UnitsFailed as error:
-        raise Failed(f"bazel/bazel-select.sh units failed: {error.stderr.strip()[-500:]}") from error
+        found = bazel_patterns.pattern_sets(checkout.root)
+    except bazel_patterns.ConfigurationsFailed as error:
+        raise Failed(str(error)) from error
+    units = {}
+    for job, unit, patterns, configuration in found:
+        units.setdefault(job, {}).setdefault(unit, []).append((patterns, configuration.get("flags") or []))
+    return units
 
 
 def file_kind(path):
@@ -912,27 +900,10 @@ def file_kind(path):
     return "bun" if BUN_FILE.search(path) else "harness"
 
 
-def unit_modes(checkout, entry):
-    """The (tags, race) of each bazel-test step that runs the unit, read through .bazelrc."""
-    modes = set()
-    for run in entry.get("runs", []):
-        for step in run.get("steps", []):
-            modes.add(go_mode(checkout.expand(step.get("flags", []))))
-    return modes or {go_mode(checkout.expand([]))}
-
-
-def checkout_command(rule):
-    """The (directory, command) of a step_test's checkout runner, or None for another rule: the
-    words after `--` as Bazel splits a test's args, as a Bourne shell does (step_test quotes each
-    word)."""
-    args = rule["args"]
-    if rule["srcs"] != [CHECKOUT_RUNNER] or args[:1] != ["--in"] or len(args) < 3 or "--" not in args:
-        return None
-    try:
-        command = tuple(token for word in args[args.index("--") + 1:] for token in shlex.split(word))
-    except ValueError as error:
-        raise Failed(f"step_test args {args} do not split as a shell's words: {error}") from error
-    return os.path.normpath(args[1]), command
+def set_mode(checkout, flags):
+    """The (tags, race) a configuration with these flags runs its Go targets under, read through
+    .bazelrc."""
+    return go_mode(checkout.expand(flags))
 
 
 def holds(label, rule, modes, checkout):
@@ -966,7 +937,8 @@ def holds(label, rule, modes, checkout):
             held.add((file_kind(rest[0]), os.path.normpath(rest[0])))
             held |= {("go-run", package) for package in harness_go_packages(checkout, rest[1:])}
     elif srcs == [CHECKOUT_RUNNER]:
-        directory, command = checkout_command(rule) or (".", ())
+        directory = args[1] if len(args) > 1 else "."
+        command = args[args.index("--") + 1:] if "--" in args else []
         for word in command:
             try:
                 tokens = shlex.split(word)
@@ -1064,117 +1036,11 @@ def harness_go_packages(checkout, args):
     return packages
 
 
-def native_command(checkout, command, directory):
-    """Run a native framework's inventory command, never its test execution."""
-    key = (directory, tuple(command))
-    if key in checkout._native:
-        return checkout._native[key]
-    try:
-        done = subprocess.run(command, cwd=checkout.root / directory, capture_output=True, text=True)
-    except OSError as error:
-        raise Failed(f"native inventory {shlex.join(command)} in {directory}: {error}") from error
-    if done.returncode:
-        raise Failed(f"native inventory {shlex.join(command)} in {directory} exits {done.returncode}: "
-                     f"{done.stderr.strip() or done.stdout.strip()}")
-    checkout._native[key] = done.stdout
-    return done.stdout
-
-
-def suites(entries):
-    """Each Playwright suite, including its nested suites."""
-    for suite in entries:
-        yield suite
-        yield from suites(suite.get("suites", []))
-
-
-def native_step_tests(checkout, step, *, list_live=True):
-    """A native step's tests; with list_live=False, dynamic commands are declarations only."""
-    run = step.get("run")
-    if not isinstance(run, str):
-        return set()
-    base = step.get("working-directory") or "."
-    held = set()
-    for word in re.split(r"[\s'\"`;|&()<>=]+", run):
-        if STEP_HARNESS.fullmatch(word):
-            path = os.path.normpath(os.path.join(base, word))
-            if checkout.exists(path):
-                held.add(("harness", path))
-    for line in run.replace("\\\n", " ").splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if "go_legs.py" in line:
-            legs = (step.get("_matrix") or {}).get("leg") or []
-            if not isinstance(legs, list) or not legs:
-                raise Failed(f"native go_legs.py command has no static leg matrix: {line}")
-            for leg in legs:
-                expanded = re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", str(leg), line)
-                expanded = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(len(legs)), expanded)
-                command = shlex.split(expanded)
-                pipe = command.index("|") if "|" in command else len(command)
-                lister = command[:pipe]
-                if "${{" in " ".join(lister):
-                    raise Failed(f"unresolved native go_legs.py inventory: {line}")
-                if not list_live:
-                    at = next((at for at, word in enumerate(lister) if os.path.basename(word) == "go_legs.py"), None)
-                    if at is None or len(lister) < at + 3:
-                        raise Failed(f"native go_legs.py command names no module and job: {line}")
-                    skips = tuple(pattern for flag in ("--skip", "-skip")
-                                  if (pattern := bazel_patterns.flag_value(command, flag)))
-                    held.add(("go-lister", (lister[at + 1], lister[at + 2], skips)))
-                    continue
-                packages = shlex.split(native_command(checkout, lister, base))
-                tags, race, _ = go_flags(shlex.split(str((step.get("_env") or {}).get("GOFLAGS", ""))) + command)
-                for package in packages:
-                    if not package.startswith("-"):
-                        path = os.path.normpath(os.path.join(base, package))
-                        if checkout.go_test_files(path):
-                            held.add(("go", go_test(path, tags, race)))
-            continue
-        command = command_words(line)
-        if command and command[0].endswith(".sh"):
-            path = os.path.normpath(os.path.join(base, command[0]))
-            if checkout.exists(path):
-                held.add(("harness", path))
-        for at in range(len(command)):
-            if command[at:at + 3] in (["python3", "-m", "unittest"], ["python", "-m", "unittest"]):
-                held |= {("python", module) for module in command[at + 3:]
-                         if not module.startswith("-") and not is_operator(module)}
-            if command[at] != "bun":
-                continue
-            words = command[at:]
-            expanded = script_words(checkout, base, words)
-            if expanded[:2] == ["playwright", "test"]:
-                if not list_live:
-                    held.add(("native-command", (base, tuple(words))))
-                    continue
-                text = native_command(checkout, words + ["--list", "--reporter=json"], base)
-                try:
-                    report = json.loads(text)
-                except ValueError as error:
-                    raise Failed(f"native Playwright listing is not JSON in {base}: {error}") from error
-                if report.get("errors"):
-                    raise Failed(f"native Playwright listing reports errors: {report['errors']}")
-                test_dir = (report.get("config") or {}).get("rootDir", base)
-                tests = set()
-                for suite in suites(report.get("suites", [])):
-                    for spec in suite.get("specs", []):
-                        path = os.path.relpath(Path(test_dir, spec["file"]), checkout.root)
-                        for test in spec.get("tests", []):
-                            tests.add(("browser", f"{path} project={test['projectName']}"))
-                if not tests:
-                    raise Failed(f"native Playwright listing names no test in {base}")
-                held |= tests
-            else:
-                tests = bun_words(checkout, base, words)
-                if tests is not None:
-                    held |= {("bun", path) for path in bun_tests(base, tests, checkout.files())}
-    return held
-
-
 def head_jobs(checkout, units, listing):
-    """Job admission and native tests, preserving each caller's actual event eligibility."""
-    import yaml
+    """The `job` lines, and the tests the steps of each job that runs in every merge group name."""
+    import yaml  # the runners' and the pod's python3 carry PyYAML
 
+    sys.path.insert(0, str(HERE.parent / ".github" / "scripts"))
     import ci_ok_classes
 
     workflow = checkout.root / ".github" / "workflows" / "ci.yaml"
@@ -1185,171 +1051,88 @@ def head_jobs(checkout, units, listing):
         raise Failed(f"ci-ok-classes.jq could not read {workflow}: {error}") from error
     exempt = json.loads((document.get("env") or {}).get("CI_OK_EXEMPT") or "[]")
     always = set(classes.get("always_run", []))
-    native = ci_ok_classes.native_fallbacks(document, classes)
     for job in document.get("jobs", {}):
-        if job in native:
-            eligibility = ("pull-request-only" if job in classes.get("pull_request_only", []) else
-                           "merge-group-only" if job in classes.get("merge_group_only", []) else
-                           "runs in every eligible merge group")
-            detail = f"native fallback, {eligibility}; output {native[job]} has no own graph gate"
-            if job in units:
-                detail += "; modelled sibling units " + ", ".join(sorted(units[job]))
-            listing.add("job", job, job, detail)
-        elif job in units:
+        if job in units:
             listing.add("job", job, job, "units " + ", ".join(sorted(units[job])))
         elif job in always:
             listing.add("job", job, job, "always_run, which runs in every merge group")
         elif job in exempt:
             listing.add("job", job, job, "CI_OK_EXEMPT, which runs in every merge group")
-        elif job in classes["selected_by"]:
-            listing.problems.append(f"{job}: graph-backed output {classes['selected_by'][job]} has no Bazel unit")
-    for job in sorted(always | set(native)):
-        for source, step in job_steps(checkout, document, job, ".github/workflows/ci.yaml", set(),
-                                      native_only=job in native):
-            if job in native:
-                held = native_step_tests(checkout, step)
-            else:
-                # Always-run infrastructure steps retain their existing file inventory.
-                held = set()
-                for word in re.split(r"[\s'\"`;|&()<>=]+", str(step.get("run") or "")):
-                    if TEST_FILE.search(word):
-                        for path in (os.path.normpath(os.path.join(step.get("working-directory") or ".", word)),
-                                     os.path.normpath(word)):
-                            if checkout.exists(path):
-                                held.add((file_kind(path), path))
-                                break
-            if not held:
+    for job in sorted(always):
+        for source, step in job_steps(checkout, document, job, ".github/workflows/ci.yaml", set()):
+            run = step.get("run")
+            if not isinstance(run, str):
                 continue
-            detail = f"its {'native ' if job in native else ''}step \"{step.get('name') or step['run'].splitlines()[0]}\" of {source}"
-            for kind, test in held:
-                listing.add(kind, test, job, detail)
+            base = step.get("working-directory") or "."
+            for word in re.split(r"[\s'\"`;|&()<>=]+", run):
+                if not TEST_FILE.search(word):
+                    continue
+                for path in (os.path.normpath(os.path.join(base, word)), os.path.normpath(word)):
+                    if checkout.exists(path):
+                        kind = file_kind(path)
+                        listing.add(kind, path, job, f"its step \"{step.get('name') or run.splitlines()[0]}\" of {source}")
+                        break
 
 
-def job_steps(checkout, document, job, source, seen, native_only=False):
-    """Steps through local calls, excluding modelled execution units from a native inventory."""
+def job_steps(checkout, document, job, source, seen):
+    """(workflow, step) of each step the job runs, through the workflows it calls."""
     definition = document.get("jobs", {}).get(job) or {}
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
         import yaml
-        from ci_router_outputs import Evaluator, Refused, runs
 
         called = uses[2:]
         if called in seen:
             return
-        seen = seen | {called}
+        seen.add(called)
         inner = yaml.safe_load((checkout.root / called).read_text())
-        given = {key: str(value) for key, value in (definition.get("with") or {}).items()
-                 if "${{" not in str(value)}
-        for name, entry in inner.get("jobs", {}).items():
-            try:
-                if not runs(entry, Evaluator({"inputs": given}), f"{called} job {name}"):
-                    continue
-            except Refused:
-                pass
-            yield from job_steps(checkout, inner, name, called, seen, native_only)
+        for name in inner.get("jobs", {}):
+            yield from job_steps(checkout, inner, name, called, seen)
         return
-    env = {**(document.get("env") or {}), **(definition.get("env") or {})}
-    if native_only and any(re.fullmatch(r"BAZEL_UNIT(?:_\d+)?", key) for key in env):
-        return
-    default = ((definition.get("defaults") or document.get("defaults") or {}).get("run") or {}).get("working-directory")
+    default = ((definition.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
         if default and "working-directory" not in step:
             step = {**step, "working-directory": default}
-        yield source, {**step, "_env": {**env, **(step.get("env") or {})},
-                       "_matrix": (definition.get("strategy") or {}).get("matrix") or {}}
+        yield source, step
 
 
 def held_by_units(units, rules, checkout, listing):
-    """Each unit's tests, from its patterns read against every test target (bazel_patterns.Graph,
-    as the first job reads them), or bazel query where a pattern is of a shape Graph cannot read.
-    Returns the labels some unit holds."""
+    """Each unit's tests, from the patterns of each of its sets read against every test target
+    (bazel_patterns.Graph, as bazel-shards reads them), or bazel query where a pattern is of a
+    shape Graph cannot read, under the mode its configuration's flags give. Returns the labels
+    some unit holds."""
     graph = Graph(rules)
     covered = set()
     for job, job_units in units.items():
-        for unit, entry in job_units.items():
-            tests = graph.evaluate(entry["patterns"], every_positive_names=True)
-            if tests is None:
-                try:
-                    tests = set(bazel_patterns.query(f"tests({expression(entry['patterns'])})"))
-                except bazel_patterns.QueryFailed as error:
-                    raise Failed(str(error)) from error
-            modes = unit_modes(checkout, entry)
-            for label in sorted(tests):
-                if label in rules:
-                    covered.add(label)
-                    for kind, test in holds(label, rules[label], modes, checkout):
-                        listing.add(kind, test, f"{job}/{unit}", label)
+        for unit, sets in job_units.items():
+            for patterns, flags in sets:
+                tests = graph.evaluate(patterns, every_positive_names=True)
+                if tests is None:
+                    try:
+                        tests = set(bazel_patterns.query(f"tests({expression(patterns)})"))
+                    except bazel_patterns.QueryFailed as error:
+                        raise Failed(str(error)) from error
+                modes = {set_mode(checkout, flags)}
+                for label in sorted(tests):
+                    if label in rules:
+                        covered.add(label)
+                        for kind, test in holds(label, rules[label], modes, checkout):
+                            listing.add(kind, test, f"{job}/{unit}", label)
     return covered
 
 
-def from_graph(checkout, units_file):
-    units = load_units(checkout, units_file)
+def from_graph(checkout):
+    units = load_units(checkout)
     rules = query_rules('tests("//...")')
     listing = Listing()
     covered = held_by_units(units, rules, checkout, listing)
     # A test target no unit names runs in no job: it is listed, and so is each test it holds, under
     # NO_UNIT, which --compare counts as no holder, so the gap shows in the comparison.
-    plain = unit_modes(checkout, {})
+    plain = {set_mode(checkout, [])}
     for label in sorted(set(rules) - covered):
         listing.add("target", label, NO_UNIT, "a test target in no job's unit")
         for kind, test in holds(label, rules[label], plain, checkout):
             listing.add(kind, test, NO_UNIT, label)
-    head_jobs(checkout, units, listing)
-    return listing
-
-
-def bep_legs(directory, units):
-    """((job, unit, leg), bep.json) of each bazel-bep-<job>-<unit>-<leg> directory, the job and unit
-    read against the units, since a job's id and a unit's name both hold dashes."""
-    names = {f"bazel-bep-{job}-{unit}-": (job, unit) for job, job_units in units.items() for unit in job_units}
-    for path in sorted(Path(directory).glob("bazel-bep-*")):
-        bep = path / "bep.json"
-        if not bep.is_file():
-            continue
-        found = [(prefix, pair) for prefix, pair in names.items()
-                 if path.name.startswith(prefix) and path.name[len(prefix):].isdigit()]
-        if len(found) != 1:
-            raise Failed(f"{path.name}: {'no' if not found else 'more than one'} unit of the head is bazel-bep-<job>-<unit>-<leg> of it")
-        prefix, (job, unit) = found[0]
-        yield (job, unit, int(path.name[len(prefix):])), bep
-
-
-def read_bep(path):
-    """(the options of the command as Bazel ran it, the canonical command line, which holds the
-    build settings a --config expands to; the labels of its testResult events)."""
-    options = []
-    labels = set()
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            if '"canonical"' not in line and '"testResult"' not in line:
-                continue
-            event = json.loads(line)
-            ids = event.get("id", {})
-            if ids.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical":
-                options = [option.get("combinedForm", "")
-                           for section in event.get("structuredCommandLine", {}).get("sections", [])
-                           for option in (section.get("optionList") or {}).get("option", [])]
-            elif "testResult" in ids:
-                labels.add(ids["testResult"]["label"])
-    return options, labels
-
-
-def from_bep(directory, checkout, units_file):
-    units = load_units(checkout, units_file)
-    legs = [(where, *read_bep(bep)) for where, bep in bep_legs(directory, units)]
-    if not legs:
-        raise Failed(f"{directory} holds no bazel-bep-*/bep.json")
-    labels = sorted({label for _, _, ran in legs for label in ran})
-    rules = query_rules("set(" + " ".join(labels) + ")") if labels else {}
-    listing = Listing()
-    for (job, unit, leg), options, ran in legs:
-        mode = go_mode(options)
-        for label in sorted(ran):
-            if label not in rules:
-                listing.problems.append(f"bazel-bep-{job}-{unit}-{leg}: the head's graph has no {label}")
-                continue
-            for kind, test in holds(label, rules[label], {mode}, checkout):
-                listing.add(kind, test, f"{job}/{unit}", f"{label} (leg {leg})")
     head_jobs(checkout, units, listing)
     return listing
 
@@ -1465,11 +1248,9 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--from-run", metavar="DIR")
-    mode.add_argument("--from-bep", metavar="DIR")
     mode.add_argument("--from-graph", action="store_true")
     mode.add_argument("--compare", nargs=2, metavar=("RUN_LIST", "HEAD_LIST"))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="the checkout at the head (default: this script's)")
-    parser.add_argument("--units", help="the units, as `bazel/bazel-select.sh units` prints them (default: run it)")
     args = parser.parse_args(argv)
     checkout = Checkout(args.root)
     try:
@@ -1477,10 +1258,8 @@ def main(argv):
             return compare(args.compare[0], args.compare[1], checkout)
         if args.from_run:
             listing = from_run(args.from_run, checkout)
-        elif args.from_bep:
-            listing = from_bep(args.from_bep, checkout, args.units)
         else:
-            listing = from_graph(checkout, args.units)
+            listing = from_graph(checkout)
     except Failed as error:
         print(f"coverage-list: {error}", file=sys.stderr)
         return 2

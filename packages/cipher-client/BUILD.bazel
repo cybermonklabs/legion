@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 # Job broker-client (unit broker-client/broker-client): the package's test script (`bun run test`).
 bun_test(
@@ -37,9 +37,9 @@ bun_script_test(
 )
 
 # The sources a package that imports @legion/cipher-client reads: the modules and test helpers
-# its manifest's exports map names, the manifest and tsconfig.json, @legion/contracts, which
-# they import, and the broker's refusal corpus, which the helper test/refusal-corpus.ts reads by
-# relative path.
+# its manifest's exports map names, the manifest's read fields and tsconfig.json,
+# @legion/contracts, which they import, and the broker's refusal corpus, which the helper
+# test/refusal-corpus.ts reads by relative path.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -49,15 +49,25 @@ filegroup(
         ],
         exclude = ["**/*.test.ts"],
     ) + [
-        "package.json",
         "tsconfig.json",
+        ":package_fields",
         "//packages/contracts:srcs",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
     ],
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/contracts:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

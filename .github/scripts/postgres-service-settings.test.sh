@@ -50,7 +50,6 @@
 # case when a fixture is not so.
 #
 # Run from anywhere: .github/scripts/postgres-service-settings.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

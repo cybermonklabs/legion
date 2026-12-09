@@ -36,11 +36,13 @@ go_test(
         "//packages/envoy:listener_go_srcs",  # keep
     ],
     embed = [":heldportwrapper_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/cmdtest",
@@ -49,12 +51,11 @@ go_test(
     ],
 )
 
-# Job envoy-smoke: its step "Build the held-port listener image the envoy-infra live tests run"
-# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
-# build: the root context through this Dockerfile's own Dockerfile.dockerignore, on the smoke
-# image (BASE), loaded into the runner's Docker under the job's tag
-# (--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE). The unit runs it after the smoke image and before the
-# live tests that read it (//packages/envoy/infra/host:host_test, which holds it in its data). Its
+# Job envoy-smoke: the build of the held-port listener image the envoy-infra live tests run, its
+# image target: the root context through this Dockerfile's own Dockerfile.dockerignore, on the
+# smoke image (BASE), loaded into the runner's Docker under the job's tag
+# (--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE), which the live tests that read it hold in their data
+# (//packages/envoy/infra/host:host_test). Its
 # data are the Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree)
 # and the smoke image it builds on.
 # keep

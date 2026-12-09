@@ -3,11 +3,18 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
 # nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
-# bun_test_worker_tar). Eight
-# workers. held-port.test.ts builds the listener with the host go, which reads the job's module
-# and build caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and
-# GOPROXY), so the target runs outside the sandbox. tar-pin-verdict.test.ts parses the worker
-# image's Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
+# bun_test_worker_tar). Eight workers. held-port.test.ts builds the listener and
+# envoy-session-states-restart.test.ts natsd with the Go SDK this target holds, first on PATH
+# (bazel/tools/defs.bzl). It reads the job's module and build caches and fetches what they lack
+# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so the target runs outside the sandbox.
+# tar-pin-verdict.test.ts parses the tar row of .github/ci-tools.yaml (//:reads_scripts_e2e_lib);
+# claude-backend-choices.test.ts reads testnats.HubImage from nats.go. live-daemon-proof.sh here and
+# the drivers claude-backend-tmux.sh and dispatch-session-settings.sh source
+# packages/envoy/scripts/lib/nats-host.sh, which script-functions.ts reads as one of their libraries
+# (sourcedLibraries) wherever a test reads a driver's libraries. No test here builds its
+# loopbackhost: live-daemon-proof.test.ts and approved-version-news-runs.test.ts run
+# claim_nats_host behind a stand-in go that writes a stand-in loopbackhost, and
+# claude-backend-choices.test.ts stands in claim_nats_host itself.
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
@@ -30,18 +37,25 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        # install-plugin-profile.test.ts copies the manifest's reader into its fake checkout, and
+        # nats-callout-omp-pin.test.ts reads the omp row's pin with it.
+        "//.github/scripts:ci-tools.sh",
+        # The manifest whose test:e2e-lib script the target runs, whole: `bun run` reads its
+        # scripts, which no field file holds.
+        "//:package.json",
         "//:go_work",
         "//:reads_scripts_e2e_lib",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
-        "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
         "//packages/envoy/internal/testnats:nats.go",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
         "//packages/envoy:listener_go_srcs",
+        "//packages/envoy:natsd_go_srcs",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",
@@ -53,13 +67,15 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job lint: "Check every NATS server a script starts or installs is one the floor takes" (`bun
 # test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
-# script and text file (git ls-files) and builds natsversion's natsfloor with the host go, so it
-# runs in the checkout itself, outside the sandbox, and reads the whole tree, on every change, as
-# lint's own step runs the file. It imports node: and bun: alone.
+# script and text file (git ls-files) and builds natsversion's natsfloor with the go of the Go SDK
+# the target holds, first on its PATH (bazel/tools/defs.bzl), so it runs in the checkout itself,
+# outside the sandbox, and reads the whole tree, on every change, as lint's own step runs the file.
+# It imports node: and bun: alone.
 bun_test(
     name = "bun_test_nats_image",
     srcs = ["nats-image.test.ts"],
@@ -73,6 +89,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job lint: "Check the worker image's tar sources and that every tar option called has a
@@ -80,7 +97,8 @@ bun_test(
 # reads the image's tar sources (packages/daemon/docker/tar) and its Dockerfile, and runs git grep
 # over the tracked files for every call of tar, so it runs in the checkout itself, outside the
 # sandbox, and reads the whole tree, on every change, as lint's own step runs the file, with the
-# checkout's node_modules, which lint's install fills (it imports @legion/test-fixtures).
+# checkout's node_modules, which the target places from @bun_deps where the checkout has none (it
+# imports @legion/test-fixtures; bun_checkout, bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test_worker_tar",
     srcs = ["worker-tar.test.ts"],
@@ -91,6 +109,7 @@ bun_test(
     install = False,
     script = None,
     tags = ["no-sandbox"],
+    tools = ["bun_checkout"],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and

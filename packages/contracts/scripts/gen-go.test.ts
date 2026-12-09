@@ -46,8 +46,10 @@ const repoRoot = resolve(import.meta.dir, "../../..");
 // compare without it, so a host with no gofmt is one where these cases say nothing.
 const skip = skipWithout("gofmt");
 
-// The image's web stage copies contracts and the document schema, not Go outputs.
-// Its Bun dependencies are already installed, and its Bun-only base has no gofmt.
+// The image's web stage (packages/envoy/docker/Dockerfile) copies contracts and the document
+// schema, not Go outputs. Its Bun dependencies are already installed: Bun's isolated install puts
+// the root's in node_modules and contracts' own, zod among them, in the package's node_modules.
+// Its Bun-only base has no gofmt.
 test("gen-go creates missing outputs from the web stage's copied inputs", async () => {
   const root = mkdtempSync(join(tmpdir(), "gen-go-web-stage-"));
   const packageDir = join(root, "packages/contracts");
@@ -69,6 +71,7 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     mkdirSync(dirname(join(root, blocks)), { recursive: true });
     cpSync(join(repoRoot, blocks), join(root, blocks));
     symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+    symlinkSync(join(import.meta.dir, "../node_modules"), join(packageDir, "node_modules"), "dir");
     const bin = join(root, "bin");
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "bun"));

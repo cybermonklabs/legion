@@ -2926,11 +2926,11 @@ function handsWithTree(tree: ts.SourceFile, field: string, written: string): boo
   return found;
 }
 
-/** The BUILD file that declares the targets the reference rows run as: the shard legs of every
- *  lane (`e2e_<lane>_shard_<n>`), the references lane's among them, which run in the pull-request
- *  lane's shard job after that lane's own rows (`.github/workflows/dispatch-browser.yaml`). A pull
- *  request runs them where the first job of CI finds a changed file in their `data`, which is
- *  `:e2e_data` for every lane. */
+/** The BUILD file that declares the targets the reference rows run as: the full lane's shard legs
+ *  (`e2e_full_shard_<n>`), whose `chromium` project runs every reference row; the references lane
+ *  has no targets. Every run requests the legs,
+ *  and the remote cache runs them where a change reaches a file of their `data`, which is
+ *  `:e2e_data`. */
 const REFERENCE_BUILD = "packages/dispatch/BUILD.bazel";
 
 /** The text of `source` from the line `opening` matches to the next `close` after it, or "" where
@@ -2944,10 +2944,10 @@ function block(source: string, opening: RegExp, close: string): string {
 
 /**
  * The package files the reference rows' targets hold in their `data`, read from `REFERENCE_BUILD`:
- * the shard legs' list names the `references` lane beside the others and holds `:e2e_data` for all
- * of them, with no branch for one lane, and that list holds `:all_files`, which is every file of
- * the package (`glob(["**"])`). A chain the reading cannot follow reads as no data, so the guard
- * row below fails rather than this passing over nothing.
+ * the shard legs' list names the `full` lane and holds `:e2e_data` for every leg, with no `if` in
+ * it, and that list holds `:all_files`, which is every file of the package (`glob(["**"])`). A
+ * chain the reading cannot follow reads as no data, so the guard row below fails rather than this
+ * passing over nothing.
  */
 function referenceData(): { readonly globs: readonly Bun.Glob[] } {
   let source = "";
@@ -2961,7 +2961,7 @@ function referenceData(): { readonly globs: readonly Bun.Glob[] } {
   const everyFile = block(source, /^ {4}name = "all_files",$/mu, "\n)");
   const legsData = /\n {8}data = \[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
   if (
-    !legs.includes('"references",') ||
+    !legs.includes('"full",') ||
     !legsData.includes('":e2e_data"') ||
     /\bif\b/u.test(legsData) ||
     !data.includes('":all_files"') ||
@@ -3076,8 +3076,8 @@ describe("the walk reads the dashboard's source", () => {
   test("reads the reference rows' data in their targets", () => {
     // A guard on the reading of the BUILD file: were it to find no data, no covered row's file
     // would be in it, and every covered row below would fail for a reason none of them has. The
-    // data the reading found holds every spec file the reference rows' lane runs, and each of
-    // those files is there, since a name the lane's arm holds that names no file is a filter that
+    // data the reading found holds every spec file the references lane's arm names, and each of
+    // those files is there, since a name the arm holds that names no file is a filter that
     // matches nothing, which Playwright does not refuse.
     expect(REFERENCE_DATA.globs.length).toBeGreaterThan(0);
     const lane = referencesLaneFiles().map((file) => `packages/dispatch/${file}`);

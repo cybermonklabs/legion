@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 // Lists the repository's skills (skills/*/SKILL.md) by the name and description in each one's
 // frontmatter, as legion/reference/skills.md. Contract: scripts/generate.ts.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+// It reads the files skills/*/SKILL.md names and no other file of skills/: //skills:skill_files
+// globs the same files for //docs/site:build's key.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { YAML } from "bun";
+import { Glob, YAML } from "bun";
 import { repoPaths } from "../repo-paths.ts";
 
 const contentDir = process.argv[2];
@@ -12,10 +14,9 @@ if (!contentDir) throw new Error("usage: legion-skills.ts <content dir>");
 const skillsDir = "skills";
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
 
-const skills = readdirSync(skillsDir, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
-  .map((entry) => {
-    const path = join(skillsDir, entry.name, "SKILL.md");
+const skills = [...new Glob("*/SKILL.md").scanSync({ cwd: skillsDir })]
+  .map((file) => {
+    const path = join(skillsDir, file);
     const frontmatter = FRONTMATTER.exec(readFileSync(path, "utf8"))?.[1];
     if (frontmatter === undefined) throw new Error(`${path} has no YAML frontmatter`);
     const { name, description } = YAML.parse(frontmatter) as {

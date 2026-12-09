@@ -1,10 +1,8 @@
-# The census: each tracked path has one quality-class, which tools/quality/internal/census reads
-# through Git (git check-attr, or the pathspec ':(attr:quality-class=NAME)').
+# The census: each tracked path has one quality-class, which //.github/scripts:quality_class_check
+# reads through Git (git check-attr, or the pathspec ':(attr:quality-class=NAME)').
 # Git gives a path the value of the LAST line here that matches it, so the lines run from the
 # general to the particular: fallbacks by directory first, then classes by file kind, then single
 # files, then the areas whose files no tool reads whatever their kind.
-# The table in tools/quality/internal/census/classes.go names each class's tools, or the reason no
-# tool reads it.
 
 # Fallbacks by directory, for a file with no extension. Every line below overrides them, so a
 # file with an extension takes the class of its kind, and an area line takes it last.
@@ -44,6 +42,7 @@ go.work.sum    quality-class=go-module
 lean-toolchain quality-class=lean
 *.qnt          quality-class=quint
 *.jq           quality-class=jq
+rules/conftest/**/*.rego quality-class=text
 *.toml         quality-class=toml
 Dockerfile     quality-class=dockerfile
 *.Dockerfile   quality-class=dockerfile
@@ -84,8 +83,6 @@ Dockerfile     quality-class=dockerfile
 .gitattributes quality-class=config
 .shellcheckrc  quality-class=config
 .bun-version   quality-class=config
-.omp-pin       quality-class=config
-.claude-code-pin quality-class=config
 .rebuild       quality-class=config
 .sqlfluff      quality-class=config
 .sqruff        quality-class=config
@@ -96,6 +93,7 @@ CODEOWNERS     quality-class=config
 BUILD.bazel    quality-class=config
 MODULE.bazel   quality-class=config
 REPO.bazel     quality-class=config
+.bazelignore   quality-class=config
 .bazelrc       quality-class=config
 .bazelversion  quality-class=config
 *.bzl          quality-class=config
@@ -111,6 +109,7 @@ packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
 packages/claude-envoy/skills/*                     quality-class=link
 packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
+packages/envoy/scripts/forced-order.sum            quality-class=generated
 **/CHANGELOG.md                                    quality-class=generated
 
 # Areas whose files no tool reads, whatever their kind.

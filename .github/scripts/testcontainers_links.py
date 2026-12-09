@@ -43,8 +43,7 @@ exits 0 when every binary it found is clean, and 2 on a usage error.
 
 Usage: testcontainers_links.py [MODULE_DIR ...], each directory as your shell reads it.
 Go modules are downloaded as `go list` needs them, so it runs where the module cache can fill.
-CI runs it in ci.yaml's ci-filters job; its tests (testcontainers_links.test.sh) run in ci.yaml's
-test job.
+Its tests are in testcontainers_links.test.sh.
 """
 
 import os

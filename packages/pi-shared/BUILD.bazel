@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test", "same_test_script")
 
 # The package's `test` script is two `bun run`s, and each is a lane of this file: `test:main`
 # (bun_test) and `test:jj` (bun_test_jj_attribution). Each lane's `before` holds the script to
@@ -27,7 +27,8 @@ _LANE_DATA = glob(["**"]) + [
 ]
 
 # Job pi-shared (unit pi-shared/pi-shared): the test script's first command (`bun run test:main`:
-# every test file but src/jj-attribution.test.ts).
+# every test file but src/jj-attribution.test.ts). src/handoff-record.test.ts skips without jj, so
+# the target holds the pinned jj, first on its PATH (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test",
     srcs = glob(
@@ -37,12 +38,13 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:main",
+    tools = ["jj"],
 )
 
 # Job pi-shared (unit pi-shared/pi-shared): the test script's second command (`bun run test:jj`:
 # src/jj-attribution.test.ts alone, at --timeout 520000, which the package's `"//"` note sizes).
-# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout is
-# above that guard, so a hung row ends at the guard the note sizes.
+# It runs jj, refusing on GitHub Actions without one: the pinned jj, first on its PATH. Its Bazel
+# timeout is above that guard, so a hung row ends at the guard the note sizes.
 bun_test(
     name = "bun_test_jj_attribution",
     timeout = "long",
@@ -50,6 +52,7 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:jj",
+    tools = ["jj"],
 )
 
 # Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: contracts'
@@ -63,20 +66,31 @@ bun_script_test(
     ],
 )
 
-# The sources a package that imports @legion/pi-shared reads: its modules, the manifest and
-# tsconfig.json, and the workspace packages they import.
+# The sources a package that imports @legion/pi-shared reads: its modules, the manifest's read
+# fields and tsconfig.json, and the workspace packages they import.
 filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "package.json",
         "tsconfig.json",
+        ":package_fields",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/contracts:package_fields",
+        "//packages/envoy-client:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
 )
 
 # The test helpers the exports map names (@legion/pi-shared/test/*), which the suites and
@@ -94,7 +108,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

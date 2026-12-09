@@ -5,8 +5,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The status command of daemon-go's merge-order unit (--workspace_status_command), which a step of
-# ci-job-daemon-go.yaml names in its flags, and which scripts/daemon-contract-order.test.sh tests.
+# The status command of daemon-go's merge-order targets (--workspace_status_command), which the
+# flags of their configuration in .github/ci/configurations.json name, held by the step target
+# //.github/ci/jobs:daemon-go_steps, and which scripts/daemon-contract-order.test.sh tests.
 # keep
 exports_files(
     ["contract-order-status.sh"],
@@ -16,9 +17,16 @@ exports_files(
     ],
 )
 
-# The macros go-tagged-tests.test.sh reads, which holds the go_vet_darwin step to the build tags
+# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin step to the build tags
 # go_build_tags.py prints.
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The src of every go_test_report target (defs.bzl), in the BUILD file of each package that has one.
+# keep
+exports_files(
+    ["test-report.sh"],
+    visibility = ["//visibility:public"],
 )

@@ -142,11 +142,24 @@ go_test(
     # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
     # runs without, it is writable).
     env_inherit = ["HOME"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache (startwalk's packages.Load runs go list).
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools), that Go SDK, and PostgreSQL 18 with
+    # pgvector, which the TestPGDisk tests serve their clusters from with legion-testpg: its psql
+    # and pg_isready first on PATH, its server programs as PGBIN.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "postgresql",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fixtureenv",

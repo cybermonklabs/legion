@@ -27,7 +27,7 @@
 #      seconds and one that passes first, ends the package's binary on its timeout: the counter
 #      prints a go_test_exit that is not 0, the timeout's panic (which test2json files under the
 #      passed test) and the unfinished test, and fails; without --timeout the same run passes;
-#   5. a copy of the counter with TestSearchLatencyOnCorpus's EXPECTED_SKIPS line deleted, in a
+#   5. a copy of the counter with TestNearCopyRefusalReplay's EXPECTED_SKIPS line deleted, in a
 #      temporary checkout of this commit (git worktree add; Go's -overlay replaces Go files alone,
 #      so it cannot reach the script's table), run on ./internal/dispatch/api/, prints that test's
 #      SKIP line and fails, where the counter itself passes the same run; a copy whose table line
@@ -44,13 +44,7 @@
 #      API package passes with the lines of the tests the pattern leaves out unheld, a line whose
 #      test the pattern takes and the report lacks reads UNKNOWN and is the one named, a skip
 #      outside the table is still counted, a pattern that is no list of whole test names is
-#      refused, a name with a non-ASCII letter is taken, and either is refused without --report;
-#      and database-skips-targets.py, over test logs laid out as the legs upload them and a
-#      stand-in Bazel answering each target's args, passes when each target's report holds its own
-#      expected skips, reading -test.run and -test.skip as two words or as flag=value, and fails,
-#      still counting the other targets, when one target's report lacks an expected skip its
-#      -test.run takes or one target's query fails, and on a directory with no test.log of the
-#      package.
+#      refused, a name with a non-ASCII letter is taken, and either is refused without --report.
 #   8. a control that passes prints no line that a reader or a grep of the CI log takes for a
 #      test failure (MARKER): judge fails, and counts as failed, a passing control whose evidence
 #      holds one, each kind of marker wherever a run's printed lines put it, and fails none for a
@@ -69,18 +63,17 @@
 # Every run narrows its packages to the tests it is about with
 # GOFLAGS=-run=..., which go test reads as its own -run (and go list ignores): what the counter
 # makes of a report does not depend on how many other tests passed in it, and the API package's
-# whole run is the race job's. The ./internal/dispatch/api/ runs name every test EXPECTED_SKIPS
-# lists for the package, which the counter holds a run of that package to, and one test that
-# passes, since a package whose tests all skip shows no run.
+# whole run is its Bazel test targets'. The ./internal/dispatch/api/ runs name every test
+# EXPECTED_SKIPS lists for the package, which the counter holds a run of that package to, and one
+# test that passes, since a package whose tests all skip shows no run.
 #
 # Each such GOFLAGS replaces the environment's, so it starts with GOFLAGS_EXEC, the environment's
-# -exec= entry or nothing: envoy-go's jobs set GOFLAGS to an -exec= of the wrapper that records
-# the CPU each test binary takes (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary),
-# which these runs' binaries go through too, while no other entry of it (a local -race or -tags)
-# reaches a control, and a local run with no -exec= runs as it did. Where RUNNER_TEMP is set and
-# GO_CPU_DIR is not, the script sets GO_CPU_DIR to $RUNNER_TEMP/go-test-events/cpu, the job's
-# record directory, so the wrapper writes each run's rows there whatever RUNNER_TEMP a control
-# hands the counter.
+# -exec= entry or nothing: an -exec= wrapper the caller sets (.github/scripts/go-cpu-exec.py, which
+# records the CPU each test binary takes, is one) runs these runs' binaries too, while no other
+# entry of it (a local -race or -tags) reaches a control, and a local run with no -exec= runs as
+# it did. Where RUNNER_TEMP is set and GO_CPU_DIR is not, the script sets GO_CPU_DIR to
+# $RUNNER_TEMP/go-test-events/cpu, the job's record directory, so the wrapper writes each run's
+# rows there whatever RUNNER_TEMP a control hands the counter.
 #
 # Where RUNNER_TEMP is set, each case's new go test event files are also copied into
 # $RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/<case>/ for the job's artifact.
@@ -96,7 +89,7 @@
 # Usage: packages/envoy/scripts/database-skips.test.sh
 #
 # Needs go, jq and git, this repository's git checkout, and a scratch Postgres named by both
-# BROKER_TEST_DATABASE_URL and DISPATCH_TEST_DATABASE_URL, as ci.yaml's envoy-go job sets them;
+# BROKER_TEST_DATABASE_URL and DISPATCH_TEST_DATABASE_URL, as ci.yaml's shard job sets them;
 # with either unset it fails, naming it, since every control but 2, 3 and 8 runs database tests.
 set -euo pipefail
 
@@ -449,7 +442,7 @@ git -C "$ENVOY" worktree add --detach --quiet "$TREE" "${snapshot:-HEAD}"
 tree_envoy="$TREE/${ENVOY#"$(git -C "$ENVOY" rev-parse --show-toplevel)/"}"
 copy="$tree_envoy/scripts/database-skips.sh"
 # The copy is of the counter under test, which a working tree may hold uncommitted.
-grep -v "^$API TestSearchLatencyOnCorpus " "$COUNTER" >"$copy"
+grep -v "^$API TestNearCopyRefusalReplay " "$COUNTER" >"$copy"
 judge "$([ "$(($(wc -l <"$COUNTER") - $(wc -l <"$copy")))" = 1 ] && echo 0 || echo 1)" \
   "control 5: the copy differs from the counter by exactly the deleted line" \
   "$(($(wc -l <"$COUNTER") - $(wc -l <"$copy"))) lines fewer"
@@ -457,16 +450,16 @@ api_run="^($API_ANCHOR|$api_expected)$"
 count deleted env GOFLAGS="$GOFLAGS_EXEC -run=$api_run" bash "$copy" \
   --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL ./internal/dispatch/api/
 judge "$([ "$(code deleted)" = 1 ] && [ "$(grep -c '^SKIP ' "$WORK/deleted.out")" = 1 ] &&
-  grep -qxF "SKIP $API TestSearchLatencyOnCorpus" "$WORK/deleted.out" && echo 0 || echo 1)" \
-  "control 5: without its EXPECTED_SKIPS line, TestSearchLatencyOnCorpus's skip is counted" "$(seen deleted)"
+  grep -qxF "SKIP $API TestNearCopyRefusalReplay" "$WORK/deleted.out" && echo 0 || echo 1)" \
+  "control 5: without its EXPECTED_SKIPS line, TestNearCopyRefusalReplay's skip is counted" "$(seen deleted)"
 count kept env GOFLAGS="$GOFLAGS_EXEC -run=$api_run" bash "$COUNTER" \
   --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL ./internal/dispatch/api/
 judge "$([ "$(code kept)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/kept.out" && echo 0 || echo 1)" \
   "control 5: the counter itself passes the same run, the table's tests skipping as expected" "$(seen kept)"
 noreason="$tree_envoy/scripts/database-skips-noreason.sh"
-sed "s|^\($API TestSearchLatencyOnCorpus\) .*|\1|" "$COUNTER" >"$noreason"
+sed "s|^\($API TestNearCopyRefusalReplay\) .*|\1|" "$COUNTER" >"$noreason"
 count noreason bash "$noreason" --report "$WORK/quiet.json" "${QUIET[@]}"
-judge "$([ "$(code noreason)" = 1 ] && said noreason "EXPECTED_SKIPS line \"$API TestSearchLatencyOnCorpus\" gives no reason" && echo 0 || echo 1)" \
+judge "$([ "$(code noreason)" = 1 ] && said noreason "EXPECTED_SKIPS line \"$API TestNearCopyRefusalReplay\" gives no reason" && echo 0 || echo 1)" \
   "control 5: a copy whose EXPECTED_SKIPS line gives no reason is refused when it starts" "$(seen noreason)"
 # Each of the two variables, unset and then empty, beside the other set: a counter that kept only
 # the first or only the last --var fails one of these.
@@ -482,10 +475,10 @@ for name in DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL; do
 done
 
 echo "database-skips.test.sh: control 6, --count-table" >&2
-# A unit leg's packages run in the counter's one go test, as envoy-go's unit legs run them: the
-# table's packages among them are counted, a skip of any other is not, a failure of any fails the
-# counter, and each prints its time. Here the leg is internal/fold, which is no package of the
-# table, beside the broker API's package, which is, both narrowed by -run.
+# Several packages run in the counter's one go test under --count-table: the table's packages
+# among them are counted, a skip of any other is not, a failure of any fails the counter, and each
+# prints its time. Here the run is of internal/fold, which is no package of the table, beside the
+# broker API's package, which is, both narrowed by -run.
 fold="$MODULE/internal/fold"
 table_run='-run=^(TestPlantedSkip|TestPlantedFail|TestHealthzIsPublic)$'
 plant fold-skip internal/fold "$SKIP_BODY"
@@ -509,7 +502,7 @@ judge "$([ "$(code table-fail)" = 1 ] && grep -qxF 'database_skips=0' "$WORK/tab
   grep -qE '^go_test_exit=[1-9]' "$WORK/table-fail.out" && said table-fail "FAIL $fold TestPlantedFail" &&
   said table-fail 'planted failure' && echo 0 || echo 1)" \
   "control 6: a failure planted in a package of the run outside the table fails the counter, which prints it" "$(seen table-fail)"
-# A leg that holds no package of the table counts nothing: it says so, rather than read as a
+# A run that holds no package of the table counts nothing: it says so, rather than read as a
 # count of zero, and go test's result alone decides.
 count table-none env GOFLAGS="$GOFLAGS_EXEC -overlay=$WORK/fold-skip.overlay $table_run" bash "$COUNTER" \
   --count-table ./internal/fold/
@@ -534,10 +527,10 @@ echo "database-skips.test.sh: control 7, -run= and -skip= beside --report" >&2
 # Beside --report, the pattern is the selection of the run that wrote the report, a Bazel target's
 # -test.run or -test.skip, so no line is held to the package's test list and nothing is compiled.
 # Each report holds the anchor, which passes, and the one expected skip it keeps,
-# TestSearchLatencyOnCorpus.
-api_others="$(table_tests "$API" | grep -vx TestSearchLatencyOnCorpus | paste -sd '|')"
-{ ev pass "$API" "$API_ANCHOR"; ev skip "$API" TestSearchLatencyOnCorpus; ev pass "$API"; } >"$WORK/target.json"
-count target-run bash "$COUNTER" --report "$WORK/target.json" "-run=^($API_ANCHOR|TestSearchLatencyOnCorpus)\$" ./internal/dispatch/api/
+# TestNearCopyRefusalReplay.
+api_others="$(table_tests "$API" | grep -vx TestNearCopyRefusalReplay | paste -sd '|')"
+{ ev pass "$API" "$API_ANCHOR"; ev skip "$API" TestNearCopyRefusalReplay; ev pass "$API"; } >"$WORK/target.json"
+count target-run bash "$COUNTER" --report "$WORK/target.json" "-run=^($API_ANCHOR|TestNearCopyRefusalReplay)\$" ./internal/dispatch/api/
 judge "$([ "$(code target-run)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/target-run.out" && echo 0 || echo 1)" \
   "control 7: -run= holds no line whose test it does not name, and the report passes" \
   "$(seen target-run)"
@@ -546,17 +539,17 @@ judge "$([ "$(code target-skip)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/ta
   "control 7: -skip= holds no line whose test it names, and the report passes" \
   "$(seen target-skip)"
 { ev pass "$API" "$API_ANCHOR"; ev pass "$API"; } >"$WORK/target-lacking.json"
-count target-lacking bash "$COUNTER" --report "$WORK/target-lacking.json" "-run=^($API_ANCHOR|TestSearchLatencyOnCorpus)\$" ./internal/dispatch/api/
+count target-lacking bash "$COUNTER" --report "$WORK/target-lacking.json" "-run=^($API_ANCHOR|TestNearCopyRefusalReplay)\$" ./internal/dispatch/api/
 judge "$([ "$(code target-lacking)" = 1 ] && grep -qxF 'database_skips=UNKNOWN' "$WORK/target-lacking.out" &&
-  said target-lacking "EXPECTED_SKIPS names $API TestSearchLatencyOnCorpus, under" && echo 0 || echo 1)" \
+  said target-lacking "EXPECTED_SKIPS names $API TestNearCopyRefusalReplay, under" && echo 0 || echo 1)" \
   "control 7: a line whose test -run= names and the report lacks reads UNKNOWN, and it alone is named" \
   "$(seen target-lacking)"
 count target-lacking-skip bash "$COUNTER" --report "$WORK/target-lacking.json" "-skip=^($api_others)\$" ./internal/dispatch/api/
 judge "$([ "$(code target-lacking-skip)" = 1 ] && grep -qxF 'database_skips=UNKNOWN' "$WORK/target-lacking-skip.out" &&
-  said target-lacking-skip "EXPECTED_SKIPS names $API TestSearchLatencyOnCorpus, under" && echo 0 || echo 1)" \
+  said target-lacking-skip "EXPECTED_SKIPS names $API TestNearCopyRefusalReplay, under" && echo 0 || echo 1)" \
   "control 7: a line whose test -skip= leaves in and the report lacks reads UNKNOWN, and it alone is named" \
   "$(seen target-lacking-skip)"
-{ ev pass "$API" "$API_ANCHOR"; ev skip "$API" TestSearchLatencyOnCorpus; ev skip "$API" TestPlantedSkip; ev pass "$API"; } >"$WORK/target-planted.json"
+{ ev pass "$API" "$API_ANCHOR"; ev skip "$API" TestNearCopyRefusalReplay; ev skip "$API" TestPlantedSkip; ev pass "$API"; } >"$WORK/target-planted.json"
 count target-planted bash "$COUNTER" --report "$WORK/target-planted.json" "-skip=^($api_others)\$" ./internal/dispatch/api/
 judge "$([ "$(code target-planted)" = 1 ] && [ "$(grep -c '^SKIP ' "$WORK/target-planted.out")" = 1 ] &&
   grep -qxF "SKIP $API TestPlantedSkip" "$WORK/target-planted.out" && grep -qxF 'database_skips=1' "$WORK/target-planted.out" &&
@@ -570,7 +563,7 @@ done
 # A name with a non-ASCII letter is a whole test name: Go allows one, and go_name_lists.py reads
 # one in a test group (GROUP_NAME's \w), so the counter must take it too. It names no test here.
 count target-unicode bash "$COUNTER" --report "$WORK/target.json" \
-  "-run=^($API_ANCHOR|TestSearchLatencyOnCorpus|TestÄnderungGibtEsNicht)\$" ./internal/dispatch/api/
+  "-run=^($API_ANCHOR|TestNearCopyRefusalReplay|TestÄnderungGibtEsNicht)\$" ./internal/dispatch/api/
 judge "$([ "$(code target-unicode)" = 0 ] && ! said target-unicode 'usage:' && grep -qxF 'database_skips=0' "$WORK/target-unicode.out" &&
   echo 0 || echo 1)" \
   "control 7: a -run= name holding a non-ASCII letter is taken, as a test group takes it" "$(seen target-unicode)"
@@ -579,69 +572,6 @@ for flag in "-run=^($API_ANCHOR)\$" "-skip=^($API_ANCHOR)\$"; do
   judge "$([ "$(code own-run)" = 1 ] && said own-run 'so they are refused without --report' && echo 0 || echo 1)" \
     "control 7: ${flag%%=*}= is refused without --report, before any test runs" "$(seen own-run)"
 done
-# database-skips-targets.py, as envoy-go-race-api's skips job runs it over the legs' logs: each
-# target's report read with that target's own -test.run or -test.skip, which a stand-in Bazel
-# answers from the args below, in both shapes a target writes them (two words, and flag=value).
-targets="$WORK/targets"
-mkdir -p "$targets/bin" "$targets/args" "$targets/none"
-cat >"$targets/bin/bazel" <<'EOF'
-#!/usr/bin/env bash
-# `bazel query --output=streamed_jsonproto --query_file=F`: the rule of the one label F names, with
-# the args $TARGET_ARGS/<its name> holds as a JSON array; the query of the target $QUERY_FAILS
-# names fails, as a query Bazel cannot answer does.
-for word; do case $word in --query_file=*) label=$(tr -d '[:space:]' <"${word#--query_file=}") ;; esac; done
-if [ "${label##*:}" = "${QUERY_FAILS:-}" ]; then
-  echo "ERROR: the stand-in fails the query of $label" >&2
-  exit 7
-fi
-jq -nc --arg label "$label" --slurpfile args "$TARGET_ARGS/${label##*:}" \
-  '{type: "RULE", rule: {name: $label, attribute: [{name: "args", stringListValue: $args[0]}]}}'
-EOF
-chmod +x "$targets/bin/bazel"
-jq -nc --arg p "^($API_ANCHOR|TestSearchLatencyOnCorpus)\$\$" '["-test.run", $p]' >"$targets/args/part_test"
-jq -nc --arg p "-test.run=^(TestPlantedPass)\$\$" '[$p]' >"$targets/args/equals_test"
-jq -nc --arg p "^($api_expected)\$\$" '["-test.skip", $p]' >"$targets/args/rest_test"
-# target_log LEGS TARGET [SKIPPED]: a test.log of TARGET as a leg uploads it under LEGS: a test
-# that passes, the anchor for part_test, and a skip of SKIPPED where it is given.
-target_log() {
-  local dir="$1/bazel-bep-leg-$2/testlogs/packages/envoy/internal/dispatch/api/$2" pass
-  case $2 in part_test) pass=$API_ANCHOR ;; equals_test) pass=TestPlantedPass ;; *) pass=TestPlantedOther ;; esac
-  mkdir -p "$dir"
-  {
-    printf '=== RUN   %s\n--- PASS: %s (0.00s)\n' "$pass" "$pass"
-    [ -z "${3:-}" ] || printf '=== RUN   %s\n--- SKIP: %s (0.00s)\n' "$3" "$3"
-    printf 'PASS\n'
-  } >"$dir/test.log"
-}
-target_log "$targets/legs" part_test TestSearchLatencyOnCorpus
-target_log "$targets/legs" equals_test
-target_log "$targets/legs" rest_test
-target_log "$targets/lacking" part_test
-target_log "$targets/lacking" equals_test
-target_log "$targets/lacking" rest_test
-targets_run() { # targets_run NAME DIRECTORY [TARGET WHOSE QUERY FAILS]
-  count "$1" env PATH="$targets/bin:$PATH" BAZEL="$targets/bin/bazel" TARGET_ARGS="$targets/args" \
-    QUERY_FAILS="${3:-}" python3 "$SCRIPT_DIR/database-skips-targets.py" "$2" internal/dispatch/api
-}
-targets_run targets "$targets/legs"
-judge "$([ "$(code targets)" = 0 ] && [ "$(grep -cxF 'database_skips=0' "$WORK/targets.out")" = 3 ] &&
-  [ "$(grep -c '^database-skips-targets: //packages/envoy/internal/dispatch/api:' "$WORK/targets.out")" = 3 ] && echo 0 || echo 1)" \
-  "control 7: database-skips-targets.py counts each target's report with its own -test.run or -test.skip, two words or flag=value, and passes" \
-  "$(seen targets)"
-targets_run targets-lacking "$targets/lacking"
-judge "$([ "$(code targets-lacking)" = 1 ] && [ "$(grep -cxF 'database_skips=0' "$WORK/targets-lacking.out")" = 2 ] &&
-  said targets-lacking "EXPECTED_SKIPS names $API TestSearchLatencyOnCorpus, under" && echo 0 || echo 1)" \
-  "control 7: database-skips-targets.py fails when a target's report lacks an expected skip its -test.run takes, and counts the others" \
-  "$(seen targets-lacking)"
-targets_run targets-query "$targets/legs" equals_test
-judge "$([ "$(code targets-query)" = 1 ] && [ "$(grep -cxF 'database_skips=0' "$WORK/targets-query.out")" = 2 ] &&
-  said targets-query '::error::database-skips-targets: bazel query' && said targets-query 'the stand-in fails the query of' &&
-  echo 0 || echo 1)" \
-  "control 7: database-skips-targets.py fails when a target's query fails, naming it, and counts the others" \
-  "$(seen targets-query)"
-targets_run targets-none "$targets/none"
-judge "$([ "$(code targets-none)" = 1 ] && said targets-none 'holds no test.log of packages/envoy/internal/dispatch/api' && echo 0 || echo 1)" \
-  "control 7: database-skips-targets.py fails on a directory that holds no test.log of the package" "$(seen targets-none)"
 
 echo "database-skips.test.sh: control 8, a control that passes prints no test failure" >&2
 # probe <0 for a pass> <what was seen> [<what the planted tests printed>]: one judgement by judge, in

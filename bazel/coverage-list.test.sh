@@ -3,9 +3,11 @@
 # shapes of a run's record parses to the tests it holds, the steps of a job's log list the tests no
 # artifact holds (a go test without -json, a Bun file with no test case, a Lake library, a harness
 # a step runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the
-# list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
-# under the race flag and tags they ran with, and --compare passes when every test is held, fails
-# naming a test no target of a unit holds, and lists a test the head deleted with its reason.
+# list and names it, the head's graph lists the tests of each target of a pattern set of
+# .github/ci/configurations.json under the race flag its configuration's flags give, with a line
+# for each job that runs in a merge group, a configurations file the head's list cannot read is
+# refused, and --compare passes when every test is held, fails naming a test no target of a unit
+# holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -38,16 +40,13 @@
 #                           test case and so no report names;
 #         envoy-e2e-local.log.txt, envoy-go-checks.log.txt  steps that run a harness by its path,
 #                           and one that only names one, as a harness pool's arguments.
-#   bep/  a pull-request run (`gh run download 47158748266 -p 'bazel-bep-text-checks-*'`): the
-#         two legs of text-checks, each bep.json cut to its started event, its
-#         canonical command line and its testResult events (the text-checks leg's for six of its
-#         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
-#         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
-#         rule cut to its name, rule class, srcs, data and args.
-# The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
-# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
-# answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the
-# network.
+#   bep/  query.jsonl, `bazel query --output=streamed_jsonproto` of the seven test targets the two
+#         legs of text-checks ran in a pull-request run, 47158748266, at its head, each rule cut to
+#         its name, rule class, srcs, data and args.
+# The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml,
+# .github/ci/configurations.json) are written here by hand, under $TMPDIR (mktemp -d honours it),
+# never /tmp by name. A stand-in Bazel answers the queries --from-graph asks from query.jsonl, so
+# nothing here reaches Bazel or the network.
 #
 # Run from anywhere: bazel/coverage-list.test.sh
 set -euo pipefail
@@ -305,13 +304,54 @@ check "exits 1" "$(is "$status" 1)"
 check "names the log, the job and the reports" \
   "$(contains "$(cat "$work/err")" "unreadable record: envoy-client.log: the Bun files of envoy-client / envoy-client's step that runs bun_test_run.py test, long cannot be placed")"
 
-# --------------------------------------------------------------------------------- --from-bep
+# --------------------------------------------------------------------------------- --from-graph
 
 # The checkout the head's jobs are read from: lint and changes run on every change, ci-ok is
-# exempt, text-checks is selected by its output; lint runs a test file in a step of its own.
+# exempt, text-checks is selected by its output; lint runs a test file in a step of its own. Its
+# configurations file holds text-checks' two units as two configurations, one under --config=race,
+# each unit's patterns cut to the targets query.jsonl holds, so the graph names each of them.
 root="$work/root-bep"
-mkdir -p "$root/.github/workflows" "$root/scripts"
+mkdir -p "$root/.github/workflows" "$root/.github/ci" "$root/scripts"
 echo 'test("own", () => {});' > "$root/scripts/own.test.ts"
+printf 'build:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
+cat > "$root/.github/ci/configurations.json" <<'JSON'
+{
+  "configurations": [
+    {
+      "name": "arm64-race-900",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--config=race", "--test_timeout=900"],
+      "pattern_sets": [
+        {
+          "from": "text-checks/repository-walks",
+          "patterns": ["//packages/envoy/internal/dispatch/api:api_repository_walk_test"]
+        }
+      ]
+    },
+    {
+      "name": "arm64-timeout-900",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=900"],
+      "pattern_sets": [
+        {
+          "from": "text-checks/text-checks",
+          "patterns": [
+            "//packages/daemon/internal/textcheck:textcheck_test",
+            "//packages/daemon/internal/textcheck:textcheck_go_list_test",
+            "//tools/...",
+            "//packages/daemon/internal/supervise:supervise_table_pins_test",
+            "//.github/ci/jobs:text-checks_steps"
+          ]
+        }
+      ]
+    }
+  ]
+}
+JSON
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: [merge_group]
@@ -359,17 +399,23 @@ cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
 
-echo "case: a run's BEP files list the tests of the targets its legs ran"
+echo "case: the head's graph lists each test under its pattern set's unit and its configuration's race flag"
 status=0
 list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$data/bep" --root "$root" --units "$data/bep/units.json" 2> "$work/err") || status=$?
+  python3 "$tool" --from-graph --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "a leg run under --config=race lists its package with race on (the canonical command line)" \
-  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}text-checks/repository-walks${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
-check "a plain leg lists its packages with race off" \
-  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
-check "each Go target's package once: five" "$(is "$(count "$list" "^go${tab}")" 5)"
+check "a set whose configuration passes --config=race lists its package with race on" \
+  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}text-checks/repository-walks${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test")"
+check "a set whose configuration passes no race config lists its packages with race off" \
+  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test")"
+check "a wildcard of a set holds the targets under it" \
+  "$(has "$list" "go${tab}tools/moves/registry tags=- race=off${tab}text-checks/text-checks${tab}//tools/moves/registry:registry_test")"
+check "every test target is in a set, so none is listed under no unit" "$(lacks "$list" "${tab}no-unit${tab}")"
+check "the second textcheck target shares its package, mode and unit's inventory row" \
+  "$(is "$(count "$list" "^go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}")" 1)"
+check "the supervise target's package is held" \
+  "$(has "$list" "go${tab}packages/daemon/internal/supervise tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/supervise:supervise_table_pins_test")"
 check "the job's step files hold no test" "$(lacks "$list" "text-checks_steps")"
 check "the selected job has a job line with its units" \
   "$(has "$list" "job${tab}text-checks${tab}text-checks${tab}units repository-walks, text-checks")"
@@ -378,18 +424,42 @@ check "a job that runs on every change has one" \
 check "an exempt job has one" "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}CI_OK_EXEMPT, which runs in every merge group")"
 check "a test file a step of a job that runs on every change names is that job's" \
   "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
-check "one query, of the seven targets the legs ran" \
-  "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
 
-echo "case: a BEP directory that names no unit of the head is refused"
-mkdir -p "$work/bep-odd"
-cp -r "$data/bep/bazel-bep-text-checks-text-checks-1" "$work/bep-odd/bazel-bep-text-checks-gone-1"
+# odd_configurations <name> <from> <patterns JSON>: a copy of the checkout above whose
+# configurations file holds one configuration with one pattern set.
+odd_configurations() {
+  cp -r "$root" "$work/$1"
+  printf '{"configurations": [{"name": "odd", "architecture": "arm64", "job": "shard", "command": "test", "flags": [], "pattern_sets": [{"from": "%s", "patterns": %s}]}]}\n' \
+    "$2" "$3" > "$work/$1/.github/ci/configurations.json"
+  echo "$work/$1"
+}
+
+echo "case: a pattern set whose from is no <job>/<unit> is refused"
+odd=$(odd_configurations root-odd-from text-checks '["//tools/..."]')
 status=0
 BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-odd" --root "$root" --units "$data/bep/units.json" > /dev/null 2> "$work/err" || status=$?
+  python3 "$tool" --from-graph --root "$odd" > /dev/null 2> "$work/err" || status=$?
 check "exits 2" "$(is "$status" 2)"
-check "names the directory" \
-  "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
+check "  naming the configuration and the set" \
+  "$(contains "$(cat "$work/err")" "coverage-list: .github/ci/configurations.json: configuration 'odd' pattern set from 'text-checks': its from is no <job>/<unit>")"
+
+echo "case: a pattern set that names no target is refused"
+odd=$(odd_configurations root-odd-patterns text-checks/text-checks '["-//tools/..."]')
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$odd" > /dev/null 2> "$work/err" || status=$?
+check "exits 2" "$(is "$status" 2)"
+check "  naming the set" \
+  "$(contains "$(cat "$work/err")" "configuration 'odd' pattern set from 'text-checks/text-checks': its patterns name no target")"
+
+echo "case: a checkout with no configurations file is refused"
+cp -r "$root" "$work/root-no-configurations"
+rm "$work/root-no-configurations/.github/ci/configurations.json"
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$work/root-no-configurations" > /dev/null 2> "$work/err" || status=$?
+check "exits 2" "$(is "$status" 2)"
+check "  naming the file" "$(contains "$(cat "$work/err")" "coverage-list: .github/ci/configurations.json cannot be read")"
 
 # --------------------------------------------------------------------------------- --compare
 
@@ -492,88 +562,4 @@ python3 "$tool" --compare "$work/bad.list" "$work/head.list" --root "$root" > /d
 check "exits 2" "$(is "$status" 2)"
 check "names the line" "$(contains "$(cat "$work/err")" "bad.list:1: a list line is four tab-separated fields, this one has 2")"
 
-echo "case: native-output jobs need no unit, while graph-backed jobs still do"
-root="$work/root-native"
-cp -R "$script_dir/testdata/coverage-list-native" "$root"
-mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
-cp "$script_dir/../.github/scripts/go_legs.py" "$root/.github/scripts/"
-touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh"
-cat > "$work/native-bin/bazel" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
-query=
-format=label
-for arg in "$@"; do
-  case $arg in
-    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
-    --output=*) format=${arg#--output=} ;;
-  esac
-done
-case "$query" in
-  'tests("//...")'|'tests("//scripts:modelled_test")')
-    case "$format" in
-      streamed_jsonproto)
-        printf '%s\n' '{"type":"RULE","rule":{"name":"//scripts:modelled_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//scripts:modelled.test.sh"]}]}}'
-        ;;
-      label) printf '%s\n' '//scripts:modelled_test' ;;
-      *) echo "stand-in bazel: unsupported output $format" >&2; exit 2 ;;
-    esac
-    ;;
-  tests\(*) ;;
-  *) echo "stand-in bazel: unexpected query $query" >&2; exit 2 ;;
-esac
-STUB
-cat > "$work/native-bin/go" <<'STUB'
-#!/usr/bin/env bash
-if [ "${NATIVE_INVENTORY_FAIL:-}" = go ]; then exit 42; fi
-case "$1 $2" in
-  "list -e") printf '%s\n' "$PWD/a" "$PWD/b" "$PWD/docs" "$PWD/fresh" ;;
-  "test -list") printf '%s\n' TestOne TestTwo TestFresh ;;
-  *) echo "unexpected Go inventory: $*" >&2; exit 2 ;;
-esac
-STUB
-cat > "$work/native-bin/bun" <<'STUB'
-#!/usr/bin/env bash
-[ "$*" = "run browser --list --reporter=json" ] || exit 2
-if [ "${NATIVE_INVENTORY_FAIL:-}" = bun ]; then exit 43; fi
-printf '{"config":{"rootDir":"%s/web/e2e"},"suites":[{"specs":[{"file":"ask.e2e.ts","tests":[{"projectName":"chromium"},{"projectName":"iphone"}]}]}]}\n' "$NATIVE_ROOT"
-STUB
-chmod +x "$work/native-bin/bazel" "$work/native-bin/go" "$work/native-bin/bun"
-native_list() {
-  PATH="$work/native-bin:$PATH" NATIVE_ROOT="$root" BAZEL="$work/native-bin/bazel" \
-    python3 "$tool" --from-graph --root "$root" --units "$1"
-}
-status=0
-list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
-check "native callers without units exit 0" "$(is "$status" 0)"
-check "native listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "both plain legs' packages are held" "$(is "$(count "$list" "^go${tab}mod/[ab] tags=- race=off${tab}plain${tab}")" 2)"
-check "the real lister's last leg includes a package absent from its assignment file" \
-  "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}plain${tab}")"
-check "the split race pipeline preserves its build mode" \
-  "$(contains "$list" "^go${tab}mod/docs tags=- race=on${tab}race${tab}")"
-check "a native Bun script expands to its files" "$(contains "$list" "^bun${tab}lib/kept.test.ts${tab}plain${tab}")"
-check "its native exclusion remains an exclusion" "$(lacks "$list" "^bun${tab}lib/skip.test.ts${tab}")"
-check "native Python modules are held" "$(contains "$list" "^python${tab}kept_test${tab}plain${tab}")"
-check "native harnesses are held" "$(contains "$list" "^harness${tab}scripts/own.test.sh${tab}plain${tab}")"
-check "a cross-output replacement term leaves the browser caller native and PR-only" \
-  "$(contains "$list" "^job${tab}browser${tab}browser${tab}native fallback, pull-request-only;")"
-check "Playwright lists both actual projects" "$(is "$(count "$list" "^browser${tab}web/e2e/ask.e2e.ts project=.*${tab}browser${tab}")" 2)"
-check "modelled siblings are not counted as native execution" "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}browser${tab}")"
-check "a full-lane-only native job is not counted for the PR caller" "$(lacks "$list" "^harness${tab}scripts/full.test.sh${tab}browser${tab}")"
-printf '{}\n' > "$work/no-units.json"
-status=0
-native_list "$work/no-units.json" > /dev/null 2> "$work/err" || status=$?
-check "the graph-backed caller without a unit exits 1" "$(is "$status" 1)"
-check "it names the graph-backed output and job" "$(contains "$(cat "$work/err")" "graph: graph-backed output graph has no Bazel unit")"
-
-echo "case: a failed native framework inventory cannot produce coverage"
-for framework in go bun; do
-  status=0
-  NATIVE_INVENTORY_FAIL="$framework" native_list "$root/units.json" > /dev/null 2> "$work/err" || status=$?
-  check "failed $framework inventory exits 2" "$(is "$status" 2)"
-  check "failed $framework inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
-done
-
-summary "coverage-list.py reads each shape of a run's record, a run's BEP files, and compares the two lists"
+summary "coverage-list.py reads each shape of a run's record and the head's graph, and compares the two lists"

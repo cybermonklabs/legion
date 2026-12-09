@@ -73,8 +73,7 @@ jobs:
   #
   # .github/scripts/select-e2e-proofs.sh holds that logic, beside the repository's other checks:
   # which rows a run selects, the matrix each one becomes, and every refusal, each of which names
-  # the file, the row and the remedy. Its harness, select-e2e-proofs.test.sh, runs in ci.yaml's
-  # test job.
+  # the file, the row and the remedy. Its harness is select-e2e-proofs.test.sh.
   select:
     if: github.event_name != 'pull_request' || github.event.label.name == 'e2e'
     runs-on: ubuntu-24.04-arm
@@ -142,7 +141,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch
-        # row), the same image ci.yaml's daemon-go job uses.
+        # row), the same image ci.yaml's shard job declares.
         image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
@@ -160,7 +159,7 @@ jobs:
     env:
       # One service for every proof here. Each script names the PostgreSQL it migrates with a
       # variable of its own, and reads no other, so the three names below are one service, as
-      # ci.yaml's daemon-go job sets its three. Each job takes a runner and a service of its own, so
+      # ci.yaml's shard job sets these three. Each job takes a runner and a service of its own, so
       # two proofs never share a database. dispatch-claimant-delivery.sh resets the `public`
       # schema of the database DATABASE_URL names, which is why it insists on a loopback host.
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
@@ -203,7 +202,7 @@ jobs:
         uses: ./.github/actions/install-jj
 
       # A proof whose row sets `omp` runs real Oh My Pi panes, each answered by a model stand-in of
-      # its driver's own, so it needs the Oh My Pi .omp-pin names and no model route. This installs
+      # its driver's own, so it needs the Oh My Pi the omp row of .github/ci-tools.yaml names and no model route. This installs
       # that build, held to its pinned sha256, and exports its path as LEGION_TEST_OMP, which the
       # run step names to the script as LEGION_OMP_PATH.
       - if: matrix.omp

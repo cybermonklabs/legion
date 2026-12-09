@@ -26,9 +26,8 @@ import (
 )
 
 // Image is the SeaweedFS image every S3-compatible test container runs: ghcr.io/cybermonklabs/legion/ci,
-// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The envoy-go CI job reads this declaration
-// and pulls the image before its first test step, so no test reaches the registry mid-run; keep it
-// a single-line string constant.
+// the copy of seaweedfs:3.97 (.github/ci-images.yaml). A test's container start pulls it where the
+// machine does not hold it yet (startServer).
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
 // collection holds every object the server stores. one-collection.sh gives the server one rule,
@@ -36,8 +35,8 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc4807319078
 // grows a collection; that file says why a write must not.
 const collection = "tests3"
 
-// oneCollection is one-collection.sh, the one implementation of that rule, which the shard job of
-// .github/workflows/dispatch-browser.yaml runs for the browser suite's server too.
+// oneCollection is one-collection.sh, the one implementation of that rule, which each shard leg of
+// the Dispatch browser suite runs for its file store too (.github/scripts/dispatch-browser-shard-suite.sh).
 //
 //go:embed one-collection.sh
 var oneCollection string
@@ -58,8 +57,8 @@ const (
 // port answering in this script's runs on a dev box, and 11 to 12 s after it with the volume
 // server held back 10 s. So a step still running at 6 minutes is one the script did not end, a
 // stuck docker exec among them, and it fails the test by name 14 minutes before go test's
-// -timeout in the envoy-go job (.github/workflows/ci-job-envoy-go.yaml) ends the whole package
-// with no name.
+// -timeout in CI (20 minutes, the configuration arm64-envoy of .github/ci/configurations.json) ends
+// the whole package with no name.
 const scriptDeadline = 6 * time.Minute
 
 // requestDeadline bounds one request to the server. Its answers come within a second, and a
@@ -69,9 +68,9 @@ const requestDeadline = time.Minute
 
 // portDeadline bounds a start of this store until its S3 port answers, in both places that start
 // it: startServer's wait strategy here, and the S3 port's wait of
-// .github/scripts/dispatch-browser-wait-for-store.sh in the shard job. The wait ends when the
-// port answers; its 2 minutes decide only a store that never does, and come from the shard job's
-// budget rule over the slowest store start read in CI, 66.2 s
+// .github/scripts/dispatch-browser-wait-for-store.sh in each browser shard leg. The wait ends when
+// the port answers; its 2 minutes decide only a store that never does, and come from the budget
+// rule over the slowest store start read in CI, 66.2 s
 // (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
 const portDeadline = 2 * time.Minute
 

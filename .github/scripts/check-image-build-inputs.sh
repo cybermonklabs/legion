@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # An image stage that runs a Bun build copies the repository into itself a piece at a time, so a
 # build that starts to import a file outside the pieces it copies fails only when the image is
-# built - and the worker image is built only in a merge group whose change reaches its inputs, on
-# a dispatch and after the merge, and the release image after the merge. The worker image's plugin
-# stage once stopped building that way, when the contracts imported the dashboard's pages file
-# from packages/envoy, which that stage never copied. So every file such a build reads must be put
-# in place by a COPY of its own stage, above the RUN that runs it.
+# built: the worker image in a run whose plan requests it (configuration x86-64-worker-image of
+# .github/ci/configurations.json, which a merge group's plan requests and no pull request's), on a
+# dispatch of worker-image.yaml and after the merge, and the release image after the merge. The
+# worker image's plugin stage once stopped building that way, when the contracts imported the
+# dashboard's pages file from packages/envoy, which that stage never copied. So every file such a
+# build reads must be put in place by a COPY of its own stage, above the RUN that runs it.
 #
 # What a build reads is derived, never listed: for each row of image_build_entries.py's STAGES,
 # this check runs each build the row names - `bun build <entry> --metafile=<scratch>/meta.json`,
@@ -41,7 +42,7 @@
 # resolves what node_modules holds.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-image-build-inputs.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

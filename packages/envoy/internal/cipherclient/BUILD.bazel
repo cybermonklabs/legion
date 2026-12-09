@@ -79,11 +79,13 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":cipherclient"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

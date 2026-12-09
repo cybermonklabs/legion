@@ -214,7 +214,7 @@ func TestAbsoluteStateDirIsTakenAsItIs(t *testing.T) {
 // defaultsFor is the Config minimalFile resolves to on port: every key it leaves out at its default,
 // on the loopback bind and the tmux runtime, with the API on port, the worker stream on `port + 1`
 // and a loopback daemon URL — except omp_invocation, which has none: the OMP fork pin's one home
-// is the repository's .omp-pin.
+// is the omp row of the repository's .github/ci-tools.yaml.
 func defaultsFor(port int) Config {
 	return Config{
 		Project:                                 "DEMO",

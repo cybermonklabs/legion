@@ -26,7 +26,7 @@
 #   HEAD_SHA           the commit the check is for: a pull request's head (not the merge commit a
 #                      pull_request run checks out, which no ruleset reads) or the pushed commit.
 #   CHECK_NAME         the check's name, exactly as the ruleset requires it.
-#   CONCLUSION         success, neutral or failure (neutral: the quality report's PARTIAL rows).
+#   CONCLUSION         success, neutral or failure.
 #   TITLE              one line, shown beside the check.
 #   SUMMARY_FILE       a file whose text is the check's summary (markdown), cut to GitHub's limit.
 #   DETAILS_URL        where the check links: the job that decided it.
@@ -48,7 +48,7 @@
 #
 # Run from anywhere: HEAD_SHA=... CHECK_NAME=... CONCLUSION=... TITLE=... SUMMARY_FILE=...
 #   DETAILS_URL=... EXTERNAL_ID=... .github/scripts/post-check-run.sh
-# Its tests are in ci-ok-report.test.sh, which ci.yaml's test job runs.
+# Its tests are in ci-ok-report.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 

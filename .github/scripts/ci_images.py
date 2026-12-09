@@ -1,19 +1,21 @@
 """How this repository reads .github/ci-images.yaml: the grammar of a container image
 reference, the repository a row names with Docker Hub's implicit `library/` written out, the
 kind of row it is, the tag that kind and its digest give it, and, for a row this repository
-builds, the hash of the whole recipe its image is built from.
+builds, the hash of the whole recipe its image is built from and the tag that names main's image
+of that recipe.
 
-check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh and check-playwright-version.sh,
-and the `row` and `record` steps of .github/workflows/ci-image-build.yaml, run or import it from
-the repository they work on, from that repository's root (the importers with
-`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`). The `row` step runs it with the
-Dockerfile the call builds: it reads which row is built from that Dockerfile and hashes the whole
-build recipe with recipe_sha256, the hash the gate's rule 10 reads back out of the published
-image's label; the `record` step takes that image's tag from row_tag. One
-module, because the gate and the copy must read a row the same way: a row the gate counts as the
-library/golang row and the copy did not would escape the copy's Go check, and a row one reader
-counts as built and another as copied would be `crane copy`'d from a Dockerfile or held to an
-upstream tag it has not got. The build and the gate read BUILT_IMAGES here for the same reason.
+check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh, check-playwright-version.sh,
+browser-image.sh, the `row` and `export` steps of .github/workflows/browser-image.yaml, and the
+`row` and `record` steps of .github/workflows/ci-image-build.yaml run or import it from the
+repository they work on, from that repository's root (the importers with
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`).
+The workflows' `row` steps and browser-image.sh hash the build recipe with recipe_sha256.
+Rule 10 reads that hash from the pinned image's label.
+The `export` step of .github/workflows/browser-image.yaml and the `record` step of
+.github/workflows/ci-image-build.yaml take the image's tags from row_tag (and recipe_tag for the browser image).
+The gate and the copy must read a row the same way: a library/golang row only the gate recognizes
+would escape the copy's Go check, a row one reader counts as built and another as copied would be
+copied from a Dockerfile, and both build workflows and the gate read BUILT_IMAGES here.
 """
 
 import hashlib
@@ -73,27 +75,41 @@ def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
 # The two kinds of row, each saying where the row's bytes came from: a row carrying `upstream:`
 # is a copy .github/scripts/mirror-ci-images.sh makes with `crane copy`, and a row carrying
 # `built:` is an image this repository builds from the Dockerfile that key names, which
-# .github/workflows/ci-image-build.yaml builds and pushes. A row carries exactly one of them.
+# .github/workflows/browser-image.yaml builds and .github/workflows/browser-image-publish.yaml
+# publishes the browser image from main, while .github/workflows/ci-image-build.yaml builds and
+# publishes the pgvector-textsearch image. A row carries exactly one of them.
 UPSTREAM = "upstream"
 BUILT = "built"
 
 
 class BuiltImage(NamedTuple):
-    """A Dockerfile's row: the image label its build writes the recipe hash into, and the
-    platforms the image is built for, each on a runner of its own architecture."""
+    """A Dockerfile's row: the image label its build writes the recipe hash into, the platforms
+    the image is built for, the workflow that builds it, and an optional shared build/probe helper
+    outside the build context whose bytes are folded into the recipe hash."""
 
     label: str
     platforms: tuple[str, ...]
+    workflow: str
+    helper: str | None = None
 
 
-# Each registered Dockerfile, its recipe label and the platforms the row must run on.
+# Each registered Dockerfile, its recipe label, platforms, build workflow, and optional helper.
+BUILD_WORKFLOW = ".github/workflows/browser-image.yaml"
+BUILD_HELPER = ".github/scripts/browser-image.sh"
+SOURCE_LABEL = "legion.browser-image.source-sha256"
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
-        "legion.browser-image.source-sha256", ("linux/amd64",)
+        SOURCE_LABEL,
+        ("linux/amd64",),
+        BUILD_WORKFLOW,
+        BUILD_HELPER,
     ),
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
-        "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
+        "legion.pgvector-textsearch-image.source-sha256",
+        ("linux/amd64", "linux/arm64"),
+        BUILT_WORKFLOW,
+        None,
     ),
 }
 
@@ -124,6 +140,15 @@ def row_kind(row: object) -> tuple[str, str] | None:
     return kind, value.strip()
 
 
+def built_rows(rows: list, dockerfile: str) -> list[dict]:
+    """The built rows naming this Dockerfile, including path-equivalent spellings."""
+    source = Path(dockerfile)
+    return [
+        row for row in rows
+        if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]) == source
+    ]
+
+
 def row_tag(kind: str, source: str, digest: str) -> str:
     """The tag the rule gives a row of that kind, source and digest. For a row the mirror
     copies: the upstream repository's last path element, then the upstream tag when the row
@@ -132,10 +157,11 @@ def row_tag(kind: str, source: str, digest: str) -> str:
     .Dockerfile suffix, then those same eight characters.
 
     The rule is here and not in its gate because the build writes the tag and the gate holds the
-    row to it: .github/workflows/ci-image-build.yaml tags what it pushed with what this returns,
-    and check-ci-images.sh refuses a row whose tag is not what this returns, so a second copy of
-    the rule would be a tag the build writes and the gate refuses. The eight characters are what
-    keep one tag on one digest."""
+    row to it: .github/workflows/browser-image.yaml's export step computes the tag
+    .github/workflows/browser-image-publish.yaml pushes, .github/workflows/ci-image-build.yaml
+    tags what it pushes with what this returns, and check-ci-images.sh refuses a row whose tag is
+    not what this returns, so a second copy of the rule would be a tag the build writes and the
+    gate refuses. The eight characters are what keep one tag on one digest."""
     short = digest.partition(":")[2][:8]
     if kind == BUILT:
         # A repository path, so PurePosixPath and not Path: the separator is the one the row is
@@ -146,17 +172,30 @@ def row_tag(kind: str, source: str, digest: str) -> str:
     return "-".join(parts)
 
 
+def recipe_tag(dockerfile: str, recipe: str) -> str:
+    """The second tag .github/workflows/browser-image-publish.yaml pushes the image main built
+    under: the stem of the build's own file name, the word recipe, then the first twelve hex
+    characters of the recipe's sha256 (recipe_sha256). .github/scripts/mirror-ci-images.sh
+    pin-built reads it to find main's image of the recipe a tree holds, so a tree alone names the
+    image to pin. It is a pointer and not a proof: any writer of the package can move a tag, so
+    pin-built checks the image's label and its attestation before it pins the digest."""
+    return f"{PurePosixPath(dockerfile).stem}-recipe-{recipe[:12]}"
+
+
 # ---------------------------------------------------------------- a built row's build recipe
+
+
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
     path, every file of the build context directory, which is the directory that Dockerfile sits
-    in, the workflow file that runs the build, and the registered platform list if any.
-    Both paths are relative to the repository root, which is where every reader runs.
+    in, the workflow file that runs the build, and either the image's shared build/probe helper
+    (when registered with one, such as BUILD_HELPER for the browser image) or its registered
+    platform list (when built without a separate helper, such as pgvector-textsearch).
+    All paths are relative to the repository root, where every reader runs.
 
-    Each file is folded in as its path and the sha256 of its bytes, in the order those paths
-    sort, so a byte changed in any of them moves the hash, and so do a file added to the
-    context and a file renamed inside it — both of which change what the build receives while
-    every file it reads today stays as it was.
+    Context files are folded in path order, followed by the workflow and helper.
+    Each file contributes its path and the sha256 of its bytes, separated by NULs.
+    A byte edit, addition or rename therefore changes the recipe hash.
 
     The Dockerfile's path is folded in ahead of them because the context is the directory and
     not the file: two rows naming two Dockerfiles of one directory read the same files, so
@@ -167,21 +206,24 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     refusal that never came. The build is told which file to build (the build step's `file:`),
     so that name is as much of the recipe as the bytes it names.
 
-    Each of these decides the bytes that get pushed. The Dockerfile and
-    every other file of the context, because the build reads them: a `COPY` takes a context
+    Each part decides the build or its loaded-image proof. When an image has a shared helper
+    outside the context, changing its build arguments or probe must change the recipe label too,
+    and rule 10 extracts it with the base's recipe and runs that base's own hash rule.
+    The Dockerfile and every other context file matter because the build reads them: a `COPY` takes a context
     file into the image, and a context file no `COPY` names today is one the next edit of the
-    Dockerfile can name. The workflow, because the build is more than its Dockerfile: its
+    Dockerfile can name. The workflow matters because the build is more than its Dockerfile: its
     `labels:`, `outputs:`, `platforms:`, `provenance:` and build-args, the pin of the action
     that runs the build and the pin of the BuildKit image it runs in each decide what the push
     leaves in the package while no file of the context has moved.
 
-    One function, and three readers of it: .github/workflows/ci-image-build.yaml hashes the
-    recipe to decide whether this head's image is the published one, stamps the hash it got
-    into the image it pushes under the label registered for that Dockerfile, and rule 10 of
-    .github/scripts/check-ci-images.sh reads that label back out of the published image and
-    holds it equal to this same hash. Two copies of the rule would differ on the first change
-    neither reader covered alike: the build would push an image its own gate then refuses, or
-    the gate would pass a row whose image was built from something else.
+    The reusable build workflows and native helper stamp this hash into the image under the label
+    registered for that Dockerfile (legion.browser-image.source-sha256 for the browser image).
+    Rule 10 of .github/scripts/check-ci-images.sh compares that label with this hash.
+    .github/scripts/mirror-ci-images.sh pin-built uses it to find and check main's image.
+    These readers share the rule so the build cannot make an image its own gate refuses,
+    or the gate accept an image built from something else.
+    Rule 10 also runs the base commit's own copy of this function over that commit's recipe.
+    Changing the hash rule therefore changes the recipe even when its other files stay unchanged.
 
     A tree holding no such Dockerfile raises rather than hashing what is there: the walk of a
     directory that is not there yields nothing, and the hash of nothing is a perfectly good
@@ -201,11 +243,18 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     folded.update(source.as_posix().encode())
     folded.update(b"\0")
     image = built_image(dockerfile)
-    if image is not None:
+    if image is not None and image.helper is not None:
+        extra: tuple[Path, ...] = (Path(workflow), Path(image.helper))
+    elif image is not None:
         # A table-only change to the platform list must not reuse the old published digest.
         folded.update(json.dumps(image.platforms).encode())
         folded.update(b"\0")
-    for path in (*context, Path(workflow)):
+        extra = (Path(workflow),)
+    elif workflow == BUILD_WORKFLOW:
+        extra = (Path(workflow), Path(BUILD_HELPER))
+    else:
+        extra = (Path(workflow),)
+    for path in (*context, *extra):
         # The path and the bytes both, each closed by a NUL: a hash folding bytes alone would
         # not move when two context files swapped names, and the file's own digest is what
         # keeps one file's bytes from running into the next one's.
@@ -217,12 +266,17 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
 
 
 def build_outputs(dockerfile: str, context: str) -> None:
-    """Write the build's row and recipe metadata as GitHub Actions step outputs."""
+    """Write row and recipe outputs for ci-image-build.yaml's registered images."""
     import yaml
 
     image = BUILT_IMAGES.get(dockerfile)
     if image is None:
         raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+    if image.workflow != BUILT_WORKFLOW:
+        raise SystemExit(
+            f"::error::{dockerfile} is built by {image.workflow}, not {BUILT_WORKFLOW}; "
+            "use that image's existing build and publication workflows"
+        )
     if context != Path(dockerfile).parent.as_posix():
         raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
     images = Path(".github/ci-images.yaml")
@@ -239,7 +293,7 @@ def build_outputs(dockerfile: str, context: str) -> None:
     print(f"label={image.label}")
     print(f"platforms={json.dumps(image.platforms)}")
     print(f"image-key={Path(dockerfile).stem}")
-    print(f"source={recipe_sha256(dockerfile, BUILT_WORKFLOW)}")
+    print(f"source={recipe_sha256(dockerfile, image.workflow)}")
 
 
 if __name__ == "__main__":

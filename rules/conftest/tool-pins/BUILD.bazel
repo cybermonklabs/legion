@@ -1,0 +1,9 @@
+package(default_visibility = ["//visibility:public"])
+
+# //:check_tool_pins loads this policy file and namespace only.
+exports_files(["native_tool_pins.rego"])
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["*"]),
+)

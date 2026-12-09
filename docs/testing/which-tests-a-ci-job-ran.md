@@ -1,31 +1,48 @@
 # Which tests a CI job ran
 
-Each Bazel unit run of `ci.yaml` runs through `.github/actions/bazel-test` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<unit>-<leg>` holding the Build Event Protocol file (`bep.json`) and each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs).
-In every leg that runs a Go test target, `.github/actions/bazel-test` also converts each Go test target's `test.log` back into test2json `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, beside `cpu/` in `envoy-go`'s CPU record jobs.
-Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU record jobs, and any standalone `go test` script), those files hold one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
-Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
-`test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
+Each shard, browser and lint job of `ci.yaml` runs `bazel-shards run` over its entry of the shard plan: one `bazel test --config=ci` or `bazel build --config=ci` for each configuration group of the entry (`.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries`).
+`.bazelrc`'s ci configuration sets `GO_TEST_WRAP_TESTV=1`, so `rules_go` runs each Go test with `-test.v=test2json` and writes the target's JUnit `test.xml`.
+After each command the job collects the invocation with `bep.Bundle`, and at its end it uploads the artifact `bazel-results-<job>-<attempt>` (`tools/bazelci/bep/artifact.go` gives the layout).
+`<job>` is `changes`, `browser-report`, or the matrix job and its entry, as in `shard-arm64-1`, `browser-alone` and `lint-lint`; `<attempt>` is the run's attempt, and a re-run of failed jobs uploads theirs under the next attempt's number.
+The artifact holds one directory for each invocation, named for its configuration group and command ordinal, as in `arm64-pg-stat-0000`, and one for each `bazel run` of the job's own: `plan-0000` in `changes`, `driver-0000` in a shard, browser or lint job, and `report-0000` and `skips-0000` in `browser-report`.
+Each invocation directory holds:
 
-To read one Bazel leg's logs or one job's `go-test-events` artifact:
+- `manifest.json`: where the invocation ran (repository, head, run, attempt, job and invocation), and for each `TestResult` of the build events the target's label, run, shard and attempt, with the path from the invocation directory of each report the result names (`test.log`, `test.xml` and each file under `test.outputs/`);
+
+- `bep.json` and `execution-log.binpb.zst`, the Build Event Protocol file and the compact execution log as Bazel wrote them;
+
+- `testlogs/d000001/`, `testlogs/d000002/` and on: a copy of each testlogs directory that holds a report the results name.
+
+The job's log prints a test's log only where the test failed (`--test_output=errors`), so it names no test that passed and gives no test a time;
+a Go target's `test.log` and `test.xml`, and the events made from its `test.log`, name each test, its result and its elapsed seconds.
+
+A target whose inputs an earlier run passed is served from the remote cache, and its `test.log` is then the log of the run that wrote the cache entry, not a run of this job.
+`bazel-cache ran` reads each invocation of a downloaded artifact and prints, for each target an invocation requested, `failed`, `ran`, `served` (the remote cache served it) or `local` (Bazel's own action cache served it); its doc comment, in `tools/bazelci/cmd/bazel-cache/ran.go`, gives the rule.
+To list one job's targets with what happened to each, and the `test.log` of each run, shard and attempt of a target, from the repository root:
 
 ```sh
-gh run download <run id> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <directory>
-gh run download <run id> -R cybermonklabs/legion -n go-test-events-<job id> -D <directory>
-jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <directory>/*.jsonl
+gh run download <run id> -R cybermonklabs/legion -n bazel-results-<job>-<attempt> -D <directory>
+go run ./tools/bazelci/cmd/bazel-cache ran <directory>
+jq -r '.results[] | .result as $r | .reports[] | select(.reference.name == "test.log") | [$r.label, $r.run, $r.shard, $r.attempt, .path] | @tsv' <directory>/<invocation>/manifest.json
 ```
 
-A test passed only where its own `pass` event is in the files: an event with `"Action": "pass"` and that test's `Package` and `Test`.
-A `run` event with no later `pass`, `fail` or `skip` for that test means the test did not finish (`go test`'s `-timeout`, a panic, or the end of the job can stop it), and it reads as unknown, never as a pass.
+A Go target's `test.log` becomes `go test -json` events with `go tool test2json -p <import path>`, as `bazel-shards report-skips` makes them (`tools/bazelci/cmd/bazel-shards/report.go`).
+The import path is the module path of the package's `go.mod` and the package's directory under it: `github.com/sjawhar/envoy/internal/bus` for `//packages/envoy/internal/bus:bus_test`.
+Where a target retried, the result with the highest attempt of its run and shard is the one that counts.
+
+```sh
+go tool test2json -p <import path> < <directory>/<invocation>/<path of the test.log> > <events file>
+jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <events file>
+```
+
+A test passed only where its own `pass` event is in the events: an event with `"Action": "pass"` and that test's `Package` and `Test`.
+A `run` event with no later `pass`, `fail` or `skip` for that test means the test did not finish (a timeout, a panic, or the end of the job can stop it), and it reads as unknown, never as a pass.
 A package's own result is the event with its `Package` and no `Test`.
-`gotestsum tool slowest --jsonfile <file> --threshold 1s` lists the tests of one file that took more than one second.
 
-Standalone scripts that invoke `go test` directly (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own under `$RUNNER_TEMP/go-test-events/` when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
-`.github/scripts/ci_workflow_rules.py` (rule 18 of `check-workflow-files.sh`) checks the `go test` lines of any job that runs the results action.
-The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum, installed by `.github/actions/install-gotestsum`, which the tool-fallback jobs run (`.github/workflows/ci-job-tool-fallback.yaml` and `ci-job-tool-fallback-arm.yaml`).
-On a Linux workstation, download the release tarball from `primary` in the row for your architecture: `gotestsum` for x86_64 or `gotestsum-aarch64` for arm64.
-Run `sha256sum` on the entire tarball and compare its output with the row's `digest`.
-Only if the digest matches, extract the `gotestsum` member into a directory on your `PATH`.
+The scripts that run `go test -json` themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own under `$RUNNER_TEMP/go-test-events/` when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
+A Bazel test gets no `RUNNER_TEMP`, since neither `.bazelrc` nor a configuration of `.github/ci/configurations.json` passes it, so in a `ci.yaml` job those files are temporary, and the target's `test.log` keeps what the script printed.
+`.github/scripts/ci_workflow_rules.py` (rule 18 of `check-workflow-files.sh`) checks the `go test` lines of any job that runs the results action, `.github/actions/dispatch-results`.
 
-Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them:
-the test logs and events hold every test's output, the `t.Log` lines of a passing test among them.
+Anyone can download this repository's artifacts for 90 days, the results artifact's retention, and GitHub's log masking does not reach them:
+the test logs hold every test's output, the `t.Log` lines of a passing test among them.
 So a test target or step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.

@@ -142,8 +142,8 @@ step reuses this build's layers from the same builder: the job builds the image 
 ## What the smoke test's 5-minute bound covers
 
 5m bounds only what the test does: start both containers behind the test's own 60 s health wait, and
-assert. The docker job pre-pulls nothing, so unlike envoy-smoke it also pulls NATS
-(testnats.HubImage), unretried. envoy-smoke has measured 1.82 s, 3.16 s and 1.88 s, and a loaded
+assert. The docker job pre-pulls nothing, so it also pulls NATS (testnats.HubImage), unretried.
+envoy-smoke, which pulled NATS before its test, has measured 1.82 s, 3.16 s and 1.88 s, and a loaded
 devbox 2.2–20.7 s across four runs; the bound is deliberate headroom over those plus that pull, not
 a build budget.
 
@@ -335,11 +335,12 @@ only when it succeeds. `latest` still moves, since the image carries no changelo
 release_publish moves `latest` and, when release_build decided a release, publishes it: confirms the
 version against the tags inside the concurrency group, checks what build, release_build and
 dispatch_grant handed over, writes SHA256SUMS, tags the commit, attests the host binaries, creates
-the GitHub release and dispatches ci.yaml's two-build job at the tag beside the release before it.
+the GitHub release, pushes the branch that pins the release as the two-build tests' previous build
+and dispatches ci.yaml's two-build job at the tag beside the release before it.
 When another run took the version first, it publishes nothing and sees to it that a run releases
 this commit ("Confirm the version"). It runs no Go, no bun and no built binary, only
-release-push.sh, git, gh, jq, sha256sum, `docker buildx imagetools` and the pinned actions of its
-steps, so the scopes and the deploy key it holds never meet the code the build jobs run.
+release-push.sh, git, gh, jq, curl, sha256sum, `docker buildx imagetools` and the pinned actions of
+its steps, so the scopes and the deploy key it holds never meet the code the build jobs run.
 
 ## What release_publish needs, and when it runs
 
@@ -371,11 +372,10 @@ In release_publish, packages: write moves the `latest` tag to the newest already
 (`docker buildx imagetools create`, in Advance latest image); contents: write creates and uploads
 the GitHub release (`release-push.sh release`); id-token and attestations: write are for the
 agent-secrets provenance attestation; actions: write lists this workflow's runs and starts a new one
-when another run took the version (`release-push.sh restart`), and lets the Fill the cache of the
-earlier Dispatch builds with this release step dispatch ci-caches.yaml, and the Run the two-build
-job at this release step dispatch ci.yaml, with `gh workflow run`. The
-git tag push uses the deploy key, held only by the "Tag release" step's env, not any of these
-scopes.
+when another run took the version (`release-push.sh restart`), and lets the Run the two-build job
+at this release step dispatch ci.yaml, with `gh workflow run`. The git tag push and the pin
+branch's push use the deploy key, held only by the env of the "Tag release" step and of the pin
+step, not any of these scopes.
 
 ## How Confirm the version decides, and what a lost race does
 
@@ -412,33 +412,41 @@ SHA256SUMS is then written over them, and the tag and the explicit lists go to t
 host binaries' archives are the attestation's subjects, every handed file and SHA256SUMS the
 release's files.
 
-## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
+## Why release_publish pushes the branch that pins the previous Dispatch build
 
-The release just tagged is the previous build every pull request and merge group from now on
-resolves for ci.yaml's dispatch-two-builds job, and that job only restores it: the fill of this push
-in .github/workflows/ci-caches.yaml ran before the tag existed and built the release before. So the
-step asks ci-caches.yaml on main to fill the Dispatch builds alone (`only: dispatch-builds`). A
-workflow_dispatch made with release_publish's GITHUB_TOKEN creates a run, and actions: write lets
-the token make it. Plain gh, as release_publish runs no script but release-push.sh
-(check-release-credentials.sh rule 1). A refused dispatch costs builds, not the release, so it warns
-and the job goes on.
+The two-build tests run beside the release that packages/envoy/scripts/dispatch-previous-build-commit.txt
+pins, its commit and the sha256 of GitHub's archive of it, and Bazel builds that release from that
+archive (.github/ci-notes/ci.md, "The two-build tests"), so the release this run tagged becomes the
+previous build only once the pin names it. The pin step does what a pin needs from history, which
+this job's checkout holds: the release is no older than legion-envoy-v30.11.0, it is the newest
+release in its own history, and main's pin is in its history, so a pin never moves back and a
+release main already pins past is left alone. It downloads the archive once and pushes, with
+`release-push.sh push-pin`, which refuses anything else and pushes over the deploy key as push-tag
+does, the branch `release-pin/<tag>` (`release-pin/legion-envoy-vX.Y.Z`): one commit whose parent is
+the released commit and whose one change writes the released commit and the sha256 of its archive,
+each on its own line, into dispatch-previous-build-commit.txt, with the subject `build(envoy): the
+two-build tests' previous Dispatch build is <tag>`. The step opens no pull request: INFRA's
+controller opens the branch's pull request outside this workflow. The commit carries the released
+commit's date and one identity, so a re-run makes the same commit and push-pin finds it on the
+branch and pushes nothing. A failure fails the step after the release is whole, since no other run
+will move the pin.
 
 ## Why release_publish dispatches the two-build job at the tag it pushed
 
 The deployment repository moves Dispatch from the release its server runs to the next one only
 on a proof that the two builds serve one database and one message bus side by side: a ci.yaml run
-at the new release's commit whose dispatch-two-builds job passed with the earlier release as its
-previous build. The merge group's run seldom is that proof: its job runs only when Bazel reached
-one of its targets from the group's change, and it pairs the change with the newest release at
-the group's base, which can be older than the release before
-(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone has the
-counts). So once the release is published, the step reads the release before it, the newest
+at the new release's commit whose two-build tests passed with the earlier release as their
+previous build. The merge group's run seldom is that proof: its two-build tests pair the change
+with the release that dispatch-previous-build-commit.txt pins at the group's base, which can be
+older than the release before, and their result can be one the cache served for the same inputs.
+So once the release is published, the step reads the release before it, the newest
 legion-envoy-v* tag in the history of this commit that does not name this commit, and runs `gh
 workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that release's commit>`. The
-run is at the release's own commit, the job runs whole, and nothing else of
-ci.yaml runs but the jobs every dispatch runs. A workflow_dispatch made with release_publish's
-GITHUB_TOKEN creates a run, and actions: write lets the token make it, as for ci-caches.yaml
-above. It is the job's last step and runs once the release step succeeded, also when the
+run is at the release's own commit, and such a dispatch plans every target at the tag, the
+two-build tests among them, with the release before it as their previous build. A
+workflow_dispatch made with release_publish's
+GITHUB_TOKEN creates a run, and actions: write lets the token make it. It is the job's last step and
+runs once the release step succeeded, also when the
 changelog step after that failed: a refused dispatch fails the step, naming the command a person
 runs, since no other run will hold the proof for this release, and the release it published stays
 whole. The first release has no release before it, so the step only warns there.

@@ -9,7 +9,8 @@
 # NO CASE RUNS A BROWSER, A SUITE, A SERVER OR A NETWORK CALL: each one is files and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-shard-record.test.sh
-# CI runs it in ci-job-test.yaml.
+# CI runs it as a target of //.github/scripts, in the pattern set of the arm64 configuration
+# (.github/ci/configurations.json) from test/test.
 set -euo pipefail
 # Every fixture is built inside `dir=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a directory that failed to build is used anyway

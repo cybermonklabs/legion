@@ -7,9 +7,9 @@
 # written.
 #
 # IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint job runs it beside
-# `.github/scripts/check-ci-images.sh tree`, and lint runs on every non-draft run.
+# `.github/scripts/check-ci-images.sh tree`, and lint runs on every run.
 # It has no mode that reads the package.
-# .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job,
+# .github/scripts/mirror-ci-tools.sh already reads the package in ci.yaml's changes job,
 # and it is the only judge of a copy's state.
 # A second reader with a rule of its own is how one row could be allowed and refused inside one
 # job: a cold row — one whose asset did not answer and whose blob is absent — is green to the
@@ -43,11 +43,10 @@
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
 #      breaks the install that reads the primary, which for the one row that names one, uv, is
-#      .github/actions/install-uv in the `daemon-go` job (.github/workflows/ci-job-daemon-go.yaml),
-#      on every pull request that selects it; a stale member on the second side is read only
-#      where that source is, which is the `tool-fallback` job
-#      (.github/workflows/ci-job-tool-fallback.yaml), a job of about five minutes (129885098900
-#      ran 14:15:38Z to 14:20:22Z, 284 s). This gate says it in lint, in a second.
+#      the uv ci_tool repository bazel/tools/repositories.bzl fetches for every target that runs
+#      uv; a stale member on the second side is read only where that source is, which is the
+#      tool fallback proof (//.github/ci/jobs:tool_fallback_test), a run of about five minutes
+#      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s). This gate says it in lint, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member
 #      that holds none is left alone, which is what keeps `./jj`, `package/bin/bun` and
 #      `uv-x86_64-unknown-linux-gnu/uv` right, and an empty member is left alone too.
@@ -63,14 +62,6 @@
 #
 #   2. Each row agrees with the pin that decides which version a job installs.
 #      Every `bun-*` row's `version` is the content of .bun-version.
-#      The `mise` row's `version` is `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` without its leading `v`, and its `digest` is that
-#      file's `ARG MISE_SHA256`, so the copy this repository fills and the mise the worker image
-#      builds with are one set of bytes.
-#      The `jj` row's `version` is the part of that file's `ARG JJ_TOOL` after the `@`.
-#      The `uv` row's `version` is that file's `ARG UV_VERSION` and its `primary_digest` is that
-#      file's `ARG UV_SHA256`, the same pair the mise row answers to and for the same reason:
-#      the image's own toolchain stage builds uv from those two ARGs, so the row and the image
-#      install one tool and check one archive.
 #      The `pulumi-docker` row's `version` is `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live programs
 #      pin the plugin at.
 #      The `helm` row's `version` is the version of the last
@@ -86,15 +77,13 @@
 #      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
 #      any download to that row's digest, so another version's download fails rather than runs.
 #      A .bazelversion with no bazel row, or a bazel row with no readable, nonempty .bazelversion,
-#      is refused too. The `bazel-aarch64` row answers to it through the -aarch64 clause below.
-#      The `bazelisk` row's `version` is the worker image's `ARG BAZELISK_VERSION` and its
-#      `digest` is that image's `ARG BAZELISK_SHA256`; the `bazel` row's `version` is that image's
-#      `ARG BAZEL_VERSION` and its `digest` is that file's `ARG BAZEL_SHA256`. The image's bazel
-#      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
-#      installs these rows on a runner, so the row and the image install one tool and check one
-#      binary.
-#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre and bazel-diff rows are their
-#      own pins.
+#      is refused too. Darwin and -aarch64 rows carry the base row's version.
+#      The crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp
+#      and bazelisk rows are their own pins. The worker image takes its pins of mise, jj, uv, Oh
+#      My Pi, bazelisk and Bazel from these rows too: its Dockerfile declares them as ARGs with no
+#      default and each build passes the values `bazel-pins build-args` reads here.
+#      The browser image reads its PGDG_KEY_SHA256 default, a copy of the pgdg-key row's digest.
+#      Both stages verify the downloaded key against that digest before apt reads a signed index.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
@@ -178,12 +167,6 @@
 #        * its `digest` is 64 lower-case bare hex, the file `pinned_in` names can be read as
 #          text, and that digest occurs in it, each refused in its own words, so one source
 #          never means no checksum;
-#        * where its `pinned_in` is a Dockerfile (a file named `<x>.Dockerfile`, `Dockerfile.<x>`
-#          or plain `Dockerfile`), it carries `pinned_as: ARG <NAME>`, and its `digest` is the value
-#          of the last `ARG <NAME>=` line of that file, exactly. A Dockerfile checks a digest it
-#          holds as a build argument, and an occurrence alone is met by a comment that kept an
-#          old digest after the ARG moved; an entry with no `pinned_as` is refused naming the
-#          `ARG` line of that file that holds its digest, or saying none does;
 #        * no row already covers its repository, compared without regard to case because
 #          github.com reads an owner and a repository that way, so a decline never bypasses a
 #          tool that has a second source;
@@ -203,9 +186,34 @@
 #      The sweep reads every file under .github/ and skips .github/ci-images.yaml, whose own rows
 #      are images and not tools. It is the same pass rule 3 makes.
 #
+#   5. The pins: list.
+#      Each entry under `pins:` pins a tool the worker image and a CI job both use whose CI
+#      reader is a check or a test and no install through .github/scripts/ci-tools.sh, so it
+#      states no source, and the rules above, which are about two sources, read none of them.
+#      Such a row carries a `name` no other row of either list carries (.github/scripts/ci-tools.sh
+#      answers a field of either list by the name alone) and a `version`, which is one word of
+#      [A-Za-z0-9._+~-], since the worker image's build passes it unquoted. Every field whose name
+#      ends in `digest` is 64 lower-case bare hex, and carries the field of the same name with
+#      `_of` after it, which says what it is of; every field whose name ends in `url` is an
+#      https address.
+#
+#   6. One reading of a row.
+#      .github/scripts/ci-tools.sh reads a row as YAML, and tools/bazelci/pins's ParseRows and
+#      bazel/bun/repositories.bzl's _tool_row read it line by line: a row is a `  - name:` line,
+#      and each field the text after the first colon of a line under it, stripped of white space
+#      and then of double quotes. Each field of a row the line reader reads is the same text to
+#      both readers, so the worker image's build and a job's install never name two builds of one
+#      row. A value YAML reads as other text — single-quoted, or a number, a boolean or a null
+#      written in a shape the line reader keeps (1.10 is 1.1 to YAML, true is True) — is
+#      refused, as is a field one reader reads and the other does not. Write it bare, or in
+#      double quotes where YAML would read it as anything but that text.
+#      The gate reads the line side with line_rows, a third line reader, and
+#      .github/scripts/check-ci-tools.test.sh holds it to the golden that holds ParseRows and
+#      _tool_row, tools/bazelci/pins/testdata/rows.yaml and rows.golden.json, so this rule
+#      compares YAML with the reading those two make.
+#
 # Run from anywhere: .github/scripts/check-ci-tools.sh
 # CI runs it in ci.yaml's lint job, beside the tree mode of .github/scripts/check-ci-images.sh.
-# Its tests run in ci.yaml's test job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -262,7 +270,6 @@ BUN_PIN = Path(".bun-version")
 # The Bazel bazelisk runs: .github/actions/setup-bazel places the bazel row's binary where
 # bazelisk looks for the version this file names.
 BAZEL_PIN = Path(".bazelversion")
-WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 # The file the docker provider plugin's version is pinned in: the live programs read this
 # constant, so the row that fetches the plugin carries what it holds.
 PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
@@ -338,6 +345,7 @@ MEMBER_FIELDS = ("primary_member", "mirror_member", "npm_member", "second_member
 VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
 # The suffix of a row that is the arm64 build of the row named without it (rule 2).
 ARM64_SUFFIX = "-aarch64"
+DARWIN_SUFFIX = "-darwin"
 
 
 def one_of(words: tuple[str, ...]) -> str:
@@ -352,6 +360,10 @@ NPM_BASE = "https://registry.npmjs.org"
 # A `no_second_source` entry: the one way a URL with no second source anywhere is allowed.
 NO_SECOND_SOURCE = "no_second_source"
 ENTRY_FIELDS = ("url", "digest", "pinned_in", "why")
+# The list of the pins no job installs through the helper (rule 5), and the shape of a pin's
+# version, which the worker image's build passes as one unquoted word.
+PINS = "pins"
+PIN_VERSION = re.compile(r"[A-Za-z0-9._+~-]+")
 # The repository the bun rows cover although no row of them writes its URL: `oven-sh/setup-bun`
 # fetches that release asset, so every bun row's `primary` is empty and its second source is
 # npm. A row contributes the repository of the URLs it writes, and these rows write none, so
@@ -419,19 +431,8 @@ class Found(NamedTuple):
     built_remedy: str
 
 
-ARG_MISE_VERSION = re.compile(r"^ARG\s+MISE_VERSION=(\S+)\s*$")
-ARG_MISE_SHA256 = re.compile(r"^ARG\s+MISE_SHA256=(\S+)\s*$")
-ARG_JJ_TOOL = re.compile(r"^ARG\s+JJ_TOOL=(\S+)\s*$")
-ARG_UV_VERSION = re.compile(r"^ARG\s+UV_VERSION=(\S+)\s*$")
-ARG_UV_SHA256 = re.compile(r"^ARG\s+UV_SHA256=(\S+)\s*$")
-ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
-ARG_BAZELISK_SHA256 = re.compile(r"^ARG\s+BAZELISK_SHA256=(\S+)\s*$")
-ARG_BAZEL_VERSION = re.compile(r"^ARG\s+BAZEL_VERSION=(\S+)\s*$")
-ARG_BAZEL_SHA256 = re.compile(r"^ARG\s+BAZEL_SHA256=(\S+)\s*$")
-# Any `ARG <name>=<value>` line, for the line of a Dockerfile that holds a declined URL's digest.
-ARG_LINE = re.compile(r"^ARG\s+(\w+)=(\S+)\s*$")
-# The Go constant the live programs pin the docker provider plugin at, read as the Dockerfile's
-# ARGs are: one line, one value, and the last one the file declares.
+# The Go constant the live programs pin the docker provider plugin at: one line, one value, and
+# the last one the file declares.
 DOCKER_PLUGIN_VERSION = re.compile(r'^const\s+DockerPluginVersion\s*=\s*"([^"]*)"\s*$')
 # The helm module render-nats.sh builds helm from where no helm of its version is installed,
 # read the same way: the value of the last `HELM=` line, the module path and its `@v<version>`,
@@ -793,6 +794,127 @@ for row in rows:
         )
     readable.append(row)
 
+# ---------------------------------------------------------------- rule 5: the pins: list
+# Read here, after rule 1, because a pin's name is held unique against the tools rows' names.
+pin_rows = 0
+pins = document.get(PINS)
+if pins is None:
+    pins = []
+if not isinstance(pins, list):
+    problems.append(
+        f"{CI_TOOLS}:{key_line(document, PINS)}: {PINS} is not a list of rows, each carrying a "
+        f"name and a version"
+    )
+    pins = []
+for pin in pins:
+    line = line_of(pin) or key_line(document, PINS)
+    if not isinstance(pin, dict):
+        problems.append(
+            f"{CI_TOOLS}:{line}: this {PINS} row is not a mapping of a name, a version and the "
+            f"fields its tool's bytes need"
+        )
+        continue
+    name = str(pin.get("name") or "").strip()
+    if not name:
+        problems.append(
+            f"{CI_TOOLS}:{key_line(pin, 'name')}: this {PINS} row has no name, and a row's name is "
+            f"what each of its readers asks for"
+        )
+        continue
+    earlier = names.get(name)
+    if earlier is not None:
+        problems.append(
+            f"{CI_TOOLS}:{line}: {name} is also the name of the row on line {earlier}, and "
+            f"{HELPER} answers a field of either list by the name alone. Give one of them another "
+            f"name."
+        )
+        continue
+    names[name] = line
+    pin_rows += 1
+    version = str(pin.get("version") or "").strip()
+    if not PIN_VERSION.fullmatch(version):
+        problems.append(
+            f"{CI_TOOLS}:{key_line(pin, 'version')}: the {name} row's version is "
+            f"{one_line(version) or 'empty'}, and a pin's version is one word of "
+            f"[A-Za-z0-9._+~-]: the worker image's build passes it unquoted."
+        )
+    for field, value in pin.items():
+        text = str(value or "").strip()
+        if field.endswith("digest"):
+            if not DIGEST.fullmatch(text):
+                problems.append(
+                    f"{CI_TOOLS}:{key_line(pin, field)}: the {name} row's {field} is "
+                    f"{one_line(text) or 'empty'}, which is not 64 lower-case hex characters. "
+                    f"Write it bare, with no sha256: prefix."
+                )
+            if not str(pin.get(f"{field}_of") or "").strip():
+                problems.append(
+                    f"{CI_TOOLS}:{key_line(pin, field)}: the {name} row carries a {field} and no "
+                    f"{field}_of, so nothing says which bytes that digest is of."
+                )
+        elif field.endswith("url") and not text.startswith("https://"):
+            problems.append(
+                f"{CI_TOOLS}:{key_line(pin, field)}: the {name} row's {field} is "
+                f"{one_line(text) or 'empty'}, which is not an https address."
+            )
+
+# ---------------------------------------------------------------- rule 6: one reading of a row
+ROW_LINE = "  - name: "
+
+
+def line_rows(text: str) -> dict[str, tuple[int, dict[str, str]]]:
+    """Each row as ParseRows and _tool_row read it, the first of each name, with its name's line.
+
+    The third line reader: .github/scripts/check-ci-tools.test.sh holds it to the golden those two
+    are held to, tools/bazelci/pins/testdata/rows.yaml and rows.golden.json.
+    """
+    read: dict[str, tuple[int, dict[str, str]]] = {}
+    current: dict[str, str] | None = None
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.removesuffix("\r")
+        if line.startswith(ROW_LINE):
+            current = {}
+            read.setdefault(line[len(ROW_LINE) :].strip(), (number, current))
+            continue
+        if current is None:
+            continue
+        if line and not line.startswith(" "):
+            current = None
+            continue
+        stripped = line.strip()
+        if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
+            continue
+        key, _, value = stripped.partition(":")
+        current[key.strip()] = value.strip().strip('"')
+    return read
+
+
+def as_text(value: object) -> str:
+    """A field's value as .github/scripts/ci-tools.sh prints it: the empty string for a null."""
+    return "" if value is None else str(value)
+
+
+yaml_rows: dict[str, Mapping] = {}
+for row in [*(rows if isinstance(rows, list) else []), *pins]:
+    if isinstance(row, dict):
+        yaml_rows.setdefault(str(row.get("name") or "").strip(), row)
+for name, (number, fields) in line_rows(CI_TOOLS.read_text()).items():
+    row = yaml_rows.get(name)
+    if row is None:
+        continue
+    for field in sorted(set(fields) | {str(key) for key in row if key != "name"}):
+        as_yaml = as_text(row[field]) if field in row else None
+        as_line = fields.get(field)
+        if as_yaml == as_line:
+            continue
+        problems.append(
+            f"{CI_TOOLS}:{key_line(row, field) if field in row else number}: the {name} row's "
+            f"{field} is " + ("nothing" if as_yaml is None else f"`{one_line(as_yaml)}`") + " to YAML "
+            f"and " + ("nothing" if as_line is None else f"`{one_line(as_line)}`") + " to the line "
+            f"reader of tools/bazelci/pins and bazel/bun/repositories.bzl: write it bare, or in "
+            f"double quotes where YAML would read it as other text, so both read one value."
+        )
+
 # ---------------------------------------------------------------- rule 2: the pins
 bun_pin = ""
 if BUN_PIN.is_file():
@@ -802,13 +924,9 @@ else:
         f"{BUN_PIN}:1: this file is missing, and every bun row of {CI_TOOLS} carries the version "
         f"it pins"
     )
-worker_text = read_text(WORKER_DOCKERFILE)
-if worker_text is None:
-    problems.append(
-        f"{WORKER_DOCKERFILE}:1: this file is missing or is not readable as text, and the mise, "
-        f"jj, uv, bazelisk and bazel rows of {CI_TOOLS} carry the versions its ARG MISE_VERSION, "
-        f"ARG JJ_TOOL, ARG UV_VERSION, ARG BAZELISK_VERSION and ARG BAZEL_VERSION pin"
-    )
+for row in pins:
+    if isinstance(row, dict) and str(row.get("name", "")).startswith("bun-") and row.get("version") != bun_pin:
+        problems.append(f"{CI_TOOLS}:{key_line(row, 'version')}: {row.get('name')} must carry .bun-version's {bun_pin}")
 pulumitest_text = read_text(PULUMITEST)
 if pulumitest_text is None:
     problems.append(
@@ -817,12 +935,10 @@ if pulumitest_text is None:
     )
 
 
-def last_arg(pattern: re.Pattern[str], text: str) -> str:
+def last_match(pattern: re.Pattern[str], text: str) -> str:
     """The value the last line of <text> matching <pattern> captures: the last
-    `ARG <name>=<value>` the Dockerfile declares, the last `const DockerPluginVersion` the Go
-    file does, or the last `HELM=` line render-nats.sh does. A later bare `ARG <name>`
-    re-declares the build argument in another stage and carries no value, so it is no match of
-    these patterns."""
+    `const DockerPluginVersion` the Go file declares, or the last `HELM=` line render-nats.sh
+    does."""
     found = ""
     for line in text.splitlines():
         match = pattern.match(line)
@@ -831,46 +947,10 @@ def last_arg(pattern: re.Pattern[str], text: str) -> str:
     return found
 
 
-def is_dockerfile(path: Path) -> bool:
-    """Whether <path> is named as Docker names a build file: `<x>.Dockerfile`, `Dockerfile.<x>` or
-    plain `Dockerfile`, the three forms this repository's Dockerfiles take."""
-    name = path.name
-    return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
-
-
-mise_version = mise_sha256 = jj_tool = uv_version = uv_sha256 = ""
-bazelisk_version = bazelisk_sha256 = bazel_version = bazel_sha256 = ""
-if worker_text is not None:
-    mise_version = last_arg(ARG_MISE_VERSION, worker_text)
-    mise_sha256 = last_arg(ARG_MISE_SHA256, worker_text)
-    jj_tool = last_arg(ARG_JJ_TOOL, worker_text)
-    uv_version = last_arg(ARG_UV_VERSION, worker_text)
-    uv_sha256 = last_arg(ARG_UV_SHA256, worker_text)
-    bazelisk_version = last_arg(ARG_BAZELISK_VERSION, worker_text)
-    bazelisk_sha256 = last_arg(ARG_BAZELISK_SHA256, worker_text)
-    bazel_version = last_arg(ARG_BAZEL_VERSION, worker_text)
-    bazel_sha256 = last_arg(ARG_BAZEL_SHA256, worker_text)
-    for declared, name in (
-        (mise_version, "ARG MISE_VERSION"),
-        (mise_sha256, "ARG MISE_SHA256"),
-        (jj_tool, "ARG JJ_TOOL"),
-        (uv_version, "ARG UV_VERSION"),
-        (uv_sha256, "ARG UV_SHA256"),
-        (bazelisk_version, "ARG BAZELISK_VERSION"),
-        (bazelisk_sha256, "ARG BAZELISK_SHA256"),
-        (bazel_version, "ARG BAZEL_VERSION"),
-        (bazel_sha256, "ARG BAZEL_SHA256"),
-    ):
-        if not declared:
-            problems.append(
-                f"{WORKER_DOCKERFILE}:1: this file declares no {name}=<value>, and a row of "
-                f"{CI_TOOLS} carries what it pins"
-            )
-
-# The Go constant is read the way those ARGs are: the last line of the file that declares it.
+# The Go constant is read as the last line of the file that declares it.
 docker_plugin_version = ""
 if pulumitest_text is not None:
-    docker_plugin_version = last_arg(DOCKER_PLUGIN_VERSION, pulumitest_text)
+    docker_plugin_version = last_match(DOCKER_PLUGIN_VERSION, pulumitest_text)
     if not docker_plugin_version:
         problems.append(
             f'{PULUMITEST}:1: this file declares no const DockerPluginVersion = "<version>", '
@@ -909,7 +989,7 @@ if "helm" in rows_by_name:
             f"of {CI_TOOLS} carries the version its HELM= line pins"
         )
     else:
-        helm_module = last_arg(HELM_MODULE, render_nats_text)
+        helm_module = last_match(HELM_MODULE, render_nats_text)
         helm_version = helm_module.rpartition("@v")[2]
         if not helm_module:
             problems.append(
@@ -945,61 +1025,17 @@ if "bazel" in rows_by_name or BAZEL_PIN.exists():
 for row in readable:
     name = str(row["name"]).strip()
     version = str(row["version"]).strip()
-    digest = str(row["digest"]).strip()
     if name.startswith("bun-") and bun_pin and version != bun_pin:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
             f"{BUN_PIN} pins {bun_pin}. Every job installs the version that file pins, so this "
             f"row pins the digest of a Bun no job runs. Raising Bun takes two commits, unlike "
             f"raising any other tool here: the new oven/bun row of {CI_IMAGES} first, then "
-            f"{BUN_PIN}, the ARG BUN_VERSION default of {WORKER_DOCKERFILE} and every FROM on "
-            f"the row it leaves, and the three bun-* rows of this file move in that second "
-            f"commit, with {BUN_PIN}. No call site moves, because a call site names a row "
-            f"rather than a version; that is also why a second row of this tool would have no "
-            f"name one could use."
+            f"{BUN_PIN} and every FROM on the row it leaves, and the three bun-* rows of this "
+            f"file move in that second commit, with {BUN_PIN}. No call site moves, because a call "
+            f"site names a row rather than a version; that is also why a second row of this tool "
+            f"would have no name one could use."
         )
-    if name == "mise" and mise_version:
-        wanted = mise_version[1:] if mise_version.startswith("v") else mise_version
-        if version != wanted:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'version')}: the mise row's version is {version} and "
-                f"{WORKER_DOCKERFILE} pins ARG MISE_VERSION={mise_version}, which is {wanted} "
-                f"without its leading v. .github/actions/install-jj installs the row's mise and "
-                f"the worker image installs the ARG's, and they are one tool."
-            )
-    if name == "mise" and mise_sha256 and digest != mise_sha256:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'digest')}: the mise row's digest is {digest} and "
-            f"{WORKER_DOCKERFILE} pins ARG MISE_SHA256={mise_sha256}. Both check the same "
-            f"archive, so one of the two admits bytes the other refuses."
-        )
-    if name == "jj" and jj_tool:
-        wanted = jj_tool.rpartition("@")[2]
-        if version != wanted:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'version')}: the jj row's version is {version} and "
-                f"{WORKER_DOCKERFILE} pins ARG JJ_TOOL={jj_tool}, whose version is {wanted}. "
-                f".github/actions/install-jj installs the tool spec that ARG names and checks it "
-                f"against this row."
-            )
-    if name == "uv" and uv_version and version != uv_version:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'version')}: the uv row's version is {version} and "
-            f"{WORKER_DOCKERFILE} pins ARG UV_VERSION={uv_version}. The image's own toolchain "
-            f"stage builds uv from that ARG and .github/actions/install-uv installs this row, "
-            f"and they are one tool: move this row to the ARG's version, or the ARG to the "
-            f"row's."
-        )
-    if name == "uv" and uv_sha256:
-        primary_digest = str(row.get("primary_digest") or "").strip()
-        if primary_digest != uv_sha256:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'primary_digest')}: the uv row's primary_digest is "
-                f"{one_line(primary_digest) or 'empty'} and {WORKER_DOCKERFILE} pins "
-                f"ARG UV_SHA256={uv_sha256}. Both are the digest of the tarball that release "
-                f"serves, so one of the two admits bytes the other refuses: move this row's "
-                f"primary_digest to the ARG's value, or the ARG to the row's."
-            )
     if name == "pulumi-docker" and docker_plugin_version and version != docker_plugin_version:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the pulumi-docker row's version is "
@@ -1024,42 +1060,21 @@ for row in readable:
             f"before installing anything: move this row and the bazel-aarch64 row to {bazel_pin}, "
             f"or the file to the row's version."
         )
-    for tool, arg_version, arg_sha256, version_arg, sha256_arg in (
-        ("bazelisk", bazelisk_version, bazelisk_sha256, "BAZELISK_VERSION", "BAZELISK_SHA256"),
-        ("bazel", bazel_version, bazel_sha256, "BAZEL_VERSION", "BAZEL_SHA256"),
-    ):
-        if name != tool:
-            continue
-        if arg_version and version != arg_version:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'version')}: the {tool} row's version is {version} and "
-                f"{WORKER_DOCKERFILE} pins ARG {version_arg}={arg_version}. The image's bazel stage "
-                f"installs the ARG's release and .github/actions/setup-bazel this row's, and they "
-                f"are one tool: move this row to the ARG's version, or the ARG to the row's."
-            )
-        if arg_sha256 and digest != arg_sha256:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'digest')}: the {tool} row's digest is {digest} and "
-                f"{WORKER_DOCKERFILE} pins ARG {sha256_arg}={arg_sha256}. Both check the same "
-                f"release binary, so one of the two admits bytes the other refuses: move this "
-                f"row's digest to the ARG's value, or the ARG to the row's."
-            )
-    if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
-        base_name = name[: -len(ARM64_SUFFIX)]
+    suffix = next((suffix for suffix in (ARM64_SUFFIX, DARWIN_SUFFIX) if name.endswith(suffix)), "")
+    if suffix and not name.startswith("bun-"):
+        base_name = name[:-len(suffix)]
         base = rows_by_name.get(base_name)
         if base is None:
             problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is the arm64 build of a "
-                f"{base_name} row this file does not hold. An -aarch64 row carries the version of "
-                f"the row of its base name, which is what holds it to a pin, so this one answers to "
-                f"none: add the {base_name} row beside it, or name this row after the tool it is."
+                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is a platform build of a "
+                f"{base_name} row this file does not hold. A platform row carries the version of "
+                f"its base row: add {base_name} beside it, or correct the platform row's name."
             )
         elif version != str(base["version"]).strip():
             problems.append(
                 f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
-                f"the {base_name} row's is {str(base['version']).strip()}. The jobs on "
-                f"ubuntu-24.04-arm install this row and the jobs on ubuntu-24.04 that one, and "
-                f"they are one release of one tool: move the two rows together."
+                f"the {base_name} row's is {str(base['version']).strip()}. "
+                f"They are one release of one tool: move the rows together."
             )
 
 # ---------------------------------------------------------------- rule 3: the addresses
@@ -1340,43 +1355,6 @@ for entry, repository in declines:
             f"in {pinned_in}, the file it names as the pin, so nothing checks the bytes this "
             f"entry declines a second source for. One source never means no checksum."
         )
-    elif not str(entry.get("pinned_as") or "").strip() and is_dockerfile(pinned_in):
-        holders = [
-            (number, match[1])
-            for number, line in enumerate(pin_text.splitlines(), 1)
-            if (match := ARG_LINE.match(line)) and match[2] == digest
-        ]
-        where = (
-            f"{pinned_in}:{holders[-1][0]} holds it as ARG {holders[-1][1]}: add "
-            f"`pinned_as: ARG {holders[-1][1]}` to this entry."
-            if holders
-            else f"No ARG line of {pinned_in} holds {digest}: declare the digest the install "
-            f"checks as an ARG of that file, and name it in `pinned_as`."
-        )
-        problems.append(
-            f"{CI_TOOLS}:{key_line(entry, 'pinned_in')}: this entry names {pinned_in}, a "
-            f"Dockerfile, as the file that pins these bytes, and carries no `pinned_as: ARG "
-            f"<NAME>`. A Dockerfile checks a digest it holds as a build argument, and without that "
-            f"argument's name this gate can only find the digest somewhere in the file, which a "
-            f"comment that kept it after the ARG moved also satisfies. {where}"
-        )
-    elif str(entry.get("pinned_as") or "").strip():
-        pinned_as = str(entry["pinned_as"]).strip()
-        arg = re.fullmatch(r"ARG\s+(\w+)", pinned_as)
-        value = last_arg(re.compile(rf"^ARG\s+{arg[1]}=(\S+)\s*$"), pin_text) if arg else ""
-        if not arg:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(entry, 'pinned_as')}: this entry's pinned_as is "
-                f"{one_line(pinned_as)}, and the one form it takes is `ARG <NAME>`, the build "
-                f"argument of {pinned_in} whose value is this entry's digest."
-            )
-        elif value != digest:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(entry, 'digest')}: this entry's digest is {digest} and "
-                f"{pinned_in} pins {pinned_as}={value or '(no such ARG)'}. The install checks the "
-                f"bytes against that ARG, so one of the two admits bytes the other refuses: move "
-                f"this digest to the ARG's value, or the ARG to this digest."
-            )
 
     covered_by = row_repositories.get(repository.casefold())
     if covered_by:
@@ -1410,8 +1388,9 @@ if unreadable:
         f"them: {', '.join(str(file) for file in unreadable)}"
     )
 verdict(
-    f"{CI_TOOLS} holds {len(readable)} row(s), each agreeing with the pin that installs it, and "
-    f"{len(declines)} {NO_SECOND_SOURCE} entr{'y' if len(declines) == 1 else 'ies'}; "
+    f"{CI_TOOLS} holds {len(readable)} row(s), each agreeing with the pin that installs it, "
+    f"{len(declines)} {NO_SECOND_SOURCE} entr{'y' if len(declines) == 1 else 'ies'} and "
+    f"{pin_rows} {PINS} row(s) of the shape rule 5 reads; "
     f"{named} tool URL(s) fetched by the {read_files} file(s) under {GITHUB} that rule 3 "
     f"reads, this manifest not among them, name one of those; "
     f"of {swept} file(s) under {GITHUB} swept, none names a tool blob by a registry reference"

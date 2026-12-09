@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_report")
 
 go_library(
     name = "api",
@@ -165,7 +165,7 @@ go_test(
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
-    # The store-form row whose passes envoy-go's skips unit counts is api_backend_count_test's.
+    # The store-form row is api_backend_count_test's, which holds it to a pass on each backend.
     args = [
         "-test.skip",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
@@ -237,14 +237,20 @@ go_test(
     ],
 )
 
+# The store-form row, held to a passing run on every store the registry holds: the test runs from
+# api_test's own binary, and backend-count.sh --report counts its passes on each store
+# (bazel/go/defs.bzl's go_test_report), so a skip or a failure on one store fails this target.
 # keep
-go_test_part(
+go_test_report(
     name = "api_backend_count_test",
     of = "api_test",
-    args = [
-        "-test.run",
-        anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
+    data = ["//packages/envoy/internal/cipher/secretstore/backends:all_files"],
+    report = "//packages/envoy/scripts:backend-count.sh",
+    report_args = [
+        "--",
+        "TestSettingsNameTheGoogleExchangeAudienceOnEitherStore",
     ],
+    tests = ["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"],
 )
 
 # Files the tests of other packages read, each named in the data of that test, or of the
@@ -259,4 +265,12 @@ exports_files(
         "//packages/daemon/internal/cipher:__pkg__",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:__pkg__",
     ],
+)
+
+# This BUILD file, which //.github/scripts:go_cpu_record_test reads for the target
+# go_cpu_record.py names here (BACKEND_COUNT_TARGETS).
+# keep
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

@@ -99,15 +99,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-envoy-infra, restored and never saved: .github/workflows/ci-caches.yaml
-      # fills that family on a push to main.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
-          restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       - name: Determine next version
         id: version
         run: |
@@ -168,9 +159,8 @@ jobs:
           .github/scripts/release-push.sh version envoy-infra-v \
             --patch-path scripts/go-third-party-notices.sh --patch-path .github/envoy-infra-targets.json \
             -- "${paths[@]}" >> "$GITHUB_OUTPUT"
-      # The module's vet, both live-test tags included, and its unit tests, before anything is
-      # built: ci.yaml's envoy-infra-build job runs them on a pull request only when Bazel selects
-      # the job, so the release checks the behaviour it publishes itself, as
+      # The release checks the module's vet, both live-test tags included, and its unit tests
+      # before anything is built, as
       # release-envoy-listener.yaml runs its container smoke test in its docker job before
       # release_publish publishes. Vet compiles the live tests without running them; the unit tests
       # start no container, so this job needs no Docker.

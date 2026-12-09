@@ -402,11 +402,22 @@ func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
 		files[fmt.Sprintf("app/m%04d.ts", i)] = "import { x } from \"../lib/lib\";\nexport const y = x;\n"
 	}
 	dir := testrepo.Init(t, files)
-	bin := filepath.Join(t.TempDir(), "legion-carry")
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
-	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
+	bin := os.Getenv("LEGION_CARRY_BIN")
+	if bin != "" {
+		info, err := os.Stat(bin)
+		if err != nil {
+			t.Fatalf("LEGION_CARRY_BIN %q: %v", bin, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("LEGION_CARRY_BIN %q is not an executable file (mode %s)", bin, info.Mode())
+		}
+	} else {
+		bin = filepath.Join(t.TempDir(), "legion-carry")
+		build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
+		build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("go build: %v\n%s", err, out)
+		}
 	}
 
 	tmp := t.TempDir()

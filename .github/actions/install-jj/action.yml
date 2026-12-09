@@ -1,6 +1,7 @@
 name: Install jj
 description: >-
-  Installs the jj the worker image ships, the fork pinned by `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL`, with the mise .github/ci-tools.yaml pins, as the image
+  Installs the jj the worker image ships, the fork the `jj` row of .github/ci-tools.yaml pins, with
+  the mise that file's `mise` row pins, as the image
   does: the binary itself at ~/.local/bin/jj, never a mise shim. Provisioning's tests give jj a
   fresh XDG_CONFIG_HOME, as a pod's init container has, and a shim looks its version up in the mise
   configuration under it ("No version is set for shim: jj"). mise stays at ~/.local/bin/mise, on
@@ -9,9 +10,9 @@ description: >-
   `mise-aarch64` and `jj-aarch64` for the other.
 
   mise itself comes through .github/scripts/ci-tools.sh, so this action names no URL and no digest
-  of its own: the `mise` row of .github/ci-tools.yaml holds both, and .github/scripts/check-ci-tools.sh
-  holds that row's digest to the `ARG MISE_SHA256` the Dockerfile pins, so both this action and the
-  worker image's own `tools` stage install the one mise. That step reads no token.
+  of its own: the `mise` row of .github/ci-tools.yaml holds both, and the worker image's own
+  `tools` stage takes its mise from that row too, so both install the one mise. That step reads
+  no token.
 
   The jj binary's own sha256 is checked against the `jj` row of .github/ci-tools.yaml whichever
   path installed it, so a jj that mise fetched from the GitHub release asset is held to the same
@@ -60,12 +61,9 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
-        dockerfile=packages/daemon/docker/worker.Dockerfile
-        jj_tool=$(sed -n 's/^ARG JJ_TOOL=//p' "$dockerfile")
-        if [ -z "$jj_tool" ]; then
-          echo "$dockerfile names no ARG JJ_TOOL" >&2
-          exit 1
-        fi
+        # The tool spec mise installs, github:<owner>/<repo>@<version>, read from the row as the
+        # worker image's build reads it.
+        jj_tool=$(ci_tools_github_pin jj)
         # The step above refused any other machine, so these two are the whole of the choice.
         case "$(uname -m)" in
           x86_64) jj_row=jj ;;

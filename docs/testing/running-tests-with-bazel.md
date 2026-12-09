@@ -13,9 +13,54 @@ bazel/test-inventory.sh                                            # check every
 ```
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
+`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every run and fails on drift.
+CI runs each target under `--config=ci`, which reads a test's result back from the remote cache that `.github/actions/setup-bazel` starts where a run already passed the same inputs, so a test whose inputs a change does not reach is served and not run (`.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads`).
+`--config=ci --config=audit` runs every action and every test again and reads no result from a cache, as the daily audit run does.
+A value a test reads must be the same in every kind of run, or its key differs in each and it is never served:
+`.bazelrc`'s ci configuration fixes the daemon's fuzz and property counts (`LEGION_RUN_FUZZ_ITERS=2000`, `LEGION_KEPT_PROPERTY_RUNS=8`), and each service a CI job starts for its tests is at a fixed `localhost` address with a published port.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+A test that starts Bun, Node.js or the Go command names it in its macro's `tools` list (`bazel/tools/defs.bzl`), even when it only looks the command up to decide whether to skip.
+The macro adds the tool's files to `data`, and `//bazel/tools:with_tools` puts its directory first on `PATH`; the Go SDK also supplies `gofmt`.
+A Bun target already holds Bun and puts both `bun` and `bunx` on its own `PATH`.
+A shell or Go target that holds `"bun"` runs `bun x` rather than `bunx`, since `@bun//:bun` supplies the `bun` executable alone.
+A helper's subprocesses need the same declarations as a test's own commands, including tests in suites held back from pull requests.
+A checkout target that holds `bun_checkout` keeps an existing developer `node_modules`.
+Where none exists, `with-tools.sh` stages the root install beside the checkout, on the same filesystem, then renames it into `node_modules` under the checkout-install lock.
+The checkout's parent must be writable and share its filesystem; a mount boundary is refused rather than copied across.
+Workspace installs are placed under the same lock, without replacing an existing workspace `node_modules`.
+Staging stays outside the checkout so a concurrent version check cannot traverse a directory that the install renames.
+A Bun target holds its own workspace's `package.json` whole, and of each other manifest it installs from only its read fields, what `bun install`, Bun's module resolution and its bundler read and what the dashboard's build writes its notices from:
+that workspace's `package_fields` target (`bun_manifest_fields` in `bazel/bun/defs.bzl`, written by `tools/bazelci/cmd/bun-manifest-fields`), whose files are those of every workspace it links too.
+The macros add the `package_fields` of the root and of each workspace the target installs from (`BUN_WORKSPACES`:
+the target's own, and each workspace whose directory is a directory of the target's package, as `packages/dispatch/e2e` is of `packages/dispatch`, whose fields target is `//packages/dispatch:e2e/package_fields`), and a filegroup that another workspace's targets hold (a package's `:srcs`) names `:package_fields`, never `package.json`;
+the runner puts each `package_fields.json` in place of the `package.json` it was written from.
+So a `scripts` change in one workspace's manifest leaves the action key of each Bun target of another workspace the same, and a run that reads the cache serves that target from it;
+a change to a read field runs each target that installs from it.
+A target that reads more of another manifest holds it whole and says why in `WHOLE_MANIFEST_READS` of `.github/scripts/ci-bazel-jobs.test.sh`, whose `lock-inputs` case holds these rules;
+a target whose command runs `bun pm pack` holds `//:bun_workspace_fields`, since the pack loads every workspace the root manifest lists and refuses a missing one, and so does a target that reads the install fields of every manifest (the root's `catalog` among them);
+and a target that stands for an install outside Bazel (a CI job's step, an image build) holds `//:bun_frozen_install_inputs`, every manifest whole.
+Each Go file of the modules the root `go.work` uses must compile in a required CI target, including tagged and other-platform files.
+From the root, `go run ./tools/bazelci/cmd/bazel-tags` prints each file that no required target compiles.
+It reads `.github/ci/configurations.json`, or the file given by `-configurations`, and inventories every full merge-group configuration.
+This includes suites held back from pull requests.
+It also reads `.github/workflows/ci.yaml`, or the file given by `-workflow`, for the shard job's `timeout-minutes`, which strictly bounds each shard configuration's `--test_timeout` values after conversion to seconds.
+It uses each configuration's target sets, build or test command, flags and runner architecture.
+Configured `bazel cquery` edges supply build tags, platforms and transitions.
+A wildcard-only manual target proves no coverage unless a requested target depends on it.
+A configuration that names the manual target requests it, as `bazel-shards plan` does.
+The command also reads `tools/bazelci/cmd/bazel-tags/hostgo.json` for targets that compile Go with the host go.
+These include the `go vet` targets, forced-order runs and a test's cross builds.
+A new such target needs an entry there, and a required configuration must request its target.
+An entry is a copy of its target's command, kept equal to it by hand: a change to that command changes the entry too.
+A file that only another build tag compiles gets a compile-only `go_test_part` target under a transition (`race = "on"`, `gotags`).
+Tag it `manual` and name it in a required build configuration, such as `x86-64-build`.
+`-list <file>` writes each Go file, its constraint, configuration name, compiling target and compile context, or `NONE`.
+`-without <target>` omits that target's host-Go entries to expose files that only those entries compile.
+A file that only another platform builds gets a cross `go vet` target, as `//packages/envoy:go_vet_windows` is.
+`go run ./tools/bazelci/cmd/bazel-goversions` prints each module that a shipped binary's recipe links at another version than the one Bazel builds and tests with.
+A target that fetches at its own run time (one that runs the host `go`, starts a container image or downloads anything as it runs) is listed in `bazel/fetch/targets.json`, which gives it a marker of `@cache_fetch_drill` through its macro, so the upstream outage drill can force it to run (`bazel/fetch/repositories.bzl`);
+`//tools/bazelci/fetch:fetch_test` holds the list's exceptions to the eight R13 names, and `.github/ci-notes/ci-caches.md#the-bazel-input-fills` says which cache serves what it fetches.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:

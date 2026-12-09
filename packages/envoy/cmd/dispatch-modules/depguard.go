@@ -13,8 +13,9 @@ import (
 )
 
 // This file reads a rule as depguard v2.2.1 does (settings.go: fileMatch, strInPrefixList and
-// importAllowed), the version that golangci-lint at GolangciVersion requires, so that the command
-// can say which rules refuse an import in a file without running the lint.
+// importAllowed), the version that golangci-lint at the release the golangci-lint row of
+// .github/ci-tools.yaml pins requires, so that the command can say which rules refuse an import in
+// a file without running the lint.
 
 // depguardMessage is depguard's finding for an import that a rule refuses. depguard appends
 // ": <desc>" where the matched deny entry has a desc; write gives none.

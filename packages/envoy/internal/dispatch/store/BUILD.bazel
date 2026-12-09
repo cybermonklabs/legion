@@ -282,6 +282,19 @@ go_test_part(
     ],
 )
 
+# Job envoy-go-build (unit envoy-go-build/compile-only): store's tests built with the benchdb tag
+# and not run, so session_titles_scale_test.go compiles in a required target: no unit's
+# configuration sets benchdb (docs/testing.md, "A test that needs a corpus database"). A build
+# target, tagged manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "store_benchdb_build",
+    of = "store_test",
+    args = [],
+    gotags = ["benchdb"],
+    tags = ["manual"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
@@ -302,5 +315,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/storetest:__pkg__",
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:__pkg__",
     ],
 )

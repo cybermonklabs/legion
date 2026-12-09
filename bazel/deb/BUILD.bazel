@@ -1,0 +1,9 @@
+# The lock MODULE.bazel's deb_package repositories read (repositories.bzl).
+exports_files(["packages.lock.json"])
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

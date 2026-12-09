@@ -5,6 +5,11 @@ harness's file, with each - and . as _ (check-workflow-files.test.sh is check_wo
 in the BUILD.bazel of the harness's own directory. It holds //:bazel_pins in its data, as every test
 target does; data holds the scripts and fixtures the harness reads.
 
+A harness_test or step_test that bazel/fetch/targets.json lists, one that fetches at its own run
+time, also holds its own marker of @cache_fetch_drill in its data (bazel/fetch/defs.bzl). Each
+takes `tools`, the tools of bazel/tools/defs.bzl it runs, which it holds in its data and finds
+through the variables that file's tool_attributes adds to its env.
+
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs
   the harness by its own path there, so the harness reads its declared files alone and writes no
@@ -29,7 +34,20 @@ passes bash -n, a Python script compiles.
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/tools:defs.bzl", "tool_attributes")
+
+# What a test that asks Bazel about the tree it runs in takes, in its env and its env_inherit: BAZEL,
+# the command bazel/sh/nested-bazel.sh (a server of its own, beside the one that runs the test, from
+# the checkout's root, where such a test runs), and the variables that command reads from the user's
+# environment (its header says why).
+NESTED_BAZEL_ENV = {"BAZEL": "bazel/sh/nested-bazel.sh"}
+NESTED_BAZEL_ENV_INHERIT = [
+    "BAZELISK_HOME",
+    "BAZELISK_VERIFY_SHA256",
+    "BUN_INSTALL_CACHE_DIR",
+    "HOME",
+]
 
 def _with_tools(tools, data, kwargs):
     """data and the data of tools, after the tools' variables join kwargs' env."""
@@ -68,7 +86,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         sh_test(
             name = name,
             srcs = [src],
-            data = data + ["//:bazel_pins"],
+            data = data + ["//:bazel_pins"] + fetch_marker(name),
             args = args,
             tags = tags,
             **kwargs
@@ -87,7 +105,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
     sh_test(
         name = name,
         srcs = [runner],
-        data = [src] + data + ["//:bazel_pins"],
+        data = [src] + data + ["//:bazel_pins"] + fetch_marker(name),
         args = runner_args + args,
         tags = tags,
         **kwargs
@@ -116,7 +134,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], tools = [], 
     sh_test(
         name = name,
         srcs = ["//bazel/sh:checkout.sh"],
-        data = data + ["//:bazel_pins"],
+        data = data + ["//:bazel_pins"] + fetch_marker(name),
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
         tags = tags,
         **kwargs

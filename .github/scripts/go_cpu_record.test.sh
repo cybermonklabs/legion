@@ -182,7 +182,7 @@
 #   verdicts; 46936024858's attempt-2 `test` job 143703254466, only the `go_cpu_record.test.sh`
 #   and `ci-router-outputs.test.sh` pool group boundaries, case headings and verdict lines.
 #   The Bazel heads of the K cases (bazel_head) are made here from these excerpts, not captured:
-#   the line .github/actions/bazel-test prints before a leg's targets, a BEP file with the fields
+#   the line the bazel-test action printed before a leg's targets, a BEP file with the fields
 #   kept reads, and as each target's test.log the verdicts of the captured log, with no timestamp.
 #
 # `bars` reuses the leg 2 and leg 5 events above (228.322 s package pass and `[no test files]`
@@ -209,8 +209,8 @@ sha=09bf0bc6aa0aaa1a1d208260d5d6447196db1d38
 leg1="envoy-go / envoy-go (leg 1)"
 leg2="envoy-go / envoy-go (leg 2)"
 leg4="envoy-go / envoy-go (leg 4)"
-checks="envoy-go-checks / envoy-go-checks-share"
-skips="envoy-go / envoy-go (skip counter share)"
+checks="envoy-go-checks / envoy-go-checks"
+skips="envoy-go / envoy-go (skip counter)"
 
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" << 'EOF'
@@ -321,7 +321,7 @@ fixture "$work/fixture"
 
 run1=46131638614
 leg5="envoy-go / envoy-go (leg 5)"
-alone="envoy-go / envoy-go (alone share)"
+alone="envoy-go / envoy-go (alone)"
 leg5_job=140938293835
 leg2_job=140938293813
 skips_job=140938293829
@@ -903,8 +903,24 @@ check "factors with a --root that holds no go.mod exits 2" "$(is "$status" 2)"
 check "naming that --root" "$(contains "$err" "$noroot")"
 check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 0)"
 
-echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by"
-check "BAZEL_LEG reads bazel-test's line before a leg's targets" \
+echo "case R0 Bazel targets: the targets and the line kept reads a Bazel run's verdicts by"
+# kept reads each proof's verdicts from its target's test.log, the backend-count go test's exit
+# from the verdicts of the targets the skip counter's count reads, and a changed harness's from its
+# harness_test target, in the artifact of each leg whose targets bazel-test printed.
+targets=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+print(*r.PROOF_TARGETS, *r.BACKEND_COUNT_TARGETS, sep="\n")')
+while IFS= read -r label; do
+  package=${label#//}
+  package=${package%%:*}
+  check "$label is a target of $package/BUILD.bazel" \
+    "$(is "$(grep -cF "name = \"${label#*:}\"," "$script_dir/../../$package/BUILD.bazel")" 1)"
+done <<< "$targets"
+check "each proof that is a harness has its harness_test target as its PROOF_TARGETS label" \
+  "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+print(str(all(r.PROOF_TARGETS[r.target_label(h)] == h for h in (r.SKIP_HARNESS, r.FORCED_HARNESS))).lower())')"
+check "BAZEL_LEG reads the line bazel-test printed before a leg's targets" \
   "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
 match = r.BAZEL_LEG.fullmatch("bazel-test: envoy-go/skips leg 1 of 1 runs 9 target(s):")
@@ -968,8 +984,8 @@ captured="$work/roundtrips-captured"
 mkdir "$captured"
 python3 -m tarfile --filter data -e "$fixtures/roundtrips-captured.tar.xz" "$captured"
 rt_names=("envoy-go (leg 1)" "envoy-go (leg 2)" "envoy-go (leg 3)" "envoy-go (leg 4)" "envoy-go (leg 5)"
-  "envoy-go (alone share)" "envoy-go (race-impossible share)" "envoy-go (skip counter share)" "envoy-go (natslive share)")
-race="envoy-go / envoy-go (race-impossible share)"
+  "envoy-go (alone)" "envoy-go (race-impossible)" "envoy-go (skip counter)" "envoy-go (natslive)")
+race="envoy-go / envoy-go (race-impossible)"
 helper="$leg2:half-bound:internal/cipher/helper"
 api=internal/dispatch/api
 default_inv=race-impossible-internal-dispatch-api
@@ -1363,8 +1379,8 @@ for i in 5 6; do
 done
 page="$rt/jobs-91001-all-p1.json"
 mv "$page" "$work/with-natslive"
-jq -c '.jobs |= map(select(.name | endswith("(natslive share)") | not)) | .total_count -= 1' "$work/with-natslive" > "$page"
-rt_refuses 'missing envoy-go / envoy-go (natslive share)' --runs 91001
+jq -c '.jobs |= map(select(.name | endswith("(natslive)") | not)) | .total_count -= 1' "$work/with-natslive" > "$page"
+rt_refuses 'missing envoy-go / envoy-go (natslive)' --runs 91001
 mv "$work/with-natslive" "$page"
 cp "$page" "$work/one-page"
 jq -c '.jobs[:-1] as $jobs | {total_count:31,jobs:($jobs+[range(($jobs|length);30)|{id:.,name:("unrelated "+tostring)}])}' \
@@ -2381,9 +2397,9 @@ kept_expect "a passing skip counter case line missing from the head fails" 1 'co
 echo "case Kept4b: a Bazel skip counter's targets against a skip counter from before the cutover"
 # bazel_head <dir> <run> <job id> <job>/<unit> <label>=<status>[=<test.log>]...: makes that staged
 # job a Bazel run's. Its steps gain "Set up Bazel"; its log becomes the line
-# .github/actions/bazel-test prints before leg 1's targets, then the targets; and that leg's
+# the bazel-test action printed before leg 1's targets, then the targets; and that leg's
 # artifact holds a BEP file with each target's verdict and test.log URI, and each test.log given,
-# where bazel-test keeps it. A target with no status is in the log alone. The log's timestamp is
+# where bazel-test kept it. A target with no status is in the log alone. The log's timestamp is
 # the captured skip counter log's.
 bazel_head() {
   local dir=$1 run=$2 id=$3 leg=$4 target label status source logs stamp
@@ -2431,7 +2447,6 @@ kept_skip_ranks="$work/kept-skip-ranks"
 kept_stage "$kept_skip_ranks" 93001 "$skip_h" "$skip_h" "$kept_base"
 kept_stage "$kept_skip_ranks" 93002 143658820420 143658820420 "$kept_changed_skip_harness"
 bazel_head "$kept_skip_ranks" 93002 143658820420 "${skip_leg[@]}"
-k_change "$kept_skip_ranks/jobs-93002-all-p1.json" --arg name "$skips" '.jobs[0].name=$name'
 kept_read "$kept_skip_ranks" "$kept_changed_skip_harness"
 kept_expect "the harness target's test.log and the backend-count targets' verdicts keep every base proof and case" \
   0 '0 failure(s)'
@@ -2540,8 +2555,6 @@ print(next(label for label, proof in r.PROOF_TARGETS.items() if proof == r.CALLO
 kept_variant="$work/kept-bazel-natslive"
 cp -R "$kept_nats" "$kept_variant"
 bazel_head "$kept_variant" 93002 143701406261 envoy-go/natslive-plain "$callout_target=PASSED=$callout_test_log"
-k_change "$kept_variant/jobs-93002-all-p1.json" --arg name 'envoy-go / envoy-go (natslive share)' \
-  '.jobs[0].name=$name'
 kept_read "$kept_variant" "$kept_base"
 kept_expect "the callout target's test.log keeps the six assertions of a natslive job from before the cutover" \
   0 '0 failure(s)'

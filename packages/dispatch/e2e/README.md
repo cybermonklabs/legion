@@ -124,7 +124,7 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
-For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
+For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries)
 must pass at the head to prove the change.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
@@ -335,12 +335,22 @@ While a process is stopped, the proxy sends every request and websocket meant fo
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
-`--previous-release` builds the newest `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, which is CI's B, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
-It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
+CI's B is `//packages/envoy/scripts:dispatch_previous_build`, which Bazel builds with that script from GitHub's archive of the release `packages/envoy/scripts/dispatch-previous-build-commit.txt` pins; from the repository root:
 
 ```bash
-git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
-packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
+bazel build //packages/envoy/scripts:dispatch_previous_build
+dir="$(bazel info bazel-bin)/packages/envoy/scripts/dispatch_previous_build"
+```
+
+Any other release from `legion-envoy-v30.11.0` on builds from its `git archive`, as `e2e/tools/retention-pair.ts` builds each release it tries; a clone may have to fetch the release tags first:
+
+```bash
+git fetch origin '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
+commit=$(git rev-parse '<tag>^{commit}')
+git archive --format=tar.gz --prefix=release/ --output="$TMPDIR/release.tar.gz" "$commit"
+printf '%s\n' "$commit" >"$TMPDIR/release.commit"
+packages/envoy/scripts/build-dispatch-build.sh --archive "$TMPDIR/release.tar.gz" \
+  --commit-file "$TMPDIR/release.commit" --out "$TMPDIR/dispatch-release"
 ```
 
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
@@ -351,7 +361,7 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
+That build must be `legion-envoy-v30.11.0` or later, which the steps that write a pin refuse to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 
@@ -367,7 +377,7 @@ The walk and focus rows run either kind.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
 A direction with no witness cannot show that the survivor answered the outgoing build's own files, so where the pair lacks one either way, the retention rows run the roll again with B serving the newest earlier release that holds witnesses both ways with A.
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
-It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
+It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first, each from its `git archive` with `build-dispatch-build.sh`, until one qualifies.
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
 `DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
 

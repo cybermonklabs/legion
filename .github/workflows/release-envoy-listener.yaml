@@ -23,13 +23,17 @@ on:
       - "packages/claude-envoy/package.json"
       - "packages/test-fixtures/package.json"
       - "docs/site/package.json"
+      - "scripts/package.json"
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
-      # The image's and the binaries' third-party notices, and the archives' target list.
+      # The image's and the binaries' third-party notices (go-licenses is the tools module's
+      # tool, pinned by tools/go.mod and tools/go.sum), and the archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
+      - "tools/go.mod"
+      - "tools/go.sum"
       - ".github/go-release-targets.json"
       - ".github/agent-secrets-client-targets.json"
   workflow_dispatch:
@@ -57,10 +61,10 @@ env:
   # why: .github/ci-notes/release-envoy-listener.md#the-arguments-of-the-one-version-computation
   LEGION_ENVOY_VERSION_ARGS: >-
     --patch-path scripts/third-party-notices.ts --patch-path scripts/go-third-party-notices.sh
-    --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
-    --patch-path .github/agent-secrets-client-targets.json
+    --patch-path scripts/assemble-third-party-notices.sh --patch-path tools/go.mod --patch-path tools/go.sum
+    --patch-path .github/go-release-targets.json --patch-path .github/agent-secrets-client-targets.json
     -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
-    scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh
+    scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh tools/go.mod tools/go.sum
     .github/go-release-targets.json .github/agent-secrets-client-targets.json
 
 
@@ -197,7 +201,7 @@ jobs:
       - &image_buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          # why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
           cleanup: false
           # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
           # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).
@@ -722,7 +726,8 @@ jobs:
     environment:
       name: release
       deployment: false
-    # Each scope serves named steps; the tag push uses the deploy key, which only Tag release holds.
+    # Each scope serves named steps; the tag push and the pin branch's push use the deploy key,
+    # which only Tag release and Pin this release as the two-build tests' previous build hold.
     # why: .github/ci-notes/release-envoy-listener.md#what-each-scope-of-release_publish-is-for
     permissions:
       contents: write
@@ -735,8 +740,8 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
-      # For release-push.sh and the tag, with every tag. No credential is left in the checkout: the
-      # deploy key reaches the "Tag release" step alone.
+      # For release-push.sh, the tag and the pin, with every tag. No credential is left in the
+      # checkout: the deploy key reaches the "Tag release" and the pin step alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -958,9 +963,9 @@ jobs:
             printf 'assets/%s\n' "${handed[@]}" SHA256SUMS
             echo "FILES"
           } >> "$GITHUB_OUTPUT"
-      # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
-      # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
-      # A lightweight tag has no tagger, so no git user is configured.
+      # One of the two steps that hold the deploy key. release-push.sh push-tag writes it to a
+      # directory of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the
+      # key again. A lightweight tag has no tagger, so no git user is configured.
       - name: Tag release
         if: steps.confirm.outputs.release == 'true'
         env:
@@ -970,16 +975,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
-      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-dispatch-builds-of-ci-cachesyaml
-      - name: Fill the cache of the earlier Dispatch builds with this release
-        if: steps.confirm.outputs.release == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          if ! gh workflow run ci-caches.yaml --ref main -f only=dispatch-builds; then
-            echo "::warning::ci-caches.yaml was not dispatched, so dispatch-two-builds builds this release until the next push to main fills it"
-          fi
       # Provenance for the host binaries, after Tag release, so a refused tag leaves no attestation.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-host-binaries-attestation-proves-and-how-to-verify-it
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -1021,8 +1016,64 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/release-notes/release-notes.md"
-      # Asks ci.yaml to run its dispatch-two-builds job alone at this release's tag, with the
-      # release before it as the previous build. Last, so a failure leaves the release whole.
+      # Moves the two-build tests' previous build to this release: pushes the branch
+      # release-pin/<tag> (release-pin/legion-envoy-vX.Y.Z), one commit on this release's commit
+      # whose one change writes that commit and the sha256 of GitHub's archive of it, on two lines,
+      # into packages/envoy/scripts/dispatch-previous-build-commit.txt, which
+      # //packages/envoy/scripts:dispatch_previous_build builds. The branch's pull request is
+      # opened outside this workflow, by the deployment's Legion controller; the step opens none. It holds the
+      # history checks a pin needs: the release is no older than legion-envoy-v30.11.0, it is the
+      # newest release in its own history, and main's pin is in its history, so a pin never moves
+      # back. The commit carries the release commit's date and one identity, so a re-run makes the
+      # same commit and release-push.sh push-pin pushes nothing new.
+      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-branch-that-pins-the-previous-dispatch-build
+      - name: Pin this release as the two-build tests' previous build
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        env:
+          TAG: ${{ steps.assets.outputs.tag }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          pin=packages/envoy/scripts/dispatch-previous-build-commit.txt
+          branch="release-pin/$TAG"
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          floor=$(git rev-parse --verify --quiet 'refs/tags/legion-envoy-v30.11.0^{commit}') ||
+            { echo "::error::this checkout has no tag legion-envoy-v30.11.0, the oldest release the two-build tests may run as the previous build"; exit 1; }
+          git merge-base --is-ancestor "$floor" "$commit" ||
+            { echo "::error::$TAG ($commit) is older than legion-envoy-v30.11.0, the oldest release the two-build tests may run as the previous build"; exit 1; }
+          newest=$(git for-each-ref --count=1 --sort=-v:refname --merged "$commit" --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
+          if [ "$(git rev-parse --verify "refs/tags/$newest^{commit}")" != "$commit" ]; then
+            echo "::error::$newest, a release in the history of $TAG ($commit), is newer than it, so $TAG is no previous build"
+            exit 1
+          fi
+          if ! main_pin=$(git show "origin/main:$pin"); then
+            echo "::error::origin/main holds no $pin to move"
+            exit 1
+          fi
+          main_pin=${main_pin%%$'\n'*}
+          if git merge-base --is-ancestor "$commit" "$main_pin"; then
+            echo "main's $pin already pins $main_pin, which holds $TAG ($commit): nothing to pin"
+            exit 0
+          fi
+          git merge-base --is-ancestor "$main_pin" "$commit" ||
+            { echo "::error::main's $pin pins $main_pin, which is not in the history of $TAG ($commit)"; exit 1; }
+          archive="$RUNNER_TEMP/release-source.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/cybermonklabs/legion/archive/$commit.tar.gz"
+          digest=$(sha256sum "$archive")
+          digest=${digest%% *}
+          rm -f "$archive"
+          printf '%s\n%s\n' "$commit" "$digest" > "$pin"
+          date=$(git log -1 --format=%cI "$commit")
+          export GIT_AUTHOR_NAME='github-actions[bot]' GIT_COMMITTER_NAME='github-actions[bot]'
+          export GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+          export GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date"
+          git add -- "$pin"
+          git commit -q -m "build(envoy): the two-build tests' previous Dispatch build is $TAG" \
+            -m "packages/envoy/scripts/dispatch-previous-build-commit.txt pins $TAG, commit $commit, whose archive's sha256 is $digest."
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"
+          echo "pushed $branch, $(git rev-parse HEAD), for the deployment's Legion controller to open its pull request"
+      # Asks ci.yaml for a run at this release's tag with the release before it as the two-build
+      # tests' previous build. Such a dispatch plans every target at the tag, the two-build tests
+      # among them. Last, so a failure leaves the release whole.
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed
       - name: Run the two-build job at this release, beside the release before it
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}

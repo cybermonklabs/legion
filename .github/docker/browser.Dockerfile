@@ -1,14 +1,15 @@
-# The image every CI job that can launch WebKit or Firefox runs in: Playwright's own browser
+# The image browser targets that can launch WebKit or Firefox run in: Playwright's own browser
 # host image, with the few tools the Dispatch end-to-end harness needs added at image-build
 # time, so that no CI job installs a browser host package from Ubuntu's apt mirror pool
 # (dispatch://INFRA-1443).
 #
-# .github/workflows/ci-image-build.yaml builds and publishes it, and .github/ci-images.yaml holds
-# its row: `built: .github/docker/browser.Dockerfile` where a copied row holds `upstream:`, with
-# the digest the two `container:` jobs of .github/workflows/dispatch-browser.yaml pin, `shard`
-# and `alone`. They are named and not numbered: a line number in another file goes stale at the
-# next edit there, and a job name is what a reader greps for anyway. ci.yaml declares no
-# `container:` of its own: it reaches those jobs by calling that workflow.
+# .github/workflows/browser-image.yaml builds it, .github/workflows/browser-image-publish.yaml
+# publishes it from main, and .github/ci-images.yaml holds its row: `built:
+# .github/docker/browser.Dockerfile` where a copied row holds `upstream:`, with
+# the digest .github/scripts/dispatch-browser-target.sh pins for shard and alone targets.
+# CI requests those Bazel targets through its existing shard and browser jobs.
+# The image's build and loaded-image probe run as //:browser_image without publication.
+# Only main's publisher pushes it, before an independent trusted pin update.
 #
 # The base bakes the browsers and every host package they need under /ms-playwright, with
 # PLAYWRIGHT_BROWSERS_PATH pointing at it, and its Playwright version is the one bun.lock
@@ -23,21 +24,22 @@
 # preloads pg_textsearch, so every cluster the Dispatch browser harness's own initdb makes
 # preloads it (packages/dispatch/e2e/harness-postgres.ts).
 #
-# The file store the Dispatch browser suite uploads through, which CI ran as a `docker run` of
-# chrislusf/seaweedfs:3.97 published on 127.0.0.1:18333. A job inside a container cannot reach a
-# container the job started, so the binary is baked in below and the job starts it on that same
-# address. The source is this repository's own copy of that image, row seaweedfs-3.97-bb05d66d
-# of .github/ci-images.yaml; `weed` lives at /usr/bin/weed there and is a static ELF, so it
-# needs nothing else copied with it.
+# A shard target starts the file store from this image's weed binary on 127.0.0.1:18333.
+# dispatch-browser-target.sh runs the target through docker run without a Docker daemon inside.
+# The source is this repository's own copy of chrislusf/seaweedfs:3.97, row
+# seaweedfs-3.97-bb05d66d of .github/ci-images.yaml. Its /usr/bin/weed is a static ELF,
+# so it needs nothing else copied with it.
 #
 # The SHA-256 of apt.postgresql.org's armored signing key, checked in both stages that read that
 # repository (textsearch-build and the final stage) before apt reads one index signed by it: apt
 # trusts every package the key signs, so a rotated or re-exported key has to fail this build and
 # be read by a person rather than be trusted as served. It is the same key, from the same URL,
-# that packages/daemon/docker/worker.Dockerfile fetches, and this value is that file's own ARG
-# PGDG_KEY_SHA256 copied across; its header records which key it stands for, RSA-4096 B97B 0AFC
-# AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository". It is declared
-# before the first FROM so both stages take one value.
+# that packages/daemon/docker/worker.Dockerfile fetches, and this value repeats the digest of the
+# pgdg-key row of .github/ci-tools.yaml, whose comment records which key it stands for, RSA-4096
+# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository".
+# This build reads no row: the recipe hash labels the image's identity, native input keys decide candidate
+# execution, and main's publisher builds changed recipes. Declared before the first FROM so both
+# stages take one value.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 
 # A named stage, and never `COPY --from=<a registry reference>`:
@@ -106,13 +108,11 @@ ARG DEBIAN_FRONTEND=noninteractive
 # pg_textsearch is built above for the same server major.
 ARG PG_MAJOR=18
 ARG PGDG_KEY_SHA256
-# The uid GitHub's ubuntu-24.04 runner runs as, and the uid that owns $GITHUB_WORKSPACE and
-# every bind mount a `container:` job gets. `initdb` refuses to run as root, so the job runs the
-# container as this uid -- and `initdb` refuses a uid with no passwd entry too. This base
-# already answers for uid 1001: it is `pwuser`, created by the base image's own `adduser
-# pwuser`. Nothing here creates that user, so the assertion block below is what holds the
-# promise: a future base that numbers pwuser differently fails the build by name instead of
-# publishing an image whose steps run as somebody else.
+# The uid GitHub's ubuntu-24.04 runner runs as, which owns $GITHUB_WORKSPACE and its bind mounts.
+# dispatch-browser-target.sh uses docker run with the runner's uid, not a container: job.
+# initdb refuses root and a uid with no passwd entry.
+# The base already provides uid 1001 as pwuser, created by its own adduser pwuser.
+# Nothing here creates that user. The assertion below refuses a base that numbers pwuser differently.
 ARG RUNNER_UID=1001
 
 # One layer for everything that is installed. The apt lists are removed in the same layer, so
@@ -239,13 +239,11 @@ RUN set -eux; \
       command -v "$tool" >/dev/null || { echo "::error::the image holds no $tool"; exit 1; }; \
       printf '%-10s %s\n' "$tool" "$(command -v "$tool")"; \
     done; \
-    # The uid every `container:` job of .github/workflows/dispatch-browser.yaml runs as
-    # (`--user 1001`), which the base's own `adduser pwuser` answers for. Nothing in this file
-    # creates it, so this read is what holds that promise: a base numbering pwuser differently
-    # fails the build here by name, rather than publishing an image whose steps run as a uid
-    # with no passwd entry -- which `initdb` refuses outright.
+    # dispatch-browser-target.sh runs browser targets through docker run as the runner's uid.
+    # The base's adduser pwuser provides uid 1001. Nothing here creates it.
+    # Refuse a base numbering pwuser differently, since initdb requires a passwd entry.
     getent passwd "${RUNNER_UID}" \
-      || { echo "::error::no passwd entry holds uid ${RUNNER_UID}, which every container: job runs as"; exit 1; }; \
+      || { echo "::error::no passwd entry holds uid ${RUNNER_UID}, which native browser targets run as"; exit 1; }; \
     # The generic family the docs site's screenshots and the suite's layout rows measure text
     # in. This image must answer it as GitHub's ubuntu-24.04 runner does, which is the whole
     # reason fonts-dejavu-core is installed above; without it fontconfig falls through to

@@ -8,10 +8,9 @@ name: Large PR label
 # .github/workflows/large-pr-lanes.yaml reads the label on an approval, whose event carries no
 # size, to decide whether the approval runs the pull request's slow suites.
 #
-# A workflow of its own, not a step of ci.yaml's: a pull request's labels need
-# `pull-requests: write`, and this job checks out `.github` alone and runs this repository's own
-# script, where every job of ci.yaml that could hold the step runs more than that (the lint job
-# runs dependency code) or reads a tree that has no script in it (`changes`).
+# A workflow of its own: labelling needs pull-requests: write, while this job checks out
+# .github alone and runs the repository's script without dependency code.
+# The router's planning, build, test and lint jobs do not receive this write scope.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]

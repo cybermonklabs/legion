@@ -1,12 +1,13 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's test script
 # (`bun run test`: src/tests and tests). tests/biome-coverage.test.ts asks git which files of src/
 # it tracks (git ls-files), so the copy is a repository whose index holds what the checkout's does,
 # and runs the root's Biome over them with biome.json; tests/check-copies.test.ts copies biome.json
 # and .gitignore into the trees it checks; tests/patched-dependencies.test.ts reads the root
-# manifest and bun.lock (//:bun_install_inputs, which every target with the install holds);
-# tests/entries.test.ts draws the dashboard's display-tree fixture.
+# manifest's patchedDependencies, one of its install fields, and bun.lock (//:bun_install_inputs,
+# which every target with the install holds); tests/entries.test.ts draws the dashboard's
+# display-tree fixture.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -48,21 +49,31 @@ bun_script_test(
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map
 # names (src/), tests/pending-fixture.ts, whose helpers the `./testing` entry (src/testing.ts)
-# re-exports, the manifest, its tsconfig.json, and @legion/contracts, which they import. The
-# upstream modules the tarball beside the manifest installs are the install's
-# (//:bun_install_inputs holds the tarball).
+# re-exports, the manifest's read fields, its tsconfig.json, and
+# @legion/contracts, which they import. The upstream modules the tarball beside the manifest
+# installs are the install's (//:bun_install_inputs holds the tarball).
 filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "package.json",
         "tests/pending-fixture.ts",
         "tsconfig.json",
+        ":package_fields",
         "//packages/contracts:srcs",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/contracts:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
 )
 
 # The editor's TypeScript, every scroll site of which the reader's-place check's harness holds to
@@ -80,13 +91,14 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# The file: tarball the manifest installs, which //:bun_install_inputs holds.
+# The file: tarball the manifest installs, which //:bun_install_inputs and
+# //:bun_frozen_install_inputs hold.
 filegroup(
     name = "sdk_tarballs",
     srcs = glob(["proof-sdk-*.tgz"]),

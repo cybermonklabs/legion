@@ -49,7 +49,10 @@
  * - the third argument of a row call - `test(...)`, `it(...)`, `xtest(...)` and `xit(...)`, and
  *   every callee reached from one of those through dotted members and calls: `test.only(...)`,
  *   `test.skip(...)`, `test.skipIf(<x>)(...)`, `test.each(<x>)(...)` and any modifier Bun adds
- *   later, each of which takes a limit there;
+ *   later, each of which takes a limit there - and of the `test` of a host gate, `gate.test(...)`
+ *   where `gate` is bound to a call of `hostGate` of `@legion/test-fixtures/host-tools`, which
+ *   hands that argument to `bun:test`'s `test`, or to `test.skip` where the gate skips, as the
+ *   row's limit;
  * - the second argument of a row call. Bun reads `test(title, options, body)` as well as
  *   `test(title, body, options)`, although `@types/bun` 1.4.2 declares only the second. So in
  *   either place an arrow, a function expression or the name of a function the file declares is
@@ -78,18 +81,24 @@
  * - its variables bound to the module itself - `const bun = await import("bun:test")`,
  *   `require("bun:test")` - which reach each export as an import namespace does, and the names it
  *   destructures off the module, `const { test: t2 } = await import("bun:test")`, or off a name
- *   bound to it.
+ *   bound to it;
+ * - its host gates: a name its variables bind to a call of `hostGate`, which it reaches from
+ *   `@legion/test-fixtures/host-tools` as `importedNames` below reads an export, under any local
+ *   name. The gate's `test` is a row as `test` is, so `gate.test(...)` is one, and so is a call
+ *   of `const row = gate.test` or of a `test` destructured off the gate.
  *
- * The variables are read to a fixpoint, so a name bound to a name bound to `test` is a row. The
- * scan follows no scope: a name bound anywhere in the file is read everywhere in it, and the first
- * binding read wins, which reads a call as a row more often rather than less. The bare spellings
- * are read whatever a file binds, because `bun test` declares them as globals and a file that
- * imports nothing still writes them. This is the shape `waitNames` of `e2e/fixed-waits.ts` reads
- * `node:timers/promises` by. `importedNames` below reads `rowLimit`, `runBounded`, `whether`,
- * `eventually` and `listing` the same two ways: from import declarations, and from a variable at
- * any scope bound to an `import()` or a `require` of their module, as a namespace or
- * destructured - `const { listing } = await import("./playwright-listing")`. Those modules are
- * this directory's own, so a bare spelling of their exports stands for nothing.
+ * The variables are read to a fixpoint, so a name bound to a name bound to `test` is a row, and
+ * a name bound to a name bound to a gate is a gate. The scan follows no scope: a name bound
+ * anywhere in the file is read everywhere in it, and the first binding read wins, which reads a
+ * call as a row more often rather than less. The bare spellings are read whatever a file binds,
+ * because `bun test` declares them as globals and a file that imports nothing still writes them.
+ * This is the shape `waitNames` of `e2e/fixed-waits.ts` reads `node:timers/promises` by.
+ * `importedNames` below reads `rowLimit`, `runBounded`, `whether`, `eventually`, `listing` and
+ * `hostGate` the same two ways: from import declarations, and from a variable at any scope bound
+ * to an `import()` or a `require` of their module, as a namespace or destructured -
+ * `const { listing } = await import("./playwright-listing")`. Those modules are this directory's
+ * own and the package `hostGate` is read from, none of which `bun test` declares as globals, so
+ * a bare spelling of their exports stands for nothing.
  *
  * WHAT A ROW WAITS FOR. A row or hook waits for a bounded child when its body calls `runBounded`
  * of `e2e/__tests__/bounded-subprocess.ts` or `listing` of `e2e/__tests__/playwright-listing.ts`,
@@ -146,6 +155,11 @@
  *   `await import("bun:test")` (spellings:45) or off `require("bun:test")` ("the scan reads
  *   every spelling of a test file the lane collects"); and as a member of a name bound to
  *   `await import("bun:test")` (spellings:48) or to `require("bun:test")` (spellings:51).
+ * - A row declared through a host gate: the `test` member of a name the file binds to a call of
+ *   `hostGate`, which it imports from `@legion/test-fixtures/host-tools` under a name of its
+ *   own, read as a row of `test` is, the row that polls and states no limit and the row under
+ *   `rowLimit("short")` alike ("a row declared through a host gate is read like a row of
+ *   `test`").
  * - A wait: a call, in a row's or a hook's body, of `runBounded` (fixture:93, fixture:129),
  *   `eventually` (fixture:171) or `whether` (fixture:175), which the fixture imports by an
  *   import declaration, or of `listing` (fixture:122, fixture:149), which it destructures off
@@ -267,9 +281,9 @@
  * question here is whether a number was derived or explained, and a name is the whole of what a
  * reader of the source sees. Reading the name also fails the safe way for what it reads:
  * anything reached through dotted members and calls from a name the file bound `test` or `it`
- * to, and anything that names a hook, is asked for its limit rather than skipped. A member
- * written in brackets is not read at all (THE SHAPES THE SCAN READS). No type checker is needed
- * for that, so the scan parses files and builds no program.
+ * to, or from the `test` of a host gate, and anything that names a hook, is asked for its limit
+ * rather than skipped. A member written in brackets is not read at all (THE SHAPES THE SCAN
+ * READS). No type checker is needed for that, so the scan parses files and builds no program.
  *
  * `testFiles` and `limitsOfFiles` read the file system and everything else here is pure over its
  * arguments: no environment, no network, no database and no server, so any process may call it.
@@ -451,10 +465,11 @@ const boundedCalls: readonly BoundedCall[] = [
   { module: boundsModule, exported: "eventually", boundOf: () => "short" },
 ];
 
-/** The names a file calls one export of this directory's own modules by, read from its imports:
- *  the local name of the export however it was renamed, and the name of a namespace a member of
- *  which under the export's own name is the same export. A file that imports neither calls it
- *  nowhere, whatever it declares. */
+/** The names a file calls one export of a module by, read from its imports: the local name of
+ *  the export however it was renamed, and the name of a namespace a member of which under the
+ *  export's own name is the same export. The module is one of this directory's own, or the
+ *  package `hostGate` is read from. A file that imports neither calls it nowhere, whatever it
+ *  declares. */
 type ImportedNames = {
   /** Bare names a call of which is a call of the export. */
   readonly bare: ReadonlySet<string>;
@@ -463,17 +478,19 @@ type ImportedNames = {
   readonly namespaces: ReadonlySet<string>;
 };
 
-/** The path a relative module specifier resolves to from the file it is written in, with no
- *  extension, which is how `importedNames` compares modules; undefined for any other specifier. */
-function relativeModule(specifier: ts.Expression | undefined): string | undefined {
+/** The module a specifier names, which is how `importedNames` compares modules: the path a
+ *  relative specifier resolves to from the file it is written in, with no extension, and any
+ *  other specifier as it is written, such as the package `@legion/test-fixtures/host-tools`;
+ *  undefined for a specifier that is no string. */
+function specifiedModule(specifier: ts.Expression | undefined): string | undefined {
   if (specifier === undefined || !ts.isStringLiteralLike(specifier)) return undefined;
-  if (!specifier.text.startsWith(".")) return undefined;
+  if (!specifier.text.startsWith(".")) return specifier.text;
   const from = dirname(specifier.getSourceFile().fileName);
   return resolve(from, specifier.text.replace(/\.ts$/, ""));
 }
 
-/** The module `node` loads, where it is an `import()` or a `require` of a relative specifier,
- *  awaited or not. */
+/** The module `node` loads, as `specifiedModule` names it, where it is an `import()` or a
+ *  `require`, awaited or not. */
 function loadedModule(node: ts.Expression): string | undefined {
   const inner = unwrapped(node);
   if (!ts.isCallExpression(inner)) return undefined;
@@ -481,14 +498,15 @@ function loadedModule(node: ts.Expression): string | undefined {
   const loads =
     loader.kind === ts.SyntaxKind.ImportKeyword ||
     (ts.isIdentifier(loader) && loader.text === "require");
-  return loads ? relativeModule(inner.arguments.at(0)) : undefined;
+  return loads ? specifiedModule(inner.arguments.at(0)) : undefined;
 }
 
 /** What `sourceFile` calls `exported` of `modulePath` by, read from its import declarations and
  *  from its variables, at any scope, bound to an `import()` or a `require` of that module: a name
  *  bound to the module is a namespace, and a name destructured off it under the export's name is
- *  that export. `modulePath` is the module's path with no extension, which is what a relative
- *  specifier resolves to. */
+ *  that export. `modulePath` is the module as `specifiedModule` names it: a module of this
+ *  directory's by its path with no extension, which is what a relative specifier resolves to,
+ *  and a package by its specifier. */
 function importedNames(
   sourceFile: ts.SourceFile,
   modulePath: string,
@@ -498,7 +516,7 @@ function importedNames(
   const namespaces = new Set<string>();
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
-    if (relativeModule(statement.moduleSpecifier) !== modulePath) continue;
+    if (specifiedModule(statement.moduleSpecifier) !== modulePath) continue;
     const bindings = statement.importClause?.namedBindings;
     if (bindings === undefined) continue;
     if (ts.isNamespaceImport(bindings)) {
@@ -576,15 +594,36 @@ const testModule = "bun:test";
  *  stand for. */
 const readExports = new Set([...rowNames, ...hookNames, fileLimitName, jestExport]);
 
+/** The package a host gate is made by, under the specifier a test file imports it by. */
+const gateModule = "@legion/test-fixtures/host-tools";
+
+/** The export of that package a call of which makes a host gate. The gate's `test` declares a
+ *  row: `hostGate` of `packages/test-fixtures/src/host-tools.ts` hands its name, its body and its
+ *  third argument to `bun:test`'s `test`, or to `test.skip` where the gate skips, which takes
+ *  that third argument as the row's limit. */
+const gateExport = "hostGate";
+
+/** What a call of `hostGate`, and a name bound to one, stands for: a host gate, which is no
+ *  export of its own. */
+const gate = `${gateExport}()`;
+
+/** The member of a host gate that declares a row, as `bun:test`'s `test` does. */
+const gateRow = "test";
+
 /** The names a file reaches those exports by: the bare spellings `bun test` declares as globals,
- *  and whatever local name the file bound each export to. See WHAT A NAME IS above. */
+ *  whatever local name the file bound each export to, and the host gates whose `test` declares a
+ *  row. See WHAT A NAME IS above. */
 type TestNames = {
   /** What each name stands for: the export's own name, under the bare spelling and under the
-   *  local name the file bound that export to alike, and `jest.setTimeout` for a name bound to
-   *  that member. */
+   *  local name the file bound that export to alike, `jest.setTimeout` for a name bound to that
+   *  member, `hostGate` for a name the file reaches that export of its package by, and a host
+   *  gate for a name bound to a call of it. */
   readonly exports: ReadonlyMap<string, string>;
   /** Names bound to the module itself, a member of which is the export of that member's name. */
   readonly namespaces: ReadonlySet<string>;
+  /** Names bound to the package `hostGate` is read from, as `importedNames` reads them, a member
+   *  `hostGate` of which is that export. */
+  readonly gateModules: ReadonlySet<string>;
 };
 
 /** `node` with whatever wraps an expression without changing what it names taken off:
@@ -628,35 +667,46 @@ function isModule(node: ts.Expression, names: TestNames): boolean {
 }
 
 /** What the `member` of `object` stands for: the export of that name where `object` is the module,
- *  and `jest.setTimeout` where `object` is `jest` and the member is its `setTimeout`. */
+ *  `hostGate` where `object` is a namespace of its package and the member is `hostGate`, `test`
+ *  where `object` is a host gate and the member is its `test`, and `jest.setTimeout` where
+ *  `object` is `jest` and the member is its `setTimeout`. */
 function memberOf(object: ts.Expression, member: string, names: TestNames): string | undefined {
   if (isModule(object, names)) return readExports.has(member) ? member : undefined;
-  return member === jestLimitName && exportOf(object, names) === jestExport ? jestLimit : undefined;
+  const inner = unwrapped(object);
+  if (ts.isIdentifier(inner) && names.gateModules.has(inner.text)) {
+    return member === gateExport ? gateExport : undefined;
+  }
+  const exported = exportOf(object, names);
+  if (exported === gate) return member === gateRow ? gateRow : undefined;
+  return member === jestLimitName && exported === jestExport ? jestLimit : undefined;
 }
 
 /** The export `node` names, where it names one: an identifier under the name the file reaches
- *  that export by, and a member of the module or of `jest` as `memberOf` reads it. Anything else
- *  names no export of that module, so a `setDefaultTimeout` method of some object of the file's
- *  own is read nowhere here. */
+ *  that export by, a member as `memberOf` reads it, and a host gate where `node` is a call of
+ *  `hostGate`. Anything else names no export of that module, so a `setDefaultTimeout` method of
+ *  some object of the file's own is read nowhere here, and nor is a `test` method of an object
+ *  no call of the imported `hostGate` made. */
 function exportOf(node: ts.Expression, names: TestNames): string | undefined {
   const inner = unwrapped(node);
   if (ts.isIdentifier(inner)) return names.exports.get(inner.text);
   if (ts.isPropertyAccessExpression(inner))
     return memberOf(inner.expression, inner.name.text, names);
+  if (ts.isCallExpression(inner) && exportOf(inner.expression, names) === gateExport) return gate;
   return undefined;
 }
 
-/** Whether `callee` names a row: `test` and `it` under the names this file reaches them by, and
- *  everything reached from one of those through dotted members and calls - `test.only(...)`,
- *  `test.skip(...)`, `test.todo(...)`, `test.failing(...)`, and the functions `test.skipIf(<x>)`
- *  and `test.each(<x>)` answer - since Bun reads a limit in the same place in all of them.
+/** Whether `callee` names a row: `test` and `it` under the names this file reaches them by, the
+ *  `test` of a host gate, and everything reached from one of those through dotted members and
+ *  calls - `test.only(...)`, `test.skip(...)`, `test.todo(...)`, `test.failing(...)`, and the
+ *  functions `test.skipIf(<x>)` and `test.each(<x>)` answer - since Bun reads a limit in the same
+ *  place in all of them.
  *
  *  The callee is walked down towards its root: a call expression to its own callee, a property
- *  access to its own object, until a name of the module is left or nothing is. That reads every
- *  modifier written as a dotted member at once, the ones Bun adds after this is written
- *  included, and it keeps the reading failing the safe way - anything reached that way from a
- *  row's name is asked for a reason rather than skipped. A member written in brackets,
- *  `test["only"]`, ends the walk, so such a callee is read as no row. */
+ *  access to its own object, until a name of the module, a host gate or a gate's `test` is left,
+ *  or nothing is. That reads every modifier written as a dotted member at once, the ones Bun adds
+ *  after this is written included, and it keeps the reading failing the safe way - anything
+ *  reached that way from a row's name is asked for a reason rather than skipped. A member written
+ *  in brackets, `test["only"]`, ends the walk, so such a callee is read as no row. */
 function isRowCallee(callee: ts.Expression, names: TestNames): boolean {
   let node = unwrapped(callee);
   let exported = exportOf(node, names);
@@ -669,11 +719,14 @@ function isRowCallee(callee: ts.Expression, names: TestNames): boolean {
 }
 
 /** What `sourceFile` reaches `bun:test` by, read from its import declarations, from its
- *  variables to a fixpoint, and from the bare spellings, which stand whatever a file binds. */
+ *  variables to a fixpoint, and from the bare spellings, which stand whatever a file binds; and
+ *  the host gates it declares rows through: `hostGate` read from its imports as `importedNames`
+ *  reads them, and every name its variables bind, to the same fixpoint, to a call of it. */
 function testNames(sourceFile: ts.SourceFile): TestNames {
   const exports = new Map([...readExports].map((name) => [name, name]));
   const namespaces = new Set<string>();
-  const names: TestNames = { exports, namespaces };
+  const makers = importedNames(sourceFile, gateModule, gateExport);
+  const names: TestNames = { exports, namespaces, gateModules: makers.namespaces };
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
     const specifier = statement.moduleSpecifier;
@@ -694,6 +747,8 @@ function testNames(sourceFile: ts.SourceFile): TestNames {
       if (readExports.has(exported)) exports.set(element.name.text, exported);
     }
   }
+  // `hostGate` is no global, so a file reaches it only under a name it imports it by.
+  for (const local of makers.bare) exports.set(local, gateExport);
 
   const declarations: { name: ts.BindingName; initializer: ts.Expression }[] = [];
   const collect = (node: ts.Node): void => {

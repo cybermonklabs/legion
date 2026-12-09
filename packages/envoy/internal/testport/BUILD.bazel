@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testport",
     srcs = [
+        "claim.go",
+        "claim_other.go",
+        "claim_unix.go",
         "loopback.go",
         "reserve.go",
         "retry.go",
@@ -15,12 +18,17 @@ go_library(
 go_test(
     name = "testport_test",
     srcs = [
+        "claim_test.go",
         "loopback_test.go",
         "parallel_rule_test.go",
         "retry_test.go",
         "testport_test.go",
     ],
     embed = [":testport"],
+    # The claim tests use the claim registry under /tmp (ClaimDir), which keeps two stacks on one
+    # machine apart only where both see it. A sandboxed action has a /tmp of its own and the host's
+    # network, so the tests run on the host, as every other target that claims does.
+    tags = ["no-sandbox"],  # keep
     deps = [
         "//packages/envoy/testparallel",
     ] + select({

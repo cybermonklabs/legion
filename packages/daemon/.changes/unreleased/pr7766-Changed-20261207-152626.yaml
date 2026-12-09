@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    The lint job runs the census of file classes, the tool-pin check, ShellCheck, Biome, gofmt,
+    the Dispatch boundary, actionlint and the guides' line-break check as Bazel actions.
+time: 2026-12-07T15:26:26Z
+custom:
+    Issue: pr7766

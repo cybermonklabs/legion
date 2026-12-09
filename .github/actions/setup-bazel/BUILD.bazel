@@ -1,3 +1,16 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Reader decision, real process startup, prefix, auth and HTTPS-path controls, and cleanup.
+harness_test(
+    name = "remote_cache_test",
+    src = "remote-cache.test.sh",
+    data = [
+        "remote-cache.sh",
+        "testdata/remote-cache_test.go",
+    ],
+    tools = ["go"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

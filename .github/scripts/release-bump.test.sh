@@ -23,7 +23,6 @@
 # touches the paths, so it is never empty: none without a --patch-path, a patch with one.
 #
 # Run from anywhere: .github/scripts/release-bump.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign, core.hooksPath) must not
 # reach the fixture repository.

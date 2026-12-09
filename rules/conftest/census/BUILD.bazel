@@ -1,0 +1,22 @@
+load("//bazel/quality:defs.bzl", "quality_check")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["census.rego", "census_test.rego", "fixtures.json"])
+
+filegroup(
+    name = "policy",
+    srcs = ["census.rego", "census_test.rego"],
+)
+
+quality_check(
+    name = "policy_test",
+    check = "census_policy",
+    policy = [":policy"],
+    fixtures = "fixtures.json",
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["*"]),
+)

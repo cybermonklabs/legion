@@ -10,8 +10,10 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # isAncestor answers for present commits and throws for a missing one`: 77 ms, then killed at
 # bun's default of 5,000 ms), and the rows that run no git took the same time. Twice 65 times
 # 742 ms is 96.5 s.
-# The target's own bound is Bazel's eternal (60 min), above the 42 min the whole job's 39 s
-# takes at those 65 times, so Bazel does not end a run that bun's row bound lets go on.
+# The target's own bound is its configuration's eternal value, 1800 s (30 min) in arm64's
+# --test_timeout of .github/ci/configurations.json, below the 42 min the whole job's 39 s takes at
+# those 65 times: at that slowdown Bazel ends the run, and names the target, though no row has
+# reached bun's bound.
 bun_test(
     name = "bun_test",
     timeout = "eternal",

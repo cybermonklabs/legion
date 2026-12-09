@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -140,94 +139,21 @@ func declaredFieldsFixture() File {
 	return file
 }
 
-// TestQualityMarksPreserveIndependentPatternSets: Read takes a pattern set's quality mark, false
-// where the file omits it or writes false, and the exported JSON holds the mark only where it is
-// true. The mark changes nothing else: each set keeps its from, its other marks and its patterns,
-// read left to right within the set, and the configuration keeps its flags, its query and its
-// named labels. Each set is read alone, so the second set's subtraction of the first set's target
-// leaves that target in the union.
-func TestQualityMarksPreserveIndependentPatternSets(t *testing.T) {
-	const wantExpression = `tests("//shared:check" + ((("//b/..." - "//b/slow/...") + "//b/slow:kept") - "//shared:check"))`
-	wantNamedLabels := map[string]bool{"//shared:check": true, "//b/slow:kept": true}
-	marks := map[string]string{"omitted": "", "false": `, "quality": false`, "true": `, "quality": true`}
+// TestReadTakesEachDeclaredField: Read takes each declared field where it stands in the fixture,
+// and gives it back as written.
+func TestReadTakesEachDeclaredField(t *testing.T) {
+	want := declaredFieldsFixture()
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
 	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
-	for _, tc := range []struct{ first, second string }{
-		{"omitted", "omitted"},
-		{"false", "false"},
-		{"true", "omitted"},
-		{"false", "true"},
-		{"true", "true"},
-	} {
-		t.Run(tc.first+"-"+tc.second, func(t *testing.T) {
-			// The second set adds a tree, subtracts a subtree of it, adds back one target of that
-			// subtree, and subtracts the first set's target.
-			raw := `{"configurations": [{
-				"name": "checks", "architecture": "x86-64", "job": "shard", "command": "test",
-				"startup_flags": ["--host_jvm_args=-Xmx2g"],
-				"flags": ["--test_timeout=900", "--test_env=CI_BASE_SHA"],
-				"pattern_sets": [
-					{"from": "lint/quality", "patterns": ["//shared:check"], "dispatch_admission": true` + marks[tc.first] + `},
-					{"from": "lint/mixed", "patterns": ["//b/...", "-//b/slow/...", "//b/slow:kept", "-//shared:check"], "full_runs_only": true` + marks[tc.second] + `}
-				]
-			}]}`
-			wantConfiguration := Configuration{
-				Name: "checks", Architecture: "x86-64", Job: "shard", Command: "test",
-				StartupFlags: []string{"--host_jvm_args=-Xmx2g"},
-				Flags:        []string{"--test_timeout=900", "--test_env=CI_BASE_SHA"},
-				PatternSets: []PatternSet{
-					{From: "lint/quality", Patterns: []string{"//shared:check"}, DispatchAdmission: true, Quality: tc.first == "true"},
-					{From: "lint/mixed", Patterns: []string{"//b/...", "-//b/slow/...", "//b/slow:kept", "-//shared:check"}, FullRunsOnly: true, Quality: tc.second == "true"},
-				},
-			}
-			wantFirst := map[string]any{"from": "lint/quality", "patterns": []any{"//shared:check"}, "dispatch_admission": true}
-			wantSecond := map[string]any{"from": "lint/mixed", "patterns": []any{"//b/...", "-//b/slow/...", "//b/slow:kept", "-//shared:check"}, "full_runs_only": true}
-			if tc.first == "true" {
-				wantFirst["quality"] = true
-			}
-			if tc.second == "true" {
-				wantSecond["quality"] = true
-			}
-			wantExport := map[string]any{"configurations": []any{map[string]any{
-				"name": "checks", "architecture": "x86-64", "job": "shard", "command": "test",
-				"startup_flags": []any{"--host_jvm_args=-Xmx2g"},
-				"flags":         []any{"--test_timeout=900", "--test_env=CI_BASE_SHA"},
-				"pattern_sets":  []any{wantFirst, wantSecond},
-			}}}
-
-			file, err := Read(writeFixture(t, "configurations.json", raw), workflowPath)
-			if err != nil {
-				t.Fatalf("Read: %v; want the file taken", err)
-			}
-			if file.About != "" || file.HeldBackSuites != nil || !reflect.DeepEqual(file.Configurations, []Configuration{wantConfiguration}) {
-				t.Fatalf("Read gave %+v; want the one configuration %+v", *file, wantConfiguration)
-			}
-			if got := file.Configurations[0].Expression(); got != wantExpression {
-				t.Errorf("Expression() = %s; want %s", got, wantExpression)
-			}
-			if got := file.Configurations[0].NamedLabels(); !reflect.DeepEqual(got, wantNamedLabels) {
-				t.Errorf("NamedLabels() = %v; want %v", got, wantNamedLabels)
-			}
-
-			exported, err := json.Marshal(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var gotExport any
-			if err := json.Unmarshal(exported, &gotExport); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(gotExport, wantExport) {
-				t.Errorf("exported\n%s\nwant %v", exported, wantExport)
-			}
-			// A reader of the exported file takes the same sets and the same query.
-			again, err := Read(writeFixture(t, "exported.json", string(exported)), workflowPath)
-			if err != nil {
-				t.Fatalf("Read of the export: %v; want the file taken", err)
-			}
-			if !reflect.DeepEqual(again.Configurations, []Configuration{wantConfiguration}) || again.Configurations[0].Expression() != wantExpression {
-				t.Errorf("Read of the export gave %+v; want %+v, whose query is %s", again.Configurations, wantConfiguration, wantExpression)
-			}
-		})
+	file, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
+	if err != nil {
+		t.Fatalf("Read: %v; want each declared field taken", err)
+	}
+	if got, err := json.Marshal(file); err != nil || string(got) != string(raw) {
+		t.Errorf("Read gave\n%s\nwant\n%s", got, raw)
 	}
 }
 

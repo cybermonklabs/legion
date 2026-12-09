@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "specform",
@@ -49,11 +49,13 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":specform"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -61,4 +63,17 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_reearth_ygo//crdt",
     ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): specform's tests built with the race
+# detector and not run, so race_enabled_test.go compiles in a required target: no race
+# unit runs this package. A build target, tagged manual: envoy-go's legs leave it out of the tests
+# they run.
+# keep
+go_test_part(
+    name = "specform_race_build",
+    of = "specform_test",
+    args = [],
+    race = "on",
+    tags = ["manual"],
 )

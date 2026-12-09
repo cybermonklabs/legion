@@ -4,19 +4,20 @@
  *  The second half is what the shard job rests on. Each of its legs computes the placement on its
  *  own machine, and a leg that placed a row differently from the others would run it twice or
  *  leave it to nobody. So each selection is listed whole and then leg by leg through the reporter,
- *  at the leg count the shard job runs (`shardLegs`), and two things are held: every row of the whole listing is on exactly
- *  one leg (`legRowFaults`, e2e/leg-rows.ts, which names each row that is on none or on two), and
- *  each leg holds exactly the rows the placement of the whole listing gives it. The first catches
- *  a reporter that drops or doubles a row whichever leg it is placed on; the second is what tells
- *  this split from Playwright's own, whose count split is a partition too. Every row of the real
- *  config is a unit of its own (`groupOf`, e2e/shard-reporter.ts), so its placement is computed
- *  here row by row; the fixture config holds the rows the reporter must keep together, which the
- *  real config has none of. That computation keys each row by its title in the listing, and the
- *  reporter by its own (`rowOf`, e2e/shard-reporter.ts, which `preprocess` places every row as),
- *  so a second fixture config holds the two keys against each other in shapes the real config has
- *  none of either: a `describe` with no title, one inside it, and a title that holds a newline.
- *  Its reporter writes each row as `rowOf` builds it, so the keys held there are the ones
- *  `preprocess` places by.
+ *  at the leg count the shard job runs (`_SHARDS` of packages/dispatch/BUILD.bazel, which
+ *  `shardLegs` of e2e/__tests__/shard-legs.ts reads), and two things are held: every row of the
+ *  whole listing is on exactly one leg (`legRowFaults`, e2e/leg-rows.ts, which names each row that
+ *  is on none or on two), and each leg holds exactly the rows the placement of the whole listing
+ *  gives it. The first catches a reporter that drops or doubles a row whichever leg it is placed
+ *  on; the second is what tells this split from Playwright's own, whose count split is a partition
+ *  too. Every row of the real config is a unit of its own (`groupOf`, e2e/shard-reporter.ts), so
+ *  its placement is computed here row by row; the fixture config holds the rows the reporter must
+ *  keep together, which the real config has none of. That computation keys each row by its title
+ *  in the listing, and the reporter by its own (`rowOf`, e2e/shard-reporter.ts, which `preprocess`
+ *  places every row as), so a second fixture config holds the two keys against each other in
+ *  shapes the real config has none of either: a `describe` with no title, one inside it, and a
+ *  title that holds a newline. Its reporter writes each row as `rowOf` builds it, so the keys held
+ *  there are the ones `preprocess` places by.
  *
  *  The listings of a selection run one after the other, and the two selections side by side, so
  *  the file holds at most two at once: a listing of the full config is a `node` of about 300 to
@@ -32,7 +33,6 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   busProjectNames,
@@ -56,74 +56,30 @@ import {
 } from "../shard-split";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
+import { shardLegs, shardsFile } from "./shard-legs";
 
 const weights = JSON.parse(
   readFileSync(new URL("../shard-weights.json", import.meta.url), "utf8")
 ) as ShardWeights;
 
-const browserWorkflowPath = fileURLToPath(
-  new URL("../../../../.github/workflows/dispatch-browser.yaml", import.meta.url)
-);
+/** The text of packages/dispatch/BUILD.bazel, where the leg count is written. */
+const shardsSource = readFileSync(new URL("../../BUILD.bazel", import.meta.url), "utf8");
+const legs = shardLegs(shardsSource);
 
-/** The part of `.github/workflows/dispatch-browser.yaml` the leg count is read from: a part the
- *  file lacks reads as undefined, which `shardLegs` names. */
-type BrowserWorkflow = {
-  jobs?: { shard?: { strategy?: { matrix?: Record<string, unknown> | null } } };
-} | null;
-
-/** How many legs the shard job runs, read from its matrix. That is the count only while the
- *  matrix holds the one key `shard` listing 1 to N in order: an `include`, an `exclude` or a
- *  second key changes how many legs GitHub starts without changing the list, and a list with a
- *  hole leaves rows to a leg no job runs, since `--shard=N/M` numbers the legs 1 to M. Any other
- *  matrix is refused here rather than proved. */
-function shardLegs(workflow: BrowserWorkflow): number {
-  const matrix = workflow?.jobs?.shard?.strategy?.matrix;
-  if (typeof matrix !== "object" || matrix === null) {
-    throw new Error(`no jobs.shard.strategy.matrix in ${browserWorkflowPath}`);
-  }
-  const keys = Object.keys(matrix);
-  if (keys.length !== 1 || keys[0] !== "shard") {
-    throw new Error(
-      `the shard job's matrix in ${browserWorkflowPath} holds ${keys.join(", ")}, not the one key shard`
-    );
-  }
-  const listed = matrix.shard;
-  if (
-    !Array.isArray(listed) ||
-    listed.length === 0 ||
-    listed.some((leg, index) => leg !== index + 1)
-  ) {
-    throw new Error(
-      `the shard matrix of ${browserWorkflowPath} is ${JSON.stringify(listed)}, not 1 to N`
-    );
-  }
-  return listed.length;
-}
-
-const browserWorkflow = Bun.YAML.parse(
-  readFileSync(browserWorkflowPath, "utf8")
-) as BrowserWorkflow;
-const legs = shardLegs(browserWorkflow);
-
-test("the leg count is the shard matrix's one list of 1 to N", () => {
-  // The controls: each plants one fault in a parsed copy of the workflow. An `include` or a second
-  // key changes how many legs GitHub starts without changing the list; a hole or an empty list
-  // numbers the legs other than `--shard` does.
-  const planted = (change: (matrix: Record<string, unknown>) => void) => () => {
-    const copy = structuredClone(browserWorkflow);
-    const matrix = copy?.jobs?.shard?.strategy?.matrix;
-    if (typeof matrix !== "object" || matrix === null) throw new Error("no matrix to plant in");
-    change(matrix);
-    return shardLegs(copy);
-  };
-  expect(planted((matrix) => Object.assign(matrix, { include: [{ shard: legs + 1 }] }))).toThrow(
-    "not the one key shard"
+test("the leg count is the one _SHARDS line of packages/dispatch/BUILD.bazel, a whole number above 0", () => {
+  // The controls: each plants one fault in a copy of the file's text. With no declaration, or a
+  // second one, the file holds no one count; a value that is no whole number above 0 numbers the
+  // legs other than `--shard` does.
+  const declared = /^_SHARDS\s*=.*$/mu;
+  expect(declared.test(shardsSource)).toBe(true);
+  const planted = (line: (written: string) => string) => () =>
+    shardLegs(shardsSource.replace(declared, line));
+  expect(planted(() => "")).toThrow(`${shardsFile} declares _SHARDS on 0 lines`);
+  expect(planted((written) => `${written}\n${written}`)).toThrow(
+    `${shardsFile} declares _SHARDS on 2 lines`
   );
-  expect(planted((matrix) => Object.assign(matrix, { browser: ["chromium", "webkit"] }))).toThrow(
-    "not the one key shard"
-  );
-  expect(planted((matrix) => Object.assign(matrix, { shard: [1, 3] }))).toThrow("not 1 to N");
-  expect(planted((matrix) => Object.assign(matrix, { shard: [] }))).toThrow("not 1 to N");
+  expect(planted(() => "_SHARDS = abc")).toThrow(`${shardsFile}'s _SHARDS is "abc"`);
+  expect(planted(() => "_SHARDS = 0")).toThrow(`${shardsFile}'s _SHARDS is "0"`);
 });
 
 /** A table of three projects, one with a measured file and one measured row in it, for the

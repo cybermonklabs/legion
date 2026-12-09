@@ -19,7 +19,7 @@ func newUploads(opts *options, stdout, stderr io.Writer) *cobra.Command {
 	var headSHA string
 	cmd := &cobra.Command{
 		Use:   "uploads",
-		Short: "Capture the invocations' results and cache directories the upload harness places in job artifacts, beside artifacts/: a build entry, a browser-style target's retried row, and one digest's pass, failure and daily-audit failure",
+		Short: "Capture the invocations' results and cache directories the upload harness places in job artifacts, beside artifacts/: a build entry, a link entry, a browser-style target's retried row, and one digest's pass, failure and daily-audit failure",
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := opts.resolve(); err != nil {
@@ -41,6 +41,9 @@ func newUploads(opts *options, stdout, stderr io.Writer) *cobra.Command {
 //
 //   - build: //:gen, a build action, beside //:pass_test, so the upload has an entry of a build
 //     action to write from a merge group and to refuse from a pull request;
+//   - staging: //:hello, a cc_binary, beside //:pass_test, so the upload has the entry of a link
+//     action (CppLink) and its output, a program, to write from a merge group and to leave out
+//     from a staging run of automation/merge-bot/*;
 //   - browser-retry: //:browser_retry_test, which exits 0 and writes the real Playwright report of
 //     a row that failed and passed on its retry;
 //   - flip-pass, flip-fail and daily-fail: //:flaky_test with its marker present (it passes), then
@@ -131,6 +134,13 @@ func (o *options) captureUploads(ctx context.Context, stderr io.Writer, headSHA 
 	if s := executedSpawn(build.Log, "//:gen", "Genrule"); s == nil || s.Digest == nil {
 		return errors.New("build: the log has no executed Genrule spawn of //:gen with an action digest")
 	}
+	staging, err := invocation("staging", "The staging case: //:hello, a cc_binary whose link action (CppLink) is a build action, beside //:pass_test, with a CI job's cache flags.", nil, nil, []string{"//:pass_test", "//:hello"}, 0)
+	if err != nil {
+		return err
+	}
+	if err := requireLinkEntry(staging, filepath.Join(out, "staging", "cache")); err != nil {
+		return fmt.Errorf("staging: %w", err)
+	}
 	browser, err := invocation("browser-retry", "The browser-retry case: //:browser_retry_test, which exits 0 and writes playwright-retry-report.json, the real report of a row that failed and passed on its Playwright retry, as its undeclared output playwright-report.json.",
 		nil, nil, []string{"//:browser_retry_test"}, 0)
 	if err != nil {
@@ -176,6 +186,29 @@ func executedSpawn(log *execlog.Log, label, mnemonic string) *execlog.Spawn {
 	for i := range log.Spawns {
 		if s := &log.Spawns[i]; s.TargetLabel == label && s.Mnemonic == mnemonic && !s.CacheHit {
 			return s
+		}
+	}
+	return nil
+}
+
+// requireLinkEntry fails unless the log records //:hello's link spawn (CppLink) as executed, with
+// an action digest and output files, and the cache directory holds its action result and the blob
+// of each output file.
+func requireLinkEntry(a *bep.Artifact, cache string) error {
+	s := executedSpawn(a.Log, "//:hello", "CppLink")
+	if s == nil || s.Digest == nil || len(s.OutputFiles) == 0 {
+		return errors.New("the log has no executed CppLink spawn of //:hello with an action digest and output files")
+	}
+	paths := []string{filepath.Join(cache, "bazel-new", "ac", s.Digest.Hash[:2], s.Digest.Hash)}
+	for _, f := range s.OutputFiles {
+		if f.Digest == nil {
+			return fmt.Errorf("the link's output %s has no digest in the log", f.Path)
+		}
+		paths = append(paths, filepath.Join(cache, "bazel-new", "cas", f.Digest.Hash[:2], f.Digest.Hash))
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			return fmt.Errorf("the cache directory lacks the link's entry or output blob: %w", err)
 		}
 	}
 	return nil

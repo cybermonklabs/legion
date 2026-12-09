@@ -1,4 +1,4 @@
-// Knip's configuration for the quality report (tools/quality). Each entry is a file that a runner
+// Knip's rules. Each entry is a file that a runner
 // Knip's plugins do not read starts, and its comment names that runner's file. A file nothing
 // runs gets no entry and no ignore: Knip reports it unused.
 {
@@ -15,45 +15,6 @@
   "workspaces": {
     ".": {
       "entry": [
-        // bun test runs each: scripts/*.test.ts, scripts/approval-eval and scripts/dispatch in
-        // .github/workflows/ci-job-test.yaml, scripts/e2e/lib in package.json's test:e2e-lib and
-        // .github/workflows/ci-job-lint.yaml, scripts/conflicts in
-        // .github/workflows/ci-job-conflicts-script.yaml, scripts/sessions in
-        // .github/workflows/ci-job-sessions-script.yaml.
-        "scripts/**/*.test.ts",
-        // scripts/approval-eval/s10-decision.ts preloads it into each child it runs.
-        "scripts/approval-eval/decision-preload.ts",
-        // scripts/approval-eval/s10_judge.py runs it.
-        "scripts/approval-eval/s10-judged-check.ts",
-        // scripts/conflicts/README.md gives its commands.
-        "scripts/conflicts/measure.ts",
-        // scripts/dispatch/README.md gives its command.
-        "scripts/dispatch/comment-delivery/report.ts",
-        // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
-        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
-        // verification-results.sh and codegraph-text.sh.
-        "scripts/e2e/codegraph-text.ts",
-        "scripts/e2e/completion-head.ts",
-        "scripts/e2e/dispatch-broker-clients.ts",
-        "scripts/e2e/dispatch-claimant-delivery.ts",
-        "scripts/e2e/owner-steps-client.ts",
-        "scripts/e2e/plan-pointer-drive.ts",
-        "scripts/e2e/verification-results.ts",
-        // scripts/e2e/dispatch-session-settings.sh.
-        "scripts/e2e/lib/dispatch-session-settings.ts",
-        // packages/envoy/scripts/e2e-api.sh.
-        "scripts/e2e/lib/dispatch-live-events.ts",
-        // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
-        // dispatch-thread-pages.test.ts and h2-settings.test.ts.
-        "scripts/e2e/lib/dispatch-keyed-comment.ts",
-        "scripts/e2e/lib/dispatch-thread-pages.ts",
-        "scripts/e2e/lib/h2-settings.ts",
-        // docs/site/src/content/docs/legion/running-legion.md gives its command.
-        "scripts/github-apps/create.ts",
-        // scripts/semantic-line-breaks.test.ts runs it as a process.
-        "scripts/semantic-line-breaks.ts",
-        // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
-        "scripts/sessions/message-wait.ts",
         // .github/scripts/ci_citations.py runs it.
         ".github/scripts/ci_citations_code.ts",
         // packages/daemon/docker/worker.Dockerfile runs both.
@@ -68,12 +29,54 @@
         "tools/moves/internal/tsbridge/bridge.ts",
         // packages/envoy/scripts/airlock-check.sh.
         "packages/envoy/scripts/airlock/slack.ts",
-        // .github/workflows/ci-job-envoy-go-checks.yaml runs `bun test scripts/approve/` there.
+        // packages/envoy/scripts/approve/BUILD.bazel's bun_test runs `bun test scripts/approve/` there.
         "packages/envoy/scripts/approve/*.test.ts",
         // packages/envoy/scripts/approve-check.sh.
         "packages/envoy/scripts/approve/scan.ts",
-        // .github/workflows/ci-job-envoy-client.yaml.
+        // packages/envoy/scripts/approve/BUILD.bazel's typecheck runs tsc over it.
         "packages/envoy/scripts/approve/session.ts"
+      ]
+    },
+    // The workspace of scripts/package.json, which holds every file under scripts/.
+    "scripts": {
+      "entry": [
+        // bun test runs each: every one in the bun_test targets of the BUILD.bazel beside it
+        // (scripts/, approval-eval/, dispatch/, e2e/lib/, conflicts/ and sessions/), and e2e/lib
+        // in the root package.json's test:e2e-lib too.
+        "**/*.test.ts",
+        // approval-eval/s10-decision.ts preloads it into each child it runs.
+        "approval-eval/decision-preload.ts",
+        // approval-eval/s10_judge.py runs it.
+        "approval-eval/s10-judged-check.ts",
+        // conflicts/README.md gives its commands.
+        "conflicts/measure.ts",
+        // dispatch/README.md gives its command.
+        "dispatch/comment-delivery/report.ts",
+        // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
+        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
+        // verification-results.sh and codegraph-text.sh.
+        "e2e/codegraph-text.ts",
+        "e2e/completion-head.ts",
+        "e2e/dispatch-broker-clients.ts",
+        "e2e/dispatch-claimant-delivery.ts",
+        "e2e/owner-steps-client.ts",
+        "e2e/plan-pointer-drive.ts",
+        "e2e/verification-results.ts",
+        // e2e/dispatch-session-settings.sh.
+        "e2e/lib/dispatch-session-settings.ts",
+        // packages/envoy/scripts/e2e-api.sh.
+        "e2e/lib/dispatch-live-events.ts",
+        // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
+        // dispatch-thread-pages.test.ts and h2-settings.test.ts.
+        "e2e/lib/dispatch-keyed-comment.ts",
+        "e2e/lib/dispatch-thread-pages.ts",
+        "e2e/lib/h2-settings.ts",
+        // docs/site/src/content/docs/legion/running-legion.md gives its command.
+        "github-apps/create.ts",
+        // semantic-line-breaks.test.ts runs it as a process.
+        "semantic-line-breaks.ts",
+        // sessions/__tests__/message-wait.test.ts runs it as a process.
+        "sessions/message-wait.ts"
       ]
     },
     "docs/site": {
@@ -122,8 +125,6 @@
         "read-token-live.ts",
         // served-addresses.e2e.ts runs it as a process.
         "served-hosts-proxy.ts",
-        // .github/scripts/dispatch-browser-reading-rows.sh.
-        "tools/leg-rows.ts",
         // __tests__/row-map.test.ts runs it as a process.
         "tools/row-map.ts"
       ],
@@ -185,7 +186,7 @@
       "entry": [
         // README.md gives its command.
         "bin/stand-in-gateway.ts",
-        // .github/workflows/ci-job-envoy-session-stall.yaml runs `bun test ./test/session-stall.ts`.
+        // BUILD.bazel's bun_test_session_stall runs `bun test ./test/session-stall.ts`.
         "test/session-stall.ts",
         // test/kind-at-cut/capture.sh runs it.
         "test/kind-at-cut/capture.ts",

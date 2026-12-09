@@ -1,5 +1,6 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_manifest_fields", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "step_test")
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun run check` (gen.ts renders the
 # corpus through the proof editor and compares each fixture and schema copy it writes with the
@@ -37,7 +38,14 @@ bun_script_test(
     directory = "packages/envoy",
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspace it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = ["//packages/proof-editor:package_fields"],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
@@ -51,12 +59,40 @@ exports_files(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# envoy-go-build's fixed differential step runs differential.sh
-# (//.github/ci/jobs:envoy-go-build_steps).
-# keep
-exports_files(
-    ["differential.sh"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+# Job envoy-go-build, its step "Compare pmdoc's reading with the browser editor's": `bash
+# gen/differential.sh --base <CI_BASE_SHA> --rendering-reported` from the pmdoc package, Go's
+# reading of pmdoc's corpus against the browser editor's, the base against the head. It builds pmdoc
+# at a second revision from git with the host go and runs gen/differential.ts with the pinned Bun
+# over @bun_deps' install, which it places in the checkout where it has none, so it runs in the
+# checkout, outside the sandbox. The step passes the base as --test_env=CI_BASE_SHA, so the key
+# follows the base; the target is manual, since no wildcard run names one. Its report is kept in the
+# undeclared outputs.
+step_test(
+    name = "differential",
+    timeout = "moderate",
+    command = [
+        "bash",
+        "-c",
+        "bash gen/differential.sh --base \"$${CI_BASE_SHA:?the step passes the base as --test_env=CI_BASE_SHA}\" " +
+        "--out \"$$TEST_UNDECLARED_OUTPUTS_DIR/pmdoc-differential\" --rendering-reported",
+    ],
+    data = glob(["**"]) + [
+        "//:bun_frozen_install_inputs",
+        "//:go_work",
+        "//packages/envoy:tree",
+        "//packages/proof-editor:srcs",
+    ],
+    directory = "packages/envoy/internal/dispatch/pmdoc",
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+    ],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

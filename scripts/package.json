@@ -1,0 +1,19 @@
+{
+  "name": "@legion/scripts",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "//": [
+    "The packages the code under scripts/ imports that no other workspace holds it to, since scripts/ is in no other workspace and the root manifest lists no runtime dependency: Bun resolves an import from the node_modules of the workspace whose directory holds the importing file, then from the root's, and its isolated install links into each only that manifest's own packages. third-party-notices.ts takes zod and the two spdx packages from here, so the Dispatch image's web stage (packages/envoy/docker/Dockerfile) installs this workspace for it."
+  ],
+  "dependencies": {
+    "nats": "^2.29.2",
+    "zod": "4.3.6"
+  },
+  "devDependencies": {
+    "@types/spdx-expression-parse": "3.0.0",
+    "spdx-expression-parse": "3.0.1",
+    "spdx-license-list": "6.12.0"
+  }
+}

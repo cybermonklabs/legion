@@ -1,0 +1,23 @@
+load(":repositories_test.bzl", "source_mismatch_test")
+
+# Analysis test: dispatch_release_source over a scratch pin (testdata/mismatch-pin.txt) whose
+# sha256 is not that of the file served in place of GitHub's archive (testdata/archive.txt, through
+# the rule's archive attribute; MODULE.bazel's @dispatch_release_source_mismatch): the repository's
+# one target fails the analysis of a build that holds it, naming the pin, the commit, the pinned
+# sha256 and the sha256 of what was served.
+source_mismatch_test(
+    name = "source_digest_mismatch_test",
+    expected = [
+        "bazel/dispatch/testdata/mismatch-pin.txt pins the archive of 1111111111111111111111111111111111111111 to the sha256 0000000000000000000000000000000000000000000000000000000000000000",
+        "served one whose sha256 is b979b9948ded1a0e035f2b6711472af52f266a629ee3ffdf87a0937a5e7e19d9.",
+        "write b979b9948ded1a0e035f2b6711472af52f266a629ee3ffdf87a0937a5e7e19d9 on the second line of bazel/dispatch/testdata/mismatch-pin.txt.",
+    ],
+    target_under_test = "@dispatch_release_source_mismatch//:source.tar.gz",
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

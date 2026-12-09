@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/tools:defs.bzl", "tool_attributes")
+
+go_library(
+    name = "bazel-shards_lib",
+    srcs = [
+        "config.go",
+        "git.go",
+        "main.go",
+        "plan.go",
+        "policy.go",
+        "query.go",
+        "report.go",
+        "run.go",
+        "tagged.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-shards",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/configurations",
+        "//tools/bazelci/github",
+    ],
+)
+
+# report-skips runs go tool test2json and packages/envoy/scripts/database-skips.sh, whose go list
+# runs the same go: the go of the Go SDK Bazel fetched, which the binary holds and puts first on
+# their PATH from the runfiles path LEGION_TOOL_PATH names (report.go, toolEnvironment).
+_REPORT_TOOLS = tool_attributes(["go"])
+
+go_binary(
+    name = "bazel-shards",
+    data = _REPORT_TOOLS.data,
+    embed = [":bazel-shards_lib"],
+    env = _REPORT_TOOLS.env,
+    visibility = ["//visibility:public"],
+)
+
+# The report-skips tests compile and run fixture Go tests with the go of the Go SDK Bazel fetched,
+# and run the real database-skips.sh over their output.
+go_test(
+    name = "bazel-shards_test",
+    srcs = [
+        "dispatch_test.go",
+        "plan_test.go",
+        "policy_test.go",
+        "report_test.go",
+        "run_test.go",
+        "tagged_test.go",
+    ],
+    data = [
+        "//packages/envoy/scripts:database-skips.sh",
+        "//tools/bazelci:shard_run_fixtures",
+    ],
+    embed = [":bazel-shards_lib"],
+    tools = ["go"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/configurations",
+        "//tools/bazelci/execlog",
+    ],
+)

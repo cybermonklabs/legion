@@ -41,14 +41,14 @@ exports_files(
     ],
 )
 
-# The configuration of lint's boundary step, for its step target (//.github/ci/jobs:lint_boundary_steps).
+# The configuration of lint's boundary target (//.github/scripts:dispatch_envoy_boundary).
 # keep
 exports_files(
     [
         ".golangci-boundaries.yml",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -375,6 +375,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -756,6 +757,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:context_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:context_files",
         "//packages/envoy/internal/testnats/cmd/natsd:context_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:context_files",
         "//packages/envoy/internal/testnats/hooktest:context_files",
@@ -852,11 +854,10 @@ exports_files(
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
-# Job merge-window-image: its step "Build the merge window worker's image"
-# (.github/workflows/ci-job-merge-window-image.yaml), its image target, which runs that
-# step's build: the root context through its .dockerignore, this Dockerfile, loaded into the
-# runner's Docker under the job's tag (--test_env=MERGE_WINDOW_IMAGE). The job publishes nothing,
-# so this target is the job's build. Its data are the Dockerfile, the .dockerignore and each COPY
+# Job merge-window-image: the build of the merge window worker's image, its image target: the root
+# context through its .dockerignore, this Dockerfile, loaded into the runner's Docker under the
+# job's tag (--test_env=MERGE_WINDOW_IMAGE). The image is published nowhere, so this target is its
+# build. Its data are the Dockerfile, the .dockerignore and each COPY
 # source: the two notices scripts, go.mod and go.sum, and the directories the command's build
 # reads, which the command's go_srcs declares (the non-test Go files of each, the files the
 # .dockerignore keeps), so a test file of them reaches no image build and Bazel compiles nothing
@@ -886,6 +887,8 @@ step_test(
         "//:.dockerignore",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
     tags = [
         "no-sandbox",
@@ -893,11 +896,10 @@ step_test(
     ],
 )
 
-# Job envoy-smoke: its step "Build the listener image the smoke test runs against"
-# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
-# build: loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which
-# the smoke test and the held-port image read. The job publishes nothing, so this target is the
-# job's build; its unit runs it before the tests that read the image, which hold it in their data
+# Job envoy-smoke: the build of the listener image the smoke test runs against, its image target:
+# loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which the
+# smoke test and the held-port image read. The image is published nowhere, so this target is its
+# build, which the tests that read the image hold in their data
 # (//packages/envoy/internal/smoke:smoke_test, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
 # Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
@@ -924,14 +926,16 @@ step_test(
         ":tree",
         "//:.dockerignore",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
-        # workspace manifest the web stage copies.
-        "//:bun_install_inputs",
+        # workspace manifest the web stage copies, scripts/package.json among them.
+        "//:bun_frozen_install_inputs",
         "//packages/contracts:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
     tags = [
         "no-sandbox",
@@ -943,11 +947,12 @@ step_test(
     ],
 )
 
-# Job envoy-go (unit envoy-go/skips, .github/workflows/ci-job-envoy-go.yaml): the modellive vet of
+# Job envoy-go (pattern set envoy-go/skips): the modellive vet of
 # agentloop's live proof (no model call) and the moto vet of agent-secrets' moto run in cmd/cipher
 # (no moto), each a go vet with its analyzers in the checkout: no compile-only build stands in for
-# them, and no nogo, which would run in every Go compile of every job. The host go reads the
-# module, the workspace files and the module cache.
+# them, and no nogo, which would run in every Go compile of every job. The go of the Go SDK each
+# vet holds, first on its PATH (bazel/tools/defs.bzl), reads the module, the workspace files and
+# the module cache, as it does for each vet below.
 # keep
 step_test(
     name = "go_vet_modellive_agentloop",
@@ -967,6 +972,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # keep
@@ -988,6 +994,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job envoy-go (unit envoy-go/skips): a vet of the build with no <kind> identity provider, one for
@@ -1016,6 +1023,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # keep
@@ -1041,6 +1049,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # keep
@@ -1066,31 +1075,123 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
-# Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
-# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# Job envoy-go (unit envoy-go/skips): the vets of the files no CI platform builds (the inventory of
+# those files is tools/bazelci/cmd/bazel-tags, whose hostgo.json lists both). The windows vet
+# compiles the files of `!unix` and of `!linux && !darwin` in these packages, and internal/cmdtest's
+# through cmd/spec-check's tests (cmdtest's own tests read syscall.Stat_t, which windows lacks).
+# The freebsd vet compiles cmd/cipher's secret_prompt_other_test.go; a windows vet of cmd/cipher
+# would stop at login_test.go's syscall.Kill. Each is a cross vet with the go of the Go SDK it
+# holds, as go_vet_darwin is.
+# keep
+step_test(
+    name = "go_vet_windows",
+    command = [
+        "env",
+        "GOOS=windows",
+        "GOARCH=amd64",
+        "go",
+        "vet",
+        "./clitest/",
+        "./cmd/spec-check/",
+        "./internal/cipher/secretstore/memory/",
+        "./internal/testport/",
+        "./listenfd/",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
+)
+
+# keep
+step_test(
+    name = "go_vet_freebsd_cipher",
+    command = [
+        "env",
+        "GOOS=freebsd",
+        "GOARCH=amd64",
+        "go",
+        "vet",
+        "./cmd/cipher/",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
+)
+
+# Job envoy-go-build: the vet of envoy for darwin, its tagged tests included (bazel/go/defs.bzl,
+# go_vet_darwin). It passes its own GOCACHE (--test_env=GOCACHE).
 # keep
 go_vet_darwin(name = "go_vet_darwin")
 
-# The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
-# builds them for the legs, and the multiprocess and embedder jobs build the server), and the
-# connection-limit command four of its jobs go run: the legs of //packages/dispatch name their
-# sources in their data, so a change to the server's Go reaches them. The sources,
-# not the binaries: no leg runs a binary Bazel built, so a leg's Bazel run compiles nothing of
-# them. The binaries of internal/ are visible inside this module alone, so the list lives here.
+# The Go binaries the Dispatch browser suite's stacks run, and the connection-limit command whose
+# number each browser target holds its fixed DISPATCH_E2E_PG_CONNECTIONS to: //packages/dispatch's
+# :e2e_binaries copies them under the names the suite's scripts exec, and each browser target
+# holds that copy, so a change to the server's Go builds them again and runs every leg. The
+# binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
-go_srcs(
+filegroup(
     name = "dispatch_e2e_binaries",
-    visibility = ["//packages/dispatch:__pkg__"],
-    deps = [
+    srcs = [
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/internal/cipher/ciphertest/requestseed",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# natsd and the listener, under the names packages/envoy-client/test/envoy-stack.ts and
+# packages/pi-envoy/scripts/smoke-role-takeover.sh start them by, in one directory: the
+# envoy_stack tool of bazel/tools/defs.bzl, whose LEGION_ENVOY_STACK_BIN names it, so each suite
+# that holds it starts the two and builds neither beside rows that read real clocks
+# (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
+# keep
+genrule(
+    name = "envoy_stack_binaries",
+    testonly = True,
+    srcs = [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+    outs = [
+        "envoy-stack-bin/listener",
+        "envoy-stack-bin/natsd",
+    ],
+    cmd = "cp $(execpath //packages/envoy/cmd/listener) $(RULEDIR)/envoy-stack-bin/listener && " +
+          "cp $(execpath //packages/envoy/internal/testnats/cmd/natsd) $(RULEDIR)/envoy-stack-bin/natsd",
+)
+
+# The directory of the two: natsd, whose directory LEGION_ENVOY_STACK_BIN names, with the listener
+# beside it in its runfiles.
+# keep
+filegroup(
+    name = "envoy_stack_bin",
+    testonly = True,
+    srcs = ["envoy-stack-bin/natsd"],
+    data = ["envoy-stack-bin/listener"],
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/pi-envoy:__pkg__",
     ],
 )
 
@@ -1125,25 +1226,19 @@ filegroup(
     visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
 )
 
-# The Go sources a test of another package builds with the host go in this module
-# (bazel/go:srcs.bzl), one go_srcs for each set of commands such a test builds: its deps reach the
-# test in the graph, and its files are in the test's copy for the host go (a Bun or shell target)
-# or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
-# inside this module alone, so the go_srcs live here.
+# The Go sources a test of another package builds with the go of the Go SDK it holds in this
+# module (bazel/go:srcs.bzl), one go_srcs for each set of commands such a test builds: its deps
+# reach the test in the graph, and its files are in the test's copy for that go (a Bun or shell
+# target) or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are
+# visible inside this module alone, so the go_srcs live here.
 
-# natsd and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts, which the
-# session-stall suites and the role takeover smoke start, and the two commands
-# packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
-# cmd/dispatch.
+# natsd and the listener, the two commands packages/daemon/internal/daemon's daemon_test builds
+# through testbuild.EnvoyBinary besides cmd/dispatch; its daemon_step_models_chain_test builds natsd
+# the same way (TestSessionsNATSURLNamesNatsdsOwnAddress).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
-    visibility = [
-        "//packages/claude-envoy:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/envoy-client:__pkg__",
-        "//packages/pi-envoy:__pkg__",
-    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
     deps = [
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/testnats/cmd/natsd",
@@ -1225,8 +1320,17 @@ go_srcs(
     deps = ["//packages/envoy/cmd/listener"],
 )
 
+# natsd alone (scripts/e2e/lib/envoy-session-states-restart.test.ts, which builds it with the host
+# go).
+# keep
+go_srcs(
+    name = "natsd_go_srcs",
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+    deps = ["//packages/envoy/internal/testnats/cmd/natsd"],
+)
+
 # The Dispatch server and the listener (packages/daemon/internal/intake and
-# packages/envoy/infra/core, which build both with the host go).
+# packages/envoy/infra/core, which build both with the go of the Go SDK they hold).
 # keep
 go_srcs(
     name = "dispatch_listener_go_srcs",
@@ -1249,7 +1353,9 @@ go_srcs(
 )
 
 # What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections
-# reader, and, through packages/dispatch/e2e/run-server.sh, the Dispatch server.
+# reader, through packages/dispatch/e2e/run-server.sh, the Dispatch server, and, through
+# packages/envoy/scripts/lib/nats-host.sh's claim_nats_host, loopbackhost, which claims the
+# loopback address its NATS container listens on.
 # keep
 go_srcs(
     name = "pi_legion_go_srcs",
@@ -1258,6 +1364,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
     ],
 )
 
@@ -1568,6 +1675,7 @@ go_srcs(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
         "//packages/envoy/internal/testnats/hooktest",
@@ -1928,6 +2036,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:go_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:go_files",
         "//packages/envoy/internal/testnats/cmd/natsd:go_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:go_files",
         "//packages/envoy/internal/testnats/hooktest:go_files",

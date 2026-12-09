@@ -4,8 +4,11 @@
 # daemon API's contract entries in main's first-parent merge order as
 # scripts/daemon-contract-order.sh --stamp HEAD prints them, which
 # //packages/daemon/internal/api:api_merge_order_test links into api.contractOrder (x_defs), as a
-# release build links it. The unit's job fetches main's history first; a shallow clone fails here,
-# and Bazel fails the build with this script. scripts/daemon-contract-order.test.sh tests it.
+# release build links it. In CI, ci.yaml's shard job fetches the history it reads first, in the
+# step "Fetch the git history this entry's groups read, and read the contract-order stamp their
+# git_reads ask for", for each entry whose groups run this script as their workspace status
+# command (the configuration x86-64-stamped); a shallow clone fails here, and Bazel fails the
+# build with this script. scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."

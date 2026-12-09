@@ -10,8 +10,9 @@
 //     invocations with the current run's (ran_diff.go);
 //   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
 //     check failures even when later evidence is incomplete (verdict.go);
-//   - bundle collects one invocation's build events, compact log, reports and disk cache into
-//     its results and cache directories with bep.Bundle (bundle.go);
+//   - bundle collects one invocation's build events, compact log, reports and as much of the
+//     disk cache as its run's scope takes into its results and cache directories with bep.Bundle
+//     (bundle.go);
 //   - daily reads the invocation directories of a daily audit-mode run and compares each test
 //     spawn with the entry the cache holds for its inputs (daily.go).
 //
