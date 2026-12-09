@@ -53,6 +53,7 @@ env:
 
 jobs:
   pi-legion:
+    name: pi-legion-share
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
     # The budget, added up part by part from slow runs of this job rather than
@@ -211,6 +212,7 @@ jobs:
           job-status: ${{ job.status }}
 
   pi-legion-build:
+    name: pi-legion-build-share
     if: inputs.job == 'pi-legion-build'
     # arm64, as every job of ci.yaml that needs no x86_64 machine runs: what kept pi-legion on
     # ubuntu-24.04 is the pinned Oh My Pi build, whose release ships linux-x64 alone, and this job

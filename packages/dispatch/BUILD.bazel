@@ -411,8 +411,8 @@ step_test(
     ],
 )
 
-# The existing pull-request-only ask-card job, on the same declared real-stack data as the other
-# browser legs, with its own counting model stand-in.
+# Prepared ask-card target; CI runs this suite as a separate complete native job.
+# It writes e2e/test-results in the checkout, so this target runs alone.
 step_test(
     name = "e2e_ask_card",
     timeout = "moderate",
@@ -424,6 +424,7 @@ step_test(
     data = [":e2e_data"],
     directory = "packages/dispatch",
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
     ],

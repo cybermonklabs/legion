@@ -69,7 +69,7 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
     ],
     embed = [":legion"],
-    # The linked-server forced-order harness builds these tests with the host go.
+    # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus",

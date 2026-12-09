@@ -83,16 +83,28 @@ go test -timeout 20m ./internal/dispatch/legion/
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.
 
-Every package of `packages/daemon` and of `packages/envoy` runs in CI as the `go_test` target Gazelle writes into its `BUILD.bazel` (`<dir>_test`), in each unit whose `BAZEL_TARGETS` patterns hold that target (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
-When you add, remove, rename or move a package of either module, run `bazel run //:gazelle` in the same change.
-A new package needs no other edit:
-`daemon-go/legs` holds `//packages/daemon/...` and `envoy-go/legs` holds `//packages/envoy/...`, less what each subtracts with a `-` pattern, and `bazel/bazel-select.sh` spreads a unit's reached targets over its legs, so no list names a package's leg.
-A package that runs in two units is in the patterns of each, as envoy's `internal/cipher/natscallout` is in `envoy-go/legs` and, under the race detector, in `envoy-go-race/packages`.
-A new package under envoy's `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone:
-`envoy-go-race/packages` holds both trees with `/...`, and `envoy-go/legs` subtracts both.
-A package you rename or move changes, in the same change, each pattern that names it by its label (such as a `-//...:all` line of `envoy-go/legs`).
-The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) fails on a test target that no unit holds, and `bazel/bazel-select.sh units` prints each unit with its patterns and the sub-job that runs it.
-`.github/ci-notes/ci-job-daemon-go.md` and `.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", say why each unit has the legs it has.
+When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
+
+Daemon packages run in CI as the `go_test` targets Gazelle writes, in each unit whose `BAZEL_TARGETS` patterns hold them (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
+A new daemon package needs no native partition edit:
+`daemon-go/legs` holds `//packages/daemon/...`, less what it subtracts with a `-` pattern, and `bazel/bazel-select.sh` spreads the unit's reached targets over its legs.
+A daemon package you rename or move changes each pattern that names it by its label in the same change.
+`.github/ci-notes/ci-job-daemon-go.md` says why the daemon units have their legs.
+
+Envoy's five unit legs are native, not an `envoy-go/legs` Bazel unit.
+Their package assignments are the `packages/envoy` entry of `.github/go-legs.yaml`.
+When you add, remove, rename or move an Envoy package, update that entry in the same change, keeping each package in one place or documenting its two jobs under `twice`.
+A package not yet listed runs in leg 5 with a warning through `unlisted: envoy-go`; that fallback does not replace choosing its assignment.
+Keep the Envoy race and API entries used by native placement validation even though those jobs run through Bazel.
+The document-service race job also uses native assignments: its three groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
+Update the group file's path and manifest assignment if you move or rename the split package.
+`.github/ci-notes/ci-job-envoy-go.md`, "How the native package assignments are validated", and `.github/ci-notes/ci-job-envoy-go-race-docs.md`, "How the native test groups are validated", give the native errors and warnings.
+
+For Envoy's modelled jobs, keep each moved package in the appropriate `BAZEL_TARGETS` patterns as well.
+A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds both trees with `/...`, and the native plain partition leaves them out.
+`internal/cipher/natscallout` runs in a native plain leg and in `envoy-go-race/packages` under the detector.
+The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `bazel/bazel-select.sh units` prints the Bazel units with their patterns and sub-jobs, not the native assignments.
+`.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs it only under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit, whose step is "Test internal/daemon under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).

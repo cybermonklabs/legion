@@ -65,7 +65,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 - Guides and `ARCHITECTURE.md` files keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a file and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
 
-- After you add, move or delete a Go file or package, or change a Go file's imports, run `bazel run //:gazelle` from the repository root and commit the `BUILD.bazel` files it writes: the `lint` job refuses a `BUILD.bazel` that is not the one Gazelle writes (`docs/testing.md`).
+- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: the `lint` job refuses any `BUILD.bazel` that is not the one Gazelle writes (`docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md`).
 
 - Version control is jj (Jujutsu).
 

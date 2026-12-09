@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run in packages/dispatch, the step's working-directory. Keep the tool's output in the log and
 # report file, preserve its pipeline status, and expose the final line as the step's build output.
-# why: .github/ci-notes/dispatch-browser.md#how-the-two-process-job-finds-the-retention-pair
+# why: .github/ci-notes/dispatch-browser.md#retention-pair
 set -e
 
 report="$RUNNER_TEMP/retention-pair.txt"

@@ -2,7 +2,7 @@
 # Run in packages/envoy, the calling step's working-directory, and append the validated
 # connections output to GITHUB_OUTPUT using that step's environment.
 # The binaries job keeps its copy inline: ci_workflow_rules.py pairs that text with its cache fill.
-# why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-reads-its-stacks-connection-limit-in-a-step-of-its-own
+# why: .github/ci-notes/dispatch-browser.md#postgres-connections
 set -e
 
 connections=$(go run ./internal/dispatch/store/cmd/connections)

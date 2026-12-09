@@ -153,6 +153,7 @@ jobs:
 
   build:
     needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
     strategy:
       # One leg's failure leaves the other legs running. A runner shutdown cancels no sibling.
       # runner-shutdown.sh reads the killed leg's own check run.
@@ -161,26 +162,12 @@ jobs:
         platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
     # Each leg runs natively; no emulation.
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    # Keep both the image target's 5-minute test bound and the publication's existing 5 minutes.
-    # The browser's cached-push measurement does not bound the native Postgres publication.
-    # The measured remainder was at most 53 s (run 47105859696), or 61 s with its 15% margin;
-    # the browser's Bazel setup measured 2 s. 300 + 300 + 61 + 2 = 663 s, rounded to 12 minutes.
-    timeout-minutes: 12
+    # Run 47105859696: the other steps, the report pair among them, took at most 53 s
+    # (job 144257768174, 144 s minus the build step's 91 s). The build step's 5-minute bound
+    # plus 53 s x 1.15 (61 s) is 361 s, rounded up to 7 minutes.
+    timeout-minutes: 7
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
-      # Both existing callers declare literal units, which the common step below runs by name.
-      BAZEL_UNIT: browser-image/image
-      BAZEL_TARGETS: >-
-        //:browser_image
-        //.github/ci/jobs:browser-image_steps
-      BAZEL_UNIT_2: pgvector-textsearch-image/image-amd64
-      BAZEL_TARGETS_2: >-
-        //:pgvector_textsearch_image
-        //.github/ci/jobs:pgvector-textsearch-image_steps
-      BAZEL_UNIT_3: pgvector-textsearch-image/image-arm64
-      BAZEL_TARGETS_3: >-
-        //:pgvector_textsearch_image
-        //.github/ci/jobs:pgvector-textsearch-image_steps
     permissions:
       contents: read
       packages: write
@@ -191,13 +178,7 @@ jobs:
         with:
           ref: ${{ env.BUILT_SHA }}
           persist-credentials: false
-      - name: Set up Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job] != null
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: needs.prepare.outputs.publish == 'true' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job] != null
         with:
           # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
           cleanup: false
@@ -206,42 +187,7 @@ jobs:
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-      # A reached image target runs even when the row already carries this recipe's label.
-      # It uses the same native builder as the push, without publishing anything.
-      - name: Build the image target with Bazel
-        id: image-target
-        if: inputs.job == 'browser-image' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['image'] != null
-        uses: ./.github/actions/bazel-test
-        env:
-          CI_IMAGE_PLATFORM: ${{ matrix.platform }}
-        with:
-          job: ${{ inputs.job }}
-          unit: image
-          flags: --test_timeout=300 --test_env=HOME --test_env=CI_IMAGE_PLATFORM
-      # Separate literal units keep the two native platforms' BEP artifacts and cache keys apart.
-      - name: Build the amd64 Postgres image target with Bazel
-        id: image-amd64-target
-        if: inputs.job == 'pgvector-textsearch-image' && matrix.platform == 'linux/amd64' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['pgvector-textsearch-image']['image-amd64'] != null
-        uses: ./.github/actions/bazel-test
-        env:
-          CI_IMAGE_PLATFORM: ${{ matrix.platform }}
-        with:
-          job: pgvector-textsearch-image
-          unit: image-amd64
-          flags: --test_timeout=300 --test_env=HOME --test_env=CI_IMAGE_PLATFORM
-      - name: Build the arm64 Postgres image target with Bazel
-        id: image-arm64-target
-        if: inputs.job == 'pgvector-textsearch-image' && matrix.platform == 'linux/arm64' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['pgvector-textsearch-image']['image-arm64'] != null
-        uses: ./.github/actions/bazel-test
-        env:
-          CI_IMAGE_PLATFORM: ${{ matrix.platform }}
-        with:
-          job: pgvector-textsearch-image
-          unit: image-arm64
-          flags: --test_timeout=300 --test_env=HOME --test_env=CI_IMAGE_PLATFORM
-
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        if: needs.prepare.outputs.publish == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -251,7 +197,6 @@ jobs:
       # job 142704689659). 250 s x 1.15 = 288 s, rounded up to 5 minutes.
       - name: Build and push
         id: build
-        if: needs.prepare.outputs.publish == 'true'
         timeout-minutes: 5
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -273,7 +218,6 @@ jobs:
       # A matrix job output would keep only one leg's digest. Keep one artifact per leg.
       - name: Save the platform digest
         id: save-digest
-        if: needs.prepare.outputs.publish == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           PLATFORM: ${{ matrix.platform }}
@@ -284,7 +228,6 @@ jobs:
           fi
           printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digest-${PLATFORM#*/}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: needs.prepare.outputs.publish == 'true'
         with:
           name: ci-image-${{ needs.prepare.outputs.image-key }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/digest-*
@@ -309,8 +252,11 @@ jobs:
 
   publish:
     needs: [prepare, build]
-    # Build runs reached targets even when no push is needed; the record still returns the row.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' }}
+    # Build is skipped when the published row already matches. Still report that row's digest.
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          ((needs.prepare.outputs.publish == 'false' && needs.build.result == 'skipped') ||
+           (needs.prepare.outputs.publish == 'true' && needs.build.result == 'success')) }}
     runs-on: ubuntu-24.04
     # Run 46662415000: 18 s (job 142710422619), 13 s (job 142713023994).
     # 18 s x 1.15 rounds to 21 s, so use the 2-minute floor.

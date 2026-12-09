@@ -538,6 +538,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_go_srcs",
+        ":forced_order_linked_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
@@ -610,7 +611,7 @@ harness_test(
     ],
 )
 
-# The packages the forced-order runs compile, with every package their tests import.
+# The shared Go sources of the forced-order runs, with every package their tests import.
 # keep
 go_srcs(
     name = "forced_order_go_srcs",
@@ -621,6 +622,14 @@ go_srcs(
         "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
+)
+
+# The linked-server run also compiles the Legion forced-order tests.
+# keep
+go_srcs(
+    name = "forced_order_linked_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS

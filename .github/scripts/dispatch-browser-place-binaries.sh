@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The shard and alone jobs run this from the checkout root with FIRST set to the first
 # download step's outcome. Copy only the completed attempt.
-# why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it
+# why: .github/ci-notes/dispatch-browser.md#binaries-placement
 set -e
 
 attempt=1

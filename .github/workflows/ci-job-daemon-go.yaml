@@ -94,7 +94,7 @@ jobs:
   # last also runs the steps no leg splits.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
   daemon-go-legs:
-    name: daemon-go (leg ${{ matrix.leg }})
+    name: daemon-go (share ${{ matrix.leg }})
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] != null
     runs-on: ubuntu-24.04
     strategy:
@@ -280,7 +280,7 @@ jobs:
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
   # (internal/classify's). The comment on each step of daemon-go-legs' says why it is there.
   daemon-go-race-legs:
-    name: daemon-go-race (daemon ${{ matrix.leg }})
+    name: daemon-go-race (daemon share ${{ matrix.leg }})
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null
     runs-on: ubuntu-24.04
     strategy:
@@ -464,7 +464,7 @@ jobs:
   # merge-order gate's 8, its cold build and its 60 s: 1.5 + 5 + 7.8 + 15 + 1 + 3 + 8 = 41.3,
   # under 45, the most a new job may hold.
   daemon-go-race-rest:
-    name: daemon-go-race (rest and merge-order)
+    name: daemon-go-race (rest and merge-order share)
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -528,6 +528,7 @@ jobs:
       - name: Install tmux
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-postgresql-installer-avoids-the-llvm-dependency-chain
       - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         timeout-minutes: 5
@@ -552,16 +553,20 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector postgresql-server-dev-18 build-essential
+          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector libpq-dev build-essential
           source_dir=$(mktemp -d)
           trap 'rm -rf -- "$source_dir"' EXIT
           (
             cd "$source_dir"
+            apt-get download "postgresql-server-dev-18=$(dpkg-query -W -f='${Version}' postgresql-18)"
+            dpkg-deb --extract postgresql-server-dev-18_*.deb "$source_dir/headers"
             git init
             git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$textsearch_commit"
             git checkout --detach FETCH_HEAD
-            make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no
-            sudo make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install
+            make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+              includedir_server="$source_dir/headers/usr/include/postgresql/18/server"
+            sudo make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+              includedir_server="$source_dir/headers/usr/include/postgresql/18/server" install
           )
           bash packages/daemon/docker/legion-testpg check
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null

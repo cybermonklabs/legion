@@ -388,6 +388,7 @@ REACH = (
     "scripts/e2e/stage1-skeleton.sh",
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
+    "scripts/e2e/role-profile-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
     # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
@@ -412,6 +413,11 @@ IMAGE_FROM = {
         "reference this check reads (scripts/e2e/lib/nats-image.test.ts holds the helper to it)"
     ),
     ("scripts/e2e/issue-pod-start-kind.sh", "kind_busybox"): (
+        "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
+        ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
+        "the reference in it"
+    ),
+    ("scripts/e2e/role-profile-kind.sh", "kind_busybox"): (
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"

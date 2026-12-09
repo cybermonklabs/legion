@@ -133,8 +133,8 @@ jobs:
 
   # The CI store's memory test, in a job of its own so it runs beside the server's memory tests
   # rather than after them. The test runs its own NATS server in a child process and uses no
-  # database, so the job has no Postgres service; its one Go step is a Bazel run and no step runs
-  # the host go, so it sets up no Go and restores no Go family.
+  # database, so the job has no Postgres service. Bazel builds the test binary. The host Go
+  # converts the test's log with test2json. The job restores no Go family.
   dispatch-memory-cistore:
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['cistore'] != null
     runs-on: ubuntu-24.04-arm
@@ -148,6 +148,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
