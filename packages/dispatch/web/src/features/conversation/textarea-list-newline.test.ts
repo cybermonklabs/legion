@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
-import { markdownItems } from "../../__tests__/markdown-list-items";
+import { gfmItems, markdownItems } from "../../__tests__/markdown-list-items";
 import { listNewlineEdit, textareaListNewline } from "./textarea-list-tab";
-import { applyListKey, gfmItems, itemDepth } from "./textarea-list-tab-fixture";
+import { applyListKey, itemDepth } from "./textarea-list-tab-fixture";
 
 /** The text and caret after the newline key with the caret at `caret`, or undefined where the
  *  key is the browser's own newline. */

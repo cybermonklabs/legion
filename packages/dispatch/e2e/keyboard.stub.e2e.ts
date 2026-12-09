@@ -279,6 +279,8 @@ boardTest(
     // reads in what is typed, the keys that move a list item and the two ways out of a list; they
     // are no keymap bindings, so each always applies.
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
+    // 13 is the 8 key rows and the 5 mark rows of `WRITING_KEYS` in web/src/features/shell/ShortcutHelp.tsx.
+    await expect(writing.getByRole("listitem")).toHaveCount(13);
     for (const [label, keys] of [
       ["Send", ["Ctrl+Enter"]],
       ["Send or save in the live view's box and the new issue page's bottom box", ["Enter"]],

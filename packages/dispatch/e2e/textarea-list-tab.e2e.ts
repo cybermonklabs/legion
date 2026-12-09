@@ -1,16 +1,16 @@
 /** @stack real
  * Dispatch stores or sends the actual Markdown written in each box, while a real browser
  * preserves native insertText undo and focus. */
-import { markdownItems } from "../web/src/__tests__/markdown-list-items";
+import { gfmItems, markdownItems } from "../web/src/__tests__/markdown-list-items";
 import { getSentMessages } from "./agents";
-import { createIssue, getAsk, listComments } from "./api";
+import { createIssue, getArtifactText, getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
 import { barAction, documentEditor, openSpec, placeCaretIn, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { composer, composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { listItems } from "./list-items";
+import { listItems, selectionInEditor } from "./list-items";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -655,30 +655,14 @@ test("comment: Tab and Shift+Tab move every list item a selection touches", asyn
   const { field } = await openBox(page, world, "comment");
   const flat = "- One\n- Two\n- Three";
   const nested = "- One\n  - Two\n  - Three";
-  const selected = async (text: string) =>
-    expect(
-      await field.evaluate((element) => {
-        if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-        return [element.selectionStart, element.selectionEnd];
-      })
-    ).toEqual([text.indexOf("Two"), text.length]);
   await field.fill(flat);
-  await field.focus();
-  await field.evaluate(
-    (element, [start, end]) => {
-      if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-      element.setSelectionRange(start, end);
-    },
-    [flat.indexOf("Two"), flat.length]
-  );
+  await select(field, flat.indexOf("Two"), flat.length);
   await field.press("Tab");
   await expect(field).toHaveValue(nested);
-  await expect(field).toBeFocused();
-  await selected(nested);
+  await expectSelected(field, nested.indexOf("Two"), nested.length);
   await field.press("Shift+Tab");
   await expect(field).toHaveValue(flat);
-  await expect(field).toBeFocused();
-  await selected(flat);
+  await expectSelected(field, flat.indexOf("Two"), flat.length);
   await field.press("ControlOrMeta+z");
   await expect(field).toHaveValue(nested);
 });
@@ -796,6 +780,85 @@ for (const [key, before, editorMoved, textareaMoved] of [
   });
 }
 
+for (const [key, before, moved] of [
+  ["Tab", "- One\n- Two\n- Three", "- One\n  - Two\n- Three"],
+  ["Shift+Tab", "- One\n  - Two\n- Three", "- One\n- Two\n- Three"],
+] as const) {
+  // SLOW(>=2s): Opens a real spec and a real comment, presses the key in each one and compares
+  // their items. The document editor has no selectable marker, so the comment box reads both ends
+  // of a selection from the start of Two's line to the start of Two's words as standing at those
+  // words, and moves Two as the editor does with its caret there. The box keeps the focus, and
+  // one undo takes back the key.
+  test(`comment: ${key} on a selection of only Two's marker moves what the editor moves`, async ({
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    const { key: issue } = await createIssue({
+      project: "CORE",
+      spec: `${before}\n`,
+      title: `Marker selection ${key}`,
+    });
+    await openSpec(page, issue, "Three");
+    const editor = documentEditor(page);
+    await placeCaretIn(editor, "before", "Two");
+    await page.keyboard.press(key);
+    const editorItems = await listItems(editor);
+    await expect(editor).toBeFocused();
+
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await select(field, before.indexOf("\n") + 1, before.indexOf("Two"));
+    await field.press(key);
+    await expect(field).toHaveValue(moved);
+    // CommonMark reads the box's Markdown as the editor's items; it reads no item numbers.
+    expect(markdownItems(await field.inputValue())).toEqual(
+      editorItems.map((item) => item.slice(0, 2))
+    );
+    await expect(field).toBeFocused();
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+// SLOW(>=2s): Opens a real spec and a real comment, and presses Tab on a selection in each one.
+// The comment box's selection runs from inside One's words to inside Two's marker, and the
+// editor's from the same place in One's words to the start of Two's words. Neither holds any of
+// Two's words, so each moves One alone. The row passes whether or not the box reads an end
+// inside a marker as standing at the start of that item's words, and guards that this reading
+// does not pull Two in.
+test("comment: Tab on a selection from One's words into Two's marker moves One alone, as the editor does", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const before = "- Zero\n- One\n- Two\n- Three";
+  const { key: issue } = await createIssue({
+    project: "CORE",
+    spec: `${before}\n`,
+    title: "Selection into a marker",
+  });
+  await openSpec(page, issue, "Three");
+  const editor = documentEditor(page);
+  // After One's first letter, then over its two other letters and the line break to Two's words.
+  await placeCaretIn(editor, "after", "O");
+  for (let press = 0; press < 3; press += 1) await page.keyboard.press("Shift+ArrowRight");
+  expect(await selectionInEditor(editor)).toEqual({ anchor: ["One", 1], focus: ["Two", 0] });
+  await page.keyboard.press("Tab");
+  const editorItems = await listItems(editor);
+  await expect(editor).toBeFocused();
+
+  const { field } = await openBox(page, world, "comment");
+  await field.fill(before);
+  await select(field, before.indexOf("One") + 1, before.indexOf("- Two") + 1);
+  await field.press("Tab");
+  await expect(field).toHaveValue("- Zero\n  - One\n- Two\n- Three");
+  expect(markdownItems(await field.inputValue())).toEqual(
+    editorItems.map((item) => item.slice(0, 2))
+  );
+  await expect(field).toBeFocused();
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+});
+
 for (const [kind, before, after, editorItems] of [
   [
     "bullet",
@@ -846,6 +909,69 @@ for (const [kind, before, after, editorItems] of [
     // CommonMark reads the box's Markdown as the editor's items; it reads no item numbers.
     expect(markdownItems(after)).toEqual(movedItems.map((item) => item.slice(0, 2)));
     await expect(field).toBeFocused();
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+for (const { after, before, keys, paragraph, quote } of [
+  {
+    after: "- \n- [ ]\n  words",
+    before: "- [ ]\n  words",
+    keys: [],
+    paragraph: "words",
+    quote: "words",
+  },
+  {
+    after: "- \n- \n  - B",
+    before: "- \n  - B",
+    keys: ["ArrowUp"],
+    paragraph: "",
+    quote: "B",
+  },
+] as const) {
+  // SLOW(>=2s): Opens a real spec and a real comment, presses Enter at the same place in each one
+  // and compares their items. On a blank marker line whose item still holds content below it,
+  // the newline key splits the item as the editor's Enter does: the line keeps an empty item, and
+  // the new item takes the task's box and the content. An empty task cannot be written in
+  // Markdown, and the editor writes the empty item it makes as a plain item, so the box's text is
+  // compared with the Markdown the document stores, as GFM reads both: each item's words, parent,
+  // depth and box. The box keeps the focus, and one undo takes back the key.
+  test(`comment: Enter on a blank marker line splits an item that holds more as the editor does: ${JSON.stringify(before)}`, async ({
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    const issue = await createIssue({
+      project: "CORE",
+      spec: `${before}\n`,
+      title: "Split a blank marker line",
+    });
+    const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+    await openSpec(page, issue.key, quote);
+    const editor = documentEditor(page);
+    // The editor's caret stands where the box's will, at the start of the item's words: before
+    // the task's words, or in the empty paragraph the editor gives an item that opens with its
+    // sublist, one line above B.
+    await placeCaretIn(editor, "before", quote);
+    for (const key of keys) await page.keyboard.press(key);
+    expect(await selectionInEditor(editor)).toEqual({
+      anchor: [paragraph, 0],
+      focus: [paragraph, 0],
+    });
+    const unsplit = gfmItems(await stored());
+    await page.keyboard.press("Enter");
+    // The document stores the split a moment after the key, and GFM then reads other items.
+    await expect.poll(async () => gfmItems(await stored())).not.toEqual(unsplit);
+    const editorItems = gfmItems(await stored());
+
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, before.indexOf("\n"));
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+    // The caret ends at the end of the new item's marker line, after its box where it has one.
+    await expectCaret(field, after.indexOf("\n", after.indexOf("\n") + 1));
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
   });
