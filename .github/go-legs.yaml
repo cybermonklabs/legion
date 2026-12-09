@@ -376,7 +376,7 @@ packages/envoy:
       - internal/dispatch/delivery              # 488 s
       - internal/cipher/natscallout             # 219 s
       - internal/dispatch/store/storetest       # 110 s
-      - internal/oidc                           # 44 s
+      - internal/oidc
       - internal/oidc/idtoken
       - internal/dispatch/delivery/measures     # 6 s
       - internal/dispatch/delivery/citebody     # 1 s
