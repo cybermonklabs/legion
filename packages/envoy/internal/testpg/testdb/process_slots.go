@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -66,12 +67,13 @@ func takeProcessSlot(ctx context.Context, adminURL, serverID string) (Slots, err
 	if serverID != "" && serverID != id {
 		return Slots{}, nil
 	}
-	dir, count, err := slotDirectory(id, count)
+	dirFD, dir, count, err := slotDirectory(id, count)
 	if err != nil {
 		return Slots{}, err
 	}
+	defer unix.Close(dirFD)
 	// A caller already covered by this process's TestMain must not take a second reservation.
-	holders, err := slotHolders(dir)
+	holders, err := slotHolders(dirFD, dir)
 	if err != nil {
 		return Slots{}, err
 	}
@@ -80,19 +82,20 @@ func takeProcessSlot(ctx context.Context, adminURL, serverID string) (Slots, err
 			return Slots{Of: count, Copy: true, Dir: dir, HolderPID: holder.pid}, nil
 		}
 	}
-	return takeSlotsWaiting(dir, address, count, need{}, os.Stderr, processSlotWait(ctx, dir, count, 1))
+	return takeSlotsWaiting(dirFD, dir, address, count, need{}, os.Stderr, processSlotWait(ctx, dirFD, dir, count, 1))
 }
 
-// processSlotWait supplies cancellation to the same acquisition machinery test binaries use.
-// The caller releases its partial take and gate before returning the error.
-func processSlotWait(ctx context.Context, dir string, count, requested int) func(string, func() bool) error {
+// processSlotWait supplies cancellation to the same acquisition machinery test binaries use. It
+// reads the free slots at a cancellation through dirFD, the open slot directory dir names. The
+// caller releases its partial take and gate before returning the error.
+func processSlotWait(ctx context.Context, dirFD int, dir string, count, requested int) func(string, func() bool) error {
 	return func(what string, holds func() bool) error {
 		tick := time.NewTicker(testwait.Poll)
 		defer tick.Stop()
 		for {
 			if ctx.Err() != nil {
 				free := count
-				holders, err := slotHolders(dir)
+				holders, err := slotHolders(dirFD, dir)
 				if err != nil {
 					return fmt.Errorf("testdb: connection budget wait for %s: %w; read free slots: %v", what, context.Cause(ctx), err)
 				}

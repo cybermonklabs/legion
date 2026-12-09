@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sys/unix"
 )
 
 func TestAProcessSlotIsOneSlotOfTheServersBudget(t *testing.T) {
@@ -41,7 +42,12 @@ func TestAProcessSlotIsOneSlotOfTheServersBudget(t *testing.T) {
 
 	binary := startSlotsChild(t, slotsOrders{Server: true, Hold: true}, []string{"-test.parallel=2"}, env...)
 	binary.await(t, waitingLine, "the test binary waiting for its third slot")
-	holders, err := slotHolders(dir)
+	dirFD, _, err := openDirNoFollow(unix.AT_FDCWD, dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(dirFD)
+	holders, err := slotHolders(dirFD, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +115,12 @@ func TestACancelledProcessSlotWaitReleasesItsLeasesAndGate(t *testing.T) {
 				}
 			}
 			waiter.await(t, slotsLockedAfterError, "the leases after cancellation while the waiter stays alive")
-			if pid, _, held := lockedBy(filepath.Join(dir, "gate")); held {
+			dirFD, _, err := openDirNoFollow(unix.AT_FDCWD, dir, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(dirFD)
+			if pid, _, held := lockedBy(dirFD, "gate"); held {
 				t.Fatalf("cancelled waiter left the gate held by pid %d", pid)
 			}
 			holder.stdin.Close()
