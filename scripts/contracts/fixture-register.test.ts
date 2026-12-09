@@ -9,7 +9,7 @@ import {
   fileId,
   loadRegister,
 } from "../../packages/contracts/scripts/contracts-register";
-import { fixtureSuite, write } from "./fixture";
+import { edit, fixtureSuite, write } from "./fixture";
 import { resolveInputs } from "./inputs";
 import { checkRegister } from "./register-check";
 import { checkContracts } from "./run";
@@ -78,6 +78,9 @@ function fixtureRepository(): string {
   ]) {
     copy(path);
   }
+
+  // go in gomod reads this go.work, so it lists fixture-doc's ./gomod beside the copied modules.
+  edit(tree, "go.work", "use (\n", "use (\n\t./gomod\n");
 
   // gen-reader imports gen-api as a library. Keep its unchanged source closure together without
   // replacing the miniature gen-api generator, whose own output list belongs to fixture-doc.
