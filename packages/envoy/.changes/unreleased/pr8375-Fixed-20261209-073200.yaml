@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Eliminated synchronous layout thrashing when opening or typing in the mention picker:
+  `RefPickerList` now scrolls the active option only when `activeId` changes, `MentionField`
+  skips resetting `height = "auto"` while single-line text fits its measured minimum height, and
+  `useFootInset` coalesces page-foot `ResizeObserver` callbacks onto one animation frame with
+  scroll measurements.
+time: 2026-12-09T07:32:00Z
+custom:
+    Issue: pr8375
