@@ -404,8 +404,8 @@ real clocks. The three scripts' guards are sized on stacks started that way, so 
 job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
 that builds the two itself can take longer under load than the guard leaves it.
 
-`@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
-a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
+`test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
+a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
 answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
@@ -417,7 +417,7 @@ role its session holds on the issue, not the role the call names, and what the C
 and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
 anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
 writing to that server, the server's record and the client's sentence together. They share
-`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
+`test/dispatch-cli-live.ts` (also imported by relative path, not a package export), which holds the
 real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
 (one run of the CLI as the session a row names, with its exit status and both streams),
 `holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
@@ -438,6 +438,10 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
 both a PostgreSQL and a Go.
+
+The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
+Its driver and candidate checkouts are pinned separately.
+[`docs/ci-results.md`](docs/ci-results.md#real-actions-result-proof) gives its inputs, command, receipts and cleanup.
 
 ## The listener's relay socket
 
