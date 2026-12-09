@@ -575,9 +575,10 @@ func (s *server) routes() []apiRoute {
 	}
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
 	// as_of gate reads.
-	// A route whose query the decoder reads (apiRoute.decoded)
-	// declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so its description says
-	// nothing of as_of. It is written here, once each route carries its class, so the route
+	// A route whose query the decoder reads (apiRoute.decoded) declares no as_of: it answers one
+	// named once 400 QUERY_KEY_UNKNOWN (the decoder) and one named more than once 400
+	// INVALID_QUERY (refuseRepeatedQueryKeys), so its description says nothing of as_of. It is
+	// written here, once each route carries its class, so the route
 	// index, the OpenAPI document and each client generated from it carry it, and the
 	// declarations keep their own text: each route is this table's copy.
 	for index, route := range routes {

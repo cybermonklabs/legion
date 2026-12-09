@@ -2161,8 +2161,10 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
 // tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
 // which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
-// as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4). For every other caller on every other row:
+// as_of of such a row's query. The decoder refuses an as_of named once 400 QUERY_KEY_UNKNOWN, as
+// it refuses every key the row does not declare (R4), and refuseRepeatedQueryKeys, outside the
+// decoder, refuses one named more than once 400 INVALID_QUERY. For every other caller on every
+// other row:
 //
 //   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
 //     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and
