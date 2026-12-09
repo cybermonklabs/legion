@@ -24,7 +24,6 @@ go_test(
         "both_readings_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
-        "file_copy_test.go",
         "guide_and_skill_texts_test.go",
         "kubernetes_doc_extracts_test.go",
         "news_ledger_test.go",

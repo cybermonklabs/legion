@@ -310,13 +310,16 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): first the way
 	// back of each migration above the key by step (rollBackAboveTheStepKey), the tree run's among
 	// them, which writes step_run_witness back as the step records' release wrote it, so the
-	// witness the step records' way back keeps below is that release's. The outbox that the two
-	// ways back after them must leave as they find it is read after them all.
+	// witness the step records' way back keeps below is that release's. Each of them must leave the
+	// rows of step_starts as it found them, but for one that drops a column of step_starts, after
+	// which the rows are read again (rollBackAboveTheStepKey says why), so starts is then the rows
+	// the chain leaves. The outbox that the two ways back after them must leave as they find it is
+	// read after them all.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
 	// issues can hold a role at two steps.
-	r.rollBackAboveTheStepKey()
+	starts = r.rollBackAboveTheStepKey(starts)
 	outbox := r.storeRows(stepRecordsOutboxRows)
 	r.rollBackStepKey()
 	r.rollBackStepRecords()
@@ -409,6 +412,9 @@ const (
 	stepRecordsOutboxRows = `select row_to_json(o)::text from outbox o order by id`
 	// stepRecordsStartRows is every row of step_starts, whole, in its key's order.
 	stepRecordsStartRows = `select row_to_json(s)::text from step_starts s order by issue, task, kind, place`
+	// stepRecordsStartColumns is the name of each column of step_starts, in the order of the names.
+	stepRecordsStartColumns = `select column_name::text from information_schema.columns
+		where table_schema = current_schema() and table_name = 'step_starts' order by column_name`
 )
 
 // storeRows is each row query answers on the daemon's store, as text.
@@ -474,13 +480,36 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // way back does is in its migration's header.
 //
 // Project-scoped blocks run for the rig's project; global blocks run once.
-func (r *stepRecordsRig) rollBackAboveTheStepKey() {
+//
+// It holds each block to the rows of step_starts, which the step records' way back keeps and the
+// roll forward reads: starts is the rows before the chain. After each block it reads the column
+// set of step_starts (stepRecordsStartColumns). A block that changed the set is a way back that
+// drops a column the release before does not know: the dropped column is gone from the text of
+// every row (stepRecordsStartRows is row_to_json, which names each column), and such a way back
+// can also take that release's keys off each row's kept write (step_starts.record), so no row can
+// read as it did, and the rows are read again after it and the blocks after it are held to those.
+// Any other block must leave every row as it found it: a block that changes one fails the test
+// through testrollback.Run, which names the block's migration, with the block and the rows before
+// and after it. It returns the rows the chain leaves.
+func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 	r.t.Helper()
 	stepKey := r.migrationEnding(phaseStepKeyMigration)
+	columns := r.storeRows(stepRecordsStartColumns)
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
-		_, err := r.st.Pool().Exec(context.Background(), block)
-		return err
+		if _, err := r.st.Pool().Exec(context.Background(), block); err != nil {
+			return err
+		}
+		afterColumns, after := r.storeRows(stepRecordsStartColumns), r.storeRows(stepRecordsStartRows)
+		if !slices.Equal(afterColumns, columns) {
+			columns, starts = afterColumns, after
+			return nil
+		}
+		if !slices.Equal(after, starts) {
+			return fmt.Errorf("the block changed step_starts and none of its columns:\n%s\nbefore %q\nafter  %q", block, starts, after)
+		}
+		return nil
 	})
+	return starts
 }
 
 // rollBackStepKey runs the way back of the key of a phases row by its step (phaseStepKeyMigration)
