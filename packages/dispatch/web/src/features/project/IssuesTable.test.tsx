@@ -4117,10 +4117,12 @@ function scrollListBoxTo(box: HTMLElement, top: number): void {
   });
 }
 
-// INFRA-3135, round 29 (F3): when the table's landing on a listed, undrawn row is pending
-// (`DataTableModel.focusRow`), a wheel of the reader's own cancels it before the row is drawn,
-// so drawing the row later never pulls the focus back to it.
-test("a wheel while the List's table is drawing an undrawn row cancels its pending landing", async () => {
+/** Draws a List of 50 issues, marks CORE-1, scrolls the box until the virtualizer no longer draws
+ *  CORE-1, and presses Clear selection with Enter: CORE-1 is still listed, so the bar's going has
+ *  the table draw it and land on its mark (`drawRow`) while the table's own stop holds the focus.
+ *  The box holds `scrollTo` as a browser's smooth scroll does, so CORE-1 is drawn only once the
+ *  case scrolls the box to the last top it was asked for. Answers the box and those tops. */
+async function clearSelectionWithMarkUndrawn() {
   sizeVirtualRows();
   const user = userEvent.setup();
   const rows = Array.from({ length: 50 }, (_, index) => issue(`CORE-${index + 1}`));
@@ -4129,7 +4131,7 @@ test("a wheel while the List's table is drawing an undrawn row cancels its pendi
   const box = tableBox();
   if (box === null) throw new Error("The List drew no box for its rows");
   // Hold `scrollTo` as a browser's smooth/async scroll: the virtualizer asks to scroll back to
-  // CORE-1, and the scroll event that draws CORE-1 comes only after the reader's wheel.
+  // CORE-1, and the scroll event that draws CORE-1 comes only when the case sends it.
   const scrolledTo: number[] = [];
   const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
     (options?: ScrollToOptions | number, y?: number) => {
@@ -4156,6 +4158,14 @@ test("a wheel while the List's table is drawing an undrawn row cancels its pendi
   expect(scrolledTo.length).toBeGreaterThan(0);
   expect(screen.queryByRole("checkbox", { name: "Select CORE-1" })).toBeNull();
   expect(focusedName()).toBe("Project issues table");
+  return { box, scrolledTo };
+}
+
+// INFRA-3135, round 29 (F3): when the table's landing on a listed, undrawn row is pending
+// (`DataTableModel.focusRow`), a wheel of the reader's own cancels it before the row is drawn,
+// so drawing the row later never pulls the focus back to it.
+test("a wheel while the List's table is drawing an undrawn row cancels its pending landing", async () => {
+  const { box, scrolledTo } = await clearSelectionWithMarkUndrawn();
 
   // The reader's own wheel arrives before CORE-1 is drawn and cancels the pending landing.
   document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
@@ -4165,6 +4175,20 @@ test("a wheel while the List's table is drawing an undrawn row cancels its pendi
   expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeInTheDocument();
   expect(focusedName()).not.toBe("Select CORE-1");
   expect(focusedName()).toBe("Project issues table");
+});
+
+// Clear selection is the reader's own act, so its hand-off to the row marked last stays while that
+// row is listed but undrawn: the table's pending landing on it (`DataTableModel.focusRow`) starts
+// with the focus already on the table's stop, outlives the bar's own hold there, and lands on the
+// row's checkbox once the box scrolls back and draws it. Only an act of the reader's after the
+// press ends that landing, as the wheel's case above shows.
+test("Clear selection lands on the checkbox of the undrawn row marked last once the List's table draws it", async () => {
+  const { box, scrolledTo } = await clearSelectionWithMarkUndrawn();
+
+  // With no act of the reader's since the press, the box scrolls back and draws CORE-1.
+  scrollListBoxTo(box, scrolledTo.at(-1) ?? 0);
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeInTheDocument();
+  expect(focusedName()).toBe("Select CORE-1");
 });
 
 // INFRA-3135, round 29 (N1): offline, a table action whose list read outlives its bound drops the
