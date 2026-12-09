@@ -122,6 +122,7 @@ All use the same leading-newline protocol.
 | `release.yaml` | `publish` | pi-legion: Publish to npm |
 | `release.yaml` | `publish` | claude-envoy: Publish to npm |
 | `release.yaml` | `publish` | codex-envoy: Publish to npm |
+| `release.yaml` | `worker_image_release` | Verify the image's attestation |
 | `release.yaml` | `worker_image_release` | Tag the worker image with the legion version |
 | `worker-image.yaml` | `build` | Read the contract entries' merge order |
 

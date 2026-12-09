@@ -8,7 +8,7 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
-## Why the workflow level permissions block is empty, and the four stages a release waits for
+## Why the workflow level permissions block is empty, and the stages a release waits for
 
 Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,
 pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names,
@@ -31,13 +31,16 @@ pinned actions its steps use (actions/checkout, actions/setup-node, actions/down
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the ref job, which decides whether the run is on
+So a release waits for a runner six times: for the ref job, which decides whether the run is on
 main; for the four build jobs together; for their names
-jobs; for publish beside worker_image's build; and for worker_image_attest's attestation beside
+jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
 attestations: write, cannot run in the job that ran the Dockerfile.
+
+worker_image_release waits for worker_image_attest because it names the image only once that
+attestation verifies ("What names the worker image on the legion release", below).
 
 Every job condition downstream of a skippable job takes one shape: `always() &&
 needs.<job>.result == 'success' && …` before it reads that job's outputs. GitHub gives an `if:`
@@ -176,12 +179,14 @@ committed: a Go module carries no version file, so the tag alone records the ver
 `legion version` names it. Only main releases one: a workflow_dispatch from another branch skips
 this job, and the worker image job, worker_image, then publishes that commit's sha- tag alone, as it does
 for any branch.
+A workflow_dispatch on main runs it as a push does.
 
 legion_build versions, builds and smoke-tests the archives and hands them to publish as an
 artifact. It runs the module's code and every third-party module it links, so it holds no write
 scope and no secret: whatever that code does to this VM (a planted binary on the path, an
 environment variable for later steps, the runner's memory) never meets the deploy key, the write
 token or the OIDC token, which publish holds on a VM of its own.
+Its contents: read is for the checkout; nothing in it writes to the repository, a registry or a release.
 
 ## Why legion_build reads the tags before setup-go
 
@@ -235,6 +240,7 @@ The Envoy Oh My Pi plugin, @sjawhar/pi-envoy. pi_envoy_build versions it, instal
 workspace and packs it (the dependencies' code, so no write scope and no secret), and hands the
 tarball to publish, which publishes those bytes to npm, tags the release and creates the
 GitHub release. Nothing is committed: the tag records the version.
+Its contents: read is for the checkout; nothing in it writes to the repository, a registry or a release.
 
 ## Why only main publishes a plugin
 
@@ -288,6 +294,8 @@ own, built from the same source and released with this one.
 .claude-plugin/marketplace.json names this package as an `npm` source with the range
 `>=1.0.0`, so Claude Code installs the newest release and never the 0.0.0 placeholder that
 `latest` points at until the first one.
+Only main publishes it, as "Why only main publishes a plugin" says.
+Its contents: read is for the checkout; nothing in it writes to the repository, a registry or a release.
 
 ## Why claude_envoy_build reads the tags before setup-bun
 
@@ -364,6 +372,7 @@ No archive comes from another job or an Actions cache.
 If the script cannot read the archive or verify its pinned digest, it refuses the write.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
+It restores no cache, because it holds a credential.
 
 A package's first step runs when its build released and its names job succeeded, and each later
 step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
@@ -386,6 +395,11 @@ the legion archives' provenance attestation, which attestations: write stores. T
 use the deploy key, held only by the env of each plugin's "Push tag" step and of legion's
 "Tag release", which pushes its own tag, not any scope.
 
+## What publish's checkout holds
+
+The checkout is for release-push.sh and the tags, and holds every tag, since legion's existing-tag check reads them.
+No credential is left in the checkout: the deploy key reaches the push steps alone.
+
 ## What the Envoy plugin's hand-over check refuses
 
 pi_envoy_build chooses the tarball's bytes, and hands over only it and the version. This
@@ -395,6 +409,11 @@ sjawhar-pi-legion-1.2.3.tgz); release-push.sh handed refuses a version that is n
 an artifact that is not exactly that one regular file, and prints the tag. The "pi-envoy: Publish to npm" and "pi-envoy: Create GitHub release" steps
 take the name's stem and spell the `.tgz` themselves, so each reads as the publish of a
 tarball (check-release-credentials.sh allows `npm publish` of nothing else).
+
+## Why publish never repacks a plugin tarball
+
+The tarball the "pi-envoy: Publish to npm" step publishes is pi_envoy_build's bytes, never a repack here.
+npm publish is handed the .tgz, so no package script (prepack) runs in this job.
 
 ## Why the deploy key reaches the Envoy plugin's tag push alone
 
@@ -497,7 +516,7 @@ version legion_build decided (`legion_version`; empty when legion_build skips or
 release, which leaves the label `sha-<short>`). This first call of worker-image.yaml builds and
 pushes the image's sha- tag only (`skip_attest`): worker_image_attest attests it and
 worker_image_release tags it with that version and names it on the legion release once publish
-released it.
+released it and that attestation verifies.
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
@@ -507,8 +526,9 @@ PR-authored Dockerfile. This job's permissions must cover every scope `.github/w
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 only on ci.yaml's merge_group call,
 .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
-write, for the image's GitHub attestation). The release note, which needs contents: write,
-and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
+write, for the image's GitHub attestation).
+worker_image_release needs contents: write for `gh release edit`, which writes the release note.
+It needs packages: write for the legion version tag on ghcr.io.
 
 ## Why the image attestation is a second call of worker-image.yaml
 
@@ -525,6 +545,9 @@ job's outputs or the ref. Off main (a workflow_dispatch from a branch) publish s
 image is attested, as a branch dispatch's image always was; on a branch named `Main` or `MAIN`,
 which that `github.ref` comparison takes for main, publish skips and the image is not attested.
 
+This call needs the same scopes as worker_image.
+The grant must cover every permissions block in worker-image.yaml, including the build job that this call skips.
+
 ## Why the attest call is handed the image repository
 
 The image repository the attestation names. worker-image.yaml derives it from
@@ -539,11 +562,26 @@ called.
 Names the worker image on the legion release this run made: tags the image's digest with the
 legion version on ghcr.io, so a version tag still means "released", and writes the digest
 reference into the release notes. It runs when legion released in this run, even when a later
-package in publish failed. It runs beside worker_image_attest, not after it: if the attestation
-fails, the release names a digest that the consumers' `gh attestation verify` refuses, which
-fails closed. It runs no build and no dependency code, only the runner's own `docker buildx
-imagetools`, release-push.sh, gh and the pinned login action, so the scopes it holds never meet
-the Dockerfile worker_image ran.
+package in publish failed, and only once worker_image_attest succeeded: its `if:` is on
+`always()`, so a job skipped upstream does not skip it, and it tests the result of each job it
+needs. So a run whose worker_image_attest call fails or is skipped names no version.
+
+A successful call is no proof that an attestation exists: under `skip_attest` the call's inner
+attest job skips and attests nothing, and the call's own result need not show it. The job's
+"Verify the image's attestation" step refuses that case too. After the registry login and before
+the steps that tag and name the image, it runs the consumers' `gh attestation verify`
+(docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image pushed: the
+attestation must name worker-image.yaml at `refs/heads/main` as its signer, `refs/heads/main` as
+its source ref and this run's commit as its source digest, from a GitHub-hosted runner. A digest
+with no such attestation fails that step, and the steps after it, which carry no `if:`, do not
+run, so no version tag and no release section names it. `attestations: read` is the scope that
+read takes. release-push.test.sh reads the job's `needs`, its `if:` and its steps out of this
+workflow and runs the verify step against a stub gh.
+
+It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
+release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
+Dockerfile worker_image ran.
+The job restores no cache because it holds a credential.
 
 ## Why worker_image_release checks the run's commit out
 
@@ -583,8 +621,8 @@ No package's reset removes it and no git command sees it.
 
 ## The inline stop-commands block
 
-The four npm publish steps and the worker image's version-tag step define the guard inline.
-These inline npm publish and version-tag steps hold credentials and source no branch script for logging; release-push.sh still sources the repository library.
+The four npm publish steps and the worker image's attestation-verify and version-tag steps define the guard inline.
+These inline steps hold credentials and source no branch script for logging; release-push.sh still sources the repository library.
 Each copy is the template checked by check-log-guard.sh and executed by ci-log-guard.test.sh.
 Its open marker starts with a newline, so an unterminated stderr line cannot swallow it.
 Markers and guarded text share stderr, in order; the step's own annotations stay outside each block on stderr.
