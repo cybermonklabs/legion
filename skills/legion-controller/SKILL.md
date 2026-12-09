@@ -53,7 +53,7 @@ Read `skill://legion-controller/references/session.md` for who launched you, the
 
 ## A change of admission by signals
 
-1. Read the person's directive and `read_state` with `settings: true`.
+1. Read the person's directive.
    Cite their words in `reason`.
    Choose no switch or limit yourself.
 
