@@ -945,32 +945,35 @@ func TestAListViewFrameIsRefusedForAMemberItsKindDoesNotReadWhateverItsValue(t *
 	}
 	client.sendText(t, []byte(`{"type":"subscribe","sub":"p","view":{"kind":"timeline","window":{"preset":7},"query":"","login":"other","seen":false}}`))
 	client.snapshot(t, "p")
-	for _, test := range []struct{ name, view, kind string }{
-		{"a timeline view ignores all as an object", `{"kind":"timeline","window":{"preset":7},"query":"","all":{}}`, "timeline"},
-		{"a timeline view ignores seen as an array", `{"kind":"timeline","window":{"preset":7},"query":"","seen":[]}`, "timeline"},
-		{"an events view ignores all as an object", `{"kind":"events","all":{}}`, "events"},
-		{"an events view ignores seen as an array", `{"kind":"events","seen":[]}`, "events"},
-		{"an agent view ignores all as an object", `{"kind":"agent","session_id":"` + session + `","all":{}}`, "agent"},
-		{"an agent view ignores seen as an array", `{"kind":"agent","session_id":"` + session + `","seen":[]}`, "agent"},
+	wantSnapshot := func(t *testing.T, client *socketClient) {
+		t.Helper()
+		client.snapshot(t, "legacy")
+	}
+	wantEventsStart := func(t *testing.T, client *socketClient) {
+		t.Helper()
+		eventsStart(t, client, "legacy")
+	}
+	wantAgentResponder := func(t *testing.T, client *socketClient) {
+		t.Helper()
+		if data := client.agentFrame(t, "legacy", "responder"); data != `{"v":1,"responding":true}` {
+			t.Fatalf("the agent responder is %s, want an answering agent", data)
+		}
+	}
+	for _, test := range []struct {
+		name, view string
+		check      func(*testing.T, *socketClient)
+	}{
+		{"a timeline view ignores all as an object", `{"kind":"timeline","window":{"preset":7},"query":"","all":{}}`, wantSnapshot},
+		{"a timeline view ignores seen as an array", `{"kind":"timeline","window":{"preset":7},"query":"","seen":[]}`, wantSnapshot},
+		{"an events view ignores all as an object", `{"kind":"events","all":{}}`, wantEventsStart},
+		{"an events view ignores seen as an array", `{"kind":"events","seen":[]}`, wantEventsStart},
+		{"an agent view ignores all as an object", `{"kind":"agent","session_id":"` + session + `","all":{}}`, wantAgentResponder},
+		{"an agent view ignores seen as an array", `{"kind":"agent","session_id":"` + session + `","seen":[]}`, wantAgentResponder},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := rig.dial(t, asUser("alice"))
 			client.sendText(t, []byte(`{"type":"subscribe","sub":"legacy","view":`+test.view+`}`))
-			switch test.kind {
-			case "timeline":
-				client.snapshot(t, "legacy")
-			case "events":
-				frame := client.next(t, "the legacy events subscription's start")
-				if start, ok := frame.(LiveEventsStart); !ok || start.Sub != "legacy" {
-					t.Fatalf("frame = %+v, want events_start for legacy", frame)
-				}
-			case "agent":
-				frame := client.next(t, "the legacy agent subscription's responder")
-				if agent, ok := frame.(LiveAgentFrame); !ok || agent.Sub != "legacy" ||
-					agent.Event != "responder" || string(agent.Data) != `{"v":1,"responding":true}` {
-					t.Fatalf("frame = %+v, want the answering agent's responder for legacy", frame)
-				}
-			}
+			test.check(t, client)
 		})
 	}
 }
