@@ -18,7 +18,7 @@ import (
 // The rows of this file read each version through the four version routes and nothing else. They
 // call none of the functions that name a download, so applied onto a tree without them they still
 // build. There each row that reads a name or download=true fails on the header it reads, and the
-// OpenAPI row on the parameter the committed document does not declare; the row that reads a
+// OpenAPI row on the parameter the generated document does not declare; the row that reads a
 // document without download=true (TestADocumentVersionAnswersItsJSONUnlessDownloadIsExactlyTrue)
 // passes there, as it must.
 

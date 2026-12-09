@@ -229,7 +229,7 @@ func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
 // field_trees GET /api/v1/handoffs/{id} and GET /api/v1/issues/{key}/handoffs/{phase}/latest answer
 // (writeHandoff, handoffRead): the tree of each string the body's card draws, under its JSON
 // Pointer, so a client that moves off /api/v1 to the route that answers for it loses no member.
-// Each answer holds to the committed /api/v2 document (tourContract.hold), with the header and
+// Each answer holds to the generated /api/v2 document (tourContract.hold), with the header and
 // without it, and a read without the header carries no field_trees. On an issue with two versions
 // of one phase and a handoff of another, the list with include=body carries on every row the
 // field_trees of that handoff's /api/v1 read, and the phase's latest answers version 2 alone, with

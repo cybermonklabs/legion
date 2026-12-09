@@ -1,6 +1,6 @@
 package api
 
-// routes_v2_tour_refusals_test.go holds each refusal the route tour draws to the committed /api/v2
+// routes_v2_tour_refusals_test.go holds each refusal the route tour draws to the generated /api/v2
 // document, as R6 of dispatch://INFRA-4071 asks: the document states what the server answers, so
 // the operation a refusal answers on names its code, at the status it was answered, in its
 // x-refusal-codes, and declares a response of that status, or a default one, whose schema its
@@ -250,7 +250,7 @@ var tourRefusals = map[string][]tourRefusal{
 // refusals the tour's own subtests send - a query key the route does not declare
 // (unknown-keys), each path value that names no stored object (missing-objects), no credential
 // on a route that is not public (unauthenticated) - and the refusals of tourRefusals, and holds
-// each answer to its operation in the committed /api/v2 document (holdRefusal).
+// each answer to its operation in the generated /api/v2 document (holdRefusal).
 func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

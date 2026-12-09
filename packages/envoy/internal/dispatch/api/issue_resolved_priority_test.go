@@ -1246,7 +1246,7 @@ func TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0(t *testing.T) {
 
 // resolvedP0Requests are the requests of TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows,
 // by the operation, as "METHOD path", that each one sends under the shared token on a fresh seed.
-// Each operation of a committed OpenAPI document whose request body takes a priority or a parent
+// Each operation of a generated OpenAPI document whose request body takes a priority or a parent
 // has its requests here, or its reason in resolvedP0Filters.
 var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 	"POST /api/v1/issues": func(t *testing.T, rig *legionStatusRig) {

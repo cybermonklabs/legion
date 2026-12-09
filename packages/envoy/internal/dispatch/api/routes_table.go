@@ -483,7 +483,7 @@ func searchRefusalDescription() string {
 
 // searchDescription is the prose of both search rows, which serve one handler and give one
 // answer. It is one definition because a description is no comment: openapi.go emits it as the
-// operation's description, so a sentence left behind on one row reaches the committed document
+// operation's description, so a sentence left behind on one row reaches the generated document
 // and every generated client. The rows differ in one paragraph alone, `declares`, which says
 // which of the ten members that route declares and why there are two routes.
 func searchDescription(declares string) string {
@@ -502,7 +502,7 @@ const searchDeclaresTen = "This route declares all ten members and as_of, and an
 // commentPartiesDescription is the paragraph both comment-create rows carry: who a comment
 // delivers to is part of its contract, and a mention is a reference, so the body itself names
 // the parties. It is one definition for the reason searchDescription is: the
-// emitter writes a description into the committed OpenAPI document and every generated client,
+// emitter writes a description into the generated OpenAPI document and every generated client,
 // where a sentence left behind on one row would stand as the other route's contract.
 const commentPartiesDescription = "A party address the body writes names that party, as an entry of mentions does. dispatch://agent/<session id> names a session and dispatch://role/<token> names a role, and the comment is delivered to each in the mode delivery names - btw, aside or steer - and in steer when the request names none. The same address inside a fenced code block, an indented code block or a code span names nobody. A person address, dispatch://person/<login>, names a reader of the record, and nothing is delivered to a person. The array and the body make one party set: over 10 delivering parties in it is 400 MENTION_INPUT. A target of a form no delivery route takes is also 400 MENTION_INPUT, whether the array or the body names it. For example, a session ID that contains a dot or a colon cannot be used as a delivery target."
 
@@ -513,7 +513,7 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"then the newest version, not the version of this text"
 
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
-// count of the tool specs: the description is committed in the OpenAPI documents, where a count
+// count of the tool specs: the description is in the generated OpenAPI documents, where a count
 // would change with every tool spec added. The answer's own rows are the count. The tools it
 // leaves out, and why, are read from goingToolsLeftOut, so a tool added there changes this text
 // and no prose copy of the list is left behind.

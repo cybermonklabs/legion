@@ -1913,7 +1913,7 @@ of four documents sent as it loaded, with no person typing (job 137537803811).
 
 What a page cannot stop is a write the server makes while it answers. Three things close that.
 Each row resolves every API read its page made to the GET route the table serves it by (the
-committed OpenAPI document, which openapi_test.go holds to the table, a literal segment over a
+generated OpenAPI document, which openapi_test.go holds to the table, a literal segment over a
 wildcard), and fails on a read of a route, or of no route, on a sign-in read, and on a live view
 kind, that packages/envoy/internal/dispatch/api/testdata/visual-shot-reads.json does not name. The
 Go test TestTheVisualShotReadsWriteOnlyTheirCaches (visual_shot_reads_test.go) sends every route

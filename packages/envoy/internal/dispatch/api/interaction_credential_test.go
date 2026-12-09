@@ -85,7 +85,7 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 //   - interaction has a registry entry and backlink arms, so a count of it is answered and not
 //     refused; changed_by_run and authored_by are tuple kinds the graph_edges view answers from the
 //     tuple table alone, as its `store` class, and no arm of the view states either over a column
-//     of a source table; the committed OpenAPI document and the dashboard's NODE_LABELS name it.
+//     of a source table; the generated OpenAPI document and the dashboard's NODE_LABELS name it.
 //   - A run alice's personal token records, and a comment it writes under that run, are read by
 //     bob's personal token as what an address nobody holds answers, with no changed_by_run and
 //     an unmoved count on alice's person node, although SameAs calls the two tokens one writer.

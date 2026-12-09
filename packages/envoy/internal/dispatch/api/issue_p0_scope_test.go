@@ -279,7 +279,7 @@ func p0Patch(prefix string) p0IssueWrite {
 }
 
 // p0IssueWrites are the requests of TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero, by
-// the operation, as "METHOD path", that each one sends. Each operation of a committed OpenAPI
+// the operation, as "METHOD path", that each one sends. Each operation of a generated OpenAPI
 // document whose request body takes a priority has its requests here, or its reason in
 // p0PriorityFilters.
 var p0IssueWrites = map[string]p0IssueWrite{
@@ -404,7 +404,7 @@ func takesAnyProperty(t *testing.T, name string, node any, schemas map[string]an
 }
 
 // TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero is the inventory of G1. It reads every
-// committed dispatch-openapi*.json and takes each operation whose request body has a property
+// generated OpenAPI document and takes each operation whose request body has a property
 // named priority. Each such operation has its requests in p0IssueWrites or its reason in the
 // closed list p0PriorityFilters, and the test fails by name for one that has neither, so an
 // operation that comes to take a priority (a v2 issue write) fails it until it has its requests.

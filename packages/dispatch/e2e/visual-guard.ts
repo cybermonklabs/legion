@@ -236,9 +236,9 @@ const listedAuthReads: readonly string[] = shotList.auth;
  *  `/auth/logout`), and the OpenAPI document names none of them. */
 const AUTH_PREFIX = "/auth/";
 
-/** The route table's GET routes, as the committed OpenAPI document names them. Two Go tests hold
+/** The route table's GET routes, as the generated OpenAPI document names them. Two Go tests hold
  *  that document to the table: TestOpenAPIDocumentHasOneOperationPerMountedRoute and
- *  TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (packages/envoy/internal/dispatch/api/
+ *  TestTheOpenAPIWriterPreservesTheEmittersBytes (packages/envoy/internal/dispatch/api/
  *  openapi_test.go), so a route the server mounts is a route here. */
 const OPENAPI_FILE = new URL(
   "../../contracts/generated/dispatch-api-v1/openapi.json",
