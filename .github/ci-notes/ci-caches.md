@@ -308,11 +308,9 @@ runs: it took 166 s and left 736 MiB of build cache, where the fill's own `go li
 a `go test` leaves for the packages it compiles and their dependencies. The linked-server run of
 forced-order.sh on that cache (`go test -list` of hooktest and cmd/listener, as the script
 builds them) found 898 build actions cached and ran 22, then ran 916 vet actions, 896 of them on
-packages the trial had compiled, 39.1 s of command CPU; the daemon module's run (see
-#what-the-go-daemon-fill-builds-on-each-leg) ran 258 such vet actions, 9.1 s. Not measured: the
-same runs on a cache the fill left, whose vet facts this text reads from go's build and from one
-run in the daemon module (after a `go test -c` that compiled these dependencies, 259 of 278 vet
-actions were cached), and the download the smaller entry would save on a runner. A change to what
+packages the trial had compiled, 39.1 s of command CPU.
+The same run on a cache the fill left, and the download the smaller entry would save on a runner, are not measured.
+A change to what
 an entry holds waits for a measurement on a runner, so the fill stays the lane's race build. For
 the `v2.15.3` target, 35 of the 638 packages (those in or importing the four modules v2.15.3
 raises) compile again in that run whichever fill.
