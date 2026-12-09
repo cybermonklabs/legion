@@ -285,6 +285,7 @@ packages/envoy:
       - internal/verify
       - roleholder
       - internal/metrics
+      - internal/metrics/metricstest
       - internal/testport
       - natsversion/cmd/natsfloor
       - steprecord
