@@ -333,7 +333,8 @@ test("the author can edit a comment and an edited comment carries its marker", a
       throw new Error("The root comment has no Edit button.");
     }
     await user.click(rootEdit);
-    expect(screen.getByRole("button", { name: "Save" })).not.toBeNull();
+    // Save names itself once the comment-body read the editor is held to is in.
+    expect(await screen.findByRole("button", { name: "Save" })).not.toBeNull();
     const field = screen.getByLabelText("Edit comment");
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
