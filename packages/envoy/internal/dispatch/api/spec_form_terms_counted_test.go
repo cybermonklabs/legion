@@ -62,9 +62,9 @@ var countedWalkBuild struct {
 
 // countedWalkBinary is the path of this process's counted test binary: this package's test binary
 // with coverage counters in countedWalkPackages, built by `go test -c` with -covermode=atomic, the
-// one mode a GOFLAGS of -race, which reaches this build, allows. The build reads the environment
-// and none of the flags this build was given (-race, -tags), so in a run with -race on the command
-// line it is a plain build. It reads the packages it counts from their files on disk, through no
+// one mode a GOFLAGS of -race, which reaches this build, allows. It explicitly selects testhooks.
+// It reads the environment but not this build's command-line flags, so -race there alone does not
+// enable its race detector. It reads the packages it counts from their files on disk, through no
 // -overlay (pmdoc's heavy_bodies_test.go found that a coverage build applies none to the packages
 // it puts counters in), so a planted walk is made in the tree. Vet is off: the build is for its
 // binary alone.
@@ -79,7 +79,7 @@ func countedWalkBinary(t *testing.T) string {
 		}
 		build.dir = dir
 		binary := filepath.Join(dir, "api.test")
-		out, err := countedWalkOutput(testwait.Context(t), nil, "go", "test", "-c", "-o", binary, "-vet=off",
+		out, err := countedWalkOutput(testwait.Context(t), nil, "go", "test", "-c", "-tags", "testhooks", "-o", binary, "-vet=off",
 			"-covermode=atomic", "-coverpkg="+strings.Join(countedWalkPackages, ","), ".")
 		if err != nil {
 			build.failed = fmt.Sprintf("the build of the counted test binary: %v; its output:\n%s", err, out)

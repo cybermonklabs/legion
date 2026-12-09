@@ -61,15 +61,15 @@ type countedJudgment struct {
 
 // countedBinary builds this package's test binary with coverage counters in countedPackages into
 // t's temporary directory and returns its path: `go test -c` with -covermode=atomic, the one mode
-// a GOFLAGS of -race, which reaches this build, allows. The build reads the environment and none
-// of the flags this build was given (-race, -tags), and it reads the packages it counts from their
+// a GOFLAGS of -race, which reaches this build, allows. It explicitly selects testhooks.
+// It reads the environment but not this build's command-line flags. It reads the packages it counts from
 // files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage build
 // applies none to the packages it puts counters in), so a change of the code under test, such as a
 // planted walk, is made in the tree.
 func countedBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "specform.test")
-	countedCommand(t, "the build of the counted test binary", nil, "go", "test", "-c", "-o", binary,
+	countedCommand(t, "the build of the counted test binary", nil, "go", "test", "-c", "-tags", "testhooks", "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
 	return binary
 }
@@ -80,7 +80,7 @@ func countedBinary(t *testing.T) string {
 // (text), golang.org/x/text and the rest.
 func countedPackages(t *testing.T) []string {
 	t.Helper()
-	listed := countedCommand(t, "go list of the packages this one imports", nil, "go", "list", "-deps",
+	listed := countedCommand(t, "go list of the packages this one imports", nil, "go", "list", "-tags", "testhooks", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
 	var packages []string
 	for _, line := range strings.Split(listed, "\n") {

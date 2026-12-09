@@ -11,9 +11,11 @@ body: |-
   CI and the acceptance compose file, which builds the Dockerfile's new `dispatchd-test` stage,
   start `dispatchd-test`, and the release image ships no test binary. `dispatchd-test settings`
   prints the test settings after the table `envoy-dispatch settings` prints, and
-  `dispatchd-test openapi` writes the hooks' own OpenAPI document. In CI, every Go test and vet
-  of the module builds with the `testhooks` tag, but the untagged runs that check the production
-  build.
+  `dispatchd-test openapi` writes the hooks' own OpenAPI document. In CI, Envoy's Go test and vet
+  commands select `testhooks`, with production and generated Darwin-vet exceptions. The production
+  build, vet, OpenAPI check and test unit stay untagged. Generated Darwin vet keeps every tag set,
+  including production sets without `testhooks`. Nested counted compilers and their dependency
+  lists explicitly select the base `testhooks` tag.
 time: 2026-12-02T18:45:09Z
 custom:
     Issue: INFRA-7385
