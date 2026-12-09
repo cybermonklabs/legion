@@ -262,6 +262,7 @@ func gh(ctx context.Context, stderr io.Writer, args ...string) ([]byte, error) {
 // reads a window's total_count (one run a page, one call) and halves a window that holds 1,000
 // or more; a window under that it reads whole, 100 a page, with --paginate. Where save is not
 // nil, it writes a query marker before each query's unchanged pages, which --runs reads back.
+// On error it returns no runs; any partial output written to save must be discarded.
 func FetchRuns(ctx context.Context, repo, workflow string, since, until time.Time, save, stderr io.Writer) ([]Run, error) {
 	var runs []Run
 	var window func(event string, from, to time.Time) error
@@ -303,15 +304,15 @@ func FetchRuns(ctx context.Context, repo, workflow string, since, until time.Tim
 			return fmt.Errorf("gh api %s: %w", url, err)
 		}
 		if save != nil {
-			var data bytes.Buffer
-			enc := json.NewEncoder(&data)
+			enc := json.NewEncoder(save)
 			enc.SetEscapeHTML(false)
 			if err := enc.Encode(runsPage{Query: url, TotalCount: new(int), WorkflowRuns: []githubRun{}}); err != nil {
 				return err
 			}
-			data.Write(out)
-			data.WriteByte('\n')
-			if _, err := save.Write(data.Bytes()); err != nil {
+			if _, err := save.Write(out); err != nil {
+				return err
+			}
+			if _, err := io.WriteString(save, "\n"); err != nil {
 				return err
 			}
 		}

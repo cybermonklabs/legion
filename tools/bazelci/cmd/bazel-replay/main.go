@@ -44,8 +44,8 @@
 // or after the action completes under per-action writes. Forks use no remote cache.
 // Cancellation charges work until the recorded cut and writes only completed actions.
 // Build durations come from executed compact-log SpawnMetrics, never cache-hit lookup times.
-// Missing test/build durations, logs and later-invocation setup intervals are listed; numeric
-// predictions exclude unmeasured work and are not complete evidence while any input is missing.
+// Missing run trees, test/build durations, logs and later-invocation setup intervals are listed;
+// numeric predictions exclude unmeasured work and are not complete evidence while any input is missing.
 // The cache's cost (cost.go, sim.go): each entry lookup is one request of the job's bazel-remote,
 // which starts empty. A group first looks up the build spawns its requested targets need and no
 // earlier group of its job needed (from the compact execution logs, logs.go), each keyed by the
@@ -196,7 +196,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	f.StringVar(&o.since, "since", "", "the window's start, RFC 3339 (default: --until less 7 days)")
 	f.StringVar(&o.until, "until", "", "the window's end, RFC 3339 (default: now, to the hour)")
 	f.StringArrayVar(&o.runs, "runs", nil, "a raw single-query `gh api --paginate` capture or a --save-runs file, in place of reading GitHub (repeatable)")
-	f.StringVar(&o.saveRuns, "save-runs", "", "write a metadata line before each query's unchanged pages to this file. Replace it only on success")
+	f.StringVar(&o.saveRuns, "save-runs", "", "publish each query's metadata and unchanged pages to this file after successful fetch and close, before Git mapping (an incomplete replay may still save valid history). Requires a writable destination directory for a same-directory regular temporary file (0600 before umask); rename replaces an existing non-directory path, without writing through symlinks or streaming to FIFOs/devices")
 	f.StringVar(&o.gitDir, "git-dir", "", "the blobless bare clone to read trees from, made where absent (default: $TMPDIR/bazel-replay/<owner>-<repo>.git)")
 	f.BoolVar(&o.dryRun, "dry-run", false, "read and map the runs only, and print how many it could map")
 	f.StringVar(&o.graph, "graph", "", "bazel query 'deps(<targets listed by the shard plan>)' --output=streamed_jsonproto at the change's head")

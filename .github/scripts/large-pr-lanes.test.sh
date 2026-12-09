@@ -30,7 +30,6 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# LARGE_PR_LANES_SCRIPT names the script under test instead of the one beside this file.
 lanes_script=${LARGE_PR_LANES_SCRIPT:-"$script_dir/large-pr-lanes.sh"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

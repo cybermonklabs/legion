@@ -42,6 +42,11 @@
 #          queued, the moment it creates the run, and that pending ci-ok holds the pull request out
 #          of the queue: a required check that exists and is pending makes GitHub refuse the
 #          enqueue. Then:
+#          A failed lead of this attempt fails the hold before any caller or follower decision.
+#          While lead is pending, older caller work and skips cannot decide this attempt.
+#          A successful lead admits caller work or a skip at its attempt or later; an older
+#          successful lead therefore preserves a hold-only rerun's decision. With no lead,
+#          only current-attempt called work proves the dependency's successful run decision.
 #          * when this run's CALLER runs (a job `<CALLER> / …` is listed), it waits for
 #            `<CALLER> / ci-ok`, ci.yaml's own verdict, which GitHub creates only once every job
 #            it needs has ended, and concludes as it did: success exits 0, anything else exits 1.
@@ -280,13 +285,14 @@ caller_rows() {
     "index(\$1, caller) == 1 && \$1 != want && ($2)" <<<"$1" | wc -l
 }
 
-# hold_caller <jobs>: this approval runs the suites, so the verdict is ci.yaml's own ci-ok under
-# CALLER. Its first pass reads <jobs>, the read hold made. A verdict of this attempt decides. One
-# of an earlier attempt decides only when no job of CALLER ran in this attempt (a re-run of this
-# job alone): when its jobs re-ran, ci.yaml's ci-ok re-runs after them, and until GitHub creates
-# it the newest one listed is the earlier attempt's.
+# hold_caller <jobs> <lead-attempt floor>: this approval runs the suites, so the verdict is
+# ci.yaml's own ci-ok under CALLER. Its first pass reads the eligible <jobs> hold handed it.
+# A verdict of this attempt decides. One of an earlier attempt decides only when no job of
+# CALLER ran in this attempt (a re-run of this job alone), and never below the lead's attempt:
+# when its jobs re-ran, ci.yaml's ci-ok re-runs after them, and until GitHub creates it the
+# newest one listed is the earlier attempt's. Every later read keeps the same attempt floor.
 hold_caller() {
-  local want="$CALLER / ci-ok" ended=0 jobs=$1 verdict status conclusion attempt url
+  local want="$CALLER / ci-ok" ended=0 jobs=$1 floor=$2 verdict status conclusion attempt url
   while true; do
     verdict=$(awk -F'\t' -v want="$want" '$1 == want' <<<"$jobs")
     attempt=''
@@ -317,6 +323,7 @@ hold_caller() {
     fi
     sleep "$HOLD_POLL"
     until jobs=$(read_jobs "$GITHUB_RUN_ID"); do sleep "$HOLD_POLL"; done
+    jobs=$(awk -F'\t' -v floor="$floor" '$4 >= floor' <<<"$jobs")
   done
 }
 
@@ -351,30 +358,48 @@ hold_follow() {
   done
 }
 
-# hold: the three cases of the header. It reads this run's jobs until CALLER has listed a job of
-# the workflow it calls, and hands that read to hold_caller, or until CALLER is skipped (`lead`
-# chose to follow), and hands on to hold_follow. Each of the two waits for its one verdict.
+# hold judges lead before caller rows: a new decision cannot borrow old work, while an older
+# successful lead proves a hold-only rerun may keep its caller or follower decision.
 hold() {
   need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT CALLER HEAD_SHA
-  local started='' jobs
+  local started='' jobs lead status conclusion attempt url floor
   echo "waiting for this approval's verdict at $HEAD_SHA (attempt $GITHUB_RUN_ATTEMPT)"
   while true; do
     if jobs=$(read_jobs "$GITHUB_RUN_ID"); then
-      if [ -n "$(awk -F'\t' -v caller="$CALLER / " 'index($1, caller) == 1' <<<"$jobs")" ]; then
-        hold_caller "$jobs"
-        return
+      lead=$(awk -F'\t' '$1 == "lead"' <<<"$jobs")
+      status='' conclusion='' attempt='' url=''
+      if [ -n "$lead" ]; then
+        IFS=$'\t' read -r _ status conclusion attempt url <<<"$lead"
       fi
-      if [ -n "$(awk -F'\t' -v caller="$CALLER" '$1 == caller && $3 == "skipped"' <<<"$jobs")" ]; then
-        hold_follow
-        return
-      fi
-      # Nothing of CALLER yet: `lead` has not ended, or the caller has not started.
-      if [ -n "$(awk -F'\t' '$1 == "lead" && $2 != "completed"' <<<"$jobs")" ]; then
+      if [ -n "$lead" ] && [ "$status" != completed ]; then
         started=''
       else
+        if [ "$attempt" = "$GITHUB_RUN_ATTEMPT" ] && [ "$conclusion" != success ]; then
+          echo "::error::lead concluded $conclusion: $url, so this ci-ok fails without a run decision. $(remedy)"
+          return 1
+        fi
+        if [ -z "$lead" ] || [ "$conclusion" = success ]; then
+          floor=${attempt:-$GITHUB_RUN_ATTEMPT}
+          jobs=$(awk -F'\t' -v floor="$floor" '$4 >= floor' <<<"$jobs")
+          if [ -n "$(awk -F'\t' -v caller="$CALLER / " 'index($1, caller) == 1' <<<"$jobs")" ]; then
+            hold_caller "$jobs" "$floor"
+            return
+          fi
+          if [ -n "$lead" ] &&
+            [ -n "$(awk -F'\t' -v caller="$CALLER" '$1 == caller && $3 == "skipped"' <<<"$jobs")" ]; then
+            hold_follow
+            return
+          fi
+        fi
         [ -n "$started" ] || started=$SECONDS
         if [ $((SECONDS - started)) -ge "$HOLD_START_LIMIT" ]; then
-          echo "::error::no job of $CALLER is listed $HOLD_START_LIMIT s after lead ended, neither its jobs nor its skip, so this ci-ok fails: the caller was cancelled, or it waits behind another approval-time run of this merge commit in ci.yaml's concurrency group, which keeps it waiting rather than cancelling it and starts it, running every suite, once that run ends. $(remedy)"
+          if [ -z "$lead" ]; then
+            echo "::error::lead is not listed and no current-attempt job of $CALLER proves its run decision after $HOLD_START_LIMIT s, so this ci-ok fails for the missing lead decision. $(remedy)"
+          elif [ "$conclusion" != success ]; then
+            echo "::error::lead from attempt $attempt concluded $conclusion: $url, and no current lead decision is listed after $HOLD_START_LIMIT s, so this ci-ok fails. $(remedy)"
+          else
+            echo "::error::no job of $CALLER is listed $HOLD_START_LIMIT s after lead ended, neither its jobs nor its skip, so this ci-ok fails: the caller was cancelled, or it waits behind another approval-time run of this merge commit in ci.yaml's concurrency group, which keeps it waiting rather than cancelling it and starts it, running every suite, once that run ends. $(remedy)"
+          fi
           return 1
         fi
       fi

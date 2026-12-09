@@ -28,5 +28,20 @@ Where a marker is present, `--runs` requires that metadata shape.
 It validates each following query separately, including its last page before the next marker.
 The raw captures above need no marker because each file contains just one query.
 An older saved file that concatenated independent queries without markers cannot establish their boundaries; capture those queries again or supply each query as its own `--runs` file.
+An empty unmarked save also has no query to validate and must be captured again.
+Split an old multi-query save only when the original query provenance identifies each boundary; counts alone cannot identify them.
+
+`FetchRuns` validates each query before writing its marker, captured response bytes and delimiter directly to the save writer.
+It returns no runs on a write error; any partial output from a direct writer is unusable and must be discarded.
+The CLI publishes `--save-runs` only after the entire fetch and file close succeed, before Git mapping or simulation.
+A later mapping gap can therefore leave valid saved history beside an incomplete replay.
+The CLI creates a same-directory regular temporary file with mode 0600 before umask, so the destination directory must be writable.
+Rename replaces an existing non-directory destination path rather than writing through a symlink or streaming to a FIFO or device.
+Fetch, write or close failure leaves an existing destination unchanged.
+
+Every selected run with an unknown tree is a measurement gap, whether its head could not be fetched or its base could not be mapped.
+The full replay lists that run's ID and head in its missing inputs, skips its unknown work and retains known merged counts and partial figures.
+Those figures are not complete cost evidence: the report is incomplete, `--cost-out` has `complete:false`, the threshold conclusion is suppressed and the CLI exits 3.
+Mapping-only `--dry-run` remains diagnostic: it prints mapping counts, simulates no work, writes no cost estimate and exits 0.
 
 `runs_test.go` constructs synthetic completeness envelopes without changing the captured JSON files.

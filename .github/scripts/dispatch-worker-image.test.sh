@@ -74,7 +74,6 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# DISPATCH_WORKER_IMAGE_SCRIPT names the script under test instead of the one beside this file.
 dispatch_script=${DISPATCH_WORKER_IMAGE_SCRIPT:-"$script_dir/dispatch-worker-image.sh"}
 fixtures="$script_dir/testdata/dispatch-worker-image"
 work=$(mktemp -d)

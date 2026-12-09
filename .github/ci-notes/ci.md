@@ -1518,6 +1518,14 @@ Two workflows make it:
     Every page must give the same nonnegative integer `total_count`, below GitHub's filtered-list cap of 1,000, and the distinct run IDs must account for that count without any duplicate IDs.
     A missing or disagreeing count, a duplicate ID, a short list, or a count at the cap fails with its cause: `lead` writes no decision, and the follower neither retries that list nor concludes that an omitted run failed.
     A transport refusal keeps the existing behavior: `lead` warns and runs the suites, while a follower waits for a readable list.
+    A completed unsuccessful `lead` of the current attempt makes the hold fail immediately, naming that job and its URL; a skipped caller is not evidence of a follow decision.
+    The hold waits while `lead` is pending, ignoring older caller work and skips.
+    A successful current lead admits only current-attempt caller work or a current skip.
+    An older successful lead permits a hold-only rerun to use caller work or a skip at that lead's attempt or later.
+    The caller's verdict wait keeps that attempt floor on every later jobs read, including when borrowing an older verdict because no caller work re-ran in the current attempt.
+    With no lead listed, current-attempt called work proves the successful dependency decision, but stale work and any skip do not.
+    Without that proof, the hold waits under the existing five-minute start bound and then fails for the missing lead decision.
+    An older failed lead also waits for current metadata under that bound, then fails naming the lead and its URL rather than following or borrowing an old success.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its

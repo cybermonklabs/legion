@@ -2,7 +2,8 @@
 
 The independent checks of the lint and envoy-go-build jobs run beside each other through `.github/scripts/harness-pool.sh`, each into a log of its own, and the job's step "Wait for the script harnesses and judge them" prints every log when the last of them has ended.
 The pool calls each command it runs a harness, and so does this page.
-The test job's shell harnesses are Bazel targets, and [which tests a CI job ran](which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran) says where their logs are kept.
+The test job runs its shell harnesses natively through the same pool, so their case times are in `harness-times-<job id>` too.
+The harnesses also have Bazel targets; for jobs that run those targets, [which tests a CI job ran](which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran) says where their logs are kept.
 GitHub stamps a job's log by the line, so each line of a pooled harness carries the time the wait printed it, and the time the harness wrote it, which is the only one that says how long a case took, is in no log GitHub keeps.
 
 So the pool stamps the lines itself.
