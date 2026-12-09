@@ -32,6 +32,7 @@ go_library(
         "//packages/envoy/internal/store",
         "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -49,6 +50,7 @@ go_test(
         "export_test.go",
         "handler_test.go",
         "instance_test.go",
+        "jetstream_twins_test.go",
         "known_chunks_test.go",
         "known_move_run_over_test.go",
         "known_principal_test.go",

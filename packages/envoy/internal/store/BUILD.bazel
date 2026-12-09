@@ -50,6 +50,7 @@ go_test(
         "interest_test.go",
         "interest_view_test.go",
         "interest_writes_test.go",
+        "jetstream_twins_test.go",
         "kv_cas_test.go",
         "kv_test.go",
         "late_write_test.go",

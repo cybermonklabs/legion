@@ -46,6 +46,7 @@ go_test(
         "grant_test.go",
         "heap_bound_test.go",
         "held_head_test.go",
+        "jetstream_twins_test.go",
         "legacy_test.go",
         "loop_test.go",
         "marks_test.go",
