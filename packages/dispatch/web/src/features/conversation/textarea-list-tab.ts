@@ -883,10 +883,10 @@ function contentIndent(head: ListMarker): number {
  *  moves to `edits`. Where that marker line holds no words (`blankLine`), the lines the item
  *  reads lazily right after its marker line, those left of its content column or short of some
  *  of its quotes, can fall out of the list: each moves to that column plus `shift`, the width a
- *  wider number adds, after the marker line's quotes where it lacks them. Where it holds words,
- *  those lines go on with its paragraph and stay. A later line at or past the content column
- *  moves right by `shift`. A blank line stays, and so does a lazy line after a line at the
- *  content column: it continues the paragraph that line opens. */
+ *  wider number or a wider padding adds, after the marker line's quotes where it lacks them.
+ *  Where it holds words, those lines go on with its paragraph and stay. A later line at or past
+ *  the content column moves right by `shift`. A blank line stays, and so does a lazy line after
+ *  a line at the content column: it continues the paragraph that line opens. */
 function shiftLaterLines(
   text: string,
   head: ListMarker,
@@ -1189,9 +1189,12 @@ function codeReads(mark: Mark, words: string): boolean {
  *  in closes before the new line and opens again after the new marker (`splitMarks`); outside a
  *  code span, which keeps its blanks, the marks close before the blanks at the split, and the
  *  blanks after the caret go. The caret ends after the marks opened again, before a code
- *  span's, which the editor does not extend to words typed before it. At the start of the words,
- *  the new item takes all of them, a task's box with them, and the item left before the caret
- *  gets the empty box; where that item opens its list right after a paragraph, which an item with
+ *  span's, which the editor does not extend to words typed before it. Between plain words the
+ *  blanks after the caret start the new item's words, after a task's new box, and the caret
+ *  ends before them; after the marker they widen its padding, and where padding and blanks
+ *  reach five columns, which CommonMark reads as one, they go. At the start of the words, the
+ *  new item takes all of them, a task's box with them, and the item left before the caret gets
+ *  the empty box; where that item opens its list right after a paragraph, which an item with
  *  nothing after its marker cannot interrupt, a blank line goes before it. The caret ends at the
  *  start of the words the new item takes. At the end of the words the new item's marker line
  *  holds none, and the caret ends at its end; a mark that goes on past the line closes at the end
@@ -1200,14 +1203,15 @@ function codeReads(mark: Mark, words: string): boolean {
  *  more, the line keeps an empty item and the new item takes the box as it is. The lines the item
  *  reads lazily right after its marker line, which can fall out of the list after a new marker
  *  line with no words, move to the item's content column inside its quotes (`shiftLaterLines`).
- *  Where the next number is wider, they and the item's later lines at or past its content column
- *  move right by as much, so all of them stay in the new item. Where blank lines follow the
- *  item's marker line and the item goes on after them, a new marker line with no words goes
- *  after them, right before that content (`newItemPlace`). An empty item, one that holds nothing
- *  beyond its marker line, is `emptyItemEdit`'s. Undefined everywhere else: inside words the box
- *  does not split (`splitMarks`), a code span whose split would change the code GFM reads
- *  (`codeReads`) or that goes on past the marker line's end, and after item 999999999, the
- *  largest number CommonMark reads. There the newline is the browser's own. */
+ *  Where the next number is wider, or blanks widen the padding, they and the item's later lines
+ *  at or past its content column move right by as much, so all of them stay in the new item.
+ *  Where blank lines follow the item's marker line and the item goes on after them, a new marker
+ *  line with no words goes after them, right before that content (`newItemPlace`). An empty
+ *  item, one that holds nothing beyond its marker line, is `emptyItemEdit`'s. Undefined
+ *  everywhere else: inside words the box does not split (`splitMarks`), a code span whose split
+ *  would change the code GFM reads (`codeReads`) or that goes on past the marker line's end, and
+ *  after item 999999999, the largest number CommonMark reads. There the newline is the browser's
+ *  own. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
   const candidate = markerLine(text, start);
@@ -1253,7 +1257,11 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     .join("");
   const openers = marks.map((mark) => mark.open).join("");
   const atEnd = text.slice(place, head.end).trim() === "";
+  const column = head.baseColumn + head.indent;
   const edits: SourceEdit[] = [];
+  // The padding that sets the new item's content column: the new marker's own, and the blanks
+  // after the caret where they widen it.
+  let newPadding = padding;
   let lineCaret: number;
   if (atEnd) {
     let closed = 0;
@@ -1290,8 +1298,18 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     edits.push({ end: words, start: words, text: line });
     lineCaret = words + (box?.[0].length ?? 0) + blank.length + line.length;
   } else if (inner === undefined) {
+    // The editor's caret stands before the blanks after it, at the start of the new item's
+    // words, so the blanks stay at the start of the new item's line and the caret ends before
+    // them. After a task's new box GFM reads them as the task's words, and they move nothing.
+    // After the marker they widen its padding (`markerWidth`), so the item's later lines move
+    // right as far, below, and stay in the new item. Padding that reaches five columns is one
+    // column to CommonMark, and the rest of it code, so there the blanks go and nothing moves.
+    const blanks = box === null ? (/^[ \t]*/.exec(text.slice(place, head.end))?.[0] ?? "") : "";
+    const widened = `${padding}${blanks}`;
+    const widens = markerWidth(token, widened, column) > markerWidth(token, padding, column);
+    if (widens) newPadding = widened;
     const line = `${newMarker}${emptyBox}`;
-    edits.push({ end: place, start: place, text: line });
+    edits.push({ end: widens ? place : place + blanks.length, start: place, text: line });
     lineCaret = place + line.length;
   } else {
     const before = text.slice(inner.wordsStart, place);
@@ -1315,8 +1333,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // The editor's code mark does not reach words typed right before the code.
     lineCaret = cut + line.length - (inner.code ? inner.open.length : 0);
   }
-  const column = head.baseColumn + head.indent;
-  const shift = markerWidth(token, padding, column) - head.width;
+  const shift = markerWidth(token, newPadding, column) - head.width;
   shiftLaterLines(text, head, end, shift, found.quotes, edits, atEnd);
   if (atEnd && inner !== undefined) {
     // The new item's words start on the line after its marker line, after its indent and any

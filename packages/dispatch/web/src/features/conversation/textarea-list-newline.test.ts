@@ -707,6 +707,149 @@ test("the newline key inside marks keeps the item's later lines in the new item"
   expect(itemDepth(edit?.text ?? "", "Kid")).toBe(2);
 });
 
+// Between plain words the editor's Enter leaves the blanks after the caret at the start of the new
+// item's words and its caret before them, so the words typed there go before the blanks. The box
+// keeps the blanks after the new marker and ends the caret before them, where they widen the
+// marker's padding and so the new item's content column: the item's later lines at or past that
+// column move right as far and stay in the new item, as the editor keeps them, before and after
+// typing. GFM reads the blanks as padding, where the editor's words start with them. Padding of
+// five columns or more is one column to CommonMark, and the rest code, so there the blanks go and
+// nothing moves; the words typed there run on into the next word, where the editor keeps the
+// blanks. After a task's new box the blanks are the task's words to GFM, as in the editor, and
+// move nothing. A line the item reads lazily goes on with the moved words.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- Bold text\n  - Kid",
+    6,
+    "- Bold\n-  text\n   - Kid",
+    9,
+    [
+      ["Bold", null, 1, null],
+      ["text", null, 1, null],
+      ["Kid", "text", 2, null],
+    ],
+    [
+      ["Bold", null, 1, null],
+      ["Zed text", null, 1, null],
+      ["Kid", "Zed text", 2, null],
+    ],
+  ],
+  [
+    "1. Bold text\n   - Kid",
+    7,
+    "1. Bold\n2.  text\n    - Kid",
+    11,
+    [
+      ["Bold", null, 1, null],
+      ["text", null, 1, null],
+      ["Kid", "text", 2, null],
+    ],
+    [
+      ["Bold", null, 1, null],
+      ["Zed text", null, 1, null],
+      ["Kid", "Zed text", 2, null],
+    ],
+  ],
+  [
+    "- [ ] Bold text\n      - Kid",
+    10,
+    "- [ ] Bold\n- [ ]  text\n      - Kid",
+    17,
+    [
+      ["Bold", null, 1, false],
+      [" text\n- Kid", null, 1, false],
+    ],
+    [
+      ["Bold", null, 1, false],
+      ["Zed text\n- Kid", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ] Bold    text\n  - Kid",
+    10,
+    "- [ ] Bold\n- [ ]     text\n  - Kid",
+    17,
+    [
+      ["Bold", null, 1, false],
+      ["    text", null, 1, false],
+      ["Kid", "    text", 2, null],
+    ],
+    [
+      ["Bold", null, 1, false],
+      ["Zed    text", null, 1, false],
+      ["Kid", "Zed    text", 2, null],
+    ],
+  ],
+  [
+    "- Bold  text\n  - Kid",
+    6,
+    "- Bold\n-   text\n    - Kid",
+    9,
+    [
+      ["Bold", null, 1, null],
+      ["text", null, 1, null],
+      ["Kid", "text", 2, null],
+    ],
+    [
+      ["Bold", null, 1, null],
+      ["Zed  text", null, 1, null],
+      ["Kid", "Zed  text", 2, null],
+    ],
+  ],
+  [
+    "- Bold    text\n  - Kid",
+    6,
+    "- Bold\n- text\n  - Kid",
+    9,
+    [
+      ["Bold", null, 1, null],
+      ["text", null, 1, null],
+      ["Kid", "text", 2, null],
+    ],
+    [
+      ["Bold", null, 1, null],
+      ["Zedtext", null, 1, null],
+      ["Kid", "Zedtext", 2, null],
+    ],
+  ],
+  [
+    "- Bold text\nlazy",
+    6,
+    "- Bold\n-  text\nlazy",
+    9,
+    [
+      ["Bold", null, 1, null],
+      ["text\nlazy", null, 1, null],
+    ],
+    [
+      ["Bold", null, 1, null],
+      ["Zed text\nlazy", null, 1, null],
+    ],
+  ],
+  [
+    "> - Bold text\n>   - Kid",
+    8,
+    "> - Bold\n> -  text\n>    - Kid",
+    13,
+    [
+      ["Bold", null, 1, null],
+      ["text", null, 1, null],
+      ["Kid", "text", 2, null],
+    ],
+    [
+      ["Bold", null, 1, null],
+      ["Zed text", null, 1, null],
+      ["Kid", "Zed text", 2, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key before blanks keeps the item's later lines in the new item: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
 // The editor has no place inside a mark's delimiters, and the edge of marked words is the place
 // next to the mark outside it: a caret in an opening delimiter or at the start of the marked words
 // stands before the mark, and one in a closing delimiter or at the end of the words after it. So
