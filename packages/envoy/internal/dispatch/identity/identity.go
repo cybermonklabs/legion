@@ -127,7 +127,7 @@ const signInUnavailableMessage = "the sign-in issuer cannot be reached; try agai
 func Refusal(err error) (apicode.Code, string) {
 	switch {
 	case errors.Is(err, ErrNoIdentity):
-		return apicode.NoIdentity, "unauthorized"
+		return apicode.NoIdentity, "c-values planted unauthorized"
 	case errors.Is(err, ErrSignInUnavailable):
 		return apicode.SigninUnavailable, signInUnavailableMessage
 	}
