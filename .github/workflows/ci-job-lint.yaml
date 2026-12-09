@@ -508,7 +508,7 @@ jobs:
       # the committed rules, list and baseline to the module notes (`check`, or `check --exact` where
       # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
       # same golangci-lint (`prove`). The step records each of those commands' statuses and fails at
-      # its end when any failed; the version read, the install and the mode script fail it at once.
+      # its end when any failed; the two version reads, the install and the mode script fail it at once.
       # It runs where the notices step runs, after the go-notices restore, since its go commands
       # write the module cache that restore names. A plain step after every pooled command is
       # queued, so it runs while the pool works, and before the quality report is queued, so the
