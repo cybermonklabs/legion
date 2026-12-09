@@ -59,28 +59,23 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t, sharedKeyJudged(t))
 	// The judge's grant asks Dispatch afresh whether a reader naming no person sees PRIV, which
-	// only a public PRIV allows (requests.Machine.ApplyJudgeDecision).
+	// only a public PRIV allows (requests.Machine.ApplyJudgeKeyResult).
 	access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))
 	judgedGrant := func(t *testing.T, box string) string {
 		t.Helper()
 		held := ts.askPrivate(t, box, "SHARED_KEY")
-		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
-		if err != nil || judged.GrantID == "" {
-			t.Fatalf("the judge's approval of SHARED_KEY on %s while PRIV is public = %+v, %v; want a grant", box, judged, err)
-		}
-		if got := ts.column(t, `select approver from grants where id=$1`, judged.GrantID); !slices.Equal(got, []string{record.AnyoneApprover}) {
-			t.Fatalf("the judged grant's approver = %v; want [%s]", got, record.AnyoneApprover)
-		}
+		judged := keyedSharedGrant(t, ts, *held.RecordID)
 		return judged.GrantID
 	}
 	grant := judgedGrant(t, "box-judged")
 	unreadGrant := judgedGrant(t, "box-judged-unread")
 	lapsed := ts.askPrivate(t, "box-lapsed", "SHARED_KEY")
 	ts.overdue(t, lapsed.RequestID)
-	if got := ts.column(t, `select approver from credential_requests where id=$1`, *lapsed.RecordID); !slices.Equal(got, []string{record.AnyoneApprover}) {
-		t.Fatalf("the expired request's approver = %v; want [%s]", got, record.AnyoneApprover)
+	lapsedKeys, err := ts.machine.ReadKeyRequest(t.Context(), *lapsed.RecordID)
+	if err != nil || len(lapsedKeys.Keys) != 1 || lapsedKeys.Keys[0].Approver != record.AnyoneApprover {
+		t.Fatalf("the expired request's key approver = %+v, %v; want %s", lapsedKeys.Keys, err, record.AnyoneApprover)
 	}
 
 	stand := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{

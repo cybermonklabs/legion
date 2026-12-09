@@ -69,6 +69,17 @@ func judgeRun(t *testing.T, run time.Duration) (*clocktest.Fake, context.Context
 	return clocktest.New(end.Add(-run)), ctx
 }
 
+// onTheRunsClock sets fake as m's clock, as judgeRun's machine reads it, and gives m a policy on
+// the same clock, as cmd/cipherd gives the machine and its Current one clock: an approval's age
+// bound (PolicyAgeLimit) reads the policy's full-validation time on m's clock, and the fake stands
+// nearly an hour ahead of the wall clock the fixture's first policy loaded on. The new policy's
+// first load finds the fixture's revision unchanged and only validates it, at fake's time.
+func onTheRunsClock(t *testing.T, m *Machine, fake *clocktest.Fake) {
+	t.Helper()
+	m.Clock = fake
+	m.Policy = policytest.Bound(t, policytest.Loader(fixtureStore(m), fixtureService), m.Store, fake)
+}
+
 // TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow: the judge's approval asks Dispatch
 // again before its transaction, and the judge writes its request.judged row on what is left of its
 // run when that approval fails. The run is 2 seconds long (judgeRun): its end is its context's
@@ -78,9 +89,8 @@ func judgeRun(t *testing.T, run time.Duration) (*clocktest.Fake, context.Context
 // transaction), and Dispatch never answers it: the approval's bound on Dispatch (judgeDispatch) is
 // armed at exactly JudgeRowReserve before the run's end, the move to that moment ends the read,
 // and the approval answers a *projectaccess.MemberKindUncheckable whose failure is the bound's
-// deadline. LogJudged then writes the row on the run's context. The control is a Dispatch that
-// answers at once, on the same run: the approval is granted, writing its own row, and the second
-// row is the one written after it.
+// deadline. The keyed primitive still commits the completed answer as unapplied.
+// The control is Dispatch answering at once, with one result and its grant.
 func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 	t.Parallel()
 	const run = 2 * time.Second
@@ -91,24 +101,25 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 		rows    int
 	}{
 		{"a Dispatch slower than the run", true, false, 1},
-		{"a Dispatch that answers at once", false, true, 2},
+		{"a Dispatch that answers at once", false, true, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			m, enr, key := newJudgeFixture(t)
 			answerFrom(t, m, judgeRows(publicTeam))
 			const reason = "TEAM-7: rotate the deploy key"
-			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
+			claim := keyClaim(t, m, req, "DEEL_API_KEY")
 			fake, ctx := judgeRun(t, run)
-			m.Clock = fake
+			onTheRunsClock(t, m, fake)
 			if private, err := m.JudgeProject(t.Context(), enr, "DEEL_API_KEY", reason); err != nil || private {
 				t.Fatalf("JudgeProject = %v, %v; want false: the run's own check passed", private, err)
 			}
-			approve := func() (Decision, error) {
-				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+			approve := func() (KeyDecision, error) {
+				return m.ApplyJudgeKeyResult(ctx, claim, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
 			}
 
-			var approval callAnswer[Decision]
+			var approval callAnswer[KeyDecision]
 			if c.stalled {
 				stalled := &stalledKind{projects: m.Projects, arrived: make(chan struct{}, 1)}
 				m.Projects = stalled
@@ -124,22 +135,12 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 				t.Fatalf("the judge's approval = %+v, %v; want granted %v", dec, err, c.granted)
 			}
 			var uncheckable *projectaccess.MemberKindUncheckable
-			if !c.granted && (!errors.As(err, &uncheckable) || !errors.Is(err, context.DeadlineExceeded)) {
-				t.Errorf("the judge's approval failed with %v; want a *projectaccess.MemberKindUncheckable cut short by the bound's deadline: its first Dispatch read was cut short", err)
+			if !c.granted && (!errors.As(dec.AdmissionError, &uncheckable) || !errors.Is(dec.AdmissionError, context.DeadlineExceeded)) {
+				t.Errorf("the approval's admission = %v; want its bounded member-kind read failure", dec.AdmissionError)
 			}
-			// The slow case writes the costliest row LogJudged writes, one whose applied is
-			// unknown, so the row is written through the read that resolves it too, on what the
-			// approval left of the run. The fast case writes a referral's row, beside the
-			// approval's own.
-			row := map[string]any{"verdict": "approve"}
-			if !c.granted {
-				row = map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": err.Error()}
-			}
-			logged := testwait.Receive(t, "LogJudged's answer on the run's context", onItsOwn(func() (JudgedLog, error) {
-				return m.LogJudged(ctx, *req.RecordID, judgeModel, row)
-			}))
-			if logged.err != nil {
-				t.Errorf("LogJudged on the run's context = %v; want the row written in the time the approval left it", logged.err)
+			outcome, readErr := m.ReadJudgeKeyOutcome(ctx, claim)
+			if err != nil || readErr != nil || outcome.Verdict != "grant" || outcome.Result != map[bool]string{true: "granted", false: "pending"}[c.granted] {
+				t.Fatalf("durable bounded result = %+v, %v/%v", outcome, err, readErr)
 			}
 			if judged := readJudged(t, m, *req.RecordID); len(judged) != c.rows {
 				t.Errorf("request.judged rows = %+v; want %d", judged, c.rows)
@@ -213,12 +214,12 @@ func judgeHeldTeamRequest(t *testing.T) (m *Machine, enrollmentID string, req Re
 	m, enrollmentID, key, _ := newProjectFixture(t, rules, publicTeam)
 	retag(t, m, policytest.Judged(taggedSecret("TEAM_HUMAN", fixtureOperator, policy.TierHuman, teamProject, "team-human-v1"), 900, ""))
 	m.Judge = func(PendingRequest) {}
-	return m, enrollmentID, pendingJudgeable(t, m, enrollmentID, key, teamJudgeReason, 600, "TEAM_HUMAN")
+	return m, enrollmentID, keyedPendingJudgeable(t, m, enrollmentID, key, teamJudgeReason, 600, "TEAM_HUMAN")
 }
 
 // TestNoDispatchReadOnTheJudgesPathSkipsItsBound: every question the machine asks Dispatch for the
 // model judge — its policy check (JudgePolicy), its project check (JudgeProject) and its approval's
-// checks before the transaction (ApplyJudgeDecision) — is asked under the judge's bound on
+// checks before the transaction (ApplyJudgeKeyResult) — is asked under the judge's bound on
 // Dispatch (Machine.judgeDispatch), whatever context the caller passed, so no read of a judge's
 // run can spend the time its row needs. The request is one each of them asks Dispatch about: a
 // human-tier secret tagged TEAM, whose reason names TEAM's issue. The test lists each question,
@@ -238,18 +239,18 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 	if private, err := m.JudgeProject(t.Context(), enr, "TEAM_HUMAN", teamJudgeReason); err != nil || private {
 		t.Fatalf("JudgeProject = %v, %v; want false: TEAM is public", private, err)
 	}
-	log.during("JudgeRequestState")
-	if state, err := m.JudgeRequestState(t.Context(), *req.RecordID); err != nil || state != "pending" {
-		t.Fatalf("JudgeRequestState = %q, %v; want pending", state, err)
+	if state, err := m.ReadKeyRequest(t.Context(), *req.RecordID); err != nil || state.State != "pending" {
+		t.Fatalf("ReadKeyRequest = %+v, %v; want pending", state, err)
 	}
-	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
-		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
+	claim := keyClaim(t, m, req, "TEAM_HUMAN")
+	log.during("ApplyJudgeKeyResult")
+	if dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}); err != nil || dec.State != "granted" {
+		t.Fatalf("ApplyJudgeKeyResult = %+v, %v; want granted", dec, err)
 	}
 
 	asked := log.questions()
 	t.Logf("the judge's path asked Dispatch: %+v", asked)
-	for _, by := range []string{"JudgePolicy", "JudgeProject", "ApplyJudgeDecision"} {
+	for _, by := range []string{"JudgePolicy", "JudgeProject", "ApplyJudgeKeyResult"} {
 		if !slices.ContainsFunc(asked, func(q boundQuestion) bool { return q.by == by }) {
 			t.Errorf("%s asked Dispatch nothing; want at least one question, or this test cannot say its reads are bounded", by)
 		}
@@ -272,9 +273,10 @@ func TestAnApprovalAsksTheMemberKindFirstUnderTheDecisionsOneBound(t *testing.T)
 	m, _, req := judgeHeldTeamRequest(t)
 	log := &boundLog{inner: m.Projects}
 	m.Projects = log
-	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
-		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
+	claim := keyClaim(t, m, req, "TEAM_HUMAN")
+	log.during("ApplyJudgeKeyResult")
+	if dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}); err != nil || dec.State != "granted" {
+		t.Fatalf("ApplyJudgeKeyResult = %+v, %v; want granted", dec, err)
 	}
 	asked := log.questions()
 	if len(asked) < 2 {

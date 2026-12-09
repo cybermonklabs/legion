@@ -1024,7 +1024,7 @@ func TestJudgeTierProfileNarrowing(t *testing.T) {
 				delete(s.Tags, policy.TagScopes)
 			}
 			loader := policytest.Loader(memory.New(s))
-			loader.ProjectChecks = true
+			loader.Configuration.ProjectChecks = true
 			loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name":"JUDGE_PROFILE","source":"JUDGE_SOURCE"`+c.fields+`}`))
 			cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 			if err != nil {

@@ -89,7 +89,7 @@ type rig struct {
 // file ("" for none), whose kinds the request machine reads from the live policy as cmd/cipherd's
 // does (requests.Machine.AirlockRules), the group reader every decision site asks (nil for none),
 // and the hold gate (withHold). A rig holding a client serves a secret tagged with a project, as
-// cmd/cipherd's does (Loader.ProjectChecks).
+// cmd/cipherd's does (policy.Configuration.ProjectChecks).
 type rigSetup struct {
 	secrets  []memory.Secret
 	projects projectaccess.Access
@@ -136,11 +136,12 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		policytest.Secret("SHARED_SECRET", policy.OwnerShared, policy.TierHuman, "shared-v1"),
 	}, setup.secrets...)...)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = setup.projects != nil
+	loader.Configuration.ProjectChecks = setup.projects != nil
 	if setup.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, setup.profiles)
 	}
 	loader.Groups = setup.groups
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -157,7 +158,10 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	key := issuer.PublishKey(t, "signing-key")
 	signInConfig := ciphertest.SignIn(issuer, key)
 
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Projects: setup.projects}
+	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Projects: setup.projects}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	reqMachine := &requests.Machine{
 		Store: st, Policy: current, Secrets: local, PendingTTL: 12 * time.Hour,
@@ -169,10 +173,13 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	reqMachine.Chain.Groups = setup.groups
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: current,
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 	page := ciphertest.NewApprovalPage(t, signInConfig, srv.URL, st, reqMachine, ciphertest.WithApprovalHold(gate), ciphertest.WithApprovalClock(setup.pageClock))
 	api.Register(mux, api.Deps{

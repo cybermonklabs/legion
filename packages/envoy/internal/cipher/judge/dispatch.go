@@ -30,8 +30,8 @@ var ErrNoAsk = errors.New("dispatch holds no ask with this id")
 // rather than being held in memory.
 const maxDispatchAnswer = 1 << 20
 
-// Dispatch is the broker's read of Dispatch, and it is a read alone. Issue makes two GETs, Ask
-// one and Assignee one, and this type has no other method, no other verb and no body to send:
+// Dispatch reads Dispatch and writes nothing. Issue makes two GETs, plus one for recorded approved text.
+// Ask and Assignee each make one GET. No call sends another verb or a body:
 // nothing here writes an ask, a comment, a label or a status, and nothing reads a person's own
 // data. Every route they read is authAny (each route's file in internal/dispatch/api), and the
 // projected ServiceAccount token Account reads authenticates as a service actor holding no
@@ -63,8 +63,19 @@ type Issue struct {
 	// Spec is the whole markdown of the issue's spec document, and HasSpec whether Dispatch
 	// holds one at all. An issue with no spec document is judged on its key, title and
 	// status, and the data object in front of the model says the spec is absent (D14).
-	Spec    string
-	HasSpec bool
+	Spec     string
+	HasSpec  bool
+	Approval *SpecApproval
+}
+
+// SpecApproval separates recorded approval and approved text from the live draft.
+type SpecApproval struct {
+	Status        string `json:"status"`
+	Version       int    `json:"version"`
+	LatestVersion int    `json:"latest_version"`
+	Author        string `json:"author"`
+	AuthorKind    string `json:"author_kind"`
+	Text          string `json:"text"`
 }
 
 // Issue reads one issue and its spec document. The issue itself must be there: a 404 is
@@ -81,14 +92,24 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 		return Issue{}, err
 	}
 	base := issueURL(d.BaseURL, key)
-	// Only these three fields of the issue read are decoded. The route answers the whole
-	// issue with its artifacts, children and open asks (api.issueDetail), and the judge reads
-	// none of that, nor the assignee, which Assignee decodes on its own so the shape of one
-	// cannot break the other's read.
+	// Approval belongs to the primary spec, never another document or draft prose.
 	var row struct {
-		Key    string `json:"key"`
-		Title  string `json:"title"`
-		Status string `json:"status"`
+		Key               string `json:"key"`
+		Title             string `json:"title"`
+		Status            string `json:"status"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+		Artifacts         []struct {
+			ID       string `json:"id"`
+			Approval struct {
+				State         string `json:"state"`
+				Version       int    `json:"version"`
+				LatestVersion int    `json:"latest_version"`
+				By            struct {
+					Kind string `json:"kind"`
+					ID   string `json:"id"`
+				} `json:"by"`
+			} `json:"approval"`
+		} `json:"artifacts"`
 	}
 	if err := d.readIssue(ctx, base, token, key, &row); err != nil {
 		return Issue{}, err
@@ -110,6 +131,34 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 		// model, and an issue with no spec is still an issue the judge decides on.
 	default:
 		return Issue{}, fmt.Errorf("dispatch answered %d for the spec of issue %s", status, key)
+	}
+	for _, artifact := range row.Artifacts {
+		if artifact.ID != row.PrimaryArtifactID || row.PrimaryArtifactID == "" {
+			continue
+		}
+		approval := artifact.Approval
+		if approval.State != "approved" && approval.State != "stale" {
+			break
+		}
+		if approval.Version <= 0 || approval.By.ID == "" || approval.By.Kind == "" {
+			return Issue{}, errors.New("dispatch's spec approval has no version or author")
+		}
+		var version struct {
+			Number   int    `json:"number"`
+			Markdown string `json:"markdown"`
+		}
+		endpoint := strings.TrimSuffix(d.BaseURL, "/") + "/api/v1/artifacts/" + url.PathEscape(artifact.ID) + "/versions/" + fmt.Sprint(approval.Version)
+		status, err := d.get(ctx, endpoint, token, &version)
+		if err != nil {
+			return Issue{}, err
+		}
+		if status != http.StatusOK || version.Number != approval.Version {
+			return Issue{}, fmt.Errorf("dispatch did not return approved spec version %d (status %d, version %d)", approval.Version, status, version.Number)
+		}
+		issue.Approval = &SpecApproval{Status: approval.State, Version: approval.Version,
+			LatestVersion: approval.LatestVersion, Author: approval.By.ID, AuthorKind: approval.By.Kind,
+			Text: version.Markdown}
+		break
 	}
 	return issue, nil
 }

@@ -568,18 +568,26 @@ func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
 	m, _, req := judgeHeldTeamRequest(t)
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	dispatch.SetDown(true)
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+	dec, err := m.ApplyJudgeKeyResult(t.Context(), keyClaim(t, m, req, "TEAM_HUMAN"), JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
 	var uncheckable *projectaccess.MemberKindUncheckable
-	if !errors.As(err, &uncheckable) || uncheckable.Person != fixtureOperator {
-		t.Fatalf("ApplyJudgeDecision(approve) while Dispatch is down = %+v, %v; want *projectaccess.MemberKindUncheckable naming %s", dec, err, fixtureOperator)
+	if err != nil || !errors.As(dec.AdmissionError, &uncheckable) || uncheckable.Person != fixtureOperator {
+		t.Fatalf("keyed approval while Dispatch is down = %+v, %v; want durable *projectaccess.MemberKindUncheckable naming %s", dec, err, fixtureOperator)
 	}
 	var grants int
 	if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from grants where request_id=$1`, req.ID).Scan(&grants); err != nil || grants != 0 {
 		t.Fatalf("the judge's refused approval left %d grants, %v; want none", grants, err)
 	}
 	dispatch.SetDown(false)
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
-		t.Fatalf("ApplyJudgeDecision(approve) once Dispatch answers = %+v, %v; want granted: the judge asks afresh", dec, err)
+	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	if _, err := m.HandOverJudgeKeys(t.Context(), *req.RecordID, []string{"TEAM_HUMAN"}, "required read failed", false); err != nil {
+		t.Fatal(err)
+	}
+	session, err := m.signInToThePage(t.Context(), fixtureOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec, err := m.ApplyPersonKeyDecision(t.Context(), *req.RecordID, personScopes(t, m, req, "TEAM_HUMAN"), true, session); err != nil || dec.State != "granted" {
+		t.Fatalf("person approval once Dispatch answers = %+v, %v; want granted without another model attempt", dec, err)
 	}
 }
 

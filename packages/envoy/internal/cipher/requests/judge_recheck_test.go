@@ -44,22 +44,25 @@ func TestTheJudgesDecisionChecksTheProjectRuleAgain(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
 			dispatch := answerFrom(t, m, judgeRows(publicTeam))
-			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
+			req := keyedPendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 			if private, err := m.JudgeProject(t.Context(), enr, "DEEL_API_KEY", reason); err != nil || private {
 				t.Fatalf("JudgeProject before the change = %v, %v; want false: the run's own check passed", private, err)
 			}
 			c.turn(t, m, enr, dispatch)
 
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
-			if !errors.Is(err, record.ErrNotApprover) {
+			claim := keyClaim(t, m, req, "DEEL_API_KEY")
+			result := JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}
+			dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, result)
+			if !errors.Is(err, record.ErrNotApprover) || dec.GrantID != "" {
 				t.Fatalf("the judge's approval once %s = %+v, %v; want record.ErrNotApprover", c.name, dec, err)
 			}
+			saveRejectedKeyAnswer(t, m, claim, result, err)
 			got := readDecided(t, m, *req.RecordID)
 			if got.events != 0 || got.state != "pending" || got.decidedBy != "" || len(got.approvers) != 0 {
 				t.Fatalf("after the refusal = %+v; want the request untouched and pending", got)
 			}
-			if judged := readJudged(t, m, *req.RecordID); len(judged) != 0 {
-				t.Errorf("request.judged rows = %+v; want none: the transaction wrote nothing", judged)
+			if judged := readJudged(t, m, *req.RecordID); len(judged) != 1 || judged[0].applied != "false" {
+				t.Errorf("request.judged rows after refused authority = %+v; want the completed answer, applied false", judged)
 			}
 		})
 	}
@@ -77,8 +80,8 @@ func TestTheJudgesDecisionChecksTheProjectRuleAgain(t *testing.T) {
 			if !c.client {
 				m.Projects = nil
 			}
-			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+			req := keyedPendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
+			dec, err := m.ApplyJudgeKeyResult(t.Context(), keyClaim(t, m, req, "DEEL_API_KEY"), JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
 			if err != nil || dec.State != "granted" || dec.GrantID == "" {
 				t.Fatalf("the judge's approval, %s = %+v, %v; want it granted, as at the merge base", c.name, dec, err)
 			}

@@ -259,12 +259,9 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 
 // readRelease reads every name checked found granted — or, for the proxy, the names behind the
 // airlock alone — in the grant's own name order, and takes the split of each name the airlock
-// holds back. The final auditGrantUsed check repeats authority after every slow
-// read and mint, so neither a stored root nor a token escapes after a policy
-// change. A read that fails after it minted a value for an
-// earlier name, or for this one, hands that value to nobody, so it starts each such value's
-// give-back (giveBack) before it answers the failure; the give-back runs in the background, and a
-// broker that stops first cuts it short and leaves the token to lapse.
+// holds back. Reads and mints run outside transactions; the final audit repeats
+// the complete authority check under the committed policy fence and grant lock.
+// A failed release gives back every token it minted and returns no values.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
@@ -440,6 +437,13 @@ func releasedNames(read []releasedName) []string {
 // end of a claim's pod hands what it held to a live pod of the claim that no other transaction
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
+//
+// The transaction's first read takes the policy head for share and compares it with the set the
+// release captured, needing its shared full validation too (fence): a head that moved while the
+// values were read or minted, or an observation PolicyAgeLimit old, writes no row and answers
+// errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted before it
+// runs again or refuses. Then the stored values are checked against the live policy
+// (recheckStoredSources), whose end of the grant commits in this transaction.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	// All external reads precede row locks. This rechecks minted values as well
 	// as stored roots, including every constituent's actor and revocation.
@@ -447,16 +451,22 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if use.airlock {
 		at = "airlock"
 	}
-	fresh, err := m.checkRelease(ctx, grantID, checked.enrollmentID, at)
+	read, err := m.releaseFacts(ctx, checked.set, grantID, checked.enrollmentID)
 	if err != nil {
 		return err
 	}
+	if len(read.granted) != len(checked.granted) {
+		return ErrGrantNotLive
+	}
 	for i, g := range checked.granted {
-		if i >= len(fresh.granted) || g.name != fresh.granted[i].name || g.profileDigest != fresh.granted[i].profileDigest {
+		if g.name != read.granted[i].name || g.profileDigest != read.granted[i].profileDigest {
 			return ErrGrantNotLive
 		}
 	}
 	fields := use.recorded(checked.reason)
+	if revision := revisionText(checked.set.Head.Revision); revision != "" {
+		fields = append(fields, recordedField{"policy_revision", revision})
+	}
 	detail := make(auditDetail, len(fields))
 	attrs := make([]any, 0, 6+2*len(fields))
 	attrs = append(attrs, "grant", grantID, "request", checked.requestID, "enrollment", checked.enrollmentID)
@@ -464,9 +474,10 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
-	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
-	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
+	// read after the grant's lock must see what a writer the lock waited for committed, where
+	// REPEATABLE READ would fail the lock itself with 40001.
+	tx, err := m.beginFenced(ctx, checked.set, true)
 	if err != nil {
 		return err
 	}
@@ -487,26 +498,24 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err != nil {
 		return err
 	}
-	// Directory membership and policy can change while the grant lock waits.
-	// Reuse the same pure authority pass here, with no external read under
-	// the lock. A permanent refusal is written only after releasing this tx.
-	requester, err := m.requester(ctx, tx, fresh.enr, fresh.facts)
-	if err != nil {
-		return err
-	}
-	if refusal, permanent := grantedAuthorityError(m.Policy.Get(), m.sourceRule(), fresh.granted, fresh.lifetime, requester, true, m.Groups); refusal != nil {
-		if permanent {
-			if err := tx.Rollback(ctx); err != nil {
-				return err
-			}
-			return m.endGrant(ctx, grantID, refusal)
+	// Group standing and withholding can change while the grant lock waits.
+	if read.recheck {
+		own, err := m.requester(ctx, tx, read.enr, read.facts)
+		if err != nil {
+			return err
 		}
-		return refusal
+		read.requester = read.facts.requester(own)
 	}
-	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
+	if _, err := m.checkRelease(ctx, tx, checked.set, read, grantID, checked.enrollmentID, at); err != nil {
+		return tx.finish(ctx, err)
+	}
+	if err := m.recheckStoredSources(ctx, tx, grantID, read.granted); err != nil {
+		return tx.finish(ctx, err)
+	}
+	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.commit(ctx); err != nil {
 		return err
 	}
 	m.logger().Info(ReleasedMessage, attrs...)

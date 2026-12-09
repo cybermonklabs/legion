@@ -131,9 +131,7 @@ func endHold(t *testing.T, m *Machine, requestID string) {
 // person's decision of a judge key's request does first.
 func handOver(t *testing.T, m *Machine, recordID string) {
 	t.Helper()
-	if _, err := m.LogJudged(t.Context(), recordID, judgeModel, map[string]any{"verdict": "deny", "error": "the model did not answer"}); err != nil {
-		t.Fatalf("the hand-over: %v", err)
-	}
+	oldWriterHandOver(t, m, recordID)
 }
 
 // TestWhoDecidesIsTheKeysSetting: the broker reads who decides from the request's keys when it
@@ -204,10 +202,7 @@ func TestTheJudgesGrantBesideAKeyGrantedAtOnceReleasesBoth(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	retag(t, m, policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"))
 	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "AGENT_KEY")
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
-	if err != nil || dec.State != "granted" || dec.GrantID == "" {
-		t.Fatalf("the judge's grant of a judge key beside an agent-tier key = %+v, %v; want it granted", dec, err)
-	}
+	dec := oldWriterGrant(t, m, req)
 	release, err := m.Values(t.Context(), dec.GrantID, enr, ReleaseCall{})
 	if err != nil || releasedValue(release, "DEEL_API_KEY") == "" || releasedValue(release, "AGENT_KEY") == "" {
 		t.Fatalf("Values(the judge's grant) = %+v, %v; want both keys released", release, err)
@@ -341,112 +336,5 @@ func TestAPersonCannotDecideWhileTheJudgeHolds(t *testing.T) {
 		if _, err := m.ApplyDecision(t.Context(), *req.RecordID, approve, fixtureOperator); err != nil {
 			t.Errorf("ApplyDecision(approve=%v) after the hold = %v; want the person's decision made", approve, err)
 		}
-	}
-}
-
-// TestTheJudgeWritesOnlyWhileItHolds: a hold that ended — two minutes with no verdict, or a run
-// that handed the request over — ends the judge's part. Its late grant and its late refusal are
-// both refused, and the request is on its person's list.
-func TestTheJudgeWritesOnlyWhileItHolds(t *testing.T) {
-	t.Parallel()
-	m, enr, key := newJudgeFixture(t)
-	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-	endHold(t, m, req.ID)
-	if _, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, nil); !errors.Is(err, ErrJudgeHoldEnded) {
-		t.Errorf("the judge's late grant = %v; want ErrJudgeHoldEnded", err)
-	}
-	if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, nil, "refused"); !errors.Is(err, ErrJudgeHoldEnded) {
-		t.Errorf("the judge's late refusal = %v; want ErrJudgeHoldEnded", err)
-	}
-	if got := readDecided(t, m, *req.RecordID); got.events != 0 || got.state != "pending" {
-		t.Errorf("the late verdicts left %+v; want the request pending with no event", got)
-	}
-	if !slices.Contains(listedFor(t, m, fixtureOperator), *req.RecordID) {
-		t.Error("a request whose hold ended is not on its person's list; want it there, once")
-	}
-}
-
-// TestHandingOverEndsTheHold: a verdict the judge writes without deciding — a model that did not
-// answer, an answer that does not parse, a read that failed — ends the hold in the same
-// transaction as its row, so the request is on its person's list at once and theirs to decide.
-func TestHandingOverEndsTheHold(t *testing.T) {
-	t.Parallel()
-	m, enr, key := newJudgeFixture(t)
-	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-	if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "error": "the model did not answer"}); err != nil {
-		t.Fatalf("LogJudged: %v", err)
-	}
-	if _, holds := judgeHold(t, m, req.ID); holds {
-		t.Error("the hold is still set after the hand-over; want it cleared")
-	}
-	if got, _ := m.Get(t.Context(), req.ID); got.JudgeDeciding {
-		t.Error("Get still answers JudgeDeciding after the hand-over")
-	}
-	if !slices.Contains(listedFor(t, m, fixtureOperator), *req.RecordID) {
-		t.Error("a request handed over is not on its person's list")
-	}
-	if _, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator); err != nil {
-		t.Errorf("the person's decision after the hand-over = %v; want it made", err)
-	}
-}
-
-// TestTheJudgeRefusesARequestItHolds: the judge's refusal of a request it holds is the request's
-// own denial, written as a person's denial is — one terminal event, the request denied — but under
-// the judge's actor, with no login, and with the sentence its agent reads in the decision's detail.
-// The verdict goes in beside it, in the same transaction, saying nothing was applied.
-func TestTheJudgeRefusesARequestItHolds(t *testing.T) {
-	t.Parallel()
-	m, enr, key := newJudgeFixture(t)
-	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-	const why = "the model judge refused this request: the guidance asks for a post its owner approved. This request will not be granted. Tell whoever gave you this work."
-
-	dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "reason": "no approved post"}, why)
-	if err != nil || dec.State != "denied" {
-		t.Fatalf("DenyJudged = %+v, %v; want the request denied", dec, err)
-	}
-	got := readDecided(t, m, *req.RecordID)
-	judge := record.JudgeActor(judgeModel)
-	if got.events != 1 || got.login != nil || got.actor != judge || got.state != "denied" || got.decidedBy != judge || len(got.approvers) != 0 {
-		t.Errorf("the refusal wrote %+v; want one denied event under %s with no login, the request denied by it and no grant", got, judge)
-	}
-	var detail string
-	if err := m.Store.Pool.QueryRow(t.Context(), `select coalesce(decision_detail,'') from requests where id=$1`, req.ID).Scan(&detail); err != nil {
-		t.Fatalf("read the decision detail: %v", err)
-	}
-	if detail != why {
-		t.Errorf("the request's decision detail is %q; want the refusal's own words, %q", detail, why)
-	}
-	if judged := readJudged(t, m, *req.RecordID); len(judged) != 1 || judged[0].actor != judge || judged[0].applied != "false" {
-		t.Errorf("the request.judged rows are %+v; want one, under the judge, applied false", judged)
-	}
-}
-
-// TestTheJudgeDeniesNothingAPersonDecides: a refusal from the judge is for a request it holds and
-// for no other. A key with no judge tag, and a judge key on a broker that ran no judge, are a
-// person's to decide; the judge's verdict on them is never their end.
-func TestTheJudgeDeniesNothingAPersonDecides(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name    string
-		secret  string
-		noJudge bool
-	}{
-		{"a key with no judge tag", "UNJUDGED_KEY", false},
-		{"a judge key on a broker that ran no judge", "DEEL_API_KEY", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			m, enr, key := newJudgeFixture(t)
-			retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"))
-			if c.noJudge {
-				m.Judge = nil
-			}
-			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, c.secret)
-			if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, nil, "refused"); !errors.Is(err, ErrJudgeHoldEnded) {
-				t.Fatalf("DenyJudged = %v; want ErrJudgeHoldEnded", err)
-			}
-			if got := readDecided(t, m, *req.RecordID); got.events != 0 || got.state != "pending" {
-				t.Errorf("the refused denial left %+v; want the request pending with no event", got)
-			}
-		})
 	}
 }

@@ -944,11 +944,14 @@ func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
 	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
-	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
-	if !errors.Is(err, record.ErrNotApprover) {
+	req := keyedPendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
+	claim := keyClaim(t, m, req, "APP_KEY_ADA")
+	result := JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}
+	dec, err := m.ApplyJudgeKeyResult(t.Context(), claim, result)
+	if !errors.Is(err, record.ErrNotApprover) || dec.GrantID != "" {
 		t.Fatalf("the judge's approval of a profile of a withheld source = %+v, %v; want record.ErrNotApprover", dec, err)
 	}
+	saveRejectedKeyAnswer(t, m, claim, result, err)
 	if got := readDecided(t, m, *req.RecordID); got.events != 0 || got.state != "pending" {
 		t.Fatalf("after the refusal = %+v; want the request untouched and pending", got)
 	}

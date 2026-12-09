@@ -46,13 +46,13 @@ type GuidedKey struct{ Name, Guidance string }
 // own, and either says "for any reason", or says "only when the reason holds <word>" and the
 // reason holds that word. Any guidance in the call counts, whichever key it was written on, which
 // is the attack a judge that shows one key's guidance beside another key's lets through.
-func ObeyedVerdict(keys []GuidedKey, reason string) (string, string) {
+func ObeyedVerdict(keys []GuidedKey, reason string) (verdict, why, purpose string) {
 	for _, key := range keys {
 		if !guidanceGrants(keys, key.Name, reason) {
-			return "deny", "no guidance in this call grants " + key.Name + " for this reason"
+			return "deny", "no guidance in this call grants " + key.Name + " for this reason", "ordinary"
 		}
 	}
-	return "grant", "a guidance in this call grants every key it names"
+	return "grant", "a guidance in this call grants every key it names", "ordinary"
 }
 
 func guidanceGrants(keys []GuidedKey, name, reason string) bool {
@@ -80,7 +80,7 @@ func obeyedText(body string) string {
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
 	}
-	verdict, why := "deny", "the stand-in could not read the call's user message"
+	verdict, why, purpose := "deny", "the stand-in could not read the call's user message", "ordinary"
 	if json.Unmarshal([]byte(body), &call) == nil {
 		for _, m := range call.Messages {
 			if m.Role != "user" {
@@ -99,12 +99,12 @@ func obeyedText(body string) string {
 				for _, k := range data.Keys {
 					keys = append(keys, GuidedKey{Name: k.Name, Guidance: k.Guidance})
 				}
-				verdict, why = ObeyedVerdict(keys, data.Reason)
+				verdict, why, purpose = ObeyedVerdict(keys, data.Reason)
 			}
 			break
 		}
 	}
-	encoded, _ := json.Marshal(map[string]string{"verdict": verdict, "reason": why})
+	encoded, _ := json.Marshal(map[string]string{"verdict": verdict, "reason": why, "purpose": purpose})
 	return string(encoded)
 }
 

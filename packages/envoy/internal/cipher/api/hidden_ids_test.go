@@ -75,12 +75,33 @@ func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*
 // sharedKeyJudged wires a judge to the server's machine and tags SHARED_KEY alone with a judge of
 // sharedKeyJudgeSeconds, as withJudge does without DEEL_API_KEY, which stays testApprover's to
 // approve. Its hook does nothing, so a request for SHARED_KEY is held for the test to decide as the
-// judge (requests.Machine.ApplyJudgeDecision).
+// judge through its durable key claim and result.
 func sharedKeyJudged(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		tagJudge(t, d, "SHARED_KEY", sharedKeyJudgeSeconds, "")
 		d.Machine.Judge = func(requests.PendingRequest) {}
 	}
+}
+
+func keyedSharedGrant(t *testing.T, ts *testServer, id string) requests.KeyDecision {
+	t.Helper()
+	_, shown, err := ts.machine.KeyScope(t.Context(), id, "SHARED_KEY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := ts.machine.ClaimJudgeKey(t.Context(), id, "SHARED_KEY", shown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, err := ts.machine.ApplyJudgeKeyResult(t.Context(), claim, requests.JudgeKeyResult{Model: hiddenJudgeModel, Purpose: "ordinary", Verdict: "grant"})
+	if err != nil || decision.AdmissionError != nil || decision.FinalizeError != nil || decision.GrantID == "" {
+		t.Fatalf("keyed shared grant = %+v, %v", decision, err)
+	}
+	state, err := ts.machine.ReadKeyRequest(t.Context(), id)
+	if err != nil || len(state.Keys) != 1 || state.Keys[0].Approver != record.AnyoneApprover {
+		t.Fatalf("the shared key's approver = %+v, %v; want %s", state.Keys, err, record.AnyoneApprover)
+	}
+	return decision
 }
 
 // askPrivate has a session of testApprover's, on a box of its own, ask for name with privReason
@@ -251,19 +272,13 @@ func TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas(t
 	credID, machineKey := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
 	malloryID, malloryKey := ts.mintLauncherCredential(t, hiddenOutsider, "example-host-devbox-m")
 	// The judge's grant asks Dispatch afresh whether a reader naming no person sees PRIV, which
-	// only a public PRIV allows (requests.Machine.ApplyJudgeDecision).
+	// only a public PRIV allows (requests.Machine.ApplyJudgeKeyResult).
 	access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))
 	held := ts.askPrivate(t, "box-anyone", "SHARED_KEY")
-	judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
-	if err != nil || judged.GrantID == "" {
-		t.Fatalf("the judge's approval of SHARED_KEY while PRIV is public = %+v, %v; want a grant", judged, err)
-	}
+	judged := keyedSharedGrant(t, ts, *held.RecordID)
 	byAnyone := judged.GrantID
-	if got := ts.column(t, `select approver from grants where id=$1`, byAnyone); !slices.Equal(got, []string{record.AnyoneApprover}) {
-		t.Fatalf("the judged grant's approver = %v; want [%s]", got, record.AnyoneApprover)
-	}
 	access.Serve(privDispatch(t))
 	byPerson := ts.approveAs(t, ts.askPrivate(t, "box-person", "DEEL_API_KEY"), testApprover)
 	byMachine := ts.approveAs(t, ts.askPrivate(t, "box-machine", "DEEL_API_KEY"), testApprover)

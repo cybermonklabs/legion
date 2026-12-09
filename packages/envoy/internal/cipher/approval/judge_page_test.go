@@ -36,6 +36,23 @@ func judgeable(t *testing.T, r *rig) {
 	r.machine.Judge = func(requests.PendingRequest) {}
 }
 
+func grantJudgeKey(t *testing.T, r *rig, id string) requests.KeyDecision {
+	t.Helper()
+	_, shown, err := r.machine.KeyScope(t.Context(), id, "TEST_SECRET")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := r.machine.ClaimJudgeKey(t.Context(), id, "TEST_SECRET", shown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, err := r.machine.ApplyJudgeKeyResult(t.Context(), claim, requests.JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decision
+}
+
 // TestThePageNamesTheModelJudgeAsTheDecider: the judge's approval carries no login at all — the
 // person who would otherwise have decided is named nowhere in it — so the page reads the
 // decision's actor and names the judge, and never the record's approver, who decided nothing.
@@ -53,9 +70,7 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 		t.Fatalf("the page offers %s a decision of a record the judge holds: %v", ada, form)
 	}
 
-	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}); err != nil {
-		t.Fatalf("ApplyJudgeDecision: %v", err)
-	}
+	grantJudgeKey(t, r, p.recordID)
 	judge := record.JudgeActor(judgeModel)
 
 	body := b.Page(t, p.recordID).Body
@@ -93,10 +108,10 @@ func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T)
 	// now, so the approval the judge then makes is recorded as the request's denial. The judge
 	// tag stays, so it is the list and not the tag that answers.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, carol, "test-v1"), 900, "grant for the billing job"))
-	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"})
+	applied := grantJudgeKey(t, r, p.recordID)
 	want := "TEST_SECRET: " + policy.ReasonRequesterNotListed
-	if err != nil || applied.State != "denied" || applied.Detail != want {
-		t.Fatalf("the judge's approval after the list dropped the session = %+v, %v; want it denied with the detail %q", applied, err, want)
+	if applied.State != "denied" || applied.Detail != want {
+		t.Fatalf("the judge's approval after the list dropped the session = %+v; want it denied with the detail %q", applied, want)
 	}
 
 	b := r.browser(t)
@@ -164,11 +179,11 @@ func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("sign %s in for the direct decision: %v", ada, err)
 	}
-	if _, err := r.machine.ApplyPageDecision(t.Context(), p.recordID, true, store.BrowserSessionRef{Hash: direct, Login: ada}); !errors.Is(err, requests.ErrJudgeHolds) {
+	if _, err := r.machine.ApplyPageDecision(t.Context(), p.recordID, true, store.BrowserSessionRef{Hash: direct, Login: ada}, shownScope(t, r.machine, p.recordID)); !errors.Is(err, requests.ErrJudgeHolds) {
 		t.Errorf("ApplyPageDecision by %s while the judge holds = %v; want requests.ErrJudgeHolds", ada, err)
 	}
 
-	if _, err := r.machine.LogJudged(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "deny", "error": "the model did not answer"}); err != nil {
+	if _, err := r.machine.HandOverJudgeKeys(t.Context(), p.recordID, []string{"TEST_SECRET"}, "the model did not answer", false); err != nil {
 		t.Fatalf("the hand-over: %v", err)
 	}
 	if form := decisionForm(t, b.Page(t, p.recordID).Body, p.recordID); form == nil {

@@ -165,7 +165,7 @@ func TestJudgeTierLifetimeRoutesMatchOrdinarySelection(t *testing.T) {
 			if row.profile {
 				// A stored-value source's profile is scoped only by Cipher's proxy,
 				// so the profile names a kind of the profiles file.
-				m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), policytest.KindsFile(`{"name":"CAPPED_PROFILE","source":"DEEL_API_KEY","proxy":"example","maxGrant":"10m"}`), fixtureService)
+				m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, policytest.KindsFile(`{"name":"CAPPED_PROFILE","source":"DEEL_API_KEY","proxy":"example","maxGrant":"10m"}`), fixtureService)
 				names = []string{"CAPPED_PROFILE"}
 			}
 			if row.human {
@@ -235,7 +235,7 @@ func TestJudgeTierLifetimeRoutesMatchOrdinarySelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(m, "DEEL_API_KEY"), true, session); !errors.Is(err, ErrGrantRequiresLifetime) {
+		if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "DEEL_API_KEY"), true, session); !errors.Is(err, ErrGrantRequiresLifetime) {
 			t.Fatalf("person cap = %v", err)
 		}
 		after := keyState(t, m, r)
@@ -273,16 +273,10 @@ func TestJudgeHoldSurvivesRestart(t *testing.T) {
 			name = secondJudgeKey
 		}
 		for _, approve := range []bool{true, false} {
-			if _, err := fresh.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(fresh, name), approve, session); !errors.Is(err, ErrJudgeHolds) {
+			if _, err := fresh.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, fresh, r, name), approve, session); !errors.Is(err, ErrJudgeHolds) {
 				t.Fatalf("held person decision = %v", err)
 			}
 		}
-	}
-	if _, err := fresh.ApplyJudgeDecision(t.Context(), *r.RecordID, judgeModel, nil); !errors.Is(err, record.ErrNotApprover) {
-		t.Fatalf("whole-record v2 write = %v", err)
-	}
-	if _, err := fresh.LogJudged(t.Context(), *r.RecordID, judgeModel, nil); !errors.Is(err, record.ErrNotApprover) {
-		t.Fatalf("whole-record v2 handover = %v", err)
 	}
 	if g, e, a := terminalCounts(t, m, r); g != 0 || e != 0 || a != 0 {
 		t.Fatalf("held writes = %d/%d/%d", g, e, a)

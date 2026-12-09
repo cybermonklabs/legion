@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -44,11 +45,38 @@ func scopedPending(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, 
 
 func keyClaim(t *testing.T, m *Machine, r Request, name string) JudgeKeyClaim {
 	t.Helper()
-	c, err := m.ClaimJudgeKey(t.Context(), *r.RecordID, name)
+	c, err := tryKeyClaim(t, m, r, name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
+}
+
+func tryKeyClaim(t *testing.T, m *Machine, r Request, name string) (JudgeKeyClaim, error) {
+	t.Helper()
+	_, shown, err := m.KeyScope(t.Context(), *r.RecordID, name)
+	if err != nil {
+		return JudgeKeyClaim{}, err
+	}
+	return m.ClaimJudgeKey(t.Context(), *r.RecordID, name, shown)
+}
+
+// saveRejectedKeyAnswer is the runner's separate evidence-only recovery step:
+// first resolve the write, then preserve the paid answer without granting it.
+func saveRejectedKeyAnswer(t *testing.T, m *Machine, claim JudgeKeyClaim, result JudgeKeyResult, failure error) KeyDecision {
+	t.Helper()
+	if failure == nil {
+		t.Fatal("the authority write was not refused")
+	}
+	key, err := m.ReadJudgeKeyOutcome(t.Context(), claim)
+	if err != nil || key.Result != "pending" || key.Verdict != "" {
+		t.Fatalf("rolled-back authority readback = %+v,%v", key, err)
+	}
+	out, err := m.SaveJudgeKeyEvidence(t.Context(), claim, result, failure.Error())
+	if err != nil || out.Key.Result != "pending" || out.Key.Error == "" || out.Key.RecordID != "" {
+		t.Fatalf("unapplied paid answer = %+v,%v", out, err)
+	}
+	return out
 }
 
 func keyResult(t *testing.T, m *Machine, c JudgeKeyClaim, word string) KeyDecision {
@@ -79,11 +107,15 @@ func scopedGrant(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, na
 	return r, d.GrantID
 }
 
-func personScopes(m *Machine, names ...string) []PersonKeyScope {
-	set := m.Policy.Get()
+func personScopes(t *testing.T, m *Machine, r Request, names ...string) []PersonKeyScope {
+	t.Helper()
 	scopes := make([]PersonKeyScope, len(names))
 	for i, name := range names {
-		scopes[i] = PersonKeyScope{Name: name, ProfileDigest: set.Secrets[name].ProfileDigest}
+		_, shown, err := m.KeyScope(t.Context(), *r.RecordID, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scopes[i] = PersonKeyScope{Name: name, ScopeDigest: shown.Digest}
 	}
 	return scopes
 }
@@ -117,7 +149,7 @@ func TestJudgeKeyDecisionRaces(t *testing.T) {
 		start := make(chan struct{})
 		done := make(chan error, 2)
 		for range 2 {
-			go func() { <-start; _, err := m.ClaimJudgeKey(t.Context(), *r.RecordID, "DEEL_API_KEY"); done <- err }()
+			go func() { <-start; _, err := tryKeyClaim(t, m, r, "DEEL_API_KEY"); done <- err }()
 		}
 		close(start)
 		successes := 0
@@ -140,7 +172,7 @@ func TestJudgeKeyDecisionRaces(t *testing.T) {
 		keyResult(t, m, keyClaim(t, m, r, secondJudgeKey), "grant")
 		before := keyState(t, m, r)
 		fresh := restartedScoped(m)
-		if _, err := fresh.ClaimJudgeKey(t.Context(), *r.RecordID, c.Name); !errors.Is(err, ErrTerminal) {
+		if _, err := tryKeyClaim(t, fresh, r, c.Name); !errors.Is(err, ErrTerminal) {
 			t.Fatalf("reclaim = %v", err)
 		}
 		after := keyState(t, fresh, r)
@@ -254,7 +286,7 @@ func TestJudgeKeyDecisionRaces(t *testing.T) {
 					}
 				}
 			}
-			if _, err := m.ClaimJudgeKey(t.Context(), *r.RecordID, c.Name); err == nil {
+			if _, err := tryKeyClaim(t, m, r, c.Name); err == nil {
 				t.Fatal("a spent attempt became another model opportunity")
 			}
 		})
@@ -263,9 +295,8 @@ func TestJudgeKeyDecisionRaces(t *testing.T) {
 		m, enr, key := newScopedFixture(t)
 		r := scopedPending(t, m, enr, key, "DEEL_API_KEY")
 		claim := keyClaim(t, m, r, "DEEL_API_KEY")
-		changed := policytest.Judged(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierJudge, "deel-v1"), 900, "ordinary")
-		changed.Tags[policy.TagRequesters] = otherPerson
-		retag(t, m, changed)
+		dispatch := answerFrom(t, m, judgeRows(publicTeam))
+		dispatch.SetDown(true)
 		d, err := m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant", Reason: "the model's ordinary grant"})
 		if err != nil || d.AdmissionError == nil || d.Key.Verdict != "grant" || d.Key.Result != "pending" || d.Key.RecordID != "" || d.GrantID != "" {
 			t.Fatalf("unapplied completed result = %+v,%v", d, err)
@@ -278,8 +309,8 @@ func TestJudgeKeyDecisionRaces(t *testing.T) {
 		if len(rows) != 1 || rows[0].applied != "false" || rows[0].verdict != "grant" {
 			t.Fatalf("unapplied audit = %+v", rows)
 		}
-		delete(changed.Tags, policy.TagRequesters)
-		retag(t, m, changed)
+		dispatch.SetDown(false)
+		m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		if _, err := m.ApplyJudgeKeyResult(t.Context(), claim, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}); !errors.Is(err, ErrTerminal) {
 			t.Fatalf("replayed completed answer = %v", err)
 		}
@@ -290,7 +321,7 @@ func TestJudgeKeyDecisionRaces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(m, "DEEL_API_KEY"), true, session); err != nil || d.GrantID == "" {
+		if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "DEEL_API_KEY"), true, session); err != nil || d.GrantID == "" {
 			t.Fatalf("fresh person decision = %+v,%v", d, err)
 		}
 	})
@@ -438,7 +469,7 @@ func TestJudgeKeyDecisionRaces(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, approve := range []bool{false, true} {
-				if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(m, "DEEL_API_KEY"), approve, session); !errors.Is(err, ErrTerminal) && !errors.Is(err, ErrExpired) {
+				if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "DEEL_API_KEY"), approve, session); !errors.Is(err, ErrTerminal) && !errors.Is(err, ErrExpired) {
 					t.Fatalf("terminal person decision = %v", err)
 				}
 			}
@@ -493,11 +524,12 @@ func TestJudgeKeyDecisionRaces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		scopes := personScopes(t, m, r, secondJudgeKey)
 		start := make(chan struct{})
 		done := make(chan error, 2)
 		go func() {
 			<-start
-			_, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(m, secondJudgeKey), true, session)
+			_, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, scopes, true, session)
 			done <- err
 		}()
 		go func() {
@@ -577,7 +609,7 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(m, "SHARED_KEY"), true, session)
+		d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "SHARED_KEY"), true, session)
 		if err != nil || d.GrantID == "" || d.Key.Actor != record.HumanActor(otherPerson) {
 			t.Fatalf("a different signed-in person's shared approval = %+v,%v", d, err)
 		}
@@ -599,14 +631,14 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(m, secondJudgeKey), true, wrong); !errors.Is(err, record.ErrNotApprover) {
+		if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, secondJudgeKey), true, wrong); !errors.Is(err, record.ErrNotApprover) {
 			t.Fatalf("wrong scoped owner = %v", err)
 		}
 		session, err := m.signInToThePage(t.Context(), otherPerson)
 		if err != nil {
 			t.Fatal(err)
 		}
-		d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(m, secondJudgeKey), true, session)
+		d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, secondJudgeKey), true, session)
 		if err != nil || d.FinalizeError != nil || d.GrantID == "" {
 			t.Fatalf("final = %+v,%v", d, err)
 		}
@@ -727,7 +759,7 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(m, personName), true, session); err != nil || d.GrantID != "" {
+				if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, personName), true, session); err != nil || d.GrantID != "" {
 					t.Fatalf("partial member approval = %+v,%v", d, err)
 				}
 				d := keyResult(t, m, keyClaim(t, m, r, judgeName), "grant")
@@ -744,7 +776,7 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					_, ok, err := m.reuseLiveGrant(t.Context(), enr, []string{"DEEL_API_KEY", "TEAM_KEY"}, new(600), m.Policy.Get(), record.Target{}, projectFacts{}, nil)
+					_, ok, err := m.reuseLiveGrant(t.Context(), enr, []string{"DEEL_API_KEY", "TEAM_KEY"}, new(600), true, m.Policy.Get(), record.Target{}, projectFacts{}, nil)
 					if err != nil {
 						t.Fatal(err)
 					}

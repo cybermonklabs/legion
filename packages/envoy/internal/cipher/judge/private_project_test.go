@@ -26,7 +26,7 @@ func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 			c.machine(machine)
-			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+			New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
 
 			row := theOneRow(t, machine)
 			if got := failedCheck(t, row); got != checkProject {
@@ -60,7 +60,7 @@ func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 // model's grant applied.
 func TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
 
 	applied, logged := machine.rows()
 	if len(applied) != 1 || len(logged) != 0 {

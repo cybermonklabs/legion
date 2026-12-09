@@ -1,4 +1,4 @@
-package store
+package requests
 
 import (
 	"context"
@@ -11,12 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// AppendKeyedRecordTx appends a v2 record and, for a scoped decision or aggregate,
+// appendKeyedRecordTx appends a v2 record and, for a scoped decision or aggregate,
 // its actor event in the caller's transaction. The caller also writes the key,
 // parent, grant and audit changes in that transaction. Nothing activates a
 // per-key request here. Children inherit the parent's enrollment and deadline;
 // their later creation never resets the original request's decision window.
-func AppendKeyedRecordTx(ctx context.Context, tx pgx.Tx, body record.KeyedBody, enrollmentID string, createdAt time.Time, decision *record.TerminalEvent) (string, error) {
+func appendKeyedRecordTx(ctx context.Context, tx pgx.Tx, body record.KeyedBody, enrollmentID string, createdAt time.Time, decision *record.TerminalEvent) (string, error) {
 	canonical, err := body.Canonical()
 	if err != nil {
 		return "", err

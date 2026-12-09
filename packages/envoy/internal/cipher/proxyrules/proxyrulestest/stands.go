@@ -604,7 +604,16 @@ type DispatchIssue struct {
 	Title, Status string
 	// Spec is the markdown of the issue's spec document, and "" is an issue holding no such
 	// document: the text route answers 404 for it, as Dispatch answers an issue with no spec.
-	Spec string
+	Spec       string
+	ArtifactID string
+	Approval   *DispatchApproval
+}
+
+// DispatchApproval is recorded approval of one immutable version, independent of Spec.
+type DispatchApproval struct {
+	State                  string
+	Version, LatestVersion int
+	By, Text               string
 }
 
 // DispatchAsk is one ask a DispatchStand holds, as the judge's third read answers it.
@@ -634,49 +643,72 @@ type DispatchOptions struct {
 	Asks []DispatchAsk
 }
 
-// DispatchStand is the three reads the broker's model judge makes of Dispatch: GET
-// /api/v1/issues/{key}, which answers the issue, GET
-// /api/v1/issues/{key}/artifacts/spec/text, which answers that issue's spec document, and GET
-// /api/v1/asks/{id}, which answers one ask of an issue. It answers all three from a fixture,
+// DispatchStand is the four reads the broker's model judge makes of Dispatch: GET
+// /api/v1/issues/{key}, which answers the issue and its primary spec's recorded approval, GET
+// /api/v1/issues/{key}/artifacts/spec/text, which answers that issue's live spec document, GET
+// /api/v1/artifacts/{id}/versions/{n}, which answers the approved immutable version, and GET
+// /api/v1/asks/{id}, which answers one ask of an issue. It answers all four from a fixture,
 // since a Dispatch of its own would want Postgres and a sign-in, and it keeps the one thing of
 // the real API a fixture could quietly lose: a request carrying no bearer is refused 401 before
 // any route is read (api.requireAuthenticated), so a caller that presented no token reads that
 // refusal rather than an issue.
 //
 // Each answer carries the fields of the real one that a reader of those routes reads — key,
-// title and status of api.getIssue's issue, the markdown of api.getArtifactText's document, and
-// the id, issue, state, question, options and answer of api.getAsk's ask — and none of the
-// artifacts, children, open asks, progress, replies, edits and followers those reads also
-// answer: a caller that needs one of those is reading a route this stand does not stand in for.
+// title, status and the primary artifact's approval of api.getIssue's issue, the markdown of
+// api.getArtifactText's document and of the version route's version, and the id, issue, state,
+// question, options and answer of api.getAsk's ask — and none of the children, open asks,
+// progress, replies, edits and followers those reads also answer: a caller that needs one of
+// those is reading a route this stand does not stand in for.
 type DispatchStand struct {
-	issues map[string]DispatchIssue
-	asks   map[string]DispatchAsk
+	issues   map[string]DispatchIssue
+	asks     map[string]DispatchAsk
+	versions map[string]DispatchIssue
 }
 
 // NewDispatchStand builds one. Install it with Service.AnswerWith(stand.Answer).
 func NewDispatchStand(o DispatchOptions) *DispatchStand {
 	issues := make(map[string]DispatchIssue, len(o.Issues))
+	versions := make(map[string]DispatchIssue)
 	for _, issue := range o.Issues {
 		issues[issue.Key] = issue
+		if issue.Approval != nil && issue.Approval.Version > 0 {
+			versions[issue.ArtifactID+"/versions/"+fmt.Sprint(issue.Approval.Version)] = issue
+		}
 	}
 	asks := make(map[string]DispatchAsk, len(o.Asks))
 	for _, ask := range o.Asks {
 		asks[ask.ID] = ask
 	}
-	return &DispatchStand{issues: issues, asks: asks}
+	return &DispatchStand{issues: issues, asks: asks, versions: versions}
 }
 
-// Answer is Dispatch's answer to the three reads, and false for every other request, which
-// leaves the service its own body: a caller that asked for a route this stand does not serve has
-// not asked Dispatch anything.
+// Answer is Dispatch's answer to the four reads. Every other request is answered 404 NOT_FOUND,
+// as Dispatch answers a route it does not serve, so a reader that asks for a route this stand
+// does not serve fails rather than reading the service's default body.
 func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	name, kind, ok := dispatchRoute(seen)
+	if rest, version := strings.CutPrefix(seen.Path, "/api/v1/artifacts/"); version && seen.Method == http.MethodGet {
+		name, kind, ok = rest, dispatchVersionRoute, true
+	}
 	if !ok {
-		return false
+		dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch serves no such route")
+		return true
 	}
 	token, bearer := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")
 	if !bearer || token == "" {
 		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch takes a bearer token")
+		return true
+	}
+	if kind == dispatchVersionRoute {
+		issue, held := d.versions[name]
+		if !held {
+			dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch holds no such artifact version")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"markdown": issue.Approval.Text, "number": issue.Approval.Version,
+				"named": true, "summary": "approved fixture", "authors": []any{map[string]any{"kind": "user", "id": issue.Approval.By}},
+				"created_at": "2026-01-01T00:00:00Z", "size": len(issue.Approval.Text), "sha256": "fixture-content-hash"})
+		}
 		return true
 	}
 	if kind == dispatchAskRoute {
@@ -702,9 +734,17 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		})
 	default:
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"key": issue.Key, "title": issue.Title, "status": issue.Status,
-		})
+		body := map[string]any{"key": issue.Key, "title": issue.Title, "status": issue.Status}
+		if issue.Approval != nil {
+			approval := map[string]any{"state": issue.Approval.State, "latest_version": issue.Approval.LatestVersion}
+			if issue.Approval.Version > 0 {
+				approval["version"], approval["kind"] = issue.Approval.Version, "person"
+				approval["by"] = map[string]any{"kind": "user", "id": issue.Approval.By, "proven": true}
+			}
+			body["primary_artifact_id"] = issue.ArtifactID
+			body["artifacts"] = []any{map[string]any{"id": issue.ArtifactID, "primary": true, "kind": "doc", "slug": "spec", "approval": approval}}
+		}
+		_ = json.NewEncoder(w).Encode(body)
 	}
 	return true
 }
@@ -733,11 +773,13 @@ func askBody(ask DispatchAsk) map[string]any {
 	return body
 }
 
-// The three routes this stand serves, which dispatchRoute tells apart.
+// The four routes this stand serves. dispatchRoute tells the first three apart; Answer reads the
+// artifact version route itself.
 const (
 	dispatchIssueRoute = iota
 	dispatchSpecRoute
 	dispatchAskRoute
+	dispatchVersionRoute
 )
 
 // dispatchRoute reads which of the three routes a request is and the issue key or ask id it

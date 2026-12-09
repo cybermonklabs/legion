@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -109,6 +109,11 @@ func TestJudgeTierAuthorityChangedDuringMintReleasesNothing(t *testing.T) {
 			})
 		}
 	}
+	// The final check runs in a fenced transaction that holds the policy head for share while it
+	// waits on the grant (fence): a revision commits only once that release commits or rolls
+	// back. An authority change made while the final check waits therefore lands after the
+	// release, which releases under the head it fenced, still the committed one; the next release
+	// reads the change and refuses, giving back whatever it minted. A guidance change ends nothing.
 	for _, proxy := range []bool{false, true} {
 		for _, change := range []string{"guidance-control", "tier", "cap"} {
 			t.Run(fmt.Sprintf("final-lock/proxy-%v/%s", proxy, change), func(t *testing.T) {
@@ -117,11 +122,28 @@ func TestJudgeTierAuthorityChangedDuringMintReleasesNothing(t *testing.T) {
 				retag(t, m, secret)
 				m.Judge = func(PendingRequest) {}
 				_, grant := scopedGrant(t, m, enr, key, "LOGIN_KEY")
+				var mints, backs atomic.Int32
 				m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+					mints.Add(1)
 					return secrets.Minted{Value: "held-mint-token"}, nil
 				}}
-				back := make(chan struct{}, 1)
-				m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(context.Context, string, string, string) { back <- struct{}{} }}
+				m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(context.Context, string, string, string) { backs.Add(1) }}
+				type answer struct {
+					values int
+					err    error
+				}
+				release := func() answer {
+					if proxy {
+						v, _, err := m.AirlockValues(t.Context(), grant)
+						return answer{len(v), err}
+					}
+					v, err := m.Values(t.Context(), grant, enr, ReleaseCall{})
+					n := len(v.Values)
+					if v.Airlock != nil {
+						n += len(v.Airlock.Names)
+					}
+					return answer{n, err}
+				}
 				writer, err := m.Store.Pool.Begin(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -130,26 +152,15 @@ func TestJudgeTierAuthorityChangedDuringMintReleasesNothing(t *testing.T) {
 				if _, err := writer.Exec(t.Context(), `select 1 from grants where id=$1 for no key update`, grant); err != nil {
 					t.Fatal(err)
 				}
-				type answer struct {
-					values int
-					err    error
-				}
 				done := make(chan answer, 1)
 				begun := make(chan uint32, 1)
-				m.testReleaseTxStarted = func(pid uint32) { begun <- pid }
-				go func() {
-					if proxy {
-						v, _, err := m.AirlockValues(t.Context(), grant)
-						done <- answer{len(v), err}
-						return
+				m.testReleaseTxStarted = func(pid uint32) {
+					select {
+					case begun <- pid:
+					default:
 					}
-					v, err := m.Values(t.Context(), grant, enr, ReleaseCall{})
-					n := len(v.Values)
-					if v.Airlock != nil {
-						n += len(v.Airlock.Names)
-					}
-					done <- answer{n, err}
-				}()
+				}
+				go func() { done <- release() }()
 				backend := testwait.Receive(t, "the release's own final-check backend", begun)
 				testwait.Until(t, "the final release check to wait on the grant", func() (struct{}, bool) {
 					return struct{}{}, slices.Contains(storetest.LockWaitersBehind(t, m.Store.Pool, writer.Conn().PgConn().PID()), int32(backend))
@@ -162,25 +173,42 @@ func TestJudgeTierAuthorityChangedDuringMintReleasesNothing(t *testing.T) {
 				case "cap":
 					secret.Tags[policy.TagMaxGrant] = "1s"
 				}
-				retag(t, m, secret)
+				fixtureStore(m).Put(secret)
+				committed := make(chan error, 1)
+				go func() { committed <- m.Policy.Refresh(context.Background()) }()
+				testwait.Until(t, "the policy change to wait behind the release's fence", func() (int, bool) {
+					n := len(storetest.LockWaitersBehind(t, m.Store.Pool, backend))
+					return n, n > 0
+				})
+				select {
+				case err := <-committed:
+					t.Fatalf("the policy change committed under the release's fenced head: %v", err)
+				default:
+				}
 				if err := writer.Commit(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				got := testwait.Receive(t, "the final release result", done)
+				first := testwait.Receive(t, "the release the policy change waited behind", done)
+				if first.err != nil || first.values != 1 {
+					t.Fatalf("the release whose fence held the head = %+v; want its value, under the head it fenced", first)
+				}
+				if err := testwait.Receive(t, "the policy change after the release", committed); err != nil {
+					t.Fatalf("policy refresh: %v", err)
+				}
+				used, mintedBefore, backsBefore := len(grantUsedDetails(t, m, grant)), mints.Load(), backs.Load()
+				next := release()
 				if change == "guidance-control" {
-					if got.err != nil || got.values != 1 {
-						t.Fatalf("guidance change while waiting = %+v", got)
+					if next.err != nil || next.values != 1 {
+						t.Fatalf("release after a guidance change = %+v", next)
 					}
-				} else {
-					if got.err == nil || got.values != 0 || len(grantUsedDetails(t, m, grant)) != 0 {
-						t.Fatalf("authority changed while the final check waited = %+v", got)
-					}
-					m.givingBack.Wait()
-					select {
-					case <-back:
-					default:
-						t.Fatal("the final lock refusal did not give back its minted value")
-					}
+					return
+				}
+				if next.err == nil || next.values != 0 || len(grantUsedDetails(t, m, grant)) != used {
+					t.Fatalf("release after the authority change = %+v", next)
+				}
+				m.givingBack.Wait()
+				if minted, given := mints.Load()-mintedBefore, backs.Load()-backsBefore; minted != given {
+					t.Fatalf("the refused release minted %d values and gave back %d", minted, given)
 				}
 			})
 		}
@@ -229,7 +257,7 @@ func TestAJudgedGrantEndsWhenAnUnservedKeyPrecedesAKeyWhoseJudgeTagIsTakenOff(t 
 						if err != nil {
 							t.Fatal(err)
 						}
-						if _, ok, err := m.reuseLiveGrant(t.Context(), e, []string{"DEEL_API_KEY", secondJudgeKey}, new(600), m.Policy.Get(), record.Target{}, projectFacts{}, nil); err != nil || ok {
+						if _, ok, err := m.reuseLiveGrant(t.Context(), e, []string{"DEEL_API_KEY", secondJudgeKey}, new(600), true, m.Policy.Get(), record.Target{}, projectFacts{}, nil); err != nil || ok {
 							t.Fatalf("reuse = %v,%v", ok, err)
 						}
 					}
@@ -254,11 +282,17 @@ func TestJudgeKeySourceMovesPreserveBoundAuthority(t *testing.T) {
 	local := memory.New(secret)
 	file := policytest.KindsFile(`{"name":"DEEL_API_KEY","proxy":"example"}`)
 	load := func(prefix string) *policy.Current {
-		cur, err := policy.NewCurrent(t.Context(), policy.Loader{Store: resourceNamed{local}, Prefix: prefix, Profiles: policytest.Profiles(t, file, fixtureService)}, time.Hour)
-		if err != nil {
-			t.Fatal(err)
+		// The descriptor names the same two source prefixes as the machine's move rule.
+		// An explicit provider keeps policytest.Bind from replacing them with memory: forms.
+		loader := policytest.Loader(resourceNamed{local}, fixtureService)
+		loader.Configuration.StoreProvider = memory.Name
+		loader.Configuration.Prefix, loader.Configuration.SourcePrefix = prefix, prefix
+		loader.Configuration.SecondSourcePrefix = movedSecond
+		if prefix == movedSecond {
+			loader.Configuration.SecondSourcePrefix = movedConfigured
 		}
-		return cur
+		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, m.Policy, file), fixtureService)
+		return policytest.Bound(t, loader, m.Store, m.clock())
 	}
 	m.Secrets = resourceNamed{local}
 	m.Policy = load(movedSecond)
@@ -315,8 +349,18 @@ func TestJudgeKeySourceMovesPreserveBoundAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.SecondSourcePrefix = ""
-	if d, err := m.ApplyJudgeKeyResult(t.Context(), earlyClaim, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}); err != nil || d.AdmissionError == nil || d.GrantID != "" || d.Key.Result != "pending" {
+	// An early removal of the second prefix fails closed (dispatch://INFRA-7994/comment/e3e893a5-da78-410c-aa5a-3b900f5b8992):
+	// the fenced admission refuses the old binding as a moved source and rolls its transaction
+	// back, as every in-transaction admission refusal does. The runner's evidence recovery then
+	// keeps the paid answer unapplied and the claim spent.
+	earlyAnswer := JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"}
+	if d, err := m.ApplyJudgeKeyResult(t.Context(), earlyClaim, earlyAnswer); !errors.Is(err, ErrGrantNotLive) || !errors.Is(err, errSourceMoved) || d.GrantID != "" || d.Key.Result == "granted" {
 		t.Fatalf("early prefix removal finalized old authority: %+v,%v", d, err)
+	} else {
+		saveRejectedKeyAnswer(t, m, earlyClaim, earlyAnswer, err)
+	}
+	if got := keyState(t, m, early); got.State != "pending" || got.AggregateRecordID != "" || got.Keys[0].Result != "pending" || got.Keys[0].Verdict != "grant" {
+		t.Fatalf("early prefix removal left %+v; want the paid answer kept unapplied and no aggregate", got)
 	}
 	if _, err := m.AirlockConnection(t.Context(), password); err == nil {
 		t.Fatal("early prefix removal kept cached proxy authority")
@@ -341,7 +385,7 @@ func TestJudgeKeySourceMovesPreserveBoundAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := m.ApplyPersonKeyDecision(t.Context(), *early.RecordID, personScopes(m, "DEEL_API_KEY"), true, session)
+	d, err := m.ApplyPersonKeyDecision(t.Context(), *early.RecordID, personScopes(t, m, early, "DEEL_API_KEY"), true, session)
 	if err != nil || d.FinalizeError != nil || d.GrantID == "" {
 		t.Fatalf("person's original pending binding = %+v,%v", d, err)
 	}

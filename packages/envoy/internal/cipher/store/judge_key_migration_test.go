@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -16,7 +18,7 @@ import (
 
 func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 	ctx := context.Background()
-	tx, apply := migrationSchema(t, "judge_key_upgrade", 58)
+	tx, apply := migrationSchema(t, "judge_key_upgrade", 59)
 	var now time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		t.Fatal(err)
@@ -141,12 +143,17 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 		}
 		c.fixture = seed("pending", record.AnyoneApprover, "", judged, c.name, c.hold, true, record.Target{})
 		if c.actor == "broker:signin-off" {
-			ended, err := EndPendingRequests(ctx, tx, RequestByID, c.fixture.id, RequestEnd{
-				State: "denied", Actor: c.actor, DecidedBy: &c.actor, DecidedAt: &now,
-				Detail: "a person must approve it, and this broker signs nobody in (BROKER_SIGNIN=off)",
-			})
-			if err != nil || len(ended) != 1 {
-				t.Fatalf("%s: sign-in-off denial = %+v, %v", c.name, ended, err)
+			// Historical sign-in-off writer: explicit fixture SQL, not a second
+			// production pending-record writer or an import cycle into requests.
+			detail := "a person must approve it, and this broker signs nobody in (BROKER_SIGNIN=off)"
+			if _, err := tx.Exec(ctx, `update requests set state='denied',decided_by=$2,decided_at=$3,decision_detail=$4 where id=$1`, c.fixture.id, c.actor, now, detail); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `insert into credential_request_events(record_id,event,actor,at,detail) values($1,'denied',$2,$3,$4)`, c.fixture.body.ID(), c.actor, now, detail); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `insert into audit(kind,enrollment_id,request_id,actor,detail) values('request.denied',$1,$2,$3,$4)`, enrollment, c.fixture.id, c.actor, map[string]any{"record_id": c.fixture.body.ID(), "detail": detail}); err != nil {
+				t.Fatal(err)
 			}
 			continue
 		}
@@ -208,7 +215,7 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 		var raw string
 		err := tx.QueryRow(ctx, `select jsonb_build_object(
 			'requests',(select jsonb_agg(to_jsonb(r)-array['decision_mode','aggregate_record_id'] order by r.id) from requests r),
-			'secrets',(select jsonb_agg(to_jsonb(s)-array['key_approver','key_lifetime_seconds','key_controller','key_result','model_attempt','model_attempt_id','model_attempted_at','key_actor','key_decided_at','judge_purpose','judge_model','judge_verdict','judge_reason','judge_error','decision_record_id','key_notify','handed_over_at','handover_reason','key_revoked_at','key_revoked_by'] order by s.request_id,s.name) from request_secrets s),
+			'secrets',(select jsonb_agg(to_jsonb(s)-array['key_approver','key_lifetime_seconds','key_controller','key_result','model_attempt','model_attempt_id','model_attempted_at','model_scope_digest','model_policy_revision','key_scope_digest','key_policy_revision','key_actor','key_decided_at','judge_purpose','judge_model','judge_verdict','judge_reason','judge_error','decision_record_id','key_notify','handed_over_at','handover_reason','key_revoked_at','key_revoked_by'] order by s.request_id,s.name) from request_secrets s),
 			'records',(select jsonb_agg(to_jsonb(cr) order by cr.id) from credential_requests cr),
 			'events',(select jsonb_agg(to_jsonb(ev) order by ev.id) from credential_request_events ev),
 			'grants',(select jsonb_agg(to_jsonb(g) order by g.id) from grants g),
@@ -219,11 +226,15 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 		return raw
 	}
 	before := snapshot()
-	apply("0058_judge_key_records.up.sql")
+	apply("0059_judge_key_records.up.sql")
 	if after := snapshot(); after != before {
 		t.Fatal("migration changed existing authority or history")
 	}
 	checkLegacyGrants()
+	var invented int
+	if err := tx.QueryRow(ctx, `select count(*) from request_secrets where model_scope_digest is not null or model_policy_revision is not null or key_scope_digest is not null or key_policy_revision is not null`).Scan(&invented); err != nil || invented != 0 {
+		t.Fatalf("migration invented historical scope or revision evidence: %d,%v", invented, err)
+	}
 	type projected struct {
 		Approver                                                             string
 		Lifetime                                                             int
@@ -318,7 +329,7 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 	}
 	for _, f := range automaticFixtures {
 		var empty bool
-		if err := tx.QueryRow(ctx, `select num_nonnulls(key_approver,key_lifetime_seconds,key_controller,key_result,model_attempt,model_attempt_id,model_attempted_at,key_actor,key_decided_at,judge_purpose,judge_model,judge_verdict,judge_reason,judge_error,decision_record_id,key_notify,handed_over_at,handover_reason,key_revoked_at,key_revoked_by)=0 from request_secrets where request_id=$1 and name='AUTO_TOKEN'`, f.id).Scan(&empty); err != nil || !empty {
+		if err := tx.QueryRow(ctx, `select num_nonnulls(key_approver,key_lifetime_seconds,key_controller,key_result,model_attempt,model_attempt_id,model_attempted_at,model_scope_digest,model_policy_revision,key_scope_digest,key_policy_revision,key_actor,key_decided_at,judge_purpose,judge_model,judge_verdict,judge_reason,judge_error,decision_record_id,key_notify,handed_over_at,handover_reason,key_revoked_at,key_revoked_by)=0 from request_secrets where request_id=$1 and name='AUTO_TOKEN'`, f.id).Scan(&empty); err != nil || !empty {
 			t.Fatalf("automatic companion gained approval fields: %v %v", empty, err)
 		}
 	}
@@ -398,6 +409,8 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 			{"automatic-approval-fields", `insert into request_secrets (request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result) values ($1,'AUTO_HAS_APPROVER','automatic','memory:auto','invented@example.com',600,'judge','pending')`, "request_secrets_key_applicable", []any{held.id}},
 			{"aggregate-is-not-owner", `insert into request_secrets (request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result) values ($1,'FAKE_OWNER','approval','memory:key','broker:per-key',600,'judge','pending')`, "request_secrets_key_applicable", []any{held.id}},
 			{"orphan-attempt-id", `insert into request_secrets (request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result,model_attempt_id,model_attempted_at) values ($1,'ORPHAN_ATTEMPT','approval','memory:key','owner@example.com',600,'judge','pending',$2,now())`, "request_secrets_key_attempt", []any{held.id, uuid.NewString()}},
+			{"orphan-model-scope", `insert into request_secrets(request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result,model_scope_digest) values($1,'ORPHAN_SCOPE','approval','memory:key','owner@example.com',600,'judge','pending',$2)`, "request_secrets_model_scope", []any{held.id, strings.Repeat("0", 64)}},
+			{"unfenced-decision-scope", `insert into request_secrets(request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result,key_scope_digest) values($1,'UNFENCED_SCOPE','approval','memory:key','owner@example.com',600,'judge','pending',$2)`, "request_secrets_decision_scope", []any{held.id, strings.Repeat("0", 64)}},
 			{"reserved-purpose-grants-nothing", `insert into request_secrets (request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result,model_attempt,model_attempt_id,model_attempted_at,key_actor,key_decided_at,decision_record_id,judge_model,judge_verdict,judge_purpose) values ($1,'RESERVED','approval','memory:key','owner@example.com',600,'judge','granted','claimed',$2,now(),'judge:model',now(),$3,'model','grant','seed-approval')`, "request_secrets_judge_grant", []any{held.id, uuid.NewString(), granted.body.ID()}},
 		} {
 			var pgErr *pgconn.PgError
@@ -468,27 +481,18 @@ func testKeyRecordStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	parentID, err := AppendKeyedRecordTx(ctx, tx, record.KeyedBody{Mode: "request", Request: &parent}, enrollment, now, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	parentID := insertKeyedMigrationRecord(t, tx, record.KeyedBody{Mode: "request", Request: &parent}, enrollment, now, parent.ExpiresAt, parent.Approver, nil)
 	if _, err := tx.Exec(ctx, `insert into requests (id,enrollment_id,reason,state,rules_version,lifetime_seconds,record_id,decision_mode,pending_expires_at) values ($1,$2,'read data','pending','version',600,$3,'per-key',$4)`, requestID, enrollment, parentID, parent.ExpiresAt); err != nil {
 		t.Fatal(err)
 	}
 	scoped := record.ScopedKey{Request: signed, Parent: parentID, Name: "JUDGE_KEY", Approver: "owner@example.com", LifetimeSeconds: 600, Authority: authority}
-	childID, err := AppendKeyedRecordTx(ctx, tx, record.KeyedBody{Mode: "scoped-key", Scoped: &scoped}, enrollment, now.Add(6*time.Hour), &record.TerminalEvent{Event: "approved", Actor: record.JudgeActor("model")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	childID := insertKeyedMigrationRecord(t, tx, record.KeyedBody{Mode: "scoped-key", Scoped: &scoped}, enrollment, now.Add(6*time.Hour), parent.ExpiresAt, scoped.Approver, &record.TerminalEvent{Event: "approved", Actor: record.JudgeActor("model")})
 	if _, err := tx.Exec(ctx, `insert into request_secrets (request_id,name,decision,source,airlock_digest,key_approver,key_lifetime_seconds,key_controller,key_result,model_attempt,model_attempt_id,model_attempted_at,key_actor,key_decided_at,judge_purpose,judge_model,judge_verdict,judge_reason,decision_record_id)
 		values ($1,'JUDGE_KEY','approval',$2,$3,'owner@example.com',600,'judge','granted','claimed',$4,$5,'judge:model',$6,'ordinary','model','grant','safe request',$7)`, requestID, authority.Source, authority.ProfileDigest, uuid.NewString(), now, now.Add(6*time.Hour), childID); err != nil {
 		t.Fatal(err)
 	}
 	aggregate := record.Aggregate{Request: signed, Parent: parentID, Approver: record.AggregateApprover, LifetimeSeconds: 600, Keys: []record.ScopedReference{{Name: "JUDGE_KEY", RecordID: childID}}}
-	aggregateID, err := AppendKeyedRecordTx(ctx, tx, record.KeyedBody{Mode: "aggregate", Aggregate: &aggregate}, enrollment, now.Add(6*time.Hour+time.Minute), &record.TerminalEvent{Event: "approved", Actor: record.AggregateActor})
-	if err != nil {
-		t.Fatal(err)
-	}
+	aggregateID := insertKeyedMigrationRecord(t, tx, record.KeyedBody{Mode: "aggregate", Aggregate: &aggregate}, enrollment, now.Add(6*time.Hour+time.Minute), parent.ExpiresAt, aggregate.Approver, &record.TerminalEvent{Event: "approved", Actor: record.AggregateActor})
 	if _, err := tx.Exec(ctx, `update requests set state='granted',aggregate_record_id=$2 where id=$1`, requestID, aggregateID); err != nil {
 		t.Fatal(err)
 	}
@@ -524,4 +528,21 @@ func mustKeyedCanonical(t *testing.T, body record.KeyedBody) string {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+// These are stored-record fixtures, not another production record writer.
+func insertKeyedMigrationRecord(t *testing.T, tx pgx.Tx, body record.KeyedBody, enrollment string, at, expiry time.Time, approver string, decision *record.TerminalEvent) string {
+	t.Helper()
+	raw := mustKeyedCanonical(t, body)
+	digest := sha256.Sum256([]byte(raw))
+	id := hex.EncodeToString(digest[:])
+	if _, err := tx.Exec(t.Context(), `insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at) values($1,$2,'agent_secret',$3,$4,$5,$6)`, id, raw, approver, enrollment, at, expiry); err != nil {
+		t.Fatal(err)
+	}
+	if decision != nil {
+		if _, err := tx.Exec(t.Context(), `insert into credential_request_events(record_id,event,login,actor,at) values($1,$2,$3,$4,$5)`, id, decision.Event, nullableString(decision.Login), decision.Actor, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
 }

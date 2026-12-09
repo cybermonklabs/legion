@@ -3,7 +3,6 @@ package requests
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -42,13 +41,9 @@ func TestJudgeAndPersonWithheldAuthorization(t *testing.T) {
 					load := func(cap string) {
 						loader := policytest.Loader(fixtureStore(m), fixtureService)
 						loader.Groups = directory
-						loader.ProjectChecks = true
-						loader.Profiles = policytest.Profiles(t, file(cap), fixtureService)
-						cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-						if err != nil {
-							t.Fatal(err)
-						}
-						m.Policy = cur
+						loader.Configuration.ProjectChecks = true
+						loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, m.Policy, file(cap)), fixtureService)
+						m.Policy = policytest.Bound(t, loader, m.Store, m.clock())
 					}
 					load("15m")
 					dispatch := answerFrom(t, m, judgeRows(publicTeam))
@@ -160,15 +155,18 @@ func TestJudgeAndPersonWithheldAuthorization(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					printed := personScopes(m, name)
+					var printed []PersonKeyScope
+					if mode == "per-key" {
+						printed = personScopes(t, m, r, name)
+					}
 					decide := func() (KeyDecision, error) {
 						if mode == "legacy" {
 							var d Decision
 							var e error
 							if person {
-								d, e = m.ApplyPageDecision(t.Context(), *r.RecordID, true, session)
+								d, e = m.ApplyPageDecision(t.Context(), *r.RecordID, true, session, m.scopeForDecision(t.Context(), *r.RecordID))
 							} else {
-								d, e = m.ApplyJudgeDecision(t.Context(), *r.RecordID, judgeModel, nil)
+								_, e = tryKeyClaim(t, m, r, name)
 							}
 							return KeyDecision{Decision: d}, e
 						}
@@ -181,7 +179,7 @@ func TestJudgeAndPersonWithheldAuthorization(t *testing.T) {
 						mutate()
 					}
 					d, err := decide()
-					allowed := condition == "guidance-control" || condition == "profile-authority" && (stage == "before-create" || stage == "before-result" && !person) || condition == "tier-removed" && stage == "before-create" && person || condition == "withheld-source" && person
+					allowed := condition == "guidance-control" || condition == "profile-authority" && stage == "before-create" || condition == "tier-removed" && stage == "before-create" && person || condition == "withheld-source" && person
 					if stage == "before-use" {
 						if err != nil || d.GrantID == "" || d.FinalizeError != nil {
 							t.Fatalf("positive grant prerequisite = %+v,%v", d, err)
@@ -197,7 +195,7 @@ func TestJudgeAndPersonWithheldAuthorization(t *testing.T) {
 						_, _, airErr := m.AirlockValues(t.Context(), d.GrantID)
 						_, proxyErr := m.AirlockConnection(t.Context(), initial.Airlock.ProxyPassword)
 						erow, _ := m.readRowFacts(t.Context(), decisionKey, *r.RecordID)
-						_, ok, reuseErr := m.reuseLiveGrant(t.Context(), erow.holder, []string{name}, new(600), m.Policy.Get(), record.Target{}, projectFacts{}, nil)
+						_, ok, reuseErr := m.reuseLiveGrant(t.Context(), erow.holder, []string{name}, new(600), true, m.Policy.Get(), record.Target{}, projectFacts{}, nil)
 						if allowed {
 							if e != nil || airErr != nil || proxyErr != nil || reuseErr != nil || !ok || v.Airlock == nil {
 								t.Fatalf("valid authority stopped: %v/%v/%v/%v, reuse=%v", e, airErr, proxyErr, reuseErr, ok)

@@ -1,19 +1,27 @@
-# requests-judge-tag-end-skipped: a release whose chain check finds that a key's judge tier no
-# longer admits the judge's grant (the tier taken off, or the max-grant lowered below its
-# lifetime) refuses the grant and never ends it, so restoring the tier revives a grant the change
-# stopped admitting. Applied with patch -p1 from a copy; its tests need the Postgres
-# BROKER_TEST_DATABASE_URL names.
+# requests-judge-tag-end-skipped: a release or reuse refuses a judged grant after
+# its tier is removed or its max-grant lowered, but fails to end it permanently.
+# Restoring the metadata can then revive authority that was already refused.
 # must fail: TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood
 
 --- a/packages/envoy/internal/cipher/requests/machine_read.go
 +++ b/packages/envoy/internal/cipher/requests/machine_read.go
-@@ -342,7 +342,8 @@
- 		return recordID, m.endGrant(ctx, grantID, judgedAdminSecret(refusal.Name))
- 	}
- 	m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", err.Error())
--	if keyed || tagRefusal {
-+	// MUTANT: a judged grant its judge tier no longer admits is refused and never ended.
-+	if keyed {
- 		if ended := m.endGrant(ctx, grantID, fmt.Errorf("%w: %s", ErrGrantNotLive, err)); !errors.Is(ended, ErrGrantNotLive) {
- 			return recordID, ended
+@@ -450,7 +450,7 @@
+ 			return noLongerServed(name)
  		}
+ 		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", chain.recordID, "enrollment", enrollmentID, "at", at, "reason", chainErr.Error())
+-		if chain.keyed {
++		if chain.keyed && !errors.As(chainErr, new(record.JudgeTagRefusal)) {
+ 			if ended := m.endGrant(ctx, tx, grantID, fmt.Errorf("%w: %s", ErrGrantNotLive, chainErr)); !errors.Is(ended, ErrGrantNotLive) {
+ 				return ended
+ 			}
+@@ -484,9 +484,6 @@
+ 	if !errors.As(chainErr, &refusal) {
+ 		return nil
+ 	}
+-	reason := fmt.Errorf("%w: %s's judge tag no longer admits this grant the model judge made: %s", ErrGrantNotLive, refusal.Name, refusal.Error())
+-	if err := m.endGrant(ctx, tx, grantID, reason); !errors.Is(err, ErrGrantNotLive) {
+-		return err
+-	}
++	// MUTANT: refuse without ending the judged grant.
+ 	return nil
+ }

@@ -118,10 +118,10 @@ func frozenReachAllowed(set *policy.Set, g requestedSecret, actor string) error 
 
 // checkGrantedAuthority examines every name against one snapshot. Permanent
 // loss wins over temporary absence or stale requester groups, in either order.
-func (m *Machine) checkGrantedAuthority(ctx context.Context, grantID string, set *policy.Set, granted []requestedSecret, lifetime *int, requester policy.Requester, recheck bool) error {
+func (m *Machine) checkGrantedAuthority(ctx context.Context, tx *fencedTx, grantID string, set *policy.Set, granted []requestedSecret, lifetime *int, requester policy.Requester, recheck bool) error {
 	refusal, permanent := grantedAuthorityError(set, m.sourceRule(), granted, lifetime, requester, recheck, m.Groups)
 	if permanent {
-		return m.endGrant(ctx, grantID, refusal)
+		return m.endGrant(ctx, tx, grantID, refusal)
 	}
 	return refusal
 }

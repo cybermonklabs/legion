@@ -625,7 +625,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	services[standAWS].AnswerWith(aws.Answer)
 	// The model stand grants until a check sets another answer, so a stack driven with no
 	// call to the answer route judges a request through to a grant.
-	firstAnswer, err := modelAnswerOf(modelAnswerRequest{Verdict: "grant"})
+	firstAnswer, err := modelAnswerOf(modelAnswerRequest{Verdict: "grant", Purpose: "ordinary"})
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: the model stand's first answer: %v\n", err)
 		return 1
@@ -844,11 +844,11 @@ func githubAnswerOf(body githubAnswerRequest) (proxyrulestest.GitHubAnswer, erro
 
 // modelAnswerRequest is the body POST <records URL>/answers/model takes.
 type modelAnswerRequest struct {
-	// Verdict and Reason are the structured reply: the answer's text is the JSON object
-	// {"verdict": …, "reason": …}, which is the shape a caller asking for a structured reply
-	// reads back out of a Messages API reply. A verdict with no reason is given one.
+	// Verdict, Reason and Purpose build a structured judge answer. Only this
+	// builder supplies ordinary for an omitted purpose; Text stays raw.
 	Verdict string `json:"verdict"`
 	Reason  string `json:"reason"`
+	Purpose string `json:"purpose"`
 	// Text is the whole of the answer's text, for an answer that is no such object at all:
 	// the way a check drives a reply its caller cannot read.
 	Text string `json:"text"`
@@ -880,7 +880,11 @@ func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) 
 		if reason == "" {
 			reason = "the stand-in model answered " + body.Verdict
 		}
-		encoded, err := json.Marshal(map[string]string{"verdict": body.Verdict, "reason": reason})
+		purpose := body.Purpose
+		if purpose == "" {
+			purpose = "ordinary"
+		}
+		encoded, err := json.Marshal(map[string]string{"verdict": body.Verdict, "reason": reason, "purpose": purpose})
 		if err != nil {
 			return proxyrulestest.ModelAnswer{}, fmt.Errorf("the verdict could not be encoded: %w", err)
 		}

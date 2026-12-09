@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -30,7 +29,17 @@ func (m *Machine) ApplyDecision(ctx context.Context, recordID string, approve bo
 	if err != nil {
 		return Decision{}, err
 	}
-	return m.ApplyPageDecision(ctx, recordID, approve, session)
+	return m.ApplyPageDecision(ctx, recordID, approve, session, m.scopeForDecision(ctx, recordID))
+}
+
+// scopeForDecision is the scope immediately read by a direct decision in these
+// tests. Tests of a stale review capture it before changing the policy instead.
+func (m *Machine) scopeForDecision(ctx context.Context, recordID string) string {
+	_, digest, err := m.RecordScope(ctx, recordID)
+	if err != nil {
+		panic(err)
+	}
+	return digest
 }
 
 // signInToThePage writes an approval-page session of login, signed in by its own account of
@@ -84,7 +93,7 @@ func BenchmarkPageDecisionsUnderThePersonLock(b *testing.B) {
 func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 	m, _, _, _ := newFixture(b)
 	ctx := context.Background()
-	revoker := &enroll.Service{Store: m.Store}
+	revoker := enrollments(b, m.Store)
 	login := func(k int) string { return fmt.Sprintf("person-%d@example.com", k%persons) }
 	var mu sync.Mutex
 	var latencies, revokes []time.Duration
@@ -93,6 +102,7 @@ func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 		iteration++
 		records := make([]string, decisions)
 		sessions := make([]store.BrowserSessionRef, decisions)
+		shown := make([]string, decisions)
 		for k := range decisions {
 			enrollmentID, key := newEnrollment(b, m.Store, "session", fmt.Sprintf("bench-%d-%d", iteration, k), new(fixtureOperator), nil)
 			req, err := m.Create(ctx, enrollmentID, signRequest(b, m, key, "measure the lock", "SHARED_KEY"), "")
@@ -100,6 +110,7 @@ func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 				b.Fatalf("Create = %+v, %v; want a pending request with a record", req, err)
 			}
 			records[k] = *req.RecordID
+			shown[k] = m.scopeForDecision(ctx, records[k])
 			if sessions[k], err = m.signInToThePage(ctx, login(k)); err != nil {
 				b.Fatalf("sign %s in to the page: %v", login(k), err)
 			}
@@ -110,7 +121,7 @@ func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 			wg.Go(func() {
 				<-start
 				began := time.Now()
-				decision, err := m.ApplyPageDecision(ctx, records[k], true, sessions[k])
+				decision, err := m.ApplyPageDecision(ctx, records[k], true, sessions[k], shown[k])
 				took := time.Since(began)
 				if err != nil || decision.State != "granted" {
 					b.Errorf("the decision of %s under %s = %+v, %v; want granted", records[k], login(k), decision, err)

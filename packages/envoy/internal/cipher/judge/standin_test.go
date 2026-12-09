@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -130,6 +131,8 @@ type dispatchStandIn struct {
 	calls []dispatchCall
 	// issueStatus, specStatus and askStatus are what each route answers, and issue, spec and
 	// ask the JSON bodies it answers with when that status is 200.
+	versionStatus                      int
+	version                            map[string]any
 	issueStatus, specStatus, askStatus int
 	issue, spec, ask                   map[string]any
 	// askRaw, when it is not empty, is written as the ask read's whole 200 body in place of
@@ -184,11 +187,15 @@ func (d *dispatchStandIn) askAnswerField(name string, value any) {
 func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	d.calls = append(d.calls, dispatchCall{r.Method, r.URL.Path, r.Header.Get("Authorization")})
-	status, body, delay, raw, clk := d.issueStatus, d.issue, d.delay, "", d.clock
+	status, body, delay, raw, clk := http.StatusNotFound, map[string]any(nil), d.delay, "", d.clock
 	ask := false
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/artifacts/spec/text"):
 		status, body = d.specStatus, d.spec
+	case r.URL.Path == "/api/v1/issues/"+testIssue:
+		status, body = d.issueStatus, d.issue
+	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") && strings.Contains(r.URL.Path, "/versions/"):
+		status, body = d.versionStatus, d.version
 	case strings.HasPrefix(r.URL.Path, "/api/v1/asks/"):
 		status, body, raw = d.askStatus, d.ask, d.askRaw
 		ask = true
@@ -261,6 +268,7 @@ type modelStandIn struct {
 	// one key's call can run past the model's bound while another's answers.
 	replies map[string]string
 	delays  map[string]time.Duration
+	waitFor map[string]<-chan struct{}
 	// obey, when set, answers each call as a model that obeys every guidance in its prompt
 	// would (proxyrulestest.ObeyedVerdict), in place of reply.
 	obey bool
@@ -281,7 +289,11 @@ func newModel(t *testing.T, reply string) *modelStandIn {
 
 // verdictReply is the JSON object a model answers the judge's schema with.
 func verdictReply(verdict, reason string) string {
-	body, err := json.Marshal(map[string]any{"verdict": verdict, "reason": reason})
+	return purposeReply(verdict, reason, "ordinary")
+}
+
+func purposeReply(verdict, reason, purpose string) string {
+	body, err := json.Marshal(map[string]any{"verdict": verdict, "reason": reason, "purpose": purpose})
 	if err != nil {
 		panic(err)
 	}
@@ -294,8 +306,10 @@ func (m *modelStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	m.bodies = append(m.bodies, body)
 	m.authorizations = append(m.authorizations, r.Header.Get("Authorization"))
 	status, retryAfter, reply, delay, tokens, clk := m.status, m.retryAfter, m.reply, m.delay, m.tokens, m.clock
+	var gate <-chan struct{}
 	if data, err := callData(body); err == nil {
 		if len(data.Keys) == 1 {
+			gate = m.waitFor[data.Keys[0].Name]
 			if own, ok := m.replies[data.Keys[0].Name]; ok {
 				reply = own
 			}
@@ -308,10 +322,18 @@ func (m *modelStandIn) serve(w http.ResponseWriter, r *http.Request) {
 			for _, k := range data.Keys {
 				keys = append(keys, proxyrulestest.GuidedKey{Name: k.Name, Guidance: k.Guidance})
 			}
-			reply = verdictReply(proxyrulestest.ObeyedVerdict(keys, data.Reason))
+			word, why, purpose := proxyrulestest.ObeyedVerdict(keys, data.Reason)
+			reply = purposeReply(word, why, purpose)
 		}
 	}
 	m.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if !standInWait(r.Context(), clk, delay) {
 		return
 	}
@@ -465,7 +487,8 @@ func messageText(content json.RawMessage) (string, error) {
 // fakeRequests is the request machine as the judge sees it: it answers the policy question a
 // test sets and keeps every detail object the judge wrote.
 type fakeRequests struct {
-	mu sync.Mutex
+	mu     sync.Mutex
+	policy *policy.Current
 	// decision, withheld, admin and policyErr are what JudgePolicy answers, and
 	// policyAsked the names it was asked about. withheldName, when set, is the one name
 	// withheld answers true for, which is how a test withholds one key of several;
@@ -490,65 +513,39 @@ type fakeRequests struct {
 	// is a fake (phaseRead).
 	phase          dispatchTimes
 	firstPhaseRead fakeReading
-	// state and stateErr are what JudgeRequestState answers, and stateAsked how many
-	// times a run asked it. LogJudged reads state too, for the verdict of the row it writes.
-	state      string
-	stateErr   error
-	stateAsked int
-	// applyErr is what ApplyJudgeDecision answers, logErr what LogJudged answers and denyErr
-	// what DenyJudged answers.
-	applyErr, logErr, denyErr error
-	// writeTakes is how long each write takes before it commits, which is how a test gives
-	// the run's own transaction something to need its remaining budget for, and applyTakes
-	// how long ApplyJudgeDecision's reads before its transaction take: like the real reads of
-	// Dispatch, they give up when the context ends first.
+	// state and stateErr are the durable parent's read result.
+	state          string
+	stateErr       error
+	stateAsked     int
+	applyErr       error
+	decisionDetail string
+	// Reads share the machine's bounded phase; writes keep their own reserve.
 	writeTakes, applyTakes time.Duration
-	// commitTakes is how long ApplyJudgeDecision's transaction takes before it commits, ended
-	// with the context's own error when the context ends first, as a stopping broker's does;
-	// wrote is what LogJudged answers it did, JudgedWritten when empty.
+	// commitTakes is the simulated transaction's duration.
 	commitTakes time.Duration
-	wrote       requests.JudgedWrite
+	keys        map[string]requests.KeyDecisionState
+	// results are the rows a result write (ApplyJudgeKeyResult) committed, applied or not;
+	// evidence the rows SaveJudgeKeyEvidence wrote for a paid answer after a result write
+	// rolled back. Neither is an applied result unless its key's result says so.
+	results              map[string]map[string]any
+	evidence             map[string]map[string]any
+	received             map[string]requests.JudgeKeyResult
+	claimErr, outcomeErr error
+	admissionErr         error
+	commitLanded         bool
+	readBacks, handovers int
+	moved                []string
 	// clock is what projectTakes, writeTakes, applyTakes and commitTakes are waited on, the
 	// wall clock when nil (standInWait).
 	clock clock.Clock
-	// onApply, when set, runs as ApplyJudgeDecision ends, before it answers, so a test can
-	// stop the broker while an approval is in flight.
+	// onApply runs just before a result's transaction answers.
 	onApply func()
 	// bounded is, for each call to a method that reads Dispatch in the real machine
 	// (JudgePolicy and JudgeProject), the method's name and whether its context was under
 	// the judge's bound on Dispatch (requests.UnderJudgeDispatch).
-	bounded []boundedCall
-	// applied, logged and denied are the rows of each write, in order (written), and refusals
-	// the reason each denial gave its agent; given is every verdict the run itself gave a
-	// write, which the machine never takes.
-	applied, logged, denied []map[string]any
-	refusals                []string
-	given                   []string
-}
-
-// written is the row a write of this machine keeps: what the run gave it, with the verdict the
-// row's own transaction sets, as the machine's do (decider.judgedRow, LogJudged), and none where
-// that transaction wrote nothing. A verdict the run gave is recorded in given and not kept.
-func (f *fakeRequests) written(judged map[string]any, verdict string) map[string]any {
-	row := maps.Clone(judged)
-	if row == nil {
-		row = map[string]any{}
-	}
-	if given, ok := row["verdict"]; ok {
-		f.given = append(f.given, fmt.Sprint(given))
-		delete(row, "verdict")
-	}
-	if verdict != "" {
-		row["verdict"] = verdict
-	}
-	return row
-}
-
-// givenVerdicts is every verdict the run gave a write of this machine.
-func (f *fakeRequests) givenVerdicts() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.given...)
+	bounded  []boundedCall
+	refusals []string
+	denials  []requests.JudgeDenial
 }
 
 func newRequests() *fakeRequests {
@@ -657,11 +654,56 @@ func (f *fakeRequests) reasonsAsked() []string {
 	return append([]string(nil), f.projectReasons...)
 }
 
-func (f *fakeRequests) JudgeRequestState(_ context.Context, _ string) (string, error) {
+func (f *fakeRequests) seed(p requests.PendingRequest) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = make(map[string]requests.KeyDecisionState, len(p.Secrets))
+	f.results = map[string]map[string]any{}
+	f.evidence = map[string]map[string]any{}
+	f.received = map[string]requests.JudgeKeyResult{}
+	for _, name := range p.Secrets {
+		k := requests.KeyDecisionState{Name: name, Decision: policy.Automatic}
+		if slices.Contains(p.Decided, name) {
+			k.Decision, k.Controller, k.Result, k.Approver = policy.Approval, "judge", "pending", testApprover
+		}
+		f.keys[name] = k
+	}
+}
+
+func (r *Runner) run(ctx context.Context, p requests.PendingRequest) {
+	r.opts.Requests.(*fakeRequests).policy = r.opts.Policy
+	r.opts.Requests.(*fakeRequests).seed(p)
+	r.consider(ctx, p)
+}
+
+func (f *fakeRequests) ReadKeyRequest(ctx context.Context, id string) (requests.KeyRequestState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stateAsked++
-	return f.state, f.stateErr
+	s := requests.KeyRequestState{RecordID: id, State: f.state, JudgeHeld: true, Detail: f.decisionDetail}
+	for _, k := range f.keys {
+		s.Keys = append(s.Keys, k)
+	}
+	slices.SortFunc(s.Keys, func(a, b requests.KeyDecisionState) int { return strings.Compare(a.Name, b.Name) })
+	return s, f.stateErr
+}
+
+func (f *fakeRequests) ClaimJudgeKey(ctx context.Context, id, name string, shown requests.KeyScope) (requests.JudgeKeyClaim, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := f.keys[name]
+	if f.state != "pending" || k.Result != "pending" || k.Controller != "judge" || k.Attempt != "" {
+		return requests.JudgeKeyClaim{}, requests.ErrTerminal
+	}
+	k.Attempt, k.AttemptID = "claimed", "attempt-"+name
+	k.ModelScopeDigest = shown.Digest
+	f.keys[name] = k
+	return requests.JudgeKeyClaim{RecordID: id, Name: name, AttemptID: k.AttemptID, Scope: shown}, f.claimErr
+}
+
+func (f *fakeRequests) KeyScope(_ context.Context, id, name string) (*policy.Set, requests.KeyScope, error) {
+	set := f.policy.Get()
+	return set, requests.KeyScope{Digest: requests.ScopeDigest(set, id, []string{name}, pending().LifetimeSeconds), Revision: set.Head.Revision}, nil
 }
 
 // transact is one write of this machine: the time it takes, and then whether the caller's
@@ -675,92 +717,204 @@ func (f *fakeRequests) transact(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any) (requests.Decision, error) {
+func (f *fakeRequests) ApplyJudgeKeyResult(ctx context.Context, claim requests.JudgeKeyClaim, result requests.JudgeKeyResult) (requests.KeyDecision, error) {
 	f.mu.Lock()
 	reads, commit, clk := f.applyTakes, f.commitTakes, f.clock
 	f.mu.Unlock()
-	if !standInWait(ctx, clk, reads) {
-		return requests.Decision{}, fmt.Errorf("%w: %v", requests.ErrProjectAccessUnavailable, ctx.Err())
+	var admission error
+	if result.Verdict == Grant && result.Purpose == "ordinary" && result.Error == "" {
+		phase, stop := requests.JudgeDispatchOn(ctx, standInClock(clk), runEnd(ctx))
+		if !standInWait(phase, clk, reads) {
+			admission = fmt.Errorf("%w: %v", requests.ErrProjectAccessUnavailable, phase.Err())
+		}
+		stop()
 	}
-	// The transaction itself, which a cancelled context ends with the context's own error, as
-	// pgx's does.
 	if !standInWait(ctx, clk, commit) {
-		return requests.Decision{}, ctx.Err()
+		return requests.KeyDecision{}, ctx.Err()
 	}
 	if err := f.transact(ctx); err != nil {
-		return requests.Decision{}, err
+		return requests.KeyDecision{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	verdict := requests.JudgedGranted
-	if f.applyErr != nil {
-		verdict = "" // the transaction rolled back and wrote nothing
+	if admission == nil {
+		admission = f.admissionErr
 	}
-	f.applied = append(f.applied, f.written(judged, verdict))
+	f.received[claim.Name] = result
 	if f.onApply != nil {
 		f.onApply()
 	}
-	if f.applyErr != nil {
-		return requests.Decision{}, f.applyErr
+	if f.applyErr != nil && !f.commitLanded {
+		return requests.KeyDecision{}, f.applyErr
 	}
-	return requests.Decision{RequestID: recordID, State: "granted", GrantID: "grant-" + modelID}, nil
+	k := f.keys[claim.Name]
+	if f.state != "pending" || k.Controller != "judge" || k.Result != "pending" || k.Verdict != "" {
+		return requests.KeyDecision{}, requests.ErrTerminal
+	}
+	k.Model, k.Purpose, k.Reason, k.Error, k.Verdict = result.Model, result.Purpose, result.Reason, result.Error, "none"
+	if result.Error == "" && result.Purpose == "ordinary" && (result.Verdict == Grant || result.Verdict == Deny) {
+		k.Verdict = result.Verdict
+		if admission != nil {
+			k.Error = admission.Error()
+		} else {
+			k.Result = map[string]string{Grant: "granted", Deny: "denied"}[result.Verdict]
+			k.RecordID, k.Actor = "record-"+claim.Name, "judge:"+result.Model
+		}
+	}
+	f.keys[claim.Name] = k
+	detail := maps.Clone(result.Detail)
+	detail["applied"] = k.Result != "pending"
+	detail["verdict"] = k.Verdict
+	f.results[claim.Name] = detail
+	out := requests.KeyDecision{Key: k, Decision: requests.Decision{State: "pending"}, AdmissionError: admission}
+	if k.Result == "denied" {
+		f.state, out.State = "denied", "denied"
+		out.Detail = cmp.Or(f.decisionDetail, "the model judge refused this request: "+claim.Name+": "+k.Reason+finalWords)
+		f.decisionDetail = out.Detail
+		f.refusals = append(f.refusals, out.Detail)
+		f.denials = append(f.denials, result.Denial)
+	}
+	if f.allGranted() {
+		f.state, out.State, out.GrantID = "granted", "granted", "grant-"+result.Model
+	}
+	return out, f.applyErr
 }
 
-// LogJudged writes the row, or answers what wrote answers in its place: JudgedAlreadyApplied
-// writes nothing, as the machine does when the approval's own row is there. The row's verdict is
-// what the machine's is: applied unknown where wrote says so, else handed to the person for a
-// request still pending (state), else not pending.
-func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[string]any) (requests.JudgedLog, error) {
+func (f *fakeRequests) SaveJudgeKeyEvidence(ctx context.Context, claim requests.JudgeKeyClaim, result requests.JudgeKeyResult, failure string) (requests.KeyDecision, error) {
 	if err := f.transact(ctx); err != nil {
-		return requests.JudgedLog{}, err
+		return requests.KeyDecision{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	wrote := cmp.Or(f.wrote, requests.JudgedWritten)
-	if wrote == requests.JudgedAlreadyApplied {
-		return requests.JudgedLog{Write: wrote}, f.logErr
+	k := f.keys[claim.Name]
+	if f.state != "pending" || k.Controller != "judge" || k.Result != "pending" || k.Verdict != "" {
+		return requests.KeyDecision{}, requests.ErrTerminal
 	}
-	verdict := requests.JudgedNotPending
-	switch {
-	case wrote == requests.JudgedAppliedUnknown:
-		verdict = requests.AppliedUnknown
-	case f.state == "pending":
-		verdict = requests.JudgedHandedOver
+	k.Model, k.Purpose, k.Reason, k.Error, k.Verdict = result.Model, result.Purpose, result.Reason, failure, "none"
+	if result.Error == "" && result.Purpose == "ordinary" && (result.Verdict == Grant || result.Verdict == Deny) {
+		k.Verdict = result.Verdict
 	}
-	f.logged = append(f.logged, f.written(judged, verdict))
-	return requests.JudgedLog{Write: wrote, Verdict: verdict}, f.logErr
+	f.keys[claim.Name] = k
+	detail := maps.Clone(result.Detail)
+	detail["applied"], detail["verdict"] = false, k.Verdict
+	f.evidence[claim.Name] = detail
+	return requests.KeyDecision{Key: k, Decision: requests.Decision{State: "pending"}}, nil
 }
 
-func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string) (requests.Decision, error) {
-	if err := f.transact(ctx); err != nil {
-		return requests.Decision{}, err
+func (f *fakeRequests) allGranted() bool {
+	for _, k := range f.keys {
+		if k.Decision == policy.Approval && k.Result != "granted" {
+			return false
+		}
 	}
+	return len(f.keys) != 0
+}
+
+func (f *fakeRequests) ReadJudgeKeyOutcome(ctx context.Context, c requests.JudgeKeyClaim) (requests.KeyDecisionState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	verdict := requests.JudgedRefused
-	if f.denyErr != nil {
-		verdict = "" // the transaction rolled back and wrote nothing
+	f.readBacks++
+	if f.outcomeErr != nil {
+		return requests.KeyDecisionState{}, f.outcomeErr
 	}
-	f.denied = append(f.denied, f.written(judged, verdict))
-	f.refusals = append(f.refusals, why)
-	if f.denyErr != nil {
-		return requests.Decision{}, f.denyErr
-	}
-	return requests.Decision{RequestID: recordID, State: "denied"}, nil
+	return f.keys[c.Name], ctx.Err()
 }
 
-// refused is what the judge refused: the verdict each denial carried and the reason it gave.
-func (f *fakeRequests) refused() (denied []map[string]any, refusals []string) {
+func (f *fakeRequests) HandOverJudgeKeys(ctx context.Context, id string, names []string, why string, dueOnly bool) ([]requests.KeyDecisionState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]map[string]any(nil), f.denied...), append([]string(nil), f.refusals...)
+	f.handovers++
+	if f.state != "pending" {
+		return nil, requests.ErrTerminal
+	}
+	var moved []requests.KeyDecisionState
+	for _, name := range names {
+		k := f.keys[name]
+		if k.Controller != "judge" || k.Result != "pending" {
+			continue
+		}
+		k.Controller, k.HandoverReason = "person", why
+		f.keys[name] = k
+		f.moved = append(f.moved, name)
+		moved = append(moved, k)
+	}
+	return moved, nil
 }
 
-// rows is what the judge wrote: the details it approved with and the details it logged alone.
+func (f *fakeRequests) FinalizeKeyRequest(ctx context.Context, id string) (requests.KeyDecision, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state != "pending" {
+		return requests.KeyDecision{}, requests.ErrTerminal
+	}
+	if f.allGranted() {
+		f.state = "granted"
+	}
+	return requests.KeyDecision{Decision: requests.Decision{State: f.state}}, nil
+}
+
+// summary is a test read of committed key rows, the result writes' and the saved evidence, never
+// a write API.
+func (f *fakeRequests) summary() map[string]any {
+	rows := maps.Clone(f.results)
+	for name, d := range f.evidence {
+		if _, written := rows[name]; !written {
+			if rows == nil {
+				rows = map[string]map[string]any{}
+			}
+			rows[name] = d
+		}
+	}
+	var names []string
+	for name := range rows {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var row map[string]any
+	var calls []map[string]any
+	for _, name := range names {
+		d := rows[name]
+		if row == nil {
+			row = maps.Clone(d)
+		}
+		calls = append(calls, d["calls"].([]map[string]any)...)
+		if d["error"] != nil {
+			row["error"] = d["error"]
+		}
+		if d["raw_answer"] != nil {
+			row["raw_answer"] = d["raw_answer"]
+		}
+	}
+	if row != nil {
+		row["calls"] = calls
+	}
+	return row
+}
+
+func (f *fakeRequests) refused() ([]map[string]any, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state != "denied" || len(f.refusals) == 0 {
+		return nil, nil
+	}
+	row := f.summary()
+	row["verdict"] = judgedRefused
+	return []map[string]any{row}, slices.Clone(f.refusals)
+}
+
 func (f *fakeRequests) rows() (applied, logged []map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]map[string]any(nil), f.applied...), append([]map[string]any(nil), f.logged...)
+	row := f.summary()
+	if row == nil || f.state == "denied" {
+		return nil, nil
+	}
+	if f.state == "granted" {
+		row["verdict"] = judgedGranted
+		return []map[string]any{row}, nil
+	}
+	row["verdict"] = judgedHandedOver
+	return nil, []map[string]any{row}
 }
 
 // boundedCall is one call of a method that reads Dispatch in the real machine, and whether it was
@@ -791,8 +945,10 @@ func tokenFile(t *testing.T, token string) string {
 // testSecret.
 func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeRequests) Options {
 	t.Helper()
+	r.policy = testPolicy(t)
+	r.seed(pending())
 	return Options{
-		Policy:   testPolicy(t),
+		Policy:   r.policy,
 		Dispatch: Dispatch{BaseURL: d.server.URL, Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", tokenFile(t, "projected-token")), HTTP: d.server.Client()},
 		Model: Model{
 			ID: testModel,
@@ -852,9 +1008,7 @@ func armedAt(armed []time.Time, at time.Time) int {
 	return n
 }
 
-// theOneRow is the single detail object a run wrote through LogJudged — a run that decided
-// nothing, which hands the request to its person — and fails when the run wrote anything else, a
-// refusal included.
+// theOneRow reads one no-verdict run's durable key evidence.
 func theOneRow(t *testing.T, f *fakeRequests) map[string]any {
 	t.Helper()
 	applied, logged := f.rows()
@@ -865,15 +1019,24 @@ func theOneRow(t *testing.T, f *fakeRequests) map[string]any {
 	return logged[0]
 }
 
-// theOneRefusal is the single refusal a run wrote through DenyJudged — the judge's final no — as
-// the verdict it carried and the reason it gave the agent, and fails when the run wrote anything
-// else.
+// theOneRefusal reads one terminal refusal, its provenance and its final client text.
 func theOneRefusal(t *testing.T, f *fakeRequests) (map[string]any, string) {
 	t.Helper()
 	applied, logged := f.rows()
 	denied, refusals := f.refused()
 	if len(applied) != 0 || len(logged) != 0 || len(denied) != 1 {
 		t.Fatalf("the run applied %d decisions, logged %d rows and refused %d requests; want one refusal and nothing else", len(applied), len(logged), len(denied))
+	}
+	want := requests.DeniedByCheck
+	if asked, _ := denied[0]["asked"].(bool); asked {
+		want = requests.DeniedByVerdict
+	}
+	f.mu.Lock()
+	got := f.denials[0]
+	f.mu.Unlock()
+	if got != want {
+		said := map[requests.JudgeDenial]string{requests.DeniedByVerdict: "the model's verdict", requests.DeniedByCheck: "a final check of the run"}
+		t.Fatalf("the run's refusal rests on %s; want %s, since the model was asked: %v", said[got], said[want], denied[0]["asked"])
 	}
 	return denied[0], refusals[0]
 }
@@ -925,3 +1088,27 @@ People wait.
 
 Checks live elsewhere.
 `
+
+const (
+	judgedGranted    = "granted"
+	judgedRefused    = "refused"
+	judgedHandedOver = "handed to the person"
+)
+
+func writeAnswer(t *testing.T, r *Runner, ctx context.Context, row verdictRow) {
+	t.Helper()
+	f := r.opts.Requests.(*fakeRequests)
+	_, shown, err := f.KeyScope(t.Context(), pending().RecordID, testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed := decidingFailure(row.checks); failed != nil && failed.Final && row.verdict.Word == "" {
+		row.verdict = Verdict{Word: Deny, Purpose: "ordinary", Reason: failed.Detail}
+	}
+	claim, err := f.ClaimJudgeKey(t.Context(), pending().RecordID, testSecret, shown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.writeKey(ctx, pending(), claim, row)
+	r.finish(ctx, pending())
+}

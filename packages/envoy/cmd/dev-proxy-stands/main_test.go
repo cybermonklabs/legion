@@ -216,17 +216,17 @@ func TestTheModelStandsAnswerIsSetWhileItRuns(t *testing.T) {
 
 	// Until a check sets anything the model grants, so a stack nothing called this route on
 	// still judges a request through to a grant.
-	if reply := askTheModel(t, out.Stands[standModel].URL); !strings.Contains(reply, "grant") || strings.Contains(reply, "approve") {
+	if reply := askTheModel(t, out.Stands[standModel].URL); !strings.Contains(reply, "grant") || strings.Contains(reply, "approve") || !strings.Contains(reply, "ordinary") {
 		t.Errorf("the first answer is %q; want the granting one it starts with", reply)
 	}
 	for _, c := range []struct {
-		name, answer, want, unwanted string
+		name, answer, want, unwanted, purpose string
 	}{
-		{name: "a denying verdict", answer: `{"verdict":"deny","reason":"the reason names no issue"}`, want: "deny", unwanted: "grant"},
+		{name: "a denying verdict", answer: `{"verdict":"deny","reason":"the reason names no issue","purpose":"seed-approval"}`, want: "deny", unwanted: "grant", purpose: "seed-approval"},
 		{name: "a reply that is no object", answer: `{"text":"I would rather not say."}`, want: "I would rather not say."},
 		// The call askTheModel makes holds no judge data object, so a stand that obeys guidance
 		// finds no key to grant and denies it, saying why.
-		{name: "an answer that obeys guidance", answer: `{"obey_guidance":true}`, want: "could not read the call", unwanted: "grant"},
+		{name: "an answer that obeys guidance", answer: `{"obey_guidance":true}`, want: "could not read the call", unwanted: "grant", purpose: "ordinary"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if status, body := setTheAnswer(t, out.ModelAnswerURL, c.answer); status != http.StatusOK {
@@ -235,6 +235,9 @@ func TestTheModelStandsAnswerIsSetWhileItRuns(t *testing.T) {
 			reply := askTheModel(t, out.Stands[standModel].URL)
 			if !strings.Contains(reply, c.want) || (c.unwanted != "" && strings.Contains(reply, c.unwanted)) {
 				t.Errorf("the answer is %q; want %q in it", reply, c.want)
+			}
+			if c.purpose != "" && !strings.Contains(reply, c.purpose) {
+				t.Errorf("the structured answer %q lacks purpose %q", reply, c.purpose)
 			}
 		})
 	}

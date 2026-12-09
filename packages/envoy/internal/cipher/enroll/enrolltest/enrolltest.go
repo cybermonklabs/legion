@@ -19,16 +19,21 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // NewService is an enroll.Service on a fresh store (storetest.Open, which skips t when
 // BROKER_TEST_DATABASE_URL is unset), wired as cmd/cipherd wires it: the real session-name binder
-// (oauthstore.New), and the subjects, policy and pod verifier given.
+// (oauthstore.New), the requests package's PendingEnder, and the subjects, policy and pod verifier
+// given.
 func NewService(t testing.TB, subjects identity.Subjects, policy *exchange.Set, pods identity.PodVerifier) *enroll.Service {
 	t.Helper()
 	st := storetest.Open(t)
-	svc := &enroll.Service{Store: st, Lease: time.Hour, Subjects: subjects, Policy: policy, Pod: pods}
+	svc, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Subjects: subjects, Policy: policy, Pod: pods}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	svc.Sessions = oauthstore.New(st.Pool)
 	return svc
 }

@@ -17,6 +17,12 @@ alter table request_secrets
   add column model_attempt text check (model_attempt in ('claimed','unknown')),
   add column model_attempt_id uuid,
   add column model_attempted_at timestamptz,
+  -- Shown model evidence and the final decision's fenced revision are distinct.
+  -- Historical rows leave both bindings unknown rather than inventing a scope.
+  add column model_scope_digest text check (model_scope_digest ~ '^[0-9a-f]{64}$'),
+  add column model_policy_revision bigint references policy_revisions(revision),
+  add column key_scope_digest text check (key_scope_digest ~ '^[0-9a-f]{64}$'),
+  add column key_policy_revision bigint references policy_revisions(revision),
   add column key_actor text,
   add column key_decided_at timestamptz,
   add column judge_purpose text check (judge_purpose in ('ordinary','seed-approval','root-pr-approval')),
@@ -32,7 +38,8 @@ alter table request_secrets
   add column key_revoked_by text,
   add constraint request_secrets_key_applicable check (
     num_nonnulls(key_approver, key_lifetime_seconds, key_controller, key_result,
-      model_attempt, model_attempt_id, model_attempted_at, key_actor, key_decided_at,
+      model_attempt, model_attempt_id, model_attempted_at, model_scope_digest, model_policy_revision,
+      key_scope_digest, key_policy_revision, key_actor, key_decided_at,
       judge_purpose, judge_model, judge_verdict, judge_reason, judge_error,
       decision_record_id, key_notify, handed_over_at, handover_reason,
       key_revoked_at, key_revoked_by) = 0
@@ -44,6 +51,12 @@ alter table request_secrets
     (model_attempt is null and model_attempt_id is null and model_attempted_at is null)
     or (model_attempt is not distinct from 'unknown' and model_attempt_id is null and model_attempted_at is null)
     or (model_attempt is not distinct from 'claimed' and model_attempt_id is not null and model_attempted_at is not null)),
+  add constraint request_secrets_model_scope check (
+    (model_scope_digest is null and model_policy_revision is null)
+    or (model_attempt is not distinct from 'claimed' and model_scope_digest is not null)),
+  add constraint request_secrets_decision_scope check (
+    (key_scope_digest is null and key_policy_revision is null)
+    or (key_scope_digest is not null and key_policy_revision is not null and key_result in ('granted','denied'))),
   add constraint request_secrets_key_terminal check (
     (key_actor is null and key_decided_at is null and decision_record_id is null and (key_result is null or key_result = 'pending'))
     or (key_result in ('granted','denied') and key_actor is not null and key_actor <> ''
@@ -162,19 +175,22 @@ create trigger requests_key_mode_unchanged before update of decision_mode, aggre
 create trigger request_secrets_key_facts_unchanged before update of
   key_approver, key_lifetime_seconds, key_controller, key_result,
   model_attempt, model_attempt_id, model_attempted_at, key_actor, key_decided_at,
+  model_scope_digest, model_policy_revision, key_scope_digest, key_policy_revision,
   decision_record_id, handed_over_at, handover_reason, key_revoked_at, key_revoked_by,
   judge_purpose, judge_model, judge_verdict, judge_reason, judge_error,
   airlock_digest, airlock_kind on request_secrets for each row
   when ((old.key_approver is distinct from new.key_approver)
     or old.key_lifetime_seconds is distinct from new.key_lifetime_seconds
     or (old.model_attempt is not null and (old.model_attempt is distinct from new.model_attempt
-      or old.model_attempt_id is distinct from new.model_attempt_id or old.model_attempted_at is distinct from new.model_attempted_at))
+      or old.model_attempt_id is distinct from new.model_attempt_id or old.model_attempted_at is distinct from new.model_attempted_at
+      or old.model_scope_digest is distinct from new.model_scope_digest or old.model_policy_revision is distinct from new.model_policy_revision))
     or (old.key_controller = 'person' and new.key_controller is distinct from 'person')
     or (old.key_result in ('granted','denied') and (old.key_result is distinct from new.key_result
       or old.key_controller is distinct from new.key_controller
       or old.key_actor is distinct from new.key_actor or old.key_decided_at is distinct from new.key_decided_at
       or old.decision_record_id is distinct from new.decision_record_id or old.airlock_digest is distinct from new.airlock_digest
-      or old.airlock_kind is distinct from new.airlock_kind))
+      or old.airlock_kind is distinct from new.airlock_kind or old.key_scope_digest is distinct from new.key_scope_digest
+      or old.key_policy_revision is distinct from new.key_policy_revision))
     or (old.judge_verdict is not null and (old.judge_purpose is distinct from new.judge_purpose
       or old.judge_model is distinct from new.judge_model or old.judge_verdict is distinct from new.judge_verdict
       or old.judge_reason is distinct from new.judge_reason or old.judge_error is distinct from new.judge_error))

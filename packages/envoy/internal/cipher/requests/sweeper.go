@@ -6,15 +6,15 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
 // sweep that succeeds after one that failed, followed by sweep=<the sweep's name in sweeps>. One
-// message names the recovery of all seven sweeps, the sweep field saying which, so one text finds
+// message names the recovery of all eight sweeps, the sweep field saying which, so one text finds
 // every recovery in the log. No broker metric counts a sweep or its outcome, and no alert this
 // repository describes reads these lines: a sweep's failures and recoveries are read in the log.
 //
@@ -24,7 +24,7 @@ import (
 // writes two lines for each sweep, not one every BROKER_SWEEP_SECONDS.
 const SweepRecoveredMessage = "broker sweeper: a sweep that failed succeeded again"
 
-// sweep is one of the seven sweeps Tick runs, in Tick's order: an index into sweeps and into
+// sweep is one of the eight sweeps Tick runs, in Tick's order: an index into sweeps and into
 // Sweeper.failing.
 type sweep int
 
@@ -36,6 +36,7 @@ const (
 	sweepSpentOAuthState
 	sweepExpiredBrowserSessions
 	sweepEndedGrantPlaceholders
+	sweepJudgeHolds
 )
 
 // sweeps names each sweep: name is the sweep field of both of its lines, and failed the message
@@ -48,16 +49,18 @@ var sweeps = [...]struct{ name, failed string }{
 	sweepSpentOAuthState:        {"spent-oauth-state", "broker sweeper: delete spent OAuth state"},
 	sweepExpiredBrowserSessions: {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
 	sweepEndedGrantPlaceholders: {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
+	sweepJudgeHolds:             {"judge-holds", "broker sweeper: hand over unresolved keys whose judge hold expired"},
 }
 
 // Sweeper is the one thing that ends what no human decides: every tick it ends the enrollments
 // whose lease lapsed (revoking their grants and cancelling their pending requests), ends the
 // dormant enrollments whose carry window passed, expires overdue
 // pending agent_secret requests (waking each one's owner), denies on a broker with
-// BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves
-// (Machine.denyUndecidable), expires overdue pending machine logins,
+// BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves, under the committed
+// policy head alone (Machine.denyUndecidable), expires overdue pending machine logins,
 // deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions, and
-// deletes the airlock placeholders of grants that have ended — all
+// deletes the airlock placeholders of grants that have ended, and hands over unresolved
+// judge keys whose original hold expired — all
 // read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
 // lease that ran out while no broker was serving is not lapsed (enroll.Service.EndLapsed), so the
 // first sweep after an outage never ends it for that: the broker's serving clock
@@ -94,7 +97,7 @@ func (s *Sweeper) Run(ctx context.Context) {
 // Tick runs one sweep: lapsed enrollments, then the dormant enrollments whose carry window
 // passed, then agent_secret requests, then machine logins, then
 // spent OAuth state, then expired browser sessions, then the airlock placeholders of grants that
-// have ended. Each
+// have ended, then unresolved judge keys whose holds expired. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
 // logged when it starts a run of failures, not at every tick of that run (settle).
 // Lapsed enrollments go first, so a request whose session is gone is cancelled with it rather
@@ -120,13 +123,14 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	now := time.Now()
 	// The pending-requests sweep: the overdue expire, and on a broker with BROKER_SIGNIN=off the
 	// denial of every request a broker with sign-in on left or leaves pending
-	// (Machine.denyUndecidable), each one's session woken once with the state it reached.
+	// (Machine.denyUndecidable), each one's session woken once with the state it reached. The
+	// denial is fenced: behind the committed policy head it denies nothing and answers no error.
 	// One sweep, so a failure of either is one run of failures.
 	expired, err := s.Machine.expirePending(ctx, now)
 	denied, deniedErr := s.Machine.denyUndecidable(ctx, now)
 	s.settle(ctx, sweepPendingRequests, errors.Join(err, deniedErr))
 	for _, ended := range []struct {
-		requests []store.EndedRequest
+		requests []endedRequest
 		state    string
 	}{{expired, "expired"}, {denied, "denied"}} {
 		for _, r := range ended.requests {
@@ -154,6 +158,32 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	if err == nil && deleted > 0 {
 		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
 	}
+	s.settle(ctx, sweepJudgeHolds, s.Machine.handOverDueJudgeKeys(ctx))
+}
+
+// handOverDueJudgeKeys uses the runner's pending-parent and controller CAS.
+// Concurrent completion or cancellation cannot produce another move or notice.
+func (m *Machine) handOverDueJudgeKeys(ctx context.Context) error {
+	rows, err := m.Store.Pool.Query(ctx, `select r.record_id from requests r
+		where r.decision_mode='per-key' and r.state='pending' and r.pending_expires_at>clock_timestamp()
+		and r.judge_until<=clock_timestamp() and exists(select 1 from request_secrets k
+			where k.request_id=r.id and k.key_controller='judge' and k.key_result='pending')
+		order by r.id`)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, id := range ids {
+		if _, err := m.HandOverJudgeKeys(ctx, id, nil, "hold-expired", true); err != nil &&
+			!errors.Is(err, ErrTerminal) && !errors.Is(err, ErrExpired) && !errors.Is(err, ErrJudgeHolds) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // settle logs a change in one sweep's state, keyed on whether its last run failed and never on

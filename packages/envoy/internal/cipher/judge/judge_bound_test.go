@@ -59,7 +59,7 @@ func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
 	client.Transport = transport
 	opts.Dispatch.HTTP = &client
 	before := time.Now()
-	New(t.Context(), opts).consider(t.Context(), pending())
+	New(t.Context(), opts).run(t.Context(), pending())
 	after := time.Now()
 	switch seen := machine.phaseTimes().seen; {
 	case seen.IsZero():
@@ -109,7 +109,7 @@ func TestTheJudgedRowIsWrittenOnAContextOfItsOwn(t *testing.T) {
 	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
-	runner.write(ctx, pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
+	writeAnswer(t, runner, ctx, ordinaryAnswer())
 
 	applied, logged := machine.rows()
 	if len(applied) != 0 || len(logged) != 1 {
@@ -142,8 +142,8 @@ func TestADispatchFailureAtTheApprovalIsNoRefusal(t *testing.T) {
 			var records logtest.Recorder
 			logtest.SetDefault(t, &records)
 			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
-			machine.applyErr = c.failure
-			New(t.Context(), testOptions(t, dispatch, model, machine)).write(t.Context(), pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
+			machine.admissionErr = c.failure
+			writeAnswer(t, New(t.Context(), testOptions(t, dispatch, model, machine)), t.Context(), ordinaryAnswer())
 			if _, logged := machine.rows(); len(logged) != 1 {
 				t.Fatalf("the run logged %d rows; want the failed approval's row", len(logged))
 			}
@@ -163,6 +163,59 @@ func TestADispatchFailureAtTheApprovalIsNoRefusal(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("the run wrote no %v line naming the record's approval without calling it refused; want one", c.level)
+			}
+		})
+	}
+}
+
+// TestADispatchFailureAtTheRefusalIsNoError: a refusal a final check of the run made
+// (requests.DeniedByCheck) asks Dispatch whether the session's person is a restricted member
+// before its transaction (requests.Machine.restrictedOperator), and what the policy's check of
+// the request's projects needs. A refusal that fails because Dispatch could not say what kind of
+// member the person is (*projectaccess.MemberKindUncheckable), or could not be asked, is logged as
+// that, at WARN, and never as the ERROR saying the judge's refusal was refused, which is for a
+// refusal the judge should never have reached. The request waits for its person in each case,
+// and the run writes its row.
+//
+// Control: leave *projectaccess.MemberKindUncheckable out of the refusal's WARN case, and the
+// member-kind row logs that ERROR.
+func TestADispatchFailureAtTheRefusalIsNoError(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		failure error
+	}{
+		{"Dispatch could not be asked what the policy's check needs", fmt.Errorf("%w: dispatch answered 503", requests.ErrProjectAccessUnavailable)},
+		{"Dispatch could not say the person's member kind", &projectaccess.MemberKindUncheckable{Person: "sami@example.com", Err: errors.New("projectaccess: dispatch answered /api/v1/access/person 503")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var records logtest.Recorder
+			logtest.SetDefault(t, &records)
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			machine.admissionErr = c.failure
+			row := verdictRow{checks: []check{{Check: checkPolicy, Detail: "the policy denies " + testSecret + " to this session now", Final: true}}}
+			writeAnswer(t, New(t.Context(), testOptions(t, dispatch, model, machine)), t.Context(), row)
+			if got := machine.received[testSecret]; got.Denial != requests.DeniedByCheck || got.Verdict != Deny {
+				t.Fatalf("the run did not submit the final check's refusal: %+v", got)
+			}
+			if _, logged := machine.rows(); len(logged) != 1 {
+				t.Fatalf("the run logged %d rows; want the row of the refusal that was not applied", len(logged))
+			}
+			var found bool
+			for _, r := range records.Records() {
+				if r.Level >= slog.LevelError {
+					t.Errorf("the run wrote the ERROR line %q; want none: Dispatch failed, nothing refused the judge's refusal", r.Message)
+				}
+				var namesRecord bool
+				r.Attrs(func(a slog.Attr) bool {
+					namesRecord = namesRecord || (a.Key == "record" && a.Value.String() == pending().RecordID)
+					return true
+				})
+				if namesRecord && r.Level == slog.LevelWarn && strings.Contains(r.Message, "refusal was not applied") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("the run wrote no WARN line saying the record's refusal was not applied; want one")
 			}
 		})
 	}

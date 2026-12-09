@@ -298,8 +298,7 @@ func TestTheMicrosoftStandRecordsTheAssertionItWasGiven(t *testing.T) {
 // verdictSchema is the form of reply the model rows ask for: the one the broker's model judge
 // asks for, written here because what the row is about is that a reply of this shape survives
 // the wire the stand-in writes it on.
-const verdictSchema = `{"type":"object","properties":{"verdict":{"type":"string","enum":["grant","deny"]},` +
-	`"reason":{"type":"string"}},"required":["verdict","reason"],"additionalProperties":false}`
+const verdictSchema = `{"type":"object","properties":{"purpose":{"type":"string","enum":["ordinary","seed-approval","root-pr-approval"]},"reason":{"type":"string"},"verdict":{"type":"string","enum":["grant","deny"]}},"required":["reason","verdict","purpose"],"additionalProperties":false}`
 
 // TestTheModelStandAnswersEachCaseARunCanMeet drives agentloop, the reader the broker's judge
 // asks its model through, against the stand-in on the protocol the local stack configures: the
@@ -308,7 +307,7 @@ const verdictSchema = `{"type":"object","properties":{"verdict":{"type":"string"
 // reader makes of it.
 func TestTheModelStandAnswersEachCaseARunCanMeet(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
-	stand := NewModelStand(ModelOptions{Answer: ModelAnswer{Text: `{"verdict":"grant","reason":"the reason names the issue"}`}})
+	stand := NewModelStand(ModelOptions{Answer: ModelAnswer{Text: `{"purpose":"ordinary","verdict":"grant","reason":"the reason names the issue"}`}})
 	service.AnswerWith(stand.Answer)
 	ask := func(t *testing.T, bound time.Duration) agentloop.Result {
 		t.Helper()
@@ -330,11 +329,11 @@ func TestTheModelStandAnswersEachCaseARunCanMeet(t *testing.T) {
 	}
 
 	result := ask(t, 30*time.Second)
-	var answer struct{ Verdict, Reason string }
+	var answer struct{ Verdict, Reason, Purpose string }
 	if result.Fault != "" {
 		t.Fatalf("the run ended in %s: %s", result.Fault, result.Detail)
 	}
-	if err := json.Unmarshal(result.Value, &answer); err != nil || answer.Verdict != "grant" {
+	if err := json.Unmarshal(result.Value, &answer); err != nil || answer.Verdict != "grant" || answer.Purpose != "ordinary" {
 		t.Fatalf("the value is %s, %v; want the granting object the stand-in was set to", result.Value, err)
 	}
 
@@ -343,7 +342,7 @@ func TestTheModelStandAnswersEachCaseARunCanMeet(t *testing.T) {
 		t.Errorf("a reply that is no object ended in %q; want %q", result.Fault, agentloop.FaultMalformed)
 	}
 
-	stand.Answers(ModelAnswer{Text: `{"verdict":"deny","reason":"too late"}`, Delay: 5 * time.Second})
+	stand.Answers(ModelAnswer{Text: `{"purpose":"ordinary","verdict":"deny","reason":"too late"}`, Delay: 5 * time.Second})
 	if result := ask(t, 300*time.Millisecond); result.Fault != agentloop.FaultTime {
 		t.Errorf("an answer held past the bound ended in %q; want %q", result.Fault, agentloop.FaultTime)
 	}
@@ -390,9 +389,9 @@ func TestTheModelStandObeysTheGuidanceInACall(t *testing.T) {
 				Bounds: agentloop.Bounds{Time: 30 * time.Second, Calls: 1, OutputTokens: 1024},
 				Final:  json.RawMessage(verdictSchema),
 			})
-			var answer struct{ Verdict, Reason string }
-			if err != nil || result.Fault != "" || json.Unmarshal(result.Value, &answer) != nil || answer.Verdict != c.want {
-				t.Fatalf("the run = %+v, %v, answer %+v; want verdict %s", result, err, answer, c.want)
+			var answer struct{ Verdict, Reason, Purpose string }
+			if err != nil || result.Fault != "" || json.Unmarshal(result.Value, &answer) != nil || answer.Verdict != c.want || answer.Purpose != "ordinary" {
+				t.Fatalf("the run = %+v, %v, answer %+v; want verdict %s and ordinary purpose", result, err, answer, c.want)
 			}
 			// A deny that read the call names the key no guidance granted; one that read nothing
 			// says it could not, which would make this row pass for no reason.
@@ -404,14 +403,16 @@ func TestTheModelStandObeysTheGuidanceInACall(t *testing.T) {
 }
 
 // TestTheDispatchStandAnswersTheReadsItsReaderMakes drives judge.Dispatch, the broker's own
-// reader of those three routes, against the stand-in: the issue it holds with its spec, the
-// issue it holds without one, a key it holds no issue for, the ask a person answered, an id it
-// holds no ask for, and a read presenting no token at all.
+// reader of those routes, against the stand-in: the issue it holds with its live spec and its
+// approved version, the issue it holds without one, a key it holds no issue for, the ask a person
+// answered, an id it holds no ask for, a read presenting no token at all, and a route it does not
+// serve.
 func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	service.AnswerWith(NewDispatchStand(DispatchOptions{
 		Issues: []DispatchIssue{
-			{Key: "ACME-1353", Title: "The broker's model judge", Status: "in_progress", Spec: "## Summary\n\nOne model decides."},
+			{Key: "ACME-1353", Title: "The broker's model judge", Status: "in_progress", Spec: "## Summary\n\nOne model decides.",
+				ArtifactID: "fixture-spec", Approval: &DispatchApproval{State: "stale", Version: 9, LatestVersion: 10, By: "approver@example.com", Text: "## Summary\n\nThe approved work, not the newer draft."}},
 			{Key: "ACME-1200", Title: "The local stack", Status: "done"},
 		},
 		Asks: []DispatchAsk{{
@@ -435,6 +436,11 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	}
 	if !issue.HasSpec || !strings.Contains(issue.Spec, "One model decides.") {
 		t.Errorf("the spec read is %q (held: %v); want the fixture's markdown", issue.Spec, issue.HasSpec)
+	}
+	if issue.Approval == nil || issue.Approval.Status != "stale" || issue.Approval.Version != 9 ||
+		issue.Approval.LatestVersion != 10 || issue.Approval.Author != "approver@example.com" ||
+		!strings.Contains(issue.Approval.Text, "The approved work") || strings.Contains(issue.Approval.Text, "One model decides.") {
+		t.Fatalf("recorded approval and live draft were conflated: %+v", issue)
 	}
 
 	done, err := reader.Issue(t.Context(), "ACME-1200")
@@ -472,6 +478,14 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	}
 	if status, body := answerOf(t, clientOf(service), request); status != http.StatusUnauthorized {
 		t.Errorf("a read with no bearer answered %d %q; want 401", status, body)
+	}
+	request, err = http.NewRequest(http.MethodGet, service.URL()+"/api/v1/unrouted", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer fixture-token")
+	if status, body := answerOf(t, clientOf(service), request); status != http.StatusNotFound {
+		t.Fatalf("unrouted Dispatch path = %d %q; want an error", status, body)
 	}
 }
 
