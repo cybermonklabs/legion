@@ -11295,6 +11295,12 @@ const DispatchEventPayloadsSchemaJSON = `{
             "released",
             "closed"
           ]
+        },
+        "ancestors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -12500,6 +12506,12 @@ const DispatchEventPayloadsSchemaJSON = `{
             "released",
             "closed"
           ]
+        },
+        "ancestors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

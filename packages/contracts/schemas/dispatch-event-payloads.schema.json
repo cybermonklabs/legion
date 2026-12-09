@@ -11287,6 +11287,12 @@
             "released",
             "closed"
           ]
+        },
+        "ancestors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -12492,6 +12498,12 @@
             "released",
             "closed"
           ]
+        },
+        "ancestors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
