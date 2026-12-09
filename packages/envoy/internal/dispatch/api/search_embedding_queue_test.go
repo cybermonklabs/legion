@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -106,15 +105,13 @@ func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 
 func TestARestoredDumpServesTheSameReads(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"pg_dump", "pg_restore"} {
-		if _, err := exec.LookPath(name); err != nil {
-			t.Fatalf("the restore test needs %s from PostgreSQL 18 or later on PATH: %v", name, err)
-		}
-	}
 	for _, schema := range []string{"expand", "contract"} {
 		t.Run(schema, func(t *testing.T) {
 			ctx := t.Context()
 			source := storetest.Open(t)
+			// The pg_dump and pg_restore of the server's major or later: PATH alone can give an
+			// older client first, as on CI's runner (requireR3RestoreTools).
+			tools := requireR3RestoreTools(t, source)
 			if schema == "contract" {
 				if _, err := source.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
 					t.Fatal(err)
@@ -138,15 +135,10 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			archive := filepath.Join(testtmp.Dir(t, "dispatch.dump"), "dispatch.dump")
-			if output, err := exec.CommandContext(ctx, "pg_dump", "--format=custom", "--no-owner", "--no-comments",
-				"--no-privileges", "--file="+archive, "--dbname="+source.Pool.Config().ConnString()).CombinedOutput(); err != nil {
-				t.Fatalf("pg_dump: %v\n%s", err, output)
-			}
+			r3RunTool(t, tools.dump, source.Pool.Config().ConnString(), "--format=custom", "--no-owner", "--no-comments",
+				"--no-privileges", "--file="+archive)
 			dsn := storetest.Empty(t)
-			if output, err := exec.CommandContext(ctx, "pg_restore", "--no-owner", "--no-privileges",
-				"--exit-on-error", "--dbname="+dsn, archive).CombinedOutput(); err != nil {
-				t.Fatalf("pg_restore: %v\n%s", err, output)
-			}
+			r3RunTool(t, tools.restore, dsn, "--no-owner", "--no-privileges", "--exit-on-error", archive)
 			restored, err := store.Open(ctx, dsn)
 			if err != nil {
 				t.Fatal(err)

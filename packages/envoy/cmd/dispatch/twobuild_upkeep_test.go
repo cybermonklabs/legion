@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -320,14 +322,7 @@ func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T
 	b := newTwoBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
-	upkeepExec(t, db, `create table test_upkeep_stores (kind text, id text, content_hash text);
-		create function test_record_upkeep_store() returns trigger language plpgsql as $$ begin
-			if new.embedding is not null and new.embedded_hash = new.content_hash
-			and (tg_op='INSERT' or new.embedded_at is distinct from old.embedded_at) then
-				insert into test_upkeep_stores values (new.kind,new.id,new.embedded_hash);
-			end if; return null; end $$;
-		create trigger test_record_upkeep_store after insert or update on embeddings
-		for each row execute function test_record_upkeep_store()`)
+	recordUpkeepStores(t, db)
 	env, _ := upkeepModel(t, "")
 	older := b.startPrevious(t, env)
 	requireEarlierUpkeep(t, db)
@@ -349,6 +344,148 @@ func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T
 	}
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	requireNoUpkeepMarks(t, db)
+}
+
+// The release before's scanner holds a batch outstanding, its answer held back by the model,
+// when its process's registration ages out. The fleet gate opens, a head process takes the
+// embedding hold and starts a batch of its own, and a second head process takes the hold over
+// while that batch is outstanding. The test then lets each held answer return in its own order:
+// the second head's first, then the first head's, after the second head stored, then the release
+// before's, last, so each late store meets the head's guards. Once the work drains, each item of
+// the run holds the vector of its current text, stored once.
+func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testing.T) {
+	b := newTwoBuilds(t)
+	db := b.database
+	holdHeadUpkeepRecount(t, db)
+	recordUpkeepStores(t, db)
+	olderModel := heldUpkeepModel(t)
+	older := b.startPrevious(t, olderModel.env)
+	requireEarlierUpkeep(t, db)
+	heads := make([]upkeepHead, 2)
+	for i := range heads {
+		heads[i].tag = fmt.Sprintf("head-%d", i+1)
+		heads[i].model = heldUpkeepModel(t)
+		heads[i].process = startTaggedCurrent(t, b, heads[i].model.env, heads[i].tag)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the release before's output:\n%s", older.Output.String())
+			for _, head := range heads {
+				t.Logf("%s's output:\n%s", head.tag, head.process.Output.String())
+			}
+		}
+	})
+	prepareUpkeepProjectWithoutGate(t, older)
+	x := createUpkeepIssue(t, older, "X, held by the release before's scanner, "+heldUpkeepWord)
+	olderModel.awaitHeld(t, "the release before's scanner to call the model for "+x.Key, x.Title)
+
+	// The release before's process keeps running, its batch outstanding, while its registration
+	// ages out: each of its heartbeats is refused from here, and its row goes, as the prune takes
+	// the row of a process whose heartbeat lapsed.
+	var instance string
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select instance::text from server_processes
+		where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`).Scan(&instance))
+	upkeepExec(t, db, `create function test_refuse_older_heartbeat() returns trigger language plpgsql as $$
+		begin raise exception 'the test keeps this process of the release before out of the registry'; end $$;
+		create trigger test_refuse_older_heartbeat before insert or update on server_processes for each row
+		when (new.instance = `+store.QuoteLiteral(instance)+`::uuid) execute function test_refuse_older_heartbeat();
+		delete from server_processes where instance = `+store.QuoteLiteral(instance)+`::uuid`)
+	ageOutEarlierUpkeep(t, db)
+	waitForUpkeepGate(t, db, true)
+
+	y := createUpkeepIssue(t, heads[0].process, "Y, the head's own batch, "+heldUpkeepWord)
+	var first, second *upkeepHead
+	testwait.Until(t, "a head process to take the hold and call the model for "+y.Key, func() (string, bool) {
+		for i := range heads {
+			if heads[i].model.holds(y.Title) {
+				first, second = &heads[i], &heads[1-i]
+				return "", true
+			}
+		}
+		return heads[0].model.String() + "; " + heads[1].model.String(), false
+	})
+	var former string
+	var expires time.Time
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select holder::text, expires_at from duty_holds
+		where name = $1 and expires_at > clock_timestamp()`, embedqueue.HoldName).Scan(&former, &expires))
+	// A holder sees its hold lost at a renewal that finds the row another's, or at its loss
+	// deadline, its last renewal's send plus the TTL less the margin. Each write of duty_holds from
+	// the first holder's sessions is refused from just after a renewal, so it renews nothing and
+	// finds no row another's until that deadline, and the takeover comes well inside it.
+	upkeepWaitFor(t, db, "the first head process to renew its hold", `select expires_at > $3 from duty_holds
+		where name = $1 and holder = $2::uuid`, embedqueue.HoldName, former, expires)
+	upkeepExec(t, db, `create function test_refuse_former_holder() returns trigger language plpgsql as $$
+		begin raise exception 'the test refuses this head process''s writes of duty_holds'; end $$;
+		create trigger test_refuse_former_holder before insert or update or delete on duty_holds for each statement
+		when (current_setting('`+upkeepProcessSetting+`', true) = `+store.QuoteLiteral(first.tag)+`)
+		execute function test_refuse_former_holder();
+		update duty_holds set expires_at = clock_timestamp() where name = `+store.QuoteLiteral(embedqueue.HoldName))
+	upkeepWaitFor(t, db, "the second head process to take the hold over", `select exists (select from duty_holds
+		where name = $1 and holder <> $2::uuid and expires_at > clock_timestamp())`, embedqueue.HoldName, former)
+	second.model.awaitHeld(t, "the second head process's batch to call the model for "+y.Key, y.Title)
+
+	var releases []upkeepRelease
+	release := func(m *heldModel, whose string) time.Time {
+		t.Helper()
+		var at time.Time
+		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at))
+		releases = append(releases, upkeepRelease{whose: whose, at: at})
+		m.release(t, whose)
+		return at
+	}
+	storedSince := `select exists (select from test_upkeep_stores where kind = 'issue' and id = $1 and stored_at > $2)`
+	at := release(second.model, "the second head process's answer")
+	upkeepWaitFor(t, db, "the second head process to store "+y.Key, storedSince, y.Key, at)
+	at = release(first.model, "the first head process's answer")
+	testwait.Until(t, "the first head process's late answer to meet its store's fence, or to be stored", func() (*cmdtest.LockedBuffer, bool) {
+		if first.process.logged("dispatch embedqueue: scan", "store embeddings: "+duty.ErrHoldLost.Error()) || upkeepSQLBool(t, db, storedSince, y.Key, at) {
+			return nil, true
+		}
+		if first.process.logged("dispatch embedqueue: stopped holding the queue", "holder="+former) {
+			t.Fatalf("the first head process saw its hold lost before its late answer reached its store, so no late store was tried:\n%s", first.process.Output.String())
+		}
+		return first.process.Output, false
+	})
+	upkeepExec(t, db, `drop trigger test_refuse_former_holder on duty_holds`)
+	at = release(olderModel, "the release before's answer")
+	upkeepWaitFor(t, db, "the release before's scanner to store "+x.Key, storedSince, x.Key, at)
+
+	// The claim the activation copied into the queue lapses, as it would have in the minutes the
+	// age-out stands for, and the holder takes what the queue still holds.
+	upkeepExec(t, db, `update embedding_queue set next_attempt_at = now() where not dead and next_attempt_at > now()`)
+	upkeepExec(t, db, `select pg_notify('dispatch_embeddings', '')`)
+	upkeepWaitFor(t, db, "the queue to drain", `select not exists (select from embedding_queue where not dead)`)
+	waitForNoUpkeepMarks(t, db)
+	requireEachUpkeepItemStoredOnce(t, db, releases)
+	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), first.process, second.process)
+}
+
+// With the kept triggers, a registration that writes its row of server_process_search_upkeep in
+// its statement leaves marking on and the activation set, and one that writes server_processes
+// alone, the release before's, turns both off: the trigger server_processes_search_upkeep_off
+// reads the two forms apart. The state is read before any head process runs again, so only that
+// trigger can have set it.
+func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
+	b := newTwoBuilds(t)
+	db := b.database
+	head := b.startCurrent(t, nil)
+	waitForUpkeepGate(t, db, true)
+	stop(t, head)
+	head = b.startCurrent(t, nil)
+	registered := `select exists (select from server_processes p join server_process_search_upkeep s using (instance))`
+	upkeepWaitFor(t, db, "the head process to register with its row of server_process_search_upkeep", registered)
+	if marking, activated := readUpkeepState(t, db); !marking || !activated {
+		t.Fatalf("a head process's registration left marking %t and activated_at set %t; want both", marking, activated)
+	}
+	stop(t, head)
+	b.startPrevious(t, nil)
+	upkeepWaitFor(t, db, "the previous build to register", `select exists (select from server_processes)`)
+	if upkeepSQLBool(t, db, registered) {
+		t.Skip("this lane runs the head as both builds: the previous build's registration wrote a row of server_process_search_upkeep, so it is this build's, which leaves marking on; the step needs the release before's registration, which writes server_processes alone")
+	}
+	if marking, activated := readUpkeepState(t, db); marking || activated {
+		t.Fatalf("the release before's registration left marking %t and activated_at set %t; want neither", marking, activated)
+	}
 }
 
 func TestAColdStartWithTheKeptTriggersKeepsEverySeededItem(t *testing.T) {
@@ -652,14 +789,240 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 				return
 			}
 		}
-		vector := "[1" + strings.Repeat(",0", embed.Dimension-1) + "]"
-		fmt.Fprintf(w, `{"embeddings":{"float":[%s]}}`, strings.TrimSuffix(strings.Repeat(vector+",", len(request.Texts)), ","))
+		writeUpkeepVectors(w, len(request.Texts))
 	}))
 	t.Cleanup(s.Close)
+	return upkeepModelEnv(s.URL), calls
+}
+
+// writeUpkeepVectors answers a model call for n texts with one vector for each.
+func writeUpkeepVectors(w http.ResponseWriter, n int) {
+	vector := "[1" + strings.Repeat(",0", embed.Dimension-1) + "]"
+	fmt.Fprintf(w, `{"embeddings":{"float":[%s]}}`, strings.TrimSuffix(strings.Repeat(vector+",", n), ","))
+}
+
+// upkeepModelEnv points a process's Bedrock client at the model url serves.
+func upkeepModelEnv(url string) map[string]string {
 	return map[string]string{
 		"AWS_REGION": "us-west-2", "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
-		"AWS_ENDPOINT_URL": s.URL, "AWS_MAX_ATTEMPTS": "1",
-	}, calls
+		"AWS_ENDPOINT_URL": url, "AWS_MAX_ATTEMPTS": "1",
+	}
+}
+
+// heldUpkeepWord marks the texts whose model calls a heldModel holds: an issue whose title holds
+// it has it in its text.
+const heldUpkeepWord = "heldanswer"
+
+// heldModel is the model upkeepModel stands in for, with its answers held back: a document call,
+// a queue's, any of whose texts holds heldUpkeepWord waits until the test releases the model, so
+// the test sets the order in which each process's batch returns. Every other call, the embedders'
+// canary and a search's query among them, is answered at once, and so is every call once the
+// model is released. Each process gets a model of its own, so a held call names the process that
+// made it.
+type heldModel struct {
+	env      map[string]string
+	released chan struct{}
+	open     func()
+	mu       sync.Mutex
+	calls    []*heldCall
+}
+
+// heldCall is one call a heldModel held: its texts, and done, closed once the call was answered or
+// its caller gave up on it, which abandoned records.
+type heldCall struct {
+	texts     []string
+	done      chan struct{}
+	abandoned bool
+}
+
+func heldUpkeepModel(t *testing.T) *heldModel {
+	t.Helper()
+	m := &heldModel{released: make(chan struct{})}
+	m.open = sync.OnceFunc(func() { close(m.released) })
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Texts     []string        `json:"texts"`
+			InputType embed.InputType `json:"input_type"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("model request: %v", err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		if request.InputType == embed.InputDocument && slices.ContainsFunc(request.Texts, func(text string) bool { return strings.Contains(text, heldUpkeepWord) }) {
+			call := &heldCall{texts: request.Texts, done: make(chan struct{})}
+			defer close(call.done)
+			m.mu.Lock()
+			m.calls = append(m.calls, call)
+			m.mu.Unlock()
+			select {
+			case <-m.released:
+			case <-r.Context().Done():
+				m.mu.Lock()
+				call.abandoned = true
+				m.mu.Unlock()
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		writeUpkeepVectors(w, len(request.Texts))
+	}))
+	t.Cleanup(s.Close)
+	// Before the server closes, which waits for every call it is answering.
+	t.Cleanup(m.open)
+	m.env = upkeepModelEnv(s.URL)
+	return m
+}
+
+// holds reports whether the model holds, unanswered, a call one of whose texts holds text.
+func (m *heldModel) holds(text string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, call := range m.calls {
+		select {
+		case <-call.done:
+			continue
+		default:
+		}
+		if slices.ContainsFunc(call.texts, func(held string) bool { return strings.Contains(held, text) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// awaitHeld waits until the model holds a call one of whose texts holds text.
+func (m *heldModel) awaitHeld(t *testing.T, what, text string) {
+	t.Helper()
+	testwait.Until(t, what, func() (*heldModel, bool) { return m, m.holds(text) })
+}
+
+// release answers each call the model holds, and every later call at once, and waits until each
+// held call is answered. It fails the test for a call whose caller gave up on it first: that
+// caller never saw its answer, so it tried no store of it.
+func (m *heldModel) release(t *testing.T, whose string) {
+	t.Helper()
+	m.open()
+	m.mu.Lock()
+	calls := slices.Clone(m.calls)
+	m.mu.Unlock()
+	for _, call := range calls {
+		testwait.Receive(t, whose+" to be answered", call.done)
+		m.mu.Lock()
+		abandoned := call.abandoned
+		m.mu.Unlock()
+		if abandoned {
+			t.Fatalf("the caller of the held call for %q gave up on it before the test released %s", call.texts, whose)
+		}
+	}
+}
+
+// String lists the texts of each call the model has held, for a wait's failure.
+func (m *heldModel) String() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	texts := make([]string, len(m.calls))
+	for i, call := range m.calls {
+		texts[i] = fmt.Sprintf("%q", call.texts)
+	}
+	return "held calls: [" + strings.Join(texts, ", ") + "]"
+}
+
+// upkeepProcessSetting is the session setting from which each database session of a process
+// startTaggedCurrent starts reads that process's tag, so a trigger of the test can tell the
+// process's writes from every other process's.
+const upkeepProcessSetting = "dispatch_test.process"
+
+// upkeepHead is one head process of the takeover test, with its model and the tag its database
+// sessions carry.
+type upkeepHead struct {
+	tag     string
+	model   *heldModel
+	process *dispatchProcess
+}
+
+// startTaggedCurrent is startCurrent for a process each of whose database sessions reads tag
+// from upkeepProcessSetting, a run-time parameter of the URL it connects with.
+func startTaggedCurrent(t *testing.T, b *twoBuilds, env map[string]string, tag string) *dispatchProcess {
+	t.Helper()
+	options := b.options(env)
+	options.Binary = b.binary
+	p := startDispatchProcessWith(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, options)
+	p.waitHealthy(t)
+	return p
+}
+
+// recordUpkeepStores records in test_upkeep_stores each store of a vector into embeddings, an
+// insert or an update to a new embedded_at that leaves the row a vector of its own text, with the
+// database's moment of the store.
+func recordUpkeepStores(t *testing.T, db *store.Store) {
+	t.Helper()
+	upkeepExec(t, db, `create table test_upkeep_stores (kind text, id text, content_hash text,
+			stored_at timestamptz not null default clock_timestamp());
+		create function test_record_upkeep_store() returns trigger language plpgsql as $$ begin
+			if new.embedding is not null and new.embedded_hash = new.content_hash
+			and (tg_op='INSERT' or new.embedded_at is distinct from old.embedded_at) then
+				insert into test_upkeep_stores (kind, id, content_hash) values (new.kind,new.id,new.embedded_hash);
+			end if; return null; end $$;
+		create trigger test_record_upkeep_store after insert or update on embeddings
+		for each row execute function test_record_upkeep_store()`)
+}
+
+// upkeepRelease is a held answer the test released, and the database's moment just before it.
+type upkeepRelease struct {
+	whose string
+	at    time.Time
+}
+
+// requireEachUpkeepItemStoredOnce fails the test for each item of embeddings with text to embed
+// that is still queued, or holds no vector of its current text, or whose stores
+// test_upkeep_stores recorded other than once. A failure names the item and each of its stores,
+// with the last release before it.
+func requireEachUpkeepItemStoredOnce(t *testing.T, db *store.Store, releases []upkeepRelease) {
+	t.Helper()
+	type item struct{ kind, id string }
+	stores := map[item][]string{}
+	var kind, id, hash string
+	var at time.Time
+	rows, err := db.Pool.Query(t.Context(), `select kind, id, content_hash, stored_at from test_upkeep_stores order by stored_at`)
+	upkeepRequire(t, err)
+	_, err = pgx.ForEachRow(rows, []any{&kind, &id, &hash, &at}, func() error {
+		after := "before the test released any held answer"
+		for _, r := range releases {
+			if r.at.Before(at) {
+				after = "after the test released " + r.whose
+			}
+		}
+		stores[item{kind, id}] = append(stores[item{kind, id}], fmt.Sprintf("hash %.12s at %s, %s", hash, at.Format("15:04:05.000"), after))
+		return nil
+	})
+	upkeepRequire(t, err)
+	var current, queued bool
+	rows, err = db.Pool.Query(t.Context(), `select e.kind, e.id,
+			coalesce(e.embedding is not null and e.embedded_hash = e.content_hash and (e.kind <> 'issue'
+				or e.content_hash = (select encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')
+					from issues i where i.key = e.id)), false),
+			exists (select from embedding_queue q where q.kind = e.kind and q.id = e.id)
+		from embeddings e where e.text_snapshot ~ '[^[:space:]]' order by e.kind, e.id`)
+	upkeepRequire(t, err)
+	_, err = pgx.ForEachRow(rows, []any{&kind, &id, &current, &queued}, func() error {
+		its := stores[item{kind, id}]
+		switch {
+		case queued || !current:
+			t.Errorf("%s %s is queued (%t) or holds no vector of its current text once the work drained; its stores: [%s]", kind, id, queued, strings.Join(its, "; "))
+		case len(its) != 1:
+			t.Errorf("%s %s was stored %d times, want once: %s", kind, id, len(its), strings.Join(its, "; "))
+		}
+		return nil
+	})
+	upkeepRequire(t, err)
+}
+
+// readUpkeepState reads search_upkeep_state's marking, and whether its activated_at is set.
+func readUpkeepState(t *testing.T, db *store.Store) (marking, activated bool) {
+	t.Helper()
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select marking, activated_at is not null from search_upkeep_state where id`).Scan(&marking, &activated))
+	return marking, activated
 }
 
 // Keep a recount from repairing the counts or age table under test.
