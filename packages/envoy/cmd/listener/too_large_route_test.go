@@ -194,9 +194,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	// The stop's consumer delete runs off the route's goroutine and reads the stopped session's
 	// record again once the consumer is gone (sessionDelivery.deleteConsumer), which a starved run
 	// lets land during the first row. It is waited for here, so no row counts its read.
-	deletesDone, cancelDeletes := context.WithTimeout(context.Background(), listenerWaitBound(t))
-	rig.deps.consumers.awaitDeletes(deletesDone)
-	cancelDeletes()
+	awaitConsumerDeletes(t, rig.deps.consumers, "the first oversized row")
 	conn := rig.harness.client.Conn
 	maxPayload := int(conn.MaxPayload())
 	sessionReads := []string{
