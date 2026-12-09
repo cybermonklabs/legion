@@ -104,9 +104,9 @@ type Config struct {
 	// (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). A test names a workspace of its
 	// own.
 	Workspace string
-	// GHDir is where the single-role form reads the gh files a start names (awaitGitHubCredential);
-	// "" is the directory the start's LEGION_GH_OWNERS_DIR names, where the controller's container
-	// mounts its role Secret's gh files. The roles-dir form reads its role's under RolesDir
+	// GHDir is where the single-role form reads gh files for starts and checks. With "" it reads
+	// LEGION_GH_OWNERS_DIR from the container for a check and the merged environment for a start.
+	// The controller's container names its mounted gh root there. The roles-dir form reads under RolesDir
 	// (RoleGHDir) whatever this holds. A test that runs a role of an issue pod in the single-role
 	// form names the directory it projects that role's Secret into, as the kubelet projects it at
 	// <RolesDir>/<role>/gh in a pod.
@@ -429,10 +429,9 @@ func (m *manager) logf(format string, args ...any) {
 // still dialing. The memory guard settings it carries, or their absence, go to the pod's guard,
 // and what it carries decides whether the kill reports of this role's processes go on this
 // connection (openMemoryReports); what it carries for the pod's cache trimmer is put in force with
-// the writer (applyAck). The commands are read by a goroutine of their own (commandQueue) and
-// handled here one at a time, in the order they arrived, so a stop that arrives while a start
-// waits for its role's gh files is read at once and ends that wait, whatever the daemon sent
-// between them.
+// the writer (applyAck). The command reader dispatches credential checks on their own goroutines,
+// so they can answer while a start waits for its gh files. Other commands are queued in order;
+// a stop is read at once and ends its generation's waiting start.
 func (m *manager) serve(ctx context.Context, address string) error {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -505,7 +504,9 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	}
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
-	go commands.read(reader, m.frameDecoded)
+	go commands.read(reader, m.frameDecoded, func(command shimwire.LauncherCredentialCheck) {
+		m.answerGitHubCredential(writer, command)
+	})
 	// A stop the reader has already read is obeyed even where serve returns before its turn (an
 	// answer it cannot write, a frame it does not know): its sender asked for it, and the
 	// generation it names would otherwise run on into the next connection, which only reads the
@@ -535,8 +536,6 @@ func (m *manager) serve(ctx context.Context, address string) error {
 			answer = m.stop(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
-		case shimwire.LauncherCredentialCheck:
-			answer = m.checkGitHubCredential(command)
 		case shimwire.WorkspaceWork:
 			// The read answers on this connection when it is done, from a goroutine of its own,
 			// so this role's starts and stops do not wait behind jj (readWorkspace).
@@ -600,14 +599,18 @@ func newCommandQueue() *commandQueue {
 	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
 }
 
-// read reads the connection's commands into the queue until a read fails, which it queues last,
-// and then closes ended. decoded, a test's seam (manager.frameDecoded), is told of each frame it
-// has decoded before it queues it.
-func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame)) {
+// read dispatches credential checks without queuing them behind a waiting start. It queues other
+// commands until a read fails, which it queues last, and then closes ended. decoded, a test's
+// seam (manager.frameDecoded), is told of each frame before dispatch or queuing.
+func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame), check func(shimwire.LauncherCredentialCheck)) {
 	for {
 		frame, err := readFrame(reader)
 		if decoded != nil && err == nil {
 			decoded(frame)
+		}
+		if command, ok := frame.(shimwire.LauncherCredentialCheck); ok {
+			go check(command)
+			continue
 		}
 		next := readCommand{frame: frame, err: err}
 		q.mu.Lock()
@@ -1344,8 +1347,8 @@ func flushRoleOutput(output []io.Writer) {
 // ghRoot is the directory of the role's gh files as this launcher sees them: the role's own gh
 // directory of the roles directory for a role of an issue pod (RoleGHDir), and for the
 // single-role form the directory its configuration names (Config.GHDir) or else the gh bundle root
-// its start names (LEGION_GH_OWNERS_DIR), as for the controller's launcher, whose container mounts
-// it there.
+// LEGION_GH_OWNERS_DIR names in env. A check passes the container's environment; a start passes
+// its environment merged over the container's. The controller's container mounts its gh files there.
 func (m *manager) ghRoot(env []string) string {
 	switch {
 	case m.namespaced:

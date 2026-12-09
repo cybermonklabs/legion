@@ -406,16 +406,32 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 	return d.requestSession(ctx, session, frame, id)
 }
 
-// credentialChecker is the session of token's launcher in the pod podUID, nil where none of that
-// pod is connected, and whether its hello said it answers a credential check.
-func (d *launchers) credentialChecker(token claim.Token, podUID string) (*launcherSession, bool) {
+// credentialChecker is token's connected launcher in podUID, including a legacy launcher.
+// The caller uses checksCredential to decide whether that session can answer the new frame.
+func (d *launchers) credentialChecker(token claim.Token, podUID string) *launcherSession {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	session := d.sessions[token]
+	d.mu.Unlock()
 	if session == nil || session.podUID != podUID {
-		return nil, false
+		return nil
 	}
-	return session, session.credentialCheck
+	session.mu.Lock()
+	connected := !session.closed && session.write != nil
+	session.mu.Unlock()
+	if !connected {
+		return nil
+	}
+	return session
+}
+
+// checksCredential fails closed for an unknown, disconnected or legacy launcher.
+func (s *launcherSession) checksCredential() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && s.write != nil && s.credentialCheck
 }
 
 // requestSession sends one frame to session itself. A reconnect after the caller decided what that

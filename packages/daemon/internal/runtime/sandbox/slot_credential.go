@@ -45,21 +45,8 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 		if pod == nil {
 			return nil // The slot's next launch writes its Secret.
 		}
-		key := slotKey{sandbox: pod.Name, slot: slot}
-		r.launchedMu.Lock()
-		fence := r.slotFences[key]
-		var version uint64
-		var blocked <-chan struct{}
-		if fence != nil {
-			version, blocked = fence.version, fence.updating
-			if fence.launches > 0 {
-				if fence.ended == nil {
-					fence.ended = make(chan struct{})
-				}
-				blocked = fence.ended
-			}
-		}
-		r.launchedMu.Unlock()
+		repo, _ := fetchRepository(pod)
+		_, blocked, err := r.refreshSlotCredential(ctx, pod, uid, slot, nil, repo, nil, true)
 		if blocked != nil {
 			select {
 			case <-blocked:
@@ -68,17 +55,6 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 				return fmt.Errorf("%w: %w", runtime.ErrSlotCredentialPending, ctx.Err())
 			}
 		}
-		holders, err := r.slotHolders(ctx)
-		if err != nil {
-			return err
-		}
-		repo, _ := fetchRepository(pod)
-		_, _, err = r.writeSlotCredential(ctx, pod, uid, slot, repo, r.newGitHubBundles(), slotWrite{
-			role: func(secret *corev1.Secret) claim.Role {
-				return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
-			},
-			commit: func(update func() error) error { return r.refreshUpdate(key, fence, version, update) },
-		})
 		if !errors.Is(err, errSlotLaunching) {
 			return err
 		}
@@ -103,18 +79,18 @@ func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, ro
 	if r.newGitHubBundles == nil {
 		return nil
 	}
-	pod, _, err := r.slotPod(token)
+	pod, uid, err := r.slotPod(token)
 	if err != nil {
 		return err
 	}
 	if pod == nil {
 		return runtime.ErrSlotCredentialPending
 	}
-	session, checks := r.launchers.credentialChecker(token, string(pod.UID))
+	session := r.launchers.credentialChecker(token, string(pod.UID))
 	if session == nil {
 		return runtime.ErrSlotCredentialPending
 	}
-	if !checks {
+	if !session.checksCredential() {
 		return runtime.ErrAwaitsPodUpdate
 	}
 	slot, ok := token.Slot()
@@ -128,27 +104,19 @@ func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, ro
 	if err != nil {
 		return err
 	}
-	repo, _ := fetchRepository(pod)
-	owner := string(secret.Data[GitHubDefaultKey])
-	var bundle ghconfig.Bundle
-	if launcher == claim.RoleController {
-		if owner == "" {
-			return nil
-		}
-		bundle, err = r.controllerCredential(ctx, owner)
-	} else {
-		bundle, err = r.newGitHubBundles().Bundle(ctx, secret.Annotations[annotationIssue], role, repo)
+	if !ownedBySandbox(secret.OwnerReferences, uid) {
+		return errSecretNotOwned
 	}
+	repo, _ := fetchRepository(pod)
+	_, served, err := r.slotBundle(ctx, pod, slot, secret, role, repo, r.newGitHubBundles())
 	if err != nil {
 		return err
 	}
+	owner := string(secret.Data[GitHubDefaultKey])
 	if owner == "" {
-		return nil
+		return nil // slotBundle admits this only for a controller with no GitHub owner.
 	}
-	want, projected := servedLayout(pod, slot, repo, bundle)[owner]
-	if !projected {
-		return fmt.Errorf("the credential holds no projected directory for %s", owner)
-	}
+	want := served[owner]
 	wantToken, err := ghconfig.TokenFromHosts([]byte(want.Hosts))
 	if err != nil {
 		return err
@@ -196,8 +164,8 @@ func (r *Runtime) slotPod(token claim.Token) (*corev1.Pod, types.UID, error) {
 	return pod, sandbox.UID, nil
 }
 
-// SlotChecksCredential is runtime.SlotCredentialChecks over the slot's live pod: a pod whose
-// launcher has not connected yet counts as one that checks.
+// SlotChecksCredential is runtime.SlotCredentialChecks over the slot's live pod. Only a
+// connected launcher of that pod whose hello advertised the check counts as capable.
 func (r *Runtime) SlotChecksCredential(issue string, slot claim.Agent) (string, bool, error) {
 	token, err := r.slotToken(issue, slot)
 	if err != nil {
@@ -210,8 +178,7 @@ func (r *Runtime) SlotChecksCredential(issue string, slot claim.Agent) (string, 
 	if pod == nil {
 		return "", false, nil
 	}
-	session, checks := r.launchers.credentialChecker(token, string(pod.UID))
-	return string(pod.UID), session == nil || checks, nil
+	return string(pod.UID), r.launchers.credentialChecker(token, string(pod.UID)).checksCredential(), nil
 }
 
 // slotToken is the claim token of issue's slot. Options.Project is the legion.dev/project label's

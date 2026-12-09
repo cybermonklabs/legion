@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -96,7 +97,7 @@ func TestASlotCredentialProofDoesNotTrustASecretHoldingAnotherToken(t *testing.T
 	}
 }
 
-func TestAnOldLauncherCannotProveAnotherApp(t *testing.T) {
+func TestALegacyLauncherRefusesCredentialProofFrames(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) { o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current")) }), func(g *rig, _ *Options) { g.legacyCredentialHello = true })
 	loc := g.spawn(rootSpec(t))
@@ -111,6 +112,67 @@ func TestAnOldLauncherCannotProveAnotherApp(t *testing.T) {
 		if _, sent := frame.(shimwire.LauncherCredentialCheck); sent {
 			t.Fatal("sent an unnegotiated frame to the old launcher")
 		}
+	}
+}
+
+func TestAnArchitectSlotKeepsItsAppWithoutACheckingLauncher(t *testing.T) {
+	t.Parallel()
+	for _, legacy := range []bool{true, false} {
+		name := "no session"
+		if legacy {
+			name = "legacy launcher"
+		}
+		t.Run(name, func(t *testing.T) {
+			active := new(atomic.Bool)
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+				o.ActsAs = func(_ context.Context, token claim.Token) (claim.Role, bool, error) {
+					return claim.RoleImplementer, token == rootToken && active.Load(), nil
+				}
+			}), func(g *rig, _ *Options) { g.legacyCredentialHello = legacy })
+			spec := rootSpec(t)
+			loc := g.spawn(spec)
+			if !legacy {
+				session := g.r.launchers.credentialChecker(rootToken, loc.Sandbox.PodUID)
+				if session == nil {
+					t.Fatal("the initial launch connected no launcher")
+				}
+				session.close()
+			}
+			active.Store(true)
+			if pod, checks, err := g.r.SlotChecksCredential(testTree, claim.Agent(claim.RoleArchitect)); err != nil || checks || pod != loc.Sandbox.PodUID {
+				t.Fatalf("capability = %q,%t,%v, want the live pod without credential checks", pod, checks, err)
+			}
+			l, err := g.r.prepare(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundles, err := g.r.gitHubBundles(g.ctx, &l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle := bundles[claim.RoleArchitect]
+			if got, err := ghconfig.TokenFromHosts([]byte(bundle.Dirs[bundle.Default].Hosts)); err != nil || got != "ghs_review_current" {
+				t.Fatalf("pod build chose %q (%v), want the architect's App", got, err)
+			}
+			for _, write := range []struct {
+				name string
+				run  func() error
+			}{
+				{"public write", func() error { return g.r.WriteSlotCredential(g.ctx, rootToken) }},
+				{"refresh", func() error { g.r.refreshGitHubCredentials(g.ctx); return nil }},
+			} {
+				editSecret(g, roleSecretName(loc.Sandbox.Name, claim.RoleArchitect), func(secret *corev1.Secret) {
+					secret.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale"))
+				})
+				if err := write.run(); err != nil {
+					t.Fatalf("%s: %v", write.name, err)
+				}
+				if got := slotHostsToken(t, g, loc.Sandbox.Name, claim.RoleArchitect); got != "ghs_review_current" {
+					t.Fatalf("%s left %q, want the architect's App", write.name, got)
+				}
+			}
+		})
 	}
 }
 
@@ -444,4 +506,265 @@ func TestSlotCredentialOperationsNameTheClaimOfAProjectItsTokenNormalizes(t *tes
 	if err := g.r.SlotHoldsCredential(g.ctx, token, claim.RoleImplementer); err != nil {
 		t.Fatalf("proof = %v, want the written App held", err)
 	}
+}
+
+func TestASlotWriteOvertakenByARealLaunchRereadsTheCredential(t *testing.T) {
+	t.Parallel()
+	var g *rig
+	lease, overtake, launched := "initial", false, false
+	next := rootSpec(t)
+	next.Generation++
+	g = newRig(t, nil, withWaitsToTheDeadline(), withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			bundle, err := namedAppBundle(lease)(ctx, issue, role, repo)
+			if overtake && role == claim.RoleArchitect {
+				overtake = false
+				lease = "launch"
+				g.spawn(next)
+				launched = true
+			}
+			return bundle, err
+		})
+	}))
+	loc := g.spawn(rootSpec(t))
+	lease, overtake = "slot-write", true
+	if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
+		t.Fatal(err)
+	}
+	if !launched {
+		t.Fatal("the launch did not overtake the public writer's mint")
+	}
+	start := lastStart(t, g, rootToken)
+	if start.Generation != next.Generation || start.GitHubCredential == nil ||
+		start.GitHubCredential.TokenDigest != shimwire.GitHubTokenDigest("ghs_review_launch") {
+		t.Fatalf("the real launch named %+v", start)
+	}
+	if got := slotHostsToken(t, g, loc.Sandbox.Name, claim.RoleArchitect); got != "ghs_review_launch" {
+		t.Fatalf("the overtaken writer left %q over the launch's credential", got)
+	}
+}
+
+func TestSlotCredentialProofBoundsTreeAndControllerMints(t *testing.T) {
+	t.Parallel()
+	for _, controller := range []bool{false, true} {
+		name := "tree"
+		if controller {
+			name = "controller"
+		}
+		t.Run(name, func(t *testing.T) {
+			armed := new(atomic.Bool)
+			refused := errors.New("the credential source refused the mint")
+			var fail atomic.Bool
+			mint := func(ctx context.Context) error {
+				if !armed.Load() {
+					return nil
+				}
+				if fail.Load() {
+					return refused
+				}
+				if _, bounded := ctx.Deadline(); !bounded {
+					return errors.New("the mint has no deadline")
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+					if err := mint(ctx); err != nil {
+						return ghconfig.Bundle{}, err
+					}
+					return namedAppBundle("current")(ctx, issue, role, repo)
+				})
+				o.ControllerCredential = func(ctx context.Context, owner string) (ghconfig.Bundle, error) {
+					if err := mint(ctx); err != nil {
+						return ghconfig.Bundle{}, err
+					}
+					return staticControllerCredential(ctx, owner)
+				}
+			}))
+			spec := rootSpec(t)
+			if controller {
+				spec = controllerSpec(t)
+			}
+			g.spawn(spec)
+			armed.Store(true)
+			fail.Store(true)
+			if err := g.r.SlotHoldsCredential(g.ctx, spec.Claim, spec.Role); !errors.Is(err, refused) {
+				t.Fatalf("mint failure = %v, want the source's error", err)
+			}
+			fail.Store(false)
+			synctest.Test(t, func(t *testing.T) {
+				started := time.Now()
+				err := g.r.SlotHoldsCredential(context.Background(), spec.Claim, spec.Role)
+				if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != apiTimeout {
+					t.Fatalf("mint ended after %s with %v, want its %s API bound", time.Since(started), err, apiTimeout)
+				}
+			})
+		})
+	}
+}
+
+func TestSlotCredentialProofChecksRecordedOwnerBeforeMinting(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"foreign Secret", "missing default", "empty tree default", "empty controller default"} {
+		t.Run(state, func(t *testing.T) {
+			var mints, proofs atomic.Int32
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+					mints.Add(1)
+					return namedAppBundle("current")(ctx, issue, role, repo)
+				})
+				o.ControllerCredential = func(ctx context.Context, owner string) (ghconfig.Bundle, error) {
+					mints.Add(1)
+					return staticControllerCredential(ctx, owner)
+				}
+			}), func(g *rig, _ *Options) {
+				g.credentialProof = func(_ claim.Token, command shimwire.LauncherCredentialCheck) shimwire.LauncherCredentialCheckResult {
+					proofs.Add(1)
+					return shimwire.LauncherCredentialCheckResult{ID: command.ID, OK: true}
+				}
+			})
+			spec := rootSpec(t)
+			if state == "empty controller default" {
+				spec = controllerSpec(t)
+			}
+			loc := g.spawn(spec)
+			editSecret(g, roleSecretName(loc.Sandbox.Name, spec.Role), func(secret *corev1.Secret) {
+				switch state {
+				case "foreign Secret":
+					secret.OwnerReferences[0].UID = "another-sandbox"
+				case "missing default":
+					delete(secret.Data, GitHubDefaultKey)
+				default:
+					secret.Data[GitHubDefaultKey] = nil
+				}
+			})
+			mints.Store(0)
+			for _, run := range []func() error{
+				func() error { return g.r.SlotHoldsCredential(g.ctx, spec.Claim, spec.Role) },
+				func() error { return g.r.WriteSlotCredential(g.ctx, spec.Claim) },
+			} {
+				err := run()
+				switch state {
+				case "empty controller default":
+					if err != nil {
+						t.Fatalf("ownerless controller = %v, want no-op", err)
+					}
+				case "foreign Secret":
+					if !errors.Is(err, errSecretNotOwned) {
+						t.Fatalf("foreign Secret = %v", err)
+					}
+				default:
+					if err == nil {
+						t.Fatalf("ownerless tree slot = %v, want the recorded-owner error", err)
+					}
+				}
+			}
+			if mints.Load() != 0 || proofs.Load() != 0 {
+				t.Fatalf("invalid or empty owner made %d mints and %d projection checks", mints.Load(), proofs.Load())
+			}
+		})
+	}
+}
+
+func TestANewPodsArchitectBundleDoesNotTrustTheOldPodsLauncher(t *testing.T) {
+	t.Parallel()
+	active := new(atomic.Bool)
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+		o.ActsAs = func(_ context.Context, token claim.Token) (claim.Role, bool, error) {
+			return claim.RoleImplementer, token == rootToken && active.Load(), nil
+		}
+	}))
+	spec := rootSpec(t)
+	loc := g.spawn(spec)
+	active.Store(true)
+	if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
+		t.Fatal(err)
+	}
+	if got := slotHostsToken(t, g, loc.Sandbox.Name, claim.RoleArchitect); got != "ghs_implement_current" {
+		t.Fatalf("the connected launcher's slot holds %q, want the acting App", got)
+	}
+	l, err := g.r.prepare(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundles, err := g.r.gitHubBundles(g.ctx, &l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := bundles[claim.RoleArchitect]
+	if got, err := ghconfig.TokenFromHosts([]byte(bundle.Dirs[bundle.Default].Hosts)); err != nil || got != "ghs_review_current" {
+		t.Fatalf("the replacement's architect bundle holds %q (%v), want the architect's App until its own launcher connects", got, err)
+	}
+}
+
+func TestASlotWriterWaitsForARealRefreshAndRereadsItsApp(t *testing.T) {
+	t.Parallel()
+	active := new(atomic.Bool)
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+		o.ActsAs = func(_ context.Context, token claim.Token) (claim.Role, bool, error) {
+			return claim.RoleImplementer, token == rootToken && active.Load(), nil
+		}
+	}))
+	name := g.spawn(rootSpec(t)).Sandbox.Name
+	active.Store(true)
+	synctest.Test(t, func(t *testing.T) {
+		entered, hold := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(hold) })
+		var held atomic.Bool
+		g.kube.PrependReactor("update", "secrets", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+			secret := action.(k8stesting.UpdateAction).GetObject().(*corev1.Secret)
+			if secret.Name == roleSecretName(name, claim.RoleArchitect) && held.CompareAndSwap(false, true) {
+				close(entered)
+				<-hold
+			}
+			return false, nil, nil
+		})
+		life, stop := context.WithCancel(context.Background())
+		defer func() {
+			stop()
+			release()
+			synctest.Wait()
+		}()
+		refreshed := make(chan struct{})
+		go func() {
+			g.r.refreshGitHubCredentials(life)
+			close(refreshed)
+		}()
+		synctest.Wait()
+		select {
+		case <-entered:
+		default:
+			t.Fatal("the refresher did not reach its slot Secret update")
+		}
+		written := make(chan error, 1)
+		go func() { written <- g.r.WriteSlotCredential(life, rootToken) }()
+		synctest.Wait()
+		select {
+		case err := <-written:
+			t.Fatalf("the public writer crossed a refresh still updating its Secret: %v", err)
+		default:
+		}
+		active.Store(false)
+		release()
+		synctest.Wait()
+		select {
+		case <-refreshed:
+		default:
+			t.Fatal("the refresher did not finish")
+		}
+		select {
+		case err := <-written:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("the public writer did not resume after the refresh")
+		}
+		if got := slotHostsToken(t, g, name, claim.RoleArchitect); got != "ghs_review_current" {
+			t.Fatalf("the waiting writer did not re-read the App: %q", got)
+		}
+	})
 }

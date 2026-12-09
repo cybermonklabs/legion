@@ -898,7 +898,7 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 		Name:            k.container(),
 		Image:           r.image,
 		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
-		Env:             resolved,
+		Env:             append(resolved, corev1.EnvVar{Name: "LEGION_GH_OWNERS_DIR", Value: GHConfigDir}),
 		WorkingDir:      l.workspace,
 		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role), r.pod.VolumeMounts),
 		Resources:       k.resources(r),

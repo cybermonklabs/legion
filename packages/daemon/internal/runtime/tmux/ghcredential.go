@@ -102,28 +102,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if role == "" {
 			continue
 		}
-		repo := entry.ghRepo
-		if entry.issue == "" && role != claim.RoleController {
-			recorded, err := r.claimRepository(ctx, token)
-			if err != nil {
-				refreshFailed(fmt.Errorf("the claim's repository: %w", err))
-				continue
-			}
-			repo = recorded
-		}
-		var bundle ghconfig.Bundle
-		if role == claim.RoleController {
-			bundle, err = r.controllerCredential(ctx, entry.ghDefault)
-		} else {
-			issue := entry.issue
-			if issue == "" {
-				issue, _ = token.IssueKey()
-			}
-			bundle, err = bundles.Bundle(ctx, issue, role, repo)
-		}
-		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
-			continue
-		}
+		bundle, credential, err := r.paneBundle(ctx, bundles, entry, role)
 		if errors.Is(err, appauth.ErrRoleNotDefined) {
 			continue
 		}
@@ -131,11 +110,8 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			refreshFailed(err)
 			continue
 		}
-		if !repo.IsZero() {
-			if routed, _, _ := ghconfig.RouteDir(bundle.Pairs, repo.Owner(), repo.Name()); bundle.Default != routed {
-				refreshFailed(fmt.Errorf("the credential's default owner %s is not the pane's own owner %s", bundle.Default, routed))
-				continue
-			}
+		if !credential {
+			continue
 		}
 		root := runtime.GHConfigDir(r.stateDir, token)
 		changed, _, err := r.writeWatchedBundle(entry, root, bundle)

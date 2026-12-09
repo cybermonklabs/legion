@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -280,5 +281,173 @@ func TestAControllerPanesSlotCredentialUsesTheOwnerItsLaunchRecorded(t *testing.
 	}
 	if err := r.SlotHoldsCredential(ctx, controller, claim.RoleController); err != nil {
 		t.Fatalf("a proof for a controller with no GitHub owner = %v, want no files to hold", err)
+	}
+}
+
+func TestSlotCredentialOperationsRejectABundleForAnotherRoutedOwner(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		name := "launched pane"
+		if adopted {
+			name = "adopted pane"
+		}
+		t.Run(name, func(t *testing.T) {
+			var logs strings.Builder
+			wrong := false
+			f := newFakeServerRuntime(t, func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+				bundle, err := staticCredential(ctx, issue, role, repo)
+				if wrong {
+					bundle.Default = "sjawhar"
+				}
+				return bundle, err
+			}, slog.New(slog.NewTextHandler(&logs, nil)))
+			spec := f.spec(t, claim.RoleArchitect)
+			loc, err := f.Spawn(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if adopted {
+				f.untrack(loc)
+				f.track(loc, "", ghrepo.Repository{}, "acme", "")
+				f.claimRepository = func(_ context.Context, token claim.Token) (ghrepo.Repository, error) {
+					if token != spec.Claim {
+						t.Fatalf("repository asked for %s, want %s", token, spec.Claim)
+					}
+					return spec.Repository, nil
+				}
+			}
+			wrong = true
+			for _, run := range []func() error{
+				func() error { return f.WriteSlotCredential(t.Context(), spec.Claim) },
+				func() error { return f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role) },
+			} {
+				if err := run(); err == nil {
+					t.Fatalf("misrouted bundle = %v, want the refresher's routed-owner refusal", err)
+				}
+			}
+			f.refreshGitHubCredentials(t.Context())
+			if failed := logLines(logs.String(), "github credential refresh failed"); len(failed) != 1 {
+				t.Fatalf("refresh logs = %v, want one refresh failure", failed)
+			}
+			if got := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(f.stateDir, spec.Claim), "acme")); got != staticCredentialToken(spec.Role) {
+				t.Fatalf("a misrouted operation overwrote the pane's credential with %q", got)
+			}
+		})
+	}
+}
+
+func TestASlotProofReadsTheLaunchedDirectoryAfterARenameChangesTheDefault(t *testing.T) {
+	moved := false
+	credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		bundle, err := staticCredential(ctx, issue, role, repo)
+		if moved {
+			bundle.Default = "sjawhar"
+			bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("acme/widgets", "sjawhar/widgets")}
+			bundle.Dirs["acme"] = ghconfig.Render("ghs_recorded_owner_current", string(legionApp(role)), staticCredentialExpiry)
+			bundle.Dirs["sjawhar"] = ghconfig.Render("ghs_new_default_current", string(legionApp(role)), staticCredentialExpiry)
+		}
+		return bundle, err
+	}
+	f := newFakeServerRuntime(t, credential, nil)
+	spec := f.spec(t, claim.RoleArchitect)
+	if _, err := f.Spawn(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	root := runtime.GHConfigDir(f.stateDir, spec.Claim)
+	moved = true
+	// Only the new default holds its current token. The pane still reads acme, which is stale.
+	if _, err := ghconfig.Write(ghconfig.Dir(root, "sjawhar"), ghconfig.Render("ghs_new_default_current", string(legionApp(spec.Role)), staticCredentialExpiry)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("a matching token in the wrong directory proved the pane: %v", err)
+	}
+	if err := f.WriteSlotCredential(t.Context(), spec.Claim); err != nil {
+		t.Fatalf("a correctly routed renamed bundle was refused: %v", err)
+	}
+	if got := readHostsToken(t, ghconfig.Dir(root, "acme")); got != "ghs_recorded_owner_current" {
+		t.Fatalf("the slot writer left the recorded directory on %q", got)
+	}
+	// A wrong token in the new default cannot invalidate the recorded directory's proof either.
+	if _, err := ghconfig.Write(ghconfig.Dir(root, "sjawhar"), ghconfig.Render("ghs_wrong_directory", string(legionApp(spec.Role)), staticCredentialExpiry)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); err != nil {
+		t.Fatalf("the pane's recorded directory did not prove its token: %v", err)
+	}
+}
+
+func TestATreePaneWithoutADefaultOwnerCannotProveACredential(t *testing.T) {
+	for _, absent := range []string{"launch record", "bundle default", "recorded directory"} {
+		t.Run(absent, func(t *testing.T) {
+			broken := false
+			f := newFakeServerRuntime(t, func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+				bundle, err := staticCredential(ctx, issue, role, repo)
+				if broken {
+					switch absent {
+					case "bundle default":
+						bundle.Default = ""
+					case "recorded directory":
+						delete(bundle.Dirs, "acme")
+					}
+				}
+				return bundle, err
+			}, nil)
+			spec := f.spec(t, claim.RoleArchitect)
+			loc, err := f.Spawn(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := "acme"
+			if absent == "launch record" {
+				owner = ""
+			}
+			f.untrack(loc)
+			// No repository means the default-owner refusal cannot be supplied by the route guard.
+			f.track(loc, spec.Issue, ghrepo.Repository{}, owner, spec.Role)
+			broken = true
+			if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); err == nil || errors.Is(err, runtime.ErrSlotCredentialPending) {
+				t.Fatalf("missing %s = %v, want a recorded-owner/directory error, never success", absent, err)
+			}
+		})
+	}
+}
+
+func TestASlotProofRechecksAReplacedOrReleasedPane(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		name := "released"
+		if replace {
+			name = "replaced"
+		}
+		t.Run(name, func(t *testing.T) {
+			gate := newMintGate(t, "first")
+			f := newFakeServerRuntime(t, gate.credential, nil)
+			answerASecondPane(f)
+			spec := f.spec(t, claim.RoleArchitect)
+			if _, err := f.Spawn(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			gate.hold()
+			answered := make(chan error, 1)
+			go func() { answered <- f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role) }()
+			testwait.Receive(t, "the proof's mint", gate.minting)
+			if err := f.Release(t.Context(), runtime.Known{Claim: spec.Claim}); err != nil {
+				t.Fatal(err)
+			}
+			if replace {
+				gate.setLease("replacement")
+				if _, err := f.Spawn(t.Context(), spec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gate.release()
+			err := testwait.Receive(t, "the proof after the pane was "+name, answered)
+			if replace {
+				if err != nil {
+					t.Fatalf("the replacement's new token was not re-read: %v", err)
+				}
+			} else if !errors.Is(err, runtime.ErrSlotCredentialPending) {
+				t.Fatalf("a released pane proved its old token: %v", err)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -16,28 +17,25 @@ var _ runtime.SlotCredentials = (*Runtime)(nil)
 // trackedClaim is the watched pane of token: of the claim's watched panes, the one
 // trackedProcesses gives first, with the least incarnation. False where none is watched.
 func (r *Runtime) trackedClaim(token claim.Token) (trackedProcess, bool) {
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	var found *trackedProcess
-	for _, entry := range r.tracked {
-		if entry.locator.Claim == token && (found == nil || entry.locator.Incarnation < found.locator.Incarnation) {
-			found = entry
+	for _, entry := range r.trackedProcesses() {
+		if entry.locator.Claim == token {
+			return entry, true
 		}
 	}
-	if found == nil {
-		return trackedProcess{}, false
-	}
-	return *found, true
+	return trackedProcess{}, false
 }
 
-// paneBundle is the gh bundle of role's App for the pane, asked for as the refresher asks for it
-// (refreshGitHubCredentials). The controller's is asked for by the default owner its launch
-// recorded (Options.ControllerCredential). A tree pane's is asked for on the issue and repository
-// its launch recorded or, for a pane this runtime adopted, on the claim's issue and its stored
-// repository.
-func (r *Runtime) paneBundle(ctx context.Context, entry trackedProcess, role claim.Role) (ghconfig.Bundle, error) {
+// paneBundle selects a bundle for refreshes, writes and proofs, using the launch's repository or
+// an adopted pane's stored repository. The controller asks by its recorded owner instead.
+// A controller with no GitHub owner answers false without an error. Tree bundles must keep the
+// refresher's routed-owner invariant, even when the pane's launch recorded an older default.
+func (r *Runtime) paneBundle(ctx context.Context, bundles *appauth.Bundles, entry trackedProcess, role claim.Role) (ghconfig.Bundle, bool, error) {
 	if role == claim.RoleController {
-		return r.controllerCredential(ctx, entry.ghDefault)
+		bundle, err := r.controllerCredential(ctx, entry.ghDefault)
+		if errors.Is(err, runtime.ErrNoGitHubOwner) {
+			return ghconfig.Bundle{}, false, nil
+		}
+		return bundle, err == nil, err
 	}
 	token := entry.locator.Claim
 	issue, repo := entry.issue, entry.ghRepo
@@ -46,10 +44,19 @@ func (r *Runtime) paneBundle(ctx context.Context, entry trackedProcess, role cla
 		var err error
 		repo, err = r.claimRepository(ctx, token)
 		if err != nil {
-			return ghconfig.Bundle{}, err
+			return ghconfig.Bundle{}, false, fmt.Errorf("the claim's repository: %w", err)
 		}
 	}
-	return r.newGitHubBundles().Bundle(ctx, issue, role, repo)
+	bundle, err := bundles.Bundle(ctx, issue, role, repo)
+	if err != nil {
+		return ghconfig.Bundle{}, false, err
+	}
+	if !repo.IsZero() {
+		if routed, _, _ := ghconfig.RouteDir(bundle.Pairs, repo.Owner(), repo.Name()); bundle.Default != routed {
+			return ghconfig.Bundle{}, false, fmt.Errorf("the credential's default owner %s is not the pane's own owner %s", bundle.Default, routed)
+		}
+	}
+	return bundle, true, nil
 }
 
 // WriteSlotCredential rewrites the gh files of token's watched pane for the App role paneRole
@@ -80,11 +87,8 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 		if err != nil {
 			return err
 		}
-		bundle, err := r.paneBundle(ctx, entry, role)
-		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
-			return nil
-		}
-		if err != nil {
+		bundle, credential, err := r.paneBundle(ctx, r.newGitHubBundles(), entry, role)
+		if err != nil || !credential {
 			return err
 		}
 		_, watched, err := r.writeWatchedBundle(entry, runtime.GHConfigDir(r.stateDir, token), bundle)
@@ -94,10 +98,10 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 	}
 }
 
-// SlotHoldsCredential reads the hosts.yml of the default owner's directory in token's watched
-// pane's gh files as a regular file (ghconfig.DirToken). It answers nil when that file holds the
-// token of role's App's bundle. It builds the bundle before it takes the launch lock. It reads the
-// file under the lock only while the runtime still watches that pane.
+// SlotHoldsCredential reads the hosts.yml in the directory the watched pane's launch recorded
+// (entry.ghDefault), not the default of a later bundle. It answers nil when that file holds the
+// token of role's App's bundle. It builds the bundle before it takes the launch lock and reads
+// the file under the lock only while the runtime still watches that pane.
 //
 // Where a launch replaced the pane meanwhile, it reads the new pane and builds its bundle again.
 // A file holding another token, a claim with no watched pane, or a context that ends before that
@@ -116,21 +120,23 @@ func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, ro
 		if !ok {
 			return runtime.ErrSlotCredentialPending
 		}
-		bundle, err := r.paneBundle(ctx, entry, role)
-		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
-			return nil
+		bundle, credential, err := r.paneBundle(ctx, r.newGitHubBundles(), entry, role)
+		if err != nil || !credential {
+			return err
 		}
+		owner := entry.ghDefault
+		if owner == "" || bundle.Default == "" {
+			return fmt.Errorf("the pane of %s records no default GitHub owner", token)
+		}
+		directory, ok := bundle.Dirs[owner]
+		if !ok {
+			return fmt.Errorf("the credential holds no directory for the pane's default owner %s", owner)
+		}
+		want, err := ghconfig.TokenFromHosts([]byte(directory.Hosts))
 		if err != nil {
 			return err
 		}
-		if bundle.Default == "" {
-			return nil
-		}
-		want, err := ghconfig.TokenFromHosts([]byte(bundle.Dirs[bundle.Default].Hosts))
-		if err != nil {
-			return err
-		}
-		held, watched, err := r.watchedDirToken(entry, filepath.Join(runtime.GHConfigDir(r.stateDir, token), bundle.Default))
+		held, watched, err := r.watchedDirToken(entry, filepath.Join(runtime.GHConfigDir(r.stateDir, token), owner))
 		if err != nil {
 			return fmt.Errorf("read the gh credential of %s: %w", token, err)
 		}

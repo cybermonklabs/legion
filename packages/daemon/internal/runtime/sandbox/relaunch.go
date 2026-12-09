@@ -2043,8 +2043,8 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 // A plan agent with no running holder uses its first step. An undefined holder falls back to that
 // first step, then the slot's own role, except that the launching claim's own slot must refuse
 // its undefined role. Other plan reads and mint errors refuse the build without a fallback.
-// Where Options.ActsAs is set, the App role it names for a slot replaces the one slotAppRole
-// gives (runtime.SlotRole).
+// effectiveSlotApp applies ActsAs and keeps the architect App until this pod's launcher can
+// check the slot. A new pod has no connected launcher yet.
 func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (ghconfig.Bundle, error) {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]
@@ -2052,14 +2052,11 @@ func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l 
 		return memo.Bundle(ctx, l.spec.Issue, first, l.spec.Repository)
 	}
 	app := r.slotAppRole(holders, l.name, slot, "")
-	if r.actsAs != nil {
-		token, err := r.slotToken(l.spec.Issue, slot)
-		if err != nil {
-			return ghconfig.Bundle{}, err
-		}
-		if app, err = runtime.SlotRole(ctx, r.actsAs, token, app); err != nil {
-			return ghconfig.Bundle{}, err
-		}
+	// These are the replacement pod's Secrets, not the current pod's: its launcher has not
+	// connected, so an old pod's capability cannot authorize a different App in this build.
+	app, err := r.effectiveSlotApp(ctx, l.spec.Issue, slot, "", app)
+	if err != nil {
+		return ghconfig.Bundle{}, err
 	}
 	bundle, err := memo.Bundle(ctx, l.spec.Issue, app, l.spec.Repository)
 	if !errors.Is(err, appauth.ErrRoleNotDefined) {

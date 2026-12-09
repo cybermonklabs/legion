@@ -279,9 +279,9 @@ type Options struct {
 	RoleApps appauth.RoleApps
 	// ActsAs, when set, names the App role a tree slot's gh credential holds in place of the role
 	// its claim runs (runtime.SlotRole): in a pod's build (builtSlotBundle) and in each write of a
-	// slot's Secret by a launch, a refresh or WriteSlotCredential (writeSlotCredential), where the
-	// architect slot of a launcher whose hello offered no credential check keeps the architect's
-	// App. Nil keeps each claim's own role's App.
+	// slot's Secret by a launch, a refresh or WriteSlotCredential (effectiveSlotApp). An architect
+	// slot keeps the architect's App until its pod's connected launcher advertises credential
+	// checks. Nil keeps each claim's own role's App.
 	ActsAs runtime.ActsAs
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's

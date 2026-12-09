@@ -158,6 +158,33 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestTheControllerLauncherIsToldOnlyItsMountedGhRoot(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launchOf(t, r, controllerSpec(t))
+	container := containerNamed(t, r.podTemplate(l).Spec, string(claim.RoleController))
+	plain := map[string]string{}
+	for _, entry := range container.Env {
+		if entry.ValueFrom == nil {
+			plain[entry.Name] = entry.Value
+		}
+	}
+	if !reflect.DeepEqual(plain, map[string]string{"LEGION_GH_OWNERS_DIR": GHConfigDir}) {
+		t.Fatalf("the single-role launcher's plain environment = %v, want only its mounted gh root", plain)
+	}
+	mount := mountHolding(container, plain["LEGION_GH_OWNERS_DIR"])
+	if mount == nil || mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
+		t.Fatalf("the launcher's gh root is not its own read-only volume: %+v", mount)
+	}
+	_, start := r.launchEnvironment(l)
+	if got := shimwire.EnvValue(start, "LEGION_GH_OWNERS_DIR"); got != plain["LEGION_GH_OWNERS_DIR"] {
+		t.Fatalf("the start reads gh root %q, launcher reads %q", got, plain["LEGION_GH_OWNERS_DIR"])
+	}
+}
+
 // The controller's agent runs the way every role's does — its launcher starts the shim on the pod
 // baseline, and the shim Oh My Pi in RPC mode with its prompt — and is told it is the controller,
 // where its gh reads its own credential, how it reaches the secrets broker, like a workflow role's,
