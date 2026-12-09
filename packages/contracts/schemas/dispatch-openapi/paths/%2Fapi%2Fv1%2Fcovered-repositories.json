@@ -1,0 +1,75 @@
+{
+  "get": {
+    "description": "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull request head, open, merged or closed, and every project's default repository, each owner/name in lower case and under the new name of its rename pair, once each, sorted by name. limit 1 to 200 (default 50) and offset page them, and total counts them all. Two callers read them, since they hold the repositories of private projects: a verified service-account token, and the broker token of an account entry that names no person and no project. Every other caller with a credential, whatever its project scope (a person's sign-in, a personal token, a session's broker token acting for its person, the shared agent token, a job's broker token, the read entry's broker token, or the broker token of a machine nobody signed in on), is 403 SERVICE_CALLER_REQUIRED before anything is read, naming no project, and a request with no credential, or one whose credential does not verify, is answered as every route answers it (401 NO_IDENTITY for none).",
+    "operationId": "getApiV1CoveredRepositories",
+    "parameters": [
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PageOfCoveredRepository"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}
