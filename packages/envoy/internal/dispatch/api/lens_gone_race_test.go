@@ -22,7 +22,7 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		t.Fatalf("begin the gone of %s: %v", target.address, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	held, found, err := graphstore.ReadNode(ctx, tx, target.end.kind, target.end.id)
+	held, found, err := graphstore.ReadAnyNode(ctx, tx, target.end.kind, target.end.id)
 	if err != nil || !found {
 		t.Fatalf("read the %s %s: found %t, %v", target.kind, target.address, found, err)
 	}
@@ -108,7 +108,7 @@ func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 	// requireNothingUnder holds the lens to gone, with no node standing under it by a part_of tuple.
 	requireNothingUnder := func(lens lensInvoked) {
 		t.Helper()
-		if node, found, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !found || node.State != graphstore.StateGone {
+		if node, found, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !found || node.State != graphstore.StateGone {
 			t.Fatalf("after the gone committed %s reads %+v (found %t, %v), want it gone", lens.Address, node, found, err)
 		}
 		if under := countRows(t, rig.database, `select count(*) from graph_tuples where kind = $1 and to_kind = $2 and to_id = $3`,

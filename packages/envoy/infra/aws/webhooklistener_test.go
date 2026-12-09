@@ -66,12 +66,12 @@ func exampleListenerArgs() *envoyaws.WebhookListenerArgs {
 
 		Family:           "example-listener-family",
 		LogGroupName:     "/ecs/envoy-listener",
-		LogRetentionDays: 7,
+		LogRetentionDays: pulumi.IntRef(7),
 		Cpu:              "256",
 		Memory:           "512",
 
 		ListenHost:     "0.0.0.0",
-		NatsReplicas:   1,
+		NatsReplicas:   pulumi.IntRef(1),
 		MentionTrigger: pulumi.StringRef("@legion"),
 
 		AlarmTopicArn:   pulumi.String(alarmTopicArn),
@@ -832,12 +832,22 @@ func TestWebhookListenerConstructOutputsAreKnownInAPreviewWithKnownInputs(t *tes
 	_, resp, err := construct(t, webhookListenerType, "example-listener", listenerInputs(t, fromUpstream), true)
 	require.NoError(t, err)
 
-	got := map[string]string{}
+	got := map[string]any{}
 	for k, v := range resp.State.All {
 		require.False(t, v.HasComputed(), "output %s is unknown in a preview with known inputs", k)
-		got[k] = v.AsString()
+		got[k] = outputValue(v)
 	}
-	require.Equal(t, exampleListenerOutputs, got)
+	want := map[string]any{
+		"vpcId": subnetsVpc, "subnetIds": []string{"example-subnet-a", "example-subnet-b"},
+		"securityGroupId": "example-listener-sg", "clusterArn": "example-cluster-arn",
+		"cloudMapNamespaceId": "example-namespace-id", "cloudMapNamespaceName": "example-namespace.internal.example",
+		"executionRoleArn": "example-execution-role-arn", "taskRoleArn": "example-task-role-arn",
+		"apiTokenSecretArn": listenerSecretArn + "api-token", "alarmTopicArn": alarmTopicArn,
+	}
+	for k, v := range exampleListenerOutputs {
+		want[k] = v
+	}
+	require.Equal(t, want, got)
 }
 
 // An optional field a consumer leaves out is nil at construct, so a listed webhook's missing
