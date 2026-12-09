@@ -4,7 +4,10 @@ body: |-
   of each kind's vectors (embeddings_hamming_comment_block, embeddings_hamming_document_block): each
   walk takes the 2,000 windows nearest by Hamming distance, rescores all of them by exact cosine and
   keeps the 1,000 nearest, the depth each arm kept before; the issue, ask and message arms keep the
-  float index of their own kind, and a search at a past time keeps every float statement. No
+  float index of their own kind, and a search at a past time keeps every float statement. A
+  filtered search's walks, and the related-item check's before the project fill is done, hold each
+  window to the project and filters by a probe of its comment or document below the walk's limit,
+  so the planner walks the graph for them too. No
   migration builds the two graphs: the boot's search index build builds them after the keyword
   indexes, in the background where embeddings is large, each under a maintenance_work_mem sized
   from its row count (907 bytes a row and half as much again, from 1 GB to 8 GB), and keyword

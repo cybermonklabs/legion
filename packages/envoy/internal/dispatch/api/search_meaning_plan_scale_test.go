@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,19 +26,24 @@ const (
 )
 
 // On a database whose embeddings statistics are production's shape, the planner itself, under
-// the settings a statement over the binary graphs runs with (searchMeaningScans[meaningWalkBinary]) and with no
-// setting that prices a plan out, walks the comment windows' binary graph and the document
-// windows' binary graph for the two arms of the meaning statement of the present over every
-// project and over one project. The shape is what production's statistics say of those kinds:
+// the settings a statement over the binary graphs runs with (searchMeaningScans[meaningWalkBinary])
+// and with no setting that prices a plan out, walks the comment windows' binary graph and the
+// document windows' binary graph for the two arms of each meaning statement of the present over the
+// binary graphs: over every project, over one project, and joined, as a search filtered by an
+// author runs it, and of the related-item check's joined statement, which a check naming a project
+// runs until the project fill is done. The joined statements hold each window to the project and
+// the filters by a probe below the walk's limit (searchMeaningWindowDocument,
+// searchMeaningCommentArmJoined); with the joins inside the walk instead, the planner sorted every
+// window of both kinds for them. The shape is what production's statistics say of those kinds:
 // every row of them embedded, under one model, and ANALYZEd, and thousands of them, each kind's
 // windows split 60/40 between two projects, the larger being the project searched, and the
 // document windows of real documents (their artifacts and document_search rows), as the document
-// arm's joins inside its walk read them. A corpus whose rows mostly hold no vector gives the
-// planner another shape, under which it sorts the kind's few vectors exactly.
+// arm's probe reads them. A corpus whose rows mostly hold no vector gives the planner another
+// shape, under which it sorts the kind's few vectors exactly.
 //
-// The control is the same two statements explained with both binary graphs dropped: each walk
-// then sorts its kind's rows by the binary key (a Sort under the walk's Limit), so the assertion
-// reads the index the planner chose and not a shape a statement could only take one way.
+// The control is the same statements explained with both binary graphs dropped: each walk then
+// sorts its kind's rows by the binary key (a Sort under the walk's Limit), so the assertion reads
+// the index the planner chose and not a shape a statement could only take one way.
 func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -91,18 +99,32 @@ func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testi
 	recordEmbeddingProjectKeyFill(t, database, true)
 
 	statements := searchKinds(0).statements()
-	rows := []struct{ name, statement, project string }{
-		{"every project", statements.meaning[meaningWalkBinary].meaningEvery, ""},
-		{"one project", statements.meaning[meaningWalkBinary].meaningScoped, "PLANBIG"},
+	binary := &statements.meaning[meaningWalkBinary]
+	type row struct {
+		name, statement, project, author string
+		related                          bool
 	}
-	// The statement's own plan alone, bound as runMeaningSearch binds it (presentMeaningArguments):
-	// meaningPlanOf also holds the reads of search_items to their indexes, which a planner left to
-	// its costs does not take on the few rows this corpus writes there.
-	explain := func(t *testing.T, statement, project string) (planNode, []byte) {
+	rows := []row{
+		{name: "every project", statement: binary.meaningEvery},
+		{name: "one project", statement: binary.meaningScoped, project: "PLANBIG"},
+		{name: "one project, by one author", statement: binary.meaningJoined, project: "PLANBIG", author: "alice"},
+		{name: "the related-item check, joined", statement: relatedMeaningStatements[meaningWalkBinary].joined.plain, project: "PLANBIG", related: true},
+	}
+	// The statement's own plan alone, bound as runMeaningSearch binds it (presentMeaningArguments),
+	// or as relatedSearch binds the related-item check's: meaningPlanOf also holds the reads of
+	// search_items to their indexes, which a planner left to its costs does not take on the few
+	// rows this corpus writes there.
+	explain := func(t *testing.T, row row) (planNode, []byte) {
 		t.Helper()
-		parameters := searchParameters{text: "index test", project: project, limit: searchDefaultLimit}
-		return planTreeOf(t, database, statement,
-			presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity()), searchMeaningScans[meaningWalkBinary]...)
+		arguments := slices.Concat(
+			[]any{"'index'", row.project, suggestionSearchDepth, "index", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
+			[]any{embed.Literal(queryVector()), searchMeaningFloor, embedder.Identity()},
+			[]any{[]string{"index"}, []float64{2.5}}, documentSearchSeen())
+		if !row.related {
+			parameters := searchParameters{text: "index test", project: row.project, author: row.author, limit: searchDefaultLimit}
+			arguments = presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity())
+		}
+		return planTreeOf(t, database, row.statement, arguments, searchMeaningScans[meaningWalkBinary]...)
 	}
 	walkOf := func(t *testing.T, root planNode, planJSON []byte, kind string) (*planNode, string) {
 		t.Helper()
@@ -118,17 +140,18 @@ func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testi
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			root, planJSON := explain(t, row.statement, row.project)
+			root, planJSON := explain(t, row)
 			for _, kind := range []string{"comment", "document"} {
 				walk, described := walkOf(t, root, planJSON, kind)
 				index := searchMeaningArmIndexes[kind]
 				path := walk.pathTo(func(node planNode) bool { return node.IndexName == index })
 				if path == nil || path[len(path)-1].NodeType != "Index Scan" {
-					t.Fatalf("the %s walk reads no Index Scan of %s, so the planner did not choose the binary graph:\n%s", kind, index, described)
+					t.Errorf("the %s walk reads no Index Scan of %s, so the planner did not choose the binary graph:\n%s", kind, index, described)
+					continue
 				}
 				for _, node := range path {
 					if node.NodeType == "Sort" || node.NodeType == "Incremental Sort" {
-						t.Fatalf("a %s stands between the %s walk's scan of %s and its limit:\n%s", node.NodeType, kind, index, described)
+						t.Errorf("a %s stands between the %s walk's scan of %s and its limit:\n%s", node.NodeType, kind, index, described)
 					}
 				}
 				t.Logf("%s, the %s walk: %s", row.name, kind, strings.Join(nodeTypes(path), " > "))
@@ -142,7 +165,7 @@ func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testi
 	}
 	for _, row := range rows {
 		t.Run(row.name+", the control with no binary graph", func(t *testing.T) {
-			root, planJSON := explain(t, row.statement, row.project)
+			root, planJSON := explain(t, row)
 			for _, kind := range []string{"comment", "document"} {
 				walk, described := walkOf(t, root, planJSON, kind)
 				sort := walk.find(func(node planNode) bool { return node.NodeType == "Sort" })

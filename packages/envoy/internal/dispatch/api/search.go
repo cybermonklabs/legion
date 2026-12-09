@@ -1463,34 +1463,40 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
 }
 
-// searchMeaningDocumentArm is searchQueryMeaningBody's document arm over walk. Over the float graph,
-// and under a joined scope over the binary graph, its candidates join the document's artifact,
-// issue, project and document_search row inside the ordered, limited select, where that scope's
-// project predicate and q's three filters stand: the release before's arm, text for text over the
-// float graph (searchMeaningWindowCandidates).
+// searchMeaningDocumentArm is searchQueryMeaningBody's document arm over walk. Over the float graph
+// its candidates join the document's artifact, issue, project and document_search row inside the
+// ordered, limited select, where the scope's project predicate and q's three filters stand: the
+// release before's arm, text for text (searchMeaningWindowCandidates).
 //
-// Under the other scopes, over the binary graph, the walk reads embeddings alone, under the kind,
-// model and project filters on the window row itself and the artifact's visibility, and the joins
-// stand above the limit, as the comment arm's do (searchMeaningCommentArm). The join on the
-// window's owner (windowOwnerUUID) is an expression of the window's id with no statistics, so
-// inside the walk the planner priced the ordered walk as reading the whole graph and sorted every
-// document window instead: on a corpus whose statistics are production's shape it hash-joined the
-// windows to artifacts and sorted them (TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics).
-// Below the limit one probe of the window's artifact by its key holds each window to an artifact
-// of kind `doc` the acting person may see (searchMeaningWindowDocumentVisible), so a window of a
-// removed document, which its removal leaves standing, or of a hidden one takes no place in the
-// pool. Above the limit the joins are a filter still: a document of no project or with no
-// searchable version (document_search) takes a place that the join then drops. The comment arm
-// needs no such probe: no path deletes a comment row, and a comment's delete drops its windows in
-// its own transaction (searchMeaningCommentArm).
-// q's three filters stand above the limit too, which is why a request naming one runs the joined
-// statement (meaningStatementFor).
+// Over the binary graph the walk reads embeddings alone, and the joins stand above the limit, as
+// the comment arm's do (searchMeaningCommentArm). The join on the window's owner (windowOwnerUUID)
+// is an expression of the window's id with no statistics, so inside the walk the planner priced
+// the ordered walk as reading the whole graph and sorted every document window instead: on a
+// corpus whose statistics are production's shape it hash-joined the windows to artifacts and
+// sorted them, under every scope, the joined ones too
+// (TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics). Below the limit the walk
+// holds each window to the kind and model on its own row, to the project on its own column under
+// the scopes that read it (meaningProjectScope), and to one probe of the window's artifact by its
+// key (searchMeaningWindowDocument), which holds it to an artifact of kind `doc` the acting person
+// may see and, under a joined scope, to the scope's project and q's three filters read off the
+// artifact, its issue, its project and its document_search row. So a window of a removed document,
+// which its removal leaves standing, of a hidden one, or of one the request's filters refuse takes
+// no place in the pool. Above the limit the joins are a filter still: a document of no project or
+// with no searchable version (document_search) takes a place that the join then drops, and q's
+// filters, there again, drop nothing the probe kept. The comment arm needs no such probe outside
+// a joined scope: no path deletes a comment row, and a comment's delete drops its windows in its
+// own transaction (searchMeaningCommentArm).
 func searchMeaningDocumentArm(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
-	if walk == meaningWalkBinary && !scope.joined() {
+	if walk == meaningWalkBinary {
+		// A joined scope's project predicate reads the owner's project, which the probe joins.
+		project := scope.candidateProject("p.key")
+		if scope.joined() {
+			project = ""
+		}
 		return searchMeaningBinaryCandidates("meaning_document", `e.id as window_id, e.covers, `+windowOwnerUUID+` as artifact_id`, `
     from embeddings e
-   where e.kind = 'document_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("p.key")+`
-     and `+searchMeaningWindowDocumentVisible(seen),
+   where e.kind = 'document_block' and e.embedding is not null and e.model = $11`+project+`
+     and `+searchMeaningWindowDocument(scope, window, seen),
 			store.MeaningGraphPool, searchWindowCandidates, "$9::vector") + `meaning_document as (
   select distinct on (a.id) 'document' as kind, 'meaning' as list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          meaning_document_candidates.window_id, meaning_document_candidates.covers,
@@ -1518,17 +1524,30 @@ func searchMeaningDocumentArm(scope meaningProjectScope, window searchWindow, se
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window)) + searchMeaningDocumentProjection
 }
 
-// searchMeaningWindowDocumentVisible is the test a binary document walk holds each window to below
-// its limit, read from the window row alone by one probe of artifacts by its key: the window's
-// owner is a `doc` artifact the acting person may see (refs.VisibleKind over its ref_key). A
-// window whose artifact is gone, or is no document, finds no row, so the test is null and the
-// window takes no place in the walk's pool, which the joins above the limit would otherwise drop
-// it from after it had taken one: refs.VisibleKind answers visible for a node the store holds no
-// row of, so the visibility test alone keeps such a window
-// (TestABinaryDocumentWalkKeepsNoPlaceForAWindowOfNoDocument).
-func searchMeaningWindowDocumentVisible(seen int) string {
-	return `(select ` + refs.VisibleKind("artifact", "window_owner.ref_key", searchParam(seen)) + `
+// searchMeaningWindowDocument is the test a binary document walk holds each window to below its
+// limit, read from the window row alone by one probe of artifacts by its key: the window's owner
+// is a `doc` artifact the acting person may see (refs.VisibleKind over its ref_key), and under a
+// joined scope the document meets the scope's project predicate, on its project, and q's three
+// filters, on its issue's status, its author and its document_search row's time, as the float
+// arm's joins inside its limit hold it to them. A window whose artifact is gone, is no document or
+// fails a filter finds no row, so the test is null and the window takes no place in the walk's
+// pool, which the joins above the limit would otherwise drop it from after it had taken one:
+// refs.VisibleKind answers visible for a node the store holds no row of, so the visibility test
+// alone keeps such a window (TestABinaryDocumentWalkKeepsNoPlaceForAWindowOfNoDocument). It is a
+// scalar subquery and no join, so the planner keeps the walk ordered by the graph and tests each
+// window it reads.
+func searchMeaningWindowDocument(scope meaningProjectScope, window searchWindow, seen int) string {
+	if !scope.joined() {
+		return `(select ` + refs.VisibleKind("artifact", "window_owner.ref_key", searchParam(seen)) + `
           from artifacts window_owner where window_owner.id = ` + windowOwnerUUID + ` and window_owner.kind = 'doc')`
+	}
+	return `(select ` + refs.VisibleKind("artifact", "window_owner.ref_key", searchParam(seen)) + `
+          from artifacts window_owner
+          left join issues i on i.key = window_owner.issue_key
+          join projects p on p.key = window_owner.project_key
+          join lateral (select ds.created_at from document_search ds where ds.artifact_id = window_owner.id limit 1) ds on true, q
+         where window_owner.id = ` + windowOwnerUUID + ` and window_owner.kind = 'doc'` + scope.candidateProject("p.key") +
+		searchRowFilters("i.status", "window_owner.created_by", "ds.created_at", window) + `)`
 }
 
 // searchMeaningCandidates keeps a per-kind HNSW walk's fast path without losing candidate
@@ -1867,7 +1886,15 @@ func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, see
     from embeddings e
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11`+
 		scope.candidateProject(searchMeaningCommentProject)+`
-     and `+refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen))) + `meaning_comment as (
+     and `+refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen))) + searchMeaningCommentProjection(window)
+}
+
+// searchMeaningCommentProjection is the comment arm over candidates that carry the window alone and
+// its comment's id (comment_id): each comment at its nearest window, at or above the floor, its
+// comment, issue, document and project joined above the candidates' limit, where q's three filters
+// stand too.
+func searchMeaningCommentProjection(window searchWindow) string {
+	return `meaning_comment as (
   select distinct on (c.id) 'comment' as kind, 'meaning' as list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          meaning_comment_candidates.window_id, meaning_comment_candidates.covers,
          i.title, i.status, p.key, a.slug, a.name,
@@ -1894,9 +1921,28 @@ const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
 // searchMeaningCommentArmJoined uses the comment's owner to check its project and
 // filters before the candidate limit. This keeps windows whose project label has
 // not been filled, and prevents windows outside the requested project, status,
-// author, date range, or visibility from consuming the candidate budget. Over the binary graph
-// those joins and filters stand below the walk's limit as they stand below the float scan's.
+// author, date range, or visibility from consuming the candidate budget. Over the float graph
+// those joins and filters stand inside the ordered, limited scan. Over the binary graph the walk
+// reads embeddings alone, as the other scopes' does, and holds each window to them by one probe of
+// its comment by its key, a scalar subquery that joins the comment's issue, document and project
+// and answers null for a comment the scope's project or q's filters refuse: with the joins inside
+// the walk, the planner sorted every comment window on a corpus whose statistics are production's
+// shape (TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics). The joins stand above
+// the limit (searchMeaningCommentProjection), where the filters drop nothing the probe kept.
 func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
+	if walk == meaningWalkBinary {
+		filters := scope.candidateProject(searchMeaningCommentProject) +
+			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
+		return searchMeaningWindowCandidates(walk, "meaning_comment", `e.id as window_id, e.covers, `+windowItemUUID+` as comment_id`, `
+    from embeddings e
+   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11
+     and `+refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen))+`
+     and (select true from comments c
+          left join issues i on i.key = c.issue_key
+          left join artifacts a on a.id = c.artifact_id
+          left join projects p on p.key = a.project_key, q
+         where c.id = `+windowItemUUID+filters+`)`) + searchMeaningCommentProjection(window)
+	}
 	return searchMeaningWindowCandidates(walk, "meaning_comment", `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at`, `
     from embeddings e
@@ -2868,9 +2914,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 // thousand nearer windows fill the candidate set and a search for another author's comment is
 // answered with none of them, where the route says each of the three narrows every leg
 // (GET /api/v1/search's route file) and the web client shows them as doing so
-// (packages/dispatch/web/src/api/client.ts). What it costs that search is main's plan, the joins
-// below the ordering that searchMeaningCommentArm measures, and that is the price of answering
-// the contract the route states.
+// (packages/dispatch/web/src/api/client.ts). What it costs that search over the float graph is
+// main's plan, the joins below the ordering that searchMeaningCommentArm measures, and that is the
+// price of answering the contract the route states; over the binary graphs it is a probe of each
+// window's comment or document below the walk's limit (searchMeaningCommentArmJoined,
+// searchMeaningWindowDocument), which keeps the walk the planner's choice.
 //
 // One statement serves the filtered searches that name a project and those that do not: every
 // joined arm's project predicate reads "$2 is empty, or the owner matches it"

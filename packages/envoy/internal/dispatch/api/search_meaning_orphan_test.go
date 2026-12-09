@@ -8,7 +8,7 @@ import (
 )
 
 // A binary document walk keeps no place in its pool for a window whose artifact is gone or is no
-// document (searchMeaningWindowDocumentVisible). The corpus holds the windows of three real
+// document (searchMeaningWindowDocument). The corpus holds the windows of three real
 // documents and, nearer the query than any of them, more windows than the walk's pool
 // (store.MeaningGraphPool) of owners no artifact is: a document's removal deletes its artifact and
 // leaves its windows (artifact_removal.go), and refs.VisibleKind answers visible for a node the
