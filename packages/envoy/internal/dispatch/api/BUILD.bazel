@@ -1578,6 +1578,7 @@ go_test(
         "search_no_replica_test.go",
         "search_opened_hits_test.go",
         "search_oracle_test.go",
+        "search_own_window_test.go",
         "search_parser_input_test.go",
         "search_pathological_test.go",
         "search_pipeline_test.go",

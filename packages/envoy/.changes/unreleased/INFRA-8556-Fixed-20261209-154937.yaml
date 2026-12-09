@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
-  Meaning search of the present no longer reads comment and document windows, until those kinds have a vector index of their own: each of those two arms read every vector of its kind, or walked the index that holds every kind's vectors, and outlasted the meaning statement's 15 s bound on production, so nearly every search answered from its keyword fallback or `503 SEARCH_TIMEOUT`.
+  Meaning search of the present no longer runs its comment and document arms, until those kinds have a vector index of their own: each of those two arms read every vector of its kind, or walked the index that holds every kind's vectors, and outlasted the meaning statement's 15 s bound on production, so nearly every search answered from its keyword fallback or `503 SEARCH_TIMEOUT`.
   Search, the related-item check and the answerer's searches for an answer run still find issues, asks and messages by meaning, and keyword search still finds comments and documents.
-  A comment or document hit then scores on its words alone and carries no `block_id` or `#b-` link anchor, so an issue, ask or message found by meaning can rank above a comment or document that holds the query's words.
-  On a server with an embedder, a search of the present whose `kind` names comments, documents or both and nothing else runs its keyword statement, as `keywords_only=true` does: no embedding call, no `degraded` mark, and the `keyword` shape on its request line and record.
+  Each comment and document among its kind's first `offset` + `limit` keyword matches is ranked with the cosine of its nearest window and carries that window's best block (`block_id`, a document's `#b-<block>` link anchor), read through the index of each window's owner; one search reads at most 250 document windows and 50 comment windows, in keyword-rank order, and a match whose windows do not fit, or one past `offset` + `limit`, scores on its words alone and carries no `block_id`.
+  On a server with an embedder, a search of the present whose `kind` names comments, documents or both and nothing else runs that statement without taking a meaning slot.
   A search at a past time (`as_of`) still reads comment and document windows by meaning.
 time: 2026-12-09T15:49:37Z
 custom:

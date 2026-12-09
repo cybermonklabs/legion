@@ -774,8 +774,8 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 // than dead-lettering it (the canary call fails too, so the failure is never the row's own).
 // Once the endpoint answers 200 and the queue runs again, the message is embedded under the
 // Azure identity, the coverage report says so, and search ranks it by meaning, not degraded.
-// The post is a message because the present's meaning search reads message windows and reads
-// no comment window (searchMeaningUnindexedKinds).
+// The post is a message because the present's meaning search reads message windows and finds no
+// comment by meaning alone (searchMeaningUnindexedKinds).
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
 	const messageBody = "Recalibrate the theodolite before the survey."
@@ -943,8 +943,8 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 // only distinctive passage is at its end. The block is embedded as the pieces that cover it
 // (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
 // query shares no term with the message, so no keyword leg can find it, and the hit names the
-// long block. The block is a message's because the present's meaning search reads no document
-// or comment window (searchMeaningUnindexedKinds).
+// long block. The block is a message's because the present finds no document or comment by
+// meaning alone (searchMeaningUnindexedKinds).
 func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
@@ -978,8 +978,8 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 // pieces that cover it, and the piece holding its tail is the only one this query matches. The
 // query shares no term with the document, so no keyword leg can find it, and the hit names the
 // long block and opens the document at it. The search is at a cut taken once the pieces were
-// embedded, since the present's meaning search reads no document window
-// (searchMeaningUnindexedKinds) and a search at a cut does (searchAsOfMeaningBody).
+// embedded, since the present finds no document by meaning alone (searchMeaningUnindexedKinds)
+// and a search at a cut does (searchAsOfMeaningBody).
 func TestALongDocumentBlocksTailIsFoundByMeaningAtACut(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
@@ -1419,8 +1419,8 @@ func searchResultKeys(results []model.SearchResult) []string {
 // - the answer that does not depend on the column at all - and by name each of the three items
 // the present's meaning statement reads, the issue, the message and the ask, so a fixture that
 // quietly stopped embedding one of them fails here rather than passing on two short pages. The
-// comment and the document are in neither page: the present's meaning statement reads no
-// comment or document window (searchMeaningUnindexedKinds), and neither shares a word with the
+// comment and the document are in neither page: the present finds no comment or document by
+// meaning alone (searchMeaningUnindexedKinds), and neither shares a word with the
 // query for its keyword arm to find. The issue's own auto-created spec document is a sixth
 // embeddings row and is in neither page for the same reason, which is why three rather than six
 // is the whole answer.
@@ -1502,7 +1502,7 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 // fill's progress row: the joined statement answers from the owner each arm joins, and the
 // column's own predicate would answer nothing at all. It answers the handler, the store, the
 // server's dependencies, and the two items a scoped search has to come back with. The post is a
-// message because the present's meaning search reads no comment window
+// message because the present finds no comment by meaning alone
 // (searchMeaningUnindexedKinds).
 func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.Store, Deps, string, string) {
 	t.Helper()

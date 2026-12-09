@@ -3193,8 +3193,10 @@ export const dispatchToolSpecs = [
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
       "Issues, asks and messages are also found by meaning; until comments and documents have " +
-      "vector indexes of their own, a live search finds them by keyword only, and a search at a " +
-      "past time (as_of) is unchanged.",
+      "vector indexes of their own, a live search finds them by keyword only, ranks those among the " +
+      "first offset + limit keyword matches whose windows fit in its window budget (250 document " +
+      "and 50 comment windows) with the meaning of their own windows, and names their best block; " +
+      "a search at a past time (as_of) is unchanged.",
     arguments: (z) => ({
       query: z
         .string({
@@ -3245,7 +3247,9 @@ export const dispatchToolSpecs = [
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; until " +
-      "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "comments and documents have vector indexes of their own it finds them by their words only, " +
+      "and ranks those of its first keyword candidates whose windows fit in its window budget with " +
+      "the meaning of their own windows. " +
       "When meaning search cannot run it searches by keywords only and says why. When it could not " +
       "search at all it says why and names the dispatch search to run instead. exclude_issues " +
       "leaves each named issue's own items out of the results, at most 50 of them, so a draft " +

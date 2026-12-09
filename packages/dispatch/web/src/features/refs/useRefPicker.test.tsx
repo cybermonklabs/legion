@@ -439,10 +439,10 @@ test("whole search keeps the keyword highlight on the same item when the order c
 });
 
 /** A document hit for `notes` as the keyword half answers it: the document alone, with no
- *  `block_id`. A search of the present answers a document by its words alone, so its whole answer
- *  names the document the same way; a search at a past time, and a build whose present search
- *  reads document windows by meaning, name the block the matched window covers as well
- *  (`block_id`, and the `#b-` fragment its `href` carries). */
+ *  `block_id`. A search of the present finds a document by its words alone, and its whole answer
+ *  names the block its nearest window covers (`block_id`, and the `#b-` fragment its `href`
+ *  carries) only for a document among the first matches whose windows fit in the search's window
+ *  budget; a search at a past time names the block of the window its meaning arm matched. */
 const notesDocumentHit: SearchResult = {
   artifact: { name: "notes.md", slug: "notes-md" },
   href: "/issues/CORE-2/artifacts/notes-md?q=notes",
@@ -463,7 +463,7 @@ const notesIssueHit: SearchResult = {
   snippet: "<mark>Notes</mark>",
 };
 
-test("a whole answer naming a document's block, as a past-time search's does, keeps the document's row and highlight, and adds the block's own row", async () => {
+test("a whole answer naming a document's block, as a present search's does within its window budget, keeps the document's row and highlight, and adds the block's own row", async () => {
   const user = userEvent.setup();
   const whole = Promise.withResolvers<void>();
   renderHost({
@@ -511,7 +511,7 @@ test("a whole answer naming a document's block, as a past-time search's does, ke
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md#b-intro"));
 });
 
-test("a whole answer that names no document block, as a present search's does, keeps the document's row and adds no block row", async () => {
+test("a whole answer that names no document block, as a present search's does past its window budget, keeps the document's row and adds no block row", async () => {
   const user = userEvent.setup();
   const whole = Promise.withResolvers<void>();
   renderHost({

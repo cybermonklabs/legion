@@ -642,7 +642,7 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 // and the message is marked owed its windows, which is what a delete that dropped no window would
 // leave (refs.recordItemIndexed), and the tick is not run between that and the search, which
 // returns the deleted message with the empty snippet its cleared body gives. The comments are
-// keyword hits, since the present's meaning statement reads no comment window
+// keyword hits, since the present finds no comment by meaning alone
 // (searchMeaningUnindexedKinds), and the keyword arm drops a deleted comment with its body: so
 // the comments' page is the one a search answered before the delete, which a reader still holds
 // when the delete commits, and stampSearchPostMarks stamps that page after it. The deleted
@@ -785,8 +785,8 @@ func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id
 // no deleted message. The windows are written and embedded as the package's meaning rows seed
 // them, and the same query finds both messages before the delete, so the arm reached the one it
 // then loses; a comment and a message that stand are the control after it, each keeping its
-// windows and the message found as before. A comment is held by its windows alone: the present's
-// meaning statement reads no comment window (searchMeaningUnindexedKinds).
+// windows and the message found as before. A comment is held by its windows alone: the present
+// finds no comment by meaning alone (searchMeaningUnindexedKinds).
 func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}

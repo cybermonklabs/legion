@@ -1561,11 +1561,12 @@ export class DispatchApiClient {
    *  makes no embedding call, whatever embedder the deployment configured, which is what the
    *  bar sends behind a keystroke; a request leaving it out searches by meaning too wherever an
    *  embedder is configured, except that until comments and documents have vector indexes of
-   *  their own a search of the present finds them by keyword only, and one whose `kind` names
-   *  only those kinds runs the keyword leg alone; a search at a past time is unchanged. The
-   *  route refuses a value it cannot read under its own code (`INVALID_QUERY`, `INVALID_PROJECT`,
-   *  `INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`,
-   *  `INVALID_KEYWORDS_ONLY`). The
+   *  their own a search of the present finds them by keyword only, ranking those among the
+   *  first `offset` + `limit` keyword matches whose windows fit in its window budget with the
+   *  meaning of their own windows, and one whose `kind` names only those kinds takes no meaning
+   *  slot; a search at a past time is unchanged. The route refuses a value it cannot read under
+   *  its own code (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`,
+   *  `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The
    *  bar searches while a person types,
    *  so it passes the `signal` of the search it is still interested in: an aborted request ends
    *  the route's own work with it, the embedding a search by meaning had asked for included.

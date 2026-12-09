@@ -383,8 +383,8 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 // whose window was embedded after the cut is not found by meaning; a comment the cut left alone is
 // found by meaning. A search at a later cut, after the edit and the late embedding, finds all
 // three by meaning, the edited comment ranking above its keywords alone, so the earlier cut is
-// what leaves them out. The control is a cut and not the present: the present's meaning
-// statement reads no comment window (searchMeaningUnindexedKinds), and a cut's comment arm does.
+// what leaves them out. The control is a cut and not the present: the present finds no comment
+// by meaning alone (searchMeaningUnindexedKinds), and a cut's comment arm does.
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASME", "Rig the schooner", "The rigging plan.")
@@ -784,8 +784,8 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 // TestAPastTimeSearchFindsNoPostDeletedAfterTheCut (decision 14): a comment and an issue message
 // their author deletes after the cut give no hit and no snippet at the cut, by keyword or by
 // meaning, though the same searches at the cut, read before the deletes, found them; the fill
-// read both deletes. The control is the search at the cut and not one of the present, whose
-// meaning statement reads no comment window (searchMeaningUnindexedKinds).
+// read both deletes. The control is the search at the cut and not one of the present, which
+// finds no comment by meaning alone (searchMeaningUnindexedKinds).
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASDL", "Count the shorebirds", "The count's notes.")
@@ -873,7 +873,7 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 // the cut, so the meaning search at the cut uses none of its windows, though its window was
 // embedded before the cut and a search at a later cut, after the edit, finds the comment by it.
 // The keyword search at the cut still finds it by its words then. The control is a cut and not
-// the present, whose meaning statement reads no comment window (searchMeaningUnindexedKinds).
+// the present, which finds no comment by meaning alone (searchMeaningUnindexedKinds).
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
