@@ -324,7 +324,7 @@ func (r *grantGuardRig) requireHeldBy(t *testing.T, role, instance, why string) 
 func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock) *store.Registry {
 	t.Helper()
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now),
-		store.WithRoleClaimWatch(func(w *kvwatch.Watcher) { w.Stop() }), store.WithRequestWait(untilGiveUp(t)))
+		store.WithRoleClaimWatch(func(w *kvwatch.Watcher) {}), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the restarted listener's registry: %v", err)
 	}
