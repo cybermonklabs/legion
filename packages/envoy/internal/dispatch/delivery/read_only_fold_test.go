@@ -92,7 +92,7 @@ var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 // read-only reads learned, so the inventory fails on it until this list names it.
 var processHolds = map[string][]string{
 	"Branches":        {"mu", "known", "compares"},
-	"CommitPullReads": {"mu", "notBefore"},
+	"CommitPullReads": {"mu", "holds"},
 }
 
 // TestEachHeadsReadOnTheResultsPathIsOneStatement is plan D30's inventory of the reads of
@@ -993,8 +993,10 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 
 // foldQuestions is every question the fold test asks of each read of resultsHeadsReads in a
 // history: the heads of each issue, whether each commit of each repository a step names heads a
-// stored pull request, the merged branch of each issue and of foldLinkingIssue in deliveryRepo,
-// and the newest head of each issue. A read it has no question for fails the test.
+// stored pull request and whether one there is unread discovery for each issue, the merged branch
+// of each issue and of foldLinkingIssue in deliveryRepo, the newest head of each issue, and each
+// row a refresh would stamp, its completeness among its columns. A read it has no question for
+// fails the test.
 func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	t.Helper()
 	var questions []foldQuestion
@@ -1010,7 +1012,9 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 				for _, head := range step.pulls.Heads {
 					if commit := [2]string{head.Repo, head.HeadSHA}; !asked[commit] {
 						asked[commit] = true
-						questions = append(questions, foldQuestion{read: read.read, args: commit[:]})
+						for _, issue := range []string{foldIssue, foldLinkingIssue} {
+							questions = append(questions, foldQuestion{read: read.read, args: []string{head.Repo, head.HeadSHA, issue}})
+						}
 					}
 				}
 			}
@@ -1140,8 +1144,8 @@ func foldRead(ctx context.Context, q refs.Queryer, attributor *Attributor, answe
 		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
-		stored, err := HeadStoredAt(ctx, q, args[0], args[1], answers)
-		return fmt.Sprint(stored), err
+		stored, unread, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
+		return fmt.Sprintf("stored %t, unread discovery for %s %t", stored, args[2], unread), err
 	case "mergeOfIssueQuery":
 		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
 		return fmt.Sprintf("%+v", merged), err

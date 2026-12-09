@@ -43,7 +43,7 @@ type serverResultsState struct {
 	// three points of its read-through of one commit's pull requests (comparisonReader.readThroughHead),
 	// each given the read's own context, the repository and the commit: before the read asks whether
 	// a head Dispatch stores is that commit (headStoredAt); before it takes the commit's claim, or, a
-	// read-only caller's, before it reads the writers' claims (Claim, Refuses); and, a writer's alone,
+	// read-only caller's, before it reads what holds the claim (Claim, Held); and, a writer's alone,
 	// once its claim is granted and before it applies or stores GitHub's answer. Each is nil, which
 	// calls nothing, in every server the deployment builds. Only a test sets them, to hold one of two
 	// reads of the results at one of those points while the other goes on.
@@ -64,13 +64,14 @@ type serverResultsState struct {
 	// a named branch holds of a commit is kept in the database (branch_commits). The policy is
 	// delivery's; the server holds the one cache the process shares.
 	branches delivery.Branches
-	// commitPulls holds the claim and settle deadlines for each repository and commit
+	// commitPulls holds what holds each repository and commit, and until when
 	// (delivery.CommitPullReads, comparisonReader.readThroughHead). Claim grants one writer
-	// permission to apply its answer and holds later reads for CommitPullReadStaleAfter.
+	// permission to ask GitHub and apply its answer, and holds later reads for
+	// CommitPullReadStaleAfter, in flight until the writer completes, fails or releases it.
 	// Settle extends that hold to CommitPullSettledFor when GitHub puts the head elsewhere.
 	// Speculative reads planned before a claim can each fetch the pair from GitHub.
-	// A read-only caller takes no claim and stores no answer. It reads the writers' holds
-	// (Refuses), so its request leaves this process's claims unchanged.
+	// A read-only caller takes no claim and stores no answer. It reads what holds the pair
+	// (Held, Refuses), so its request leaves this process's claims unchanged.
 	commitPulls delivery.CommitPullReads
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency

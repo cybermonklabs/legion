@@ -909,6 +909,10 @@ func resultsGitHubOptions(
 		}
 		fmt.Fprintf(w, `{"status":%q}`, comparison)
 	})
+	// A commit no pull request carries answers [], and a refused read of this route is a failed discovery (comparisonReader.readThroughHead).
+	if commitPulls := "GET /repos/{owner}/{repo}/commits/{sha}/pulls"; !slices.ContainsFunc(routes, func(route gitHubRoute) bool { return route.pattern == commitPulls }) {
+		mux.HandleFunc(commitPulls, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `[]`) })
+	}
 	if checkRuns != nil {
 		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checkRuns)
 	}

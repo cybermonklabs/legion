@@ -142,12 +142,15 @@ var mergedPullRequestOfQuery = `
 var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")
 
 // headForRefresh is the current request's row that a writer's unreadable refresh would stamp.
-// It uses the same head relation as every comparison, including earlier local learning.
+// It uses the same head relation as every comparison, including earlier local learning. The row
+// carries its completeness (attribution_complete), so the stamp a read-only caller lays of it
+// keeps the completeness, as the writer's stamp (MarkPullRequestHeadChecked) leaves it.
 func headForRefresh(ctx context.Context, q refs.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
 	query, args := headForRefreshRead.query(answers, repo, number)
 	var head PullRequestHead
 	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
-		&head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt)
+		&head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt,
+		&head.AttributionComplete)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PullRequestHead{}, false, nil
 	}
@@ -159,7 +162,7 @@ func headForRefresh(ctx context.Context, q refs.Queryer, repo string, number int
 
 var headForRefreshQuery = `
 	select repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at,
-		merge_commit_sha, merged_at
+		merge_commit_sha, merged_at, attribution_complete
 	from pull_request_heads where repo = $1 and number = $2`
 
 var headForRefreshRead = newHeadsStatement("", headForRefreshQuery, 2, "")

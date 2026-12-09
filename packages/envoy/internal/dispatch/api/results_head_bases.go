@@ -38,6 +38,13 @@ import (
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
+//
+// Where this read's discovery of a result commit's pull requests failed for the issue, in a
+// repository the check reads (discoveryFailedFor: any, for a check of no scope, and that one, for
+// a check scoped to one), the pull request the discovery missed may be a head of the check, open
+// and so a subject, so the comparison is unread for model.ReasonReadFailed: beside the bases where
+// there are any, each keeping its state, and beside the reason where there are none, since a head
+// the discovery missed would have been one.
 func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string) comparison {
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
 	if err != nil {
@@ -55,11 +62,16 @@ func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string
 	ordered := open || c.mergedInOrder(ctx, heads)
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
 	unread := ""
+	if c.discoveryFailedFor(issueKey, scope) {
+		unread = model.ReasonReadFailed
+	}
 	switch {
 	case len(bases) > 0:
 		return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
 	case unread != "":
-		return noBases(unread)
+		compared := noBases(unread)
+		compared.unread = unread
+		return compared
 	}
 	return noBases(c.nothingReason(ctx, issueKey))
 }

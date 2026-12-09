@@ -19,7 +19,7 @@ func TestACommitPullReadIsClaimedOncePerSpan(t *testing.T) {
 	if reads.Refuses("acme/widgets", "abc", start) {
 		t.Fatal("the read of a pair nothing holds answered that a claim would be refused, want granted")
 	}
-	if held := len(reads.notBefore); held != 0 {
+	if held := len(reads.holds); held != 0 {
 		t.Fatalf("the read of a pair nothing holds left %d entries, want none", held)
 	}
 	if !reads.Claim("acme/widgets", "abc", start) {
@@ -32,7 +32,7 @@ func TestACommitPullReadIsClaimedOncePerSpan(t *testing.T) {
 	if reads.Refuses("acme/widgets", "def", inside) || reads.Refuses("acme/gadgets", "abc", inside) {
 		t.Fatal("the read of another pair answered that a claim would be refused, want each pair bounded on its own")
 	}
-	if held := len(reads.notBefore); held != 1 {
+	if held := len(reads.holds); held != 1 {
 		t.Fatalf("the reads left %d entries, want the one claim's", held)
 	}
 	if reads.Claim("acme/widgets", "abc", inside) {
@@ -66,13 +66,13 @@ func TestAClaimSweepsTheEntriesNoBoundCanRefuse(t *testing.T) {
 	if reads.Refuses("acme/widgets", "fresh", fresh) {
 		t.Fatal("the read of a pair nothing holds answered that a claim would be refused, want granted")
 	}
-	if held := len(reads.notBefore); held != commitPullReadSweepAt {
+	if held := len(reads.holds); held != commitPullReadSweepAt {
 		t.Fatalf("the read of a claim left %d entries, want the %d it found", held, commitPullReadSweepAt)
 	}
 	if !reads.Claim("acme/widgets", "fresh", fresh) {
 		t.Fatal("a claim of a pair nothing is held for was refused, want it granted")
 	}
-	if held := len(reads.notBefore); held != 1 {
+	if held := len(reads.holds); held != 1 {
 		t.Fatalf("the sweep left %d entries, want the one claim inside the span", held)
 	}
 	if reads.Claim("acme/widgets", "fresh", fresh.Add(time.Minute)) {
@@ -135,7 +135,162 @@ func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *t
 			t.Fatalf("claim %d past the settled span was refused, want it granted", number)
 		}
 	}
-	if _, held := reads.notBefore[commitPullKey{repo: "acme/widgets", sha: "ghi"}]; held {
+	if _, held := reads.holds[commitPullKey{repo: "acme/widgets", sha: "ghi"}]; held {
 		t.Fatal("the sweep kept a settled pair whose span had passed, want it dropped with the rest")
 	}
+}
+
+// A claim whose holder's ask of GitHub failed (Fail) refuses every claim of its pair and answers
+// failed until CommitPullReadStaleAfter past the claim, as the claim did: a repository whose every
+// ask fails is asked once per span, and each read inside it answers the discovery failed. The
+// sweep keeps the mark inside that span and drops it after. A claim its holder released (Release),
+// because its store failed or its request ended, leaves nothing: no claim, no failed mark and no
+// settle, so the next claim is granted at once.
+func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
+	t.Parallel()
+	var reads CommitPullReads
+	start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+	for _, sha := range []string{"abc", "ghi"} {
+		if !reads.Claim("acme/widgets", sha, start) {
+			t.Fatalf("the first claim of %s was refused, want it granted", sha)
+		}
+		reads.Fail("acme/widgets", sha, start)
+	}
+	inside := start.Add(CommitPullReadStaleAfter - time.Nanosecond)
+	if held := reads.Held("acme/widgets", "abc", inside); held != CommitPullFailed {
+		t.Fatalf("a failed pair inside its span is held %v, want %v", held, CommitPullFailed)
+	}
+	if !reads.Refuses("acme/widgets", "abc", inside) {
+		t.Fatal("the read of a failed pair inside its span answered that a claim would be granted, want refused")
+	}
+	if reads.Claim("acme/widgets", "abc", inside) {
+		t.Fatal("a claim of a failed pair inside its span was granted, want it refused")
+	}
+	if held := reads.Held("acme/widgets", "abc", inside); held != CommitPullFailed {
+		t.Fatalf("a failed pair a claim was refused is held %v, want %v still", held, CommitPullFailed)
+	}
+	// Enough pairs to pass commitPullReadSweepAt, then a claim inside the span to run the sweep:
+	// the failed marks stand, and stay.
+	for number := range commitPullReadSweepAt {
+		if !reads.Claim("acme/widgets", fmt.Sprintf("%040x", number), start.Add(-CommitPullReadStaleAfter)) {
+			t.Fatalf("claim %d of a pair of its own was refused, want it granted", number)
+		}
+	}
+	if !reads.Claim("acme/widgets", "fresh", inside) {
+		t.Fatal("a claim of a pair nothing is held for was refused, want it granted")
+	}
+	if _, kept := reads.holds[commitPullKey{repo: "acme/widgets", sha: "ghi"}]; !kept {
+		t.Fatal("the sweep inside the failed span dropped the failed mark, want it kept until the span ends")
+	}
+	ended := start.Add(CommitPullReadStaleAfter)
+	if held := reads.Held("acme/widgets", "abc", ended); held != CommitPullUnheld {
+		t.Fatalf("a failed pair once its span had passed is held %v, want %v", held, CommitPullUnheld)
+	}
+	if !reads.Claim("acme/widgets", "abc", ended) {
+		t.Fatal("a claim of a failed pair once its span had passed was refused, want it granted")
+	}
+	// Past the span, the sweep drops the failed mark with every other entry whose span passed.
+	for number := range commitPullReadSweepAt {
+		if !reads.Claim("acme/widgets", fmt.Sprintf("%040x", number), ended) {
+			t.Fatalf("claim %d past the failed span was refused, want it granted", number)
+		}
+	}
+	if _, kept := reads.holds[commitPullKey{repo: "acme/widgets", sha: "ghi"}]; kept {
+		t.Fatal("the sweep kept a failed mark whose span had passed, want it dropped with the rest")
+	}
+
+	// A claim released for a store that failed, and one released for a request that ended: the
+	// same terminal call, which leaves the pair as though nothing had claimed it.
+	for _, why := range []string{"a store that failed", "a request that ended"} {
+		var released CommitPullReads
+		if !released.Claim("acme/widgets", "abc", start) {
+			t.Fatalf("%s: the first claim was refused, want it granted", why)
+		}
+		released.Release("acme/widgets", "abc", start)
+		if released.Refuses("acme/widgets", "abc", start) {
+			t.Fatalf("%s: the released pair refuses a claim, want none: no claim, failed mark or settle", why)
+		}
+		if held := len(released.holds); held != 0 {
+			t.Fatalf("%s: the release left %d entries, want none", why, held)
+		}
+		if !released.Claim("acme/widgets", "abc", start) {
+			t.Fatalf("%s: the claim after the release was refused, want it granted at once", why)
+		}
+		if held := released.Held("acme/widgets", "abc", start.Add(CommitPullReadStaleAfter)); held != CommitPullUnheld {
+			t.Fatalf("%s: the claim after the release is held %v one span later, want %v: nothing settled it", why, held, CommitPullUnheld)
+		}
+	}
+}
+
+// Each terminal call tells a claim in flight from a finished one: Claim holds its pair in flight;
+// Complete and Settle hold it completed, Complete for the claim's span and Settle for
+// CommitPullSettledFor; Fail holds it failed for the claim's span; and Release leaves nothing.
+// Each hold lapses at its span, and Held and Refuses record nothing. A terminal call made with
+// the moment of a claim that lapsed and was granted again ends nothing: the entry is the second
+// holder's.
+func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+	inside := start.Add(CommitPullReadStaleAfter - time.Nanosecond)
+	for _, row := range []struct {
+		name string
+		end  func(reads *CommitPullReads)
+		// held is the hold inside the claim's span after end, and lasts until the moment span past
+		// the claim, 0 where it holds nothing.
+		held CommitPullHold
+		span time.Duration
+	}{
+		{"no terminal call yet", func(*CommitPullReads) {}, CommitPullInFlight, CommitPullReadStaleAfter},
+		{"complete", func(reads *CommitPullReads) { reads.Complete("acme/widgets", "abc", start) }, CommitPullCompleted, CommitPullReadStaleAfter},
+		{"settle", func(reads *CommitPullReads) { reads.Settle("acme/widgets", "abc", start) }, CommitPullCompleted, CommitPullSettledFor},
+		{"fail", func(reads *CommitPullReads) { reads.Fail("acme/widgets", "abc", start) }, CommitPullFailed, CommitPullReadStaleAfter},
+		{"release", func(reads *CommitPullReads) { reads.Release("acme/widgets", "abc", start) }, CommitPullUnheld, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var reads CommitPullReads
+			if held := reads.Held("acme/widgets", "abc", start); held != CommitPullUnheld {
+				t.Fatalf("a pair nothing claimed is held %v, want %v", held, CommitPullUnheld)
+			}
+			if !reads.Claim("acme/widgets", "abc", start) {
+				t.Fatal("the first claim of a pair was refused, want it granted")
+			}
+			if held := reads.Held("acme/widgets", "abc", start); held != CommitPullInFlight {
+				t.Fatalf("a granted claim is held %v, want %v", held, CommitPullInFlight)
+			}
+			row.end(&reads)
+			if held := reads.Held("acme/widgets", "abc", inside); held != row.held {
+				t.Fatalf("after %s the pair is held %v inside the claim's span, want %v", row.name, held, row.held)
+			}
+			if refused := reads.Refuses("acme/widgets", "abc", inside); refused != (row.held != CommitPullUnheld) {
+				t.Fatalf("after %s a claim inside the claim's span would be refused: %t, want %t", row.name, refused, row.held != CommitPullUnheld)
+			}
+			if row.span > 0 {
+				if held := reads.Held("acme/widgets", "abc", start.Add(row.span-time.Nanosecond)); held != row.held {
+					t.Fatalf("after %s the pair is held %v a nanosecond before its span ends, want %v", row.name, held, row.held)
+				}
+				if held := reads.Held("acme/widgets", "abc", start.Add(row.span)); held != CommitPullUnheld {
+					t.Fatalf("after %s the pair is held %v once its span has passed, want %v", row.name, held, CommitPullUnheld)
+				}
+			}
+		})
+	}
+
+	t.Run("a late terminal call of a claim that lapsed", func(t *testing.T) {
+		t.Parallel()
+		var reads CommitPullReads
+		if !reads.Claim("acme/widgets", "abc", start) {
+			t.Fatal("the first claim of a pair was refused, want it granted")
+		}
+		again := start.Add(CommitPullReadStaleAfter)
+		if !reads.Claim("acme/widgets", "abc", again) {
+			t.Fatal("the claim once the first one's span had passed was refused, want it granted")
+		}
+		for _, end := range []func(repoFull, sha string, claimed time.Time){reads.Complete, reads.Fail, reads.Release} {
+			end("acme/widgets", "abc", start)
+			if held := reads.Held("acme/widgets", "abc", again); held != CommitPullInFlight {
+				t.Fatalf("the first holder's late terminal call left the second claim held %v, want %v", held, CommitPullInFlight)
+			}
+		}
+	})
 }
