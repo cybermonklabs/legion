@@ -31,6 +31,7 @@ import {
   readFetchMeta,
   readInBackground,
   readingAs,
+  watchReadGestures,
 } from "./read-purpose";
 import { useReadRetry } from "./read-retry";
 
@@ -592,6 +593,158 @@ for (const retry of [
         expect(sent).toHaveLength(settled);
       } finally {
         await act(async () => {
+          answer.resolve(Response.json(SIGNED_IN));
+          follower?.unmount();
+          view.unmount();
+          client.clear();
+          onlineManager.setOnline(true);
+        });
+      }
+    });
+  });
+}
+
+// The browser's online event reaches the gesture watcher before TanStack resumes paused reads.
+// It must leave the requested gate's ownership intact without lending it to an automatic refetch.
+for (const history of ["decided", "undecided"] as const) {
+  test(`read ownership: browser reconnect preserves ${history} paused Retry ownership without sending the stale cached refetch`, async () => {
+    await onFakeClock(async () => {
+      const { answer, claims, client, sent } = slowGate(true);
+      const queryKey = ["browser-reconnect-gate", history];
+      const reconnectKey = ["browser-reconnect-cached-projects", history];
+      let refetch: (() => unknown) | undefined;
+      let reconnects = 0;
+      function Child() {
+        const read = useQuery({
+          queryKey: ["browser-reconnect-child", history],
+          queryFn: (context) => readerOf(context).listUsers(),
+        });
+        return <p>{read.data?.[0]?.login ?? "Child waiting"}</p>;
+      }
+      function Page() {
+        const read = useQuery({ queryKey, queryFn: (context) => readerOf(context).whoAmI() });
+        const gate = useReadRetry(read, queryKey);
+        refetch = read.refetch;
+        if (read.data !== undefined) return <Child />;
+        return (
+          <>
+            <p>{gate.error === null ? "Gate loading" : "Gate failed"}</p>
+            <button onClick={() => void gate.retry()} type="button">
+              Retry
+            </button>
+          </>
+        );
+      }
+      function CachedProjects() {
+        const read = useQuery({
+          enabled: true,
+          queryKey: reconnectKey,
+          queryFn: (context) => {
+            reconnects += 1;
+            return readerOf(context).listProjects();
+          },
+          refetchOnMount: false,
+          refetchOnReconnect: true,
+          staleTime: 0,
+        });
+        return (
+          <p>{read.data === undefined ? "Projects missing" : `Cached projects: ${read.data.length}`}</p>
+        );
+      }
+      function Follower() {
+        useQuery({
+          queryKey: ["after-browser-reconnect-scope", history],
+          queryFn: (context) => readerOf(context).listProjects(),
+        });
+        return <p>Follower mounted</p>;
+      }
+      client.setQueryData(reconnectKey, []);
+      openPageLoadScope(client);
+      const stopWatching = watchReadGestures(client, window);
+      const view = render(
+        <QueryClientProvider client={client}>
+          <Page />
+          <CachedProjects />
+        </QueryClientProvider>
+      );
+      let follower: RenderResult | undefined;
+      try {
+        await tick(0);
+        expect(screen.getByText("Gate failed")).toBeInTheDocument();
+        expect(screen.getByText("Cached projects: 0")).toBeInTheDocument();
+        const automatic = client.getQueryCache().find({ exact: true, queryKey: reconnectKey });
+        expect(automatic?.isStale()).toBe(true);
+        expect(automatic?.state.fetchStatus).toBe("idle");
+        expect(reconnects).toBe(0);
+        await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+        sent.length = 0;
+        act(() => {
+          onlineManager.setOnline(false);
+          if (history === "undecided") void refetch?.();
+          else readInBackground(client, () => void client.refetchQueries({ queryKey }));
+        });
+        await tick(0);
+        const query = client.getQueryCache().find({ exact: true, queryKey });
+        if (query === undefined) throw new Error("the paused gate is missing");
+        const out = query.promise;
+        expect(query.state.fetchStatus).toBe("paused");
+        expect(personWaitsOn(client, query)).toBe(false);
+        act(() => screen.getByRole("button", { name: "Retry" }).click());
+        expect(query.promise).toBe(out);
+        expect(personWaitsOn(client, query)).toBe(true);
+        await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+        expect(query.state.fetchStatus).toBe("paused");
+        expect(sent).toEqual([]);
+        expect(reconnects).toBe(0);
+
+        const claimed = claims();
+        act(() => {
+          window.dispatchEvent(new Event("online"));
+          onlineManager.setOnline(true);
+        });
+        await tick(0);
+        expect(sent.map(({ read }) => read)).toEqual(["interactive"]);
+        expect(query.promise).toBe(out);
+        expect(personWaitsOn(client, query)).toBe(true);
+        expect(reconnects, "TanStack did not start the stale cached query on reconnect").toBe(1);
+        expect(automatic?.state.fetchStatus).toBe("fetching");
+        expect(claims(), "the automatic reconnect refetch took the person's scope").toBe(claimed + 1);
+
+        // Keep the gate unanswered beyond the browser event and its scope's quiet wait.
+        await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+        expect(screen.getByText("Gate failed")).toBeInTheDocument();
+        expect(screen.getByText("Cached projects: 0")).toBeInTheDocument();
+        expect(sent.filter(({ path }) => path === "/api/v1/projects")).toEqual([]);
+        expect(personWaitsOn(client, query)).toBe(true);
+        await act(async () => {
+          answer.resolve(Response.json(SIGNED_IN));
+        });
+        await tick(100, 25);
+        expect(
+          sent.filter(({ path }) => path === "/api/v1/users"),
+          "the child the gate's answer mounted did not send as the person's read"
+        ).toEqual([{ path: "/api/v1/users", read: "interactive" }]);
+        expect(screen.getByText("carol")).toBeInTheDocument();
+        expect(screen.getByText("Cached projects: 0")).toBeInTheDocument();
+        expect(automatic?.state.fetchStatus).toBe("fetching");
+        expect(sent.filter(({ path }) => path === "/api/v1/projects")).toEqual([]);
+
+        await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+        const settled = sent.length;
+        const waiting = claims();
+        follower = render(
+          <QueryClientProvider client={client}>
+            <Follower />
+          </QueryClientProvider>
+        );
+        await tick(0);
+        expect(claims(), "a read mounted after the reconnect scope settled sent as the person's").toBe(
+          waiting + 1
+        );
+        expect(sent).toHaveLength(settled);
+      } finally {
+        await act(async () => {
+          stopWatching();
           answer.resolve(Response.json(SIGNED_IN));
           follower?.unmount();
           view.unmount();
