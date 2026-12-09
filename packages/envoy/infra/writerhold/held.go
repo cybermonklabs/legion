@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -28,9 +27,6 @@ type HeldCommand struct {
 	HoldID string
 	// Reason is the hold row's reason when RunHeld prepares the hold, and its intent's.
 	Reason string
-	// MintersJob is the minter auditor Job PreflightMinters runs and checks when RunHeld sets the
-	// hold.
-	MintersJob string
 	// Absent are the protected streams the command's targets may be missing: the preflight and
 	// the command's own reading record an absent one as expected absence, and stop on any other.
 	Absent []string
@@ -46,33 +42,26 @@ type HeldCommand struct {
 }
 
 // RunHeld runs c inside its hold and returns the hold's id. With no HoldID it prepares a hold of
-// c's workflow (prepareHold) and sets it (Set), its preflight recording c's targets as expected
-// absence; with one whose `hold set` has no done entry, it runs Set on it (settable), the set of a
-// hold `hold prepare` made or `hold set`'s rerun. Every set it runs reads the row first, refusing
-// one the set would refuse anyway, then runs the minter auditor and checks its report, as `hold
-// set` does (preflightMinters), printing each allowance, credit, residual and render on stderr and
-// recording each allowance and render in the set's done entry. Then, on
+// c's workflow (startHold) and sets it (Set), its preflight recording c's targets as expected
+// absence; with one whose `hold set` has no done entry, it runs Set on it, the set of a hold `hold
+// prepare` made or `hold set`'s rerun, which reads the row first and refuses one that is not
+// prepared or held under that id. Then, on
 // the operator's connection under the held grant: its admission (holdrecord.Admit:
 // the row held under the hold id, c's command admitted in the workflow, its intent written), the
 // protected streams read, c's change, the postcheck (Postcheck) against what the change says it
 // did, and its done entry. A step after the intent that fails writes a stop entry naming why when
 // the command is Stoppable, and else leaves its intent pending; either way the command's rerun is
 // admitted. The hold stays set: `envoy-infra hold release` ends it.
-func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c HeldCommand, now func() time.Time, stdout, stderr io.Writer) (string, error) {
+func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c HeldCommand, stdout io.Writer) (string, error) {
 	id := c.HoldID
 	if id == "" && c.Workflow == "" {
 		return "", refusef(StepPreflight, "%s names no hold and no workflow to set one of", c.Command)
 	}
-	// recorded is the minter preflight's allowances and renders, which the set's done entry
-	// records; nil until the preflight runs in this run (minterOutputs is never nil).
-	var recorded map[string]string
 	if id == "" {
-		var minters MinterReading
 		var err error
-		if id, minters, err = prepareHold(ctx, records, op, c.Workflow, c.Reason, c.MintersJob, now, stderr); err != nil {
+		if id, err = startHold(ctx, records, op, c.Workflow, c.Reason); err != nil {
 			return id, err
 		}
-		recorded = minterOutputs(minters)
 		fmt.Fprintf(stdout, "prepared hold %s (%s)\n", id, c.Workflow)
 	}
 	d, _, err := records.Journal(ctx, id)
@@ -83,14 +72,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, refusef(StepPreflight, "hold %s is a %s hold: %s runs only in a %s hold", id, d.Workflow, c.Command, c.Workflow)
 	}
 	if !latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
-		if recorded == nil {
-			minters, err := settable(ctx, records, op, id, c.MintersJob, now, stderr)
-			if err != nil {
-				return id, err
-			}
-			recorded = minterOutputs(minters)
-		}
-		reading, err := Set(ctx, records, op, id, c.Reason, c.Absent, nil, recorded, nil)
+		reading, err := Set(ctx, records, op, id, c.Reason, c.Absent, nil, nil)
 		if err != nil {
 			return id, err
 		}

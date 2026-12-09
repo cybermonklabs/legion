@@ -19,8 +19,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/writerhold"
@@ -36,18 +34,13 @@ import (
 
 // heldBuckets is a buckets hold row's surrounding: holdtest's whole stack (the broker's real hold
 // routes on a test Postgres, the callout cluster, the real auth service reading the row, the hub's
-// Kubernetes objects with the chart's render), the minter auditor's namespace on holdtest's fake
-// API server, the Operator the command reaches both through, and the Deps that hand both to the
-// command.
+// Kubernetes objects with the chart's render), the Operator the command reaches both through, and
+// the Deps that hand both to the command.
 type heldBuckets struct {
 	t  *testing.T
 	s  *holdtest.Stack
 	op *writerhold.Operator
 	d  writerhold.Deps
-	// report is the minter report's path, which the auditor's run pod logs, and jobs counts the
-	// minter auditor Jobs the runs named.
-	report string
-	jobs   int
 }
 
 // stackDisks is writerhold.Disks over holdtest's disks, by the disk's name.
@@ -71,30 +64,11 @@ func newHeldBuckets(t *testing.T) *heldBuckets {
 		RestartLimit: 3 * time.Minute,
 	}
 	h := &heldBuckets{t: t, s: s, op: op}
-	auditor := holdtest.NewMintersAuditor(func() ([]byte, error) { return os.ReadFile(h.report) })
-	t.Cleanup(auditor.Close)
-	op.Auditor = auditor.Client()
 	h.d = writerhold.Deps{
 		Records: func(context.Context, writerhold.HubFlags, bool) (*holdrecord.Client, error) {
 			return s.Broker.Client(t), nil
 		},
 		Operator: func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) { return op, nil },
-		Now:      time.Now,
-	}
-	// The accepted minters, none, and a minter report of now with no finding, which the minter
-	// auditor's run pod logs.
-	_, err := s.Kube.Client.CoreV1().ConfigMaps(writerhold.AcceptedMintersNamespace).Create(context.Background(), &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: writerhold.AcceptedMintersConfigMap, Namespace: writerhold.AcceptedMintersNamespace},
-		Data:       map[string]string{writerhold.AcceptedMintersKey: "[]"},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.report = filepath.Join(t.TempDir(), "minters.json")
-	report, _ := json.Marshal(map[string]any{"run_at": time.Now().UTC().Format(time.RFC3339), "findings": []any{}, "credited": []any{}, "residuals": []any{},
-		"unknown": []any{}, "allowances": []any{}, "renders": []any{}})
-	if err := os.WriteFile(h.report, report, 0o600); err != nil {
-		t.Fatal(err)
 	}
 	s.SeedProtectedStreams(t)
 	return h
@@ -113,8 +87,7 @@ func (h *heldBuckets) run(args ...string) (int, string, string) {
 		}
 	}
 	if !slices.Contains(full, "--hold") {
-		h.jobs++
-		full = append(full, "--minters-job", fmt.Sprintf("minters-run-%d", h.jobs), "--probe-token-file", "/dev/null")
+		full = append(full, "--probe-token-file", "/dev/null")
 	}
 	code, stdout, stderr := runCommand(h.t, h.d, full...)
 	h.t.Logf("envoy-infra buckets %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout, stderr)

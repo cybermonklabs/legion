@@ -3,7 +3,6 @@ package writerhold
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
@@ -26,8 +25,6 @@ type Deps struct {
 	// Keys opens the signing key's store, which `hold keygen` writes; with none, keygen fails with
 	// ErrNoKeyStore.
 	Keys func(ctx context.Context) (KeyStore, error)
-	// Now is the clock the minter report is checked by; time.Now when nil.
-	Now func() time.Time
 	// Readers are the census's readers. Readers.Stores is the daemon stores' stream-id writer, which
 	// hub-restore's abort runs too; nil for none. RealDeps sets none, and cmd/envoy-infra, the one
 	// caller that can set them, since their package imports this one, sets none in this build: so
@@ -49,17 +46,8 @@ func RealDeps() Deps {
 		},
 		Operator:      openOperator,
 		Keys:          openKeys,
-		Now:           time.Now,
 		ServingBroker: InClusterRoute().Read,
 	}
-}
-
-// Clock is d.Now, or time.Now when nil.
-func (d Deps) Clock() func() time.Time {
-	if d.Now == nil {
-		return time.Now
-	}
-	return d.Now
 }
 
 // keyStore opens d's key store, or answers ErrNoKeyStore when it names none.

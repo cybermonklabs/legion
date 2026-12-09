@@ -4351,8 +4351,8 @@ refusals and exit codes, and how to read a hold with `envoy-infra hold status`.
 
 ```text
 envoy-infra hold status        [--hold ID]
-envoy-infra hold prepare       --workflow W --reason R --minters-job J
-envoy-infra hold set           (--hold ID | --workflow W) --reason R --minters-job J
+envoy-infra hold prepare       --workflow W --reason R
+envoy-infra hold set           (--hold ID | --workflow W) --reason R
                                --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
                                [--restored T=D]... [--snapshot T=S]...
 envoy-infra hold abort         --hold ID --reason R --nats URL...
@@ -4378,10 +4378,10 @@ envoy-infra buckets backup   (--workflow recreate|restore | --hold ID) --reason 
 ```
 
 With no `--hold`, `create` and `restore` prepare and set a hold of their workflow
-(`buckets-create`, `buckets-restore`) themselves, which takes `--minters-job` and
-`--probe-token-file` as `hold set` does; with `--hold ID` they run in that hold. `recreate` runs
-only with `--hold`: it deletes each bucket, so the hold's table admits it only after a done
-`buckets backup` of its hold, and `buckets backup --workflow recreate --to DIR` sets that hold.
+(`buckets-create`, `buckets-restore`) themselves, which takes `--probe-token-file` as `hold set`
+does; with `--hold ID` they run in that hold. `recreate` runs only with `--hold`: it deletes each
+bucket, so the hold's table admits it only after a done `buckets backup` of its hold, and
+`buckets backup --workflow recreate --to DIR` sets that hold.
 Before its first delete it takes what that backup covered from the backup's signed done entry,
 never from the manifest file alone: the manifest must hash to the sha256 the entry records, the
 entry must record each bucket's archive sha256, and each archive must be there, readable, and

@@ -2,7 +2,6 @@ package writerhold
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
@@ -70,47 +69,31 @@ func TestHoldAProveRefusedByTheProbeCheckWritesItsStop(t *testing.T) {
 	require.Equal(t, holdrecord.StateDone, latestState(h.journal(id), holdrecord.CommandAbort))
 }
 
-// `hold set` killed after its intent leaves that intent pending. When a rerun (`hold set --hold`
-// or a held command setting the hold via RunHeld) fails its minter preflight before Set's own
-// admission, that exit writes set's stop, which ends the pending intent so `hold abort` is
-// admitted and releases the row.
-func TestHoldSetsRerunRefusedByMinterPreflightWritesItsStop(t *testing.T) {
-	setup := func(t *testing.T, wf holdrecord.Workflow) (*heldStack, string) {
-		t.Helper()
-		h := newHeldStack(t)
-		h.seedProtectedStreams()
-		h.awaitStreamLeaders()
-		ctx := context.Background()
-		id := h.s.Prepare(t, wf)
-		h.crashedSetIntent(id)
-		_, err := h.s.Records.MoveRow(ctx, h.row().Gen, natsgrant.OperatorPhaseHeld, id, "hold set's move, then its crash")
-		require.NoError(t, err)
-		// Remove the report file so the minter auditor's pod log read fails.
-		require.NoError(t, os.Remove(h.report))
-		return h, id
-	}
+// `hold set` killed after its intent and its row move leaves its intent pending on a held row. A
+// held command given that hold (RunHeld) runs the set's rerun first, and the rerun's probe check
+// refuses a credential the hold's admitted-probe record does not take before Set's own admission:
+// that exit writes set's stop, which ends the pending intent, so `hold abort` is admitted and
+// releases the row, and the held command, which was never admitted, writes no entry of its own.
+// Control: a held command whose set's rerun returns before its stop, under which abort is refused
+// busy for good.
+func TestHoldAHeldCommandsSetRerunRefusedByTheProbeCheckWritesItsStop(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	ctx := context.Background()
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.crashedSetIntent(id)
+	_, err := h.s.Records.MoveRow(ctx, h.row().Gen, natsgrant.OperatorPhaseHeld, id, "hold set's move, then its crash")
+	require.NoError(t, err)
+	h.probeWith(anotherProbeToken)
 
-	t.Run("hold set rerun", func(t *testing.T) {
-		h, id := setup(t, holdrecord.WorkflowBucketsCreate)
+	code, _, stderr := h.streamsRun(nil, "update", "--hold", id, "--reason", "the held command's rerun of the crashed set")
+	require.Equal(t, 2, code, "the held command's set rerun with a credential the record does not take: %s", stderr)
+	require.Contains(t, stderr, "UNKNOWN")
+	require.Equal(t, []string{"hold set intent", "hold set stop"}, h.journalCommands(id), "the rerun's exit did not end set's pending intent")
 
-		code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "rerun whose minter auditor fails")
-		require.NotZero(t, code, "the rerun whose minter auditor failed: %s", stderr)
-
-		code, stdout, stderr := h.run(actionAbort, "--hold", id, "--reason", "end the hold after set's preflight stop")
-		require.Zero(t, code, "abort after set's preflight stop: %s%s", stdout, stderr)
-		require.Equal(t, []string{"hold set intent", "hold set stop", "hold abort intent", "hold abort done"}, h.journalCommands(id))
-		require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
-	})
-
-	t.Run("held command rerun", func(t *testing.T) {
-		h, id := setup(t, holdrecord.WorkflowStreamsUpdate)
-
-		code, _, stderr := h.streamsRun(nil, "update", "--hold", id, "--reason", "held command rerun whose minter auditor fails")
-		require.NotZero(t, code, "the held command rerun whose minter auditor failed: %s", stderr)
-
-		code, stdout, stderr := h.run(actionAbort, "--hold", id, "--reason", "end the hold after set's preflight stop")
-		require.Zero(t, code, "abort after set's preflight stop: %s%s", stdout, stderr)
-		require.Equal(t, []string{"hold set intent", "hold set stop", "hold abort intent", "hold abort done"}, h.journalCommands(id))
-		require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
-	})
+	code, stdout, stderr := h.run(actionAbort, "--hold", id, "--reason", "end the hold after set's stop")
+	require.Zero(t, code, "abort after set's stop: %s%s", stdout, stderr)
+	require.Equal(t, []string{"hold set intent", "hold set stop", "hold abort intent", "hold abort done"}, h.journalCommands(id))
+	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
 }

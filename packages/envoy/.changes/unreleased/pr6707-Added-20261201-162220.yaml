@@ -5,9 +5,7 @@ body: |-
   server has restarted since the hold began, and the report shows no client connected but the
   operator and the auth service. The hold's row and journal are in the secrets broker's
   Postgres, signed by the operator's key. Its words are `status`, `prepare`, `set`, `abort`,
-  `release`, `restore`, `prove`, `keygen` and `broker-check`. `hold prepare` and `hold set` take
-  `--minters-job <name>`: they run the minter auditor Job from its CronJob, check its one pod
-  against the pinned form, and read its log as the minter report. `hold set` reads the serving
+  `release`, `restore`, `prove`, `keygen` and `broker-check`. `hold set` reads the serving
   broker's pods and refuses one at another digest than `--broker-digest`. `hold set` refuses a
   stream it protects and reads (the notification stream, the session consumers' records and each
   bucket but the Legion task bucket) that the server writes with no client (sources, a mirror, a

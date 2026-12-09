@@ -221,10 +221,9 @@ func TestHoldBrokerCheckAndSetReadTheServingBrokerThroughOneFunction(t *testing.
 
 // `hold broker-check` sends the broker no request and the API server no write: run on the stack,
 // whose broker serves the hold's routes, it opens no client of them, and the broker sees no
-// request; the selected cluster's API server answers only gets and lists; the hub's API server and
-// the minter auditor's namespace see no call. The control is the broker's own sight: `hold status`
-// on the same stack is seen to send its request. It fails when broker-check reads or writes the
-// hold, runs the minter auditor, or writes any object.
+// request; the selected cluster's API server answers only gets and lists; the hub's API server
+// sees no call. The control is the broker's own sight: `hold status` on the same stack is seen to
+// send its request. It fails when broker-check reads or writes the hold, or writes any object.
 func TestHoldBrokerCheckSendsTheBrokerNoRequestAndTheAPIServerNoWrite(t *testing.T) {
 	h := newHeldStack(t)
 	var mu sync.Mutex
@@ -251,7 +250,7 @@ func TestHoldBrokerCheckSendsTheBrokerNoRequestAndTheAPIServerNoWrite(t *testing
 		t.Error("broker-check opened the hub")
 		return nil, errors.New("no hub here")
 	}
-	hubCalls, auditorCalls := len(h.s.Kube.Client.Actions()), len(h.auditor.Calls())
+	hubCalls := len(h.s.Kube.Client.Actions())
 
 	code, _, stderr := h.run(actionBrokerCheck)
 	require.Zero(t, code, "broker-check: %s", stderr)
@@ -261,7 +260,6 @@ func TestHoldBrokerCheckSendsTheBrokerNoRequestAndTheAPIServerNoWrite(t *testing
 	require.Empty(t, apiWrites(h.brokers[brokerClusterA]), "broker-check wrote to the API server")
 	require.Empty(t, apiCalls(h.brokers[brokerClusterB]), "broker-check reached the other cluster")
 	require.Len(t, h.s.Kube.Client.Actions(), hubCalls, "broker-check reached the hub's API server")
-	require.Len(t, h.auditor.Calls(), auditorCalls, "broker-check reached the minter auditor's namespace")
 
 	code, _, stderr = h.run(actionStatus)
 	require.Zero(t, code, "the control: hold status: %s", stderr)
@@ -483,7 +481,7 @@ func TestHoldBrokerCheckAndSetTakeTheSelection(t *testing.T) {
 	require.Contains(t, out.String(), "--hold is not taken: broker-check reads the serving broker outside any hold")
 
 	out.Reset()
-	args = append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "r", "--minters-job", "j",
+	args = append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "r",
 		"--nats", "nats://hub.internal.example:4222", "--probe-token-file", "/dev/null"}, commonArgs...)
 	require.Equal(t, 2, Command(context.Background(), args, &out, &out, deps))
 	for _, name := range []string{"broker-cluster", "broker-namespace", "broker-deployment", "broker-digest"} {

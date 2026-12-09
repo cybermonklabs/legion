@@ -40,8 +40,8 @@ const (
 const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen|broker-check [options]
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
-  prepare  --workflow W --reason R --minters-job J   (and the writer's options below)
-  set      (--hold ID | --workflow W) --reason R --minters-job J (and the serving broker below)
+  prepare  --workflow W --reason R   (and the writer's options below)
+  set      (--hold ID | --workflow W) --reason R (and the serving broker below)
            [--restored T=D]... [--snapshot T=S]...
   abort    --hold ID --reason R --nats URL...
   release  --hold ID --reason R
@@ -58,9 +58,7 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   Every command that reaches the hub: --nats URL... and --probe-token-file F, and the hub's
   Kubernetes objects through --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap
   (envoy-nats-config), with the in-cluster or KUBECONFIG configuration.
-  prepare and set: --minters-job J, the Job they create from CronJob envoy-minters-audit/minters-auditor
-  to run the minter auditor; its one pod's log is the minter report, whose reading they print on
-  stderr. prepare's stdout is the hold id alone.
+  prepare's stdout is the hold id alone.
   set and broker-check: the serving broker, --broker-cluster C --broker-namespace N
   --broker-deployment D, and --broker-digest sha256:H, the digest its build was checked at. Every
   running pod of that Deployment (each whose ReplicaSet it owns) must run H in every container,
@@ -174,7 +172,6 @@ func (o options) usageProblem() string {
 	switch o.action {
 	case actionPrepare:
 		add(need("workflow", o.workflow))
-		add(need("minters-job", o.MintersJob))
 		if o.holdID != "" {
 			add("--hold is not taken: prepare makes the hold's id")
 		}
@@ -273,13 +270,13 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 	case actionRestore:
 		return restore(ctx, records, o, stdout)
 	case actionPrepare:
-		return prepare(ctx, records, op, o, d.Clock(), stdout, stderr)
+		return prepare(ctx, records, op, o, stdout)
 	case actionAbort:
 		return abort(ctx, records, op, d.Readers.Stores, o, stdout)
 	case actionRelease:
 		return release(ctx, records, op, o, stdout)
 	case actionSet:
-		return set(ctx, records, op, o, d.Clock(), d.servingBroker, stdout, stderr)
+		return set(ctx, records, op, o, d.servingBroker, stdout)
 	case actionProve:
 		return prove(ctx, records, op, o, stdout)
 	}

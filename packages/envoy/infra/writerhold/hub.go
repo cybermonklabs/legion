@@ -37,10 +37,6 @@ type HubFlags struct {
 	// KeySecret is the Secret Manager secret of the operator's signing key
 	// (projects/<p>/secrets/SigningKeySecret), which every command that writes the hold reads.
 	KeySecret string
-	// MintersJob is the name of the Job a command that sets a hold creates from the CronJob
-	// envoy-minters-audit/minters-auditor to run the minter auditor, whose log is the report it
-	// checks (PreflightMinters).
-	MintersJob string
 	// NATS are the hub's client URLs, and ProbeTokenFile the hold probe's platform token.
 	NATS           []string
 	ProbeTokenFile string
@@ -55,7 +51,6 @@ func (h *HubFlags) Register(flags *flag.FlagSet) {
 	flags.StringVar(&h.TokenFile, "token-file", "", "the operator's ServiceAccount token")
 	flags.StringVar(&h.VerifyKeys, "verify-keys", "", "BROKER_NATS_HOLD_SIGNING_KEYS")
 	flags.StringVar(&h.KeySecret, "signing-key-secret", "", "projects/<project>/secrets/"+SigningKeySecret)
-	flags.StringVar(&h.MintersJob, "minters-job", "", "the Job to create from CronJob envoy-minters-audit/minters-auditor, whose log is the minter report")
 	flags.Var((*flagerr.StringList)(&h.NATS), "nats", "a hub client URL, repeatable")
 	flags.StringVar(&h.ProbeTokenFile, "probe-token-file", "", "the hold probe's platform token")
 	flags.StringVar(&h.Namespace, "kube-namespace", h.Namespace, "the hub's namespace")
@@ -75,8 +70,8 @@ func HubFlagNames() []string {
 
 // Problems names each flag of h a held command lacks: the broker's (--broker-url, --token-file,
 // --verify-keys), the signing key's (--signing-key-secret) and the hub's client URLs (--nats), and,
-// with no --hold (holdID empty), what setting a hold of its own takes (--minters-job,
-// --probe-token-file), each "--<name> is required".
+// with no --hold (holdID empty), what setting a hold of its own takes (--probe-token-file), each
+// "--<name> is required".
 func (h HubFlags) Problems(holdID string) []string {
 	var problems []string
 	need := func(name, value string) {
@@ -92,7 +87,6 @@ func (h HubFlags) Problems(holdID string) []string {
 		problems = append(problems, "--nats is required: the hub's client URLs")
 	}
 	if holdID == "" {
-		need("minters-job", h.MintersJob)
 		need("probe-token-file", h.ProbeTokenFile)
 	}
 	return problems
@@ -204,9 +198,8 @@ func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
 	return &Operator{
 		Hub: KubeHub{Client: client, Namespace: h.Namespace, StatefulSet: h.StatefulSet, ConfigMap: h.ConfigMap,
 			Forward: APIForwarder{Config: config}},
-		Auditor: client,
-		Disks:   ComputeDisks{Service: computeService},
-		URLs:    h.NATS,
+		Disks: ComputeDisks{Service: computeService},
+		URLs:  h.NATS,
 		Connect: func(context.Context) (*nats.Conn, error) {
 			return ConnectOperator(h.NATS, h.TokenFile, "envoy-infra hold")
 		},

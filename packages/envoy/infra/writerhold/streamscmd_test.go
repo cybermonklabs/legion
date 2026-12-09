@@ -57,7 +57,7 @@ func (h *heldStack) streamsRunReaders(readers CensusReaders, args ...string) (in
 // --replicas, and a reason unless they give one.
 func (h *heldStack) streamsArgs(args ...string) []string {
 	full := append(append([]string{}, args...), commonArgs...)
-	full = append(full, "--minters-job", h.mintersJob(), "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
+	full = append(full, "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
 	if !slices.Contains(args, "--replicas") {
 		full = append(full, "--replicas", "3")
 	}

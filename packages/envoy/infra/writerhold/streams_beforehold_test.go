@@ -27,7 +27,7 @@ func TestAnEmptyDaemonConsumerFilterIsAUsageError(t *testing.T) {
 	}}
 	for _, filters := range []string{"notifications.a.>,,notifications.b.>", "notifications.a.>,", ",notifications.a.>"} {
 		t.Run(filters, func(t *testing.T) {
-			args := append([]string{"census", "--reason", "r", "--nats", "nats://127.0.0.1:1", "--minters-job", "m",
+			args := append([]string{"census", "--reason", "r", "--nats", "nats://127.0.0.1:1",
 				"--probe-token-file", "/dev/null", "--replicas", "3", "--daemon-consumer", "legion-p=" + filters}, commonArgs...)
 			var stdout, stderr bytes.Buffer
 			code := StreamsCommand(context.Background(), args, &stdout, &stderr, deps)

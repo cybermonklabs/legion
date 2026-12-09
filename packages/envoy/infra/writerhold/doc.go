@@ -16,9 +16,9 @@
 // hub itself, each a reading of the hub's own state:
 //
 //  1. the preflight, under the prepare grant: the render the hub runs (its ConfigMap and
-//     StatefulSet), the minter report, each declared server's monitoring port (/varz, /routez,
-//     /leafz, /gatewayz), each protected stream's info, and, for `hold set`, the digest the serving
-//     broker's pods run (BrokerRoute.Read, which `hold broker-check` makes alone);
+//     StatefulSet), each declared server's monitoring port (/varz, /routez, /leafz, /gatewayz),
+//     each protected stream's info, and, for `hold set`, the digest the serving broker's pods run
+//     (BrokerRoute.Read, which `hold broker-check` makes alone);
 //  2. the row moved to held, then the probe's refusal and the writer census: no stream or consumer
 //     inside the server that writes what the hold protects;
 //  3. the restart of every declared server, one eviction at a time under the disruption budget;

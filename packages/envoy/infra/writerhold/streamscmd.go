@@ -50,10 +50,9 @@ The writer hold's two stream commands. update makes each missing protected strea
 configuration and raises each by a start's own rules, inside a streams-update hold; census, once
 every cutover row's family is done, removes each stream and consumer the declared set does not
 name, inside a streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a
-hold of its own workflow (streams-update, streams-census), running the minter auditor as the Job
---minters-job names, as hold set does; with --hold it runs in that hold, setting it first, with
---minters-job too, when its hold set is not done. The hold stays set: envoy-infra hold release
---hold ID ends it.
+hold of its own workflow (streams-update, streams-census), as hold set does; with --hold it runs in
+that hold, setting it first when its hold set is not done. The hold stays set: envoy-infra hold
+release --hold ID ends it.
 
 The census's families are every family of the broker's cutover rows: session, dispatch and each
 daemon/<P>. --family is optional: when any is given, the values must be exactly the rows' families,
@@ -70,7 +69,7 @@ daemon's consumers and prints each LEFT. A store it cannot match or read leaves 
 settings: --replicas (ENVOY_NATS_REPLICAS), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
           --session-max-age (ENVOY_SESSION_MAX_AGE)
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
---signing-key-secret, --minters-job, --nats URL (repeatable), --probe-token-file,
+--signing-key-secret, --nats URL (repeatable), --probe-token-file,
 --kube-namespace, --statefulset and --configmap.
 Exit: 0 clean, 1 a failure or a refusal, 2 UNKNOWN or a usage error.
 `
@@ -189,14 +188,13 @@ const (
 // The retired projects' stores as the deployment renders them: a Legion project retired after the
 // fresh-name cutover runs no Deployment, and its cutover row (daemon/<project key>) stays, so the
 // deployment renders its store's address in ConfigMap RetiredStoresConfigMap of namespace
-// RetiredStoresNamespace, the namespace of the accepted minters' ConfigMap: one pair of data keys
-// for each retired project, <project key>.database (RetiredStoreDatabaseSuffix), the store's
-// database name, and <project key>.instance (RetiredStoreInstanceSuffix), the connection name of
-// the Cloud SQL instance that holds it. The readers of the daemon stores read it with the same
-// credential as the Deployments, so a retired project's store is read, and found gone, at that
-// address.
+// RetiredStoresNamespace, the operator's own namespace: one pair of data keys for each retired
+// project, <project key>.database (RetiredStoreDatabaseSuffix), the store's database name, and
+// <project key>.instance (RetiredStoreInstanceSuffix), the connection name of the Cloud SQL
+// instance that holds it. The readers of the daemon stores read it with the same credential as the
+// Deployments, so a retired project's store is read, and found gone, at that address.
 const (
-	RetiredStoresNamespace     = AcceptedMintersNamespace
+	RetiredStoresNamespace     = "envoy-operator"
 	RetiredStoresConfigMap     = "envoy-operator-retired-stores"
 	RetiredStoreDatabaseSuffix = ".database"
 	RetiredStoreInstanceSuffix = ".instance"
@@ -369,16 +367,15 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if o.HubFlags.RefusedNATSURL(stderr, program) {
 		return 1
 	}
-	code, err := heldStreams(ctx, o, settings, shapes, stdout, stderr, d)
+	code, err := heldStreams(ctx, o, settings, shapes, stdout, d)
 	if err != nil {
 		return ExitCode(stderr, program, err)
 	}
 	return code
 }
 
-// heldStreams runs the word inside its hold (RunHeld), and answers the report's exit code. The
-// minter reading of the set it runs goes to stderr.
-func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Settings, shapes []streams.ConsumerShape, stdout, stderr io.Writer, d Deps) (int, error) {
+// heldStreams runs the word inside its hold (RunHeld), and answers the report's exit code.
+func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Settings, shapes []streams.ConsumerShape, stdout io.Writer, d Deps) (int, error) {
 	records, err := d.Records(ctx, o.HubFlags, true)
 	if err != nil {
 		return 0, err
@@ -400,7 +397,7 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 		}
 		c = w.census()
 	}
-	_, err = RunHeld(ctx, records, op, c, d.Clock(), stdout, stderr)
+	_, err = RunHeld(ctx, records, op, c, stdout)
 	if w.reported {
 		for _, line := range w.result.Lines() {
 			fmt.Fprintln(stdout, line)
@@ -452,7 +449,7 @@ func (w *heldWord) take(r streams.Report, err error) {
 func (w *heldWord) update() HeldCommand {
 	return HeldCommand{
 		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsUpdate,
-		HoldID: w.o.holdID, Reason: w.o.reason, MintersJob: w.o.MintersJob,
+		HoldID: w.o.holdID, Reason: w.o.reason,
 		Absent: streamset.HoldStreams(),
 		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
 			// A create or raise JetStream cannot place yet, as for a while after the hold's restart
@@ -484,7 +481,7 @@ func (w *heldWord) update() HeldCommand {
 // census is `streams census`' held command: in the hold --hold names, or with none in a
 // streams-census hold of its own.
 func (w *heldWord) census() HeldCommand {
-	c := HeldCommand{Command: CommandStreamsCensus, HoldID: w.o.holdID, Reason: w.o.reason, MintersJob: w.o.MintersJob,
+	c := HeldCommand{Command: CommandStreamsCensus, HoldID: w.o.holdID, Reason: w.o.reason,
 		Reads: func() []string { return w.reads }}
 	if w.o.holdID == "" {
 		c.Workflow = holdrecord.WorkflowStreamsCensus

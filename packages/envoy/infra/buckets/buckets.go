@@ -104,10 +104,10 @@ const usage = `usage: envoy-infra buckets create|recreate|restore [--hold ID] --
   backup     snapshot each --bucket (default: every one) into --to DIR, inside a buckets-recreate or
              buckets-restore hold (--workflow recreate|restore, or --hold ID), as its first command
 
-With no --hold, create and restore prepare and set a hold of their workflow themselves
-(--minters-job, the minter auditor's Job, as envoy-infra hold set takes it); recreate is refused
-without --hold. With --hold they run in that hold, setting it first, with --minters-job too, when
-its hold set is not done. The hold stays set: envoy-infra hold release --hold ID ends it.
+With no --hold, create and restore prepare and set a hold of their workflow themselves, as
+envoy-infra hold set does; recreate is refused without --hold. With --hold they run in that hold,
+setting it first when its hold set is not done. The hold stays set: envoy-infra hold release --hold
+ID ends it.
 
   --hold ID            the hold to run in
   --reason R           why, as the hold records it
@@ -117,7 +117,7 @@ its hold set is not done. The hold stays set: envoy-infra hold release --hold ID
   --to DIR             backup's directory; one that already holds a manifest.json is refused
 
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
---signing-key-secret, --minters-job, --nats URL (repeatable), --probe-token-file,
+--signing-key-secret, --nats URL (repeatable), --probe-token-file,
 --kube-namespace, --statefulset and --configmap.
 
 Until the auth service's cutover (or on a hub that runs no hold), a missing bucket is created with
@@ -162,7 +162,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 	if o.breakGlass {
 		return breakGlassCreate(ctx, stdout, stderr, o)
 	}
-	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, stderr, deps))
+	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, deps))
 }
 
 // parse reads args into options, or answers the exit code of a usage error or of --help.
@@ -323,8 +323,8 @@ func (o options) usageProblem(given []string) string {
 	return strings.Join(problems, "; ")
 }
 
-// run runs a held command, or a backup. The minter reading of the set it runs goes to stderr.
-func run(ctx context.Context, o options, stdout, stderr io.Writer, deps writerhold.Deps) error {
+// run runs a held command, or a backup.
+func run(ctx context.Context, o options, stdout io.Writer, deps writerhold.Deps) error {
 	var manifest *Manifest
 	if o.action == "restore" {
 		// The archive is validated before the hold's preflight, so a hold is set only for a
@@ -343,11 +343,10 @@ func run(ctx context.Context, o options, stdout, stderr io.Writer, deps writerho
 	// the broker; the recreate's change reads it, by then set, when RunHeld runs it.
 	var records *holdrecord.Client
 	c := writerhold.HeldCommand{
-		HoldID:     o.holdID,
-		Reason:     o.reason,
-		MintersJob: o.MintersJob,
-		Absent:     streams(o.buckets),
-		Inputs:     map[string]string{},
+		HoldID: o.holdID,
+		Reason: o.reason,
+		Absent: streams(o.buckets),
+		Inputs: map[string]string{},
 	}
 	for _, bucket := range o.buckets {
 		c.Inputs["bucket."+bucket] = bucket
@@ -407,7 +406,7 @@ func run(ctx context.Context, o options, stdout, stderr io.Writer, deps writerho
 	if err != nil {
 		return err
 	}
-	_, err = writerhold.RunHeld(ctx, records, op, c, deps.Clock(), stdout, stderr)
+	_, err = writerhold.RunHeld(ctx, records, op, c, stdout)
 	return err
 }
 

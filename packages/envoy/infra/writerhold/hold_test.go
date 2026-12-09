@@ -3,12 +3,9 @@ package writerhold
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,8 +14,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -27,34 +22,22 @@ import (
 
 // heldStack is a command row's surrounding: holdtest's whole stack (the broker's real hold routes
 // on a test Postgres, the callout cluster, the real auth service reading the row, the hub's
-// Kubernetes objects with the chart's render), the minter auditor's namespace on holdtest's fake
-// API server, the serving broker's two clusters, the Operator a run of `envoy-infra hold` reaches
-// both through, the disks behind the claims, and the Deps that hand both to a run.
+// Kubernetes objects with the chart's render), the serving broker's two clusters, the Operator a
+// run of `envoy-infra hold` reaches both through, the disks behind the claims, and the Deps that
+// hand both to a run.
 type heldStack struct {
-	t       *testing.T
-	s       *holdtest.Stack
-	op      *Operator
-	disks   *holdtest.Disks
-	keys    *memoryKeys
-	d       Deps
-	auditor *holdtest.MintersAuditor
-	// report is the minter report's path, which the auditor's run pod logs: a report of now with
-	// no finding.
-	report string
-	// jobs counts the minter auditor Jobs the runs named (mintersJob).
-	jobs int
+	t     *testing.T
+	s     *holdtest.Stack
+	op    *Operator
+	disks *holdtest.Disks
+	keys  *memoryKeys
+	d     Deps
 	// brokers are the serving broker's clusters: cluster-a, where the operator's Job runs (d's
 	// ServingBroker reads it), with the old broker's two pods, and cluster-b with the new broker's,
 	// each at the checked digest. broker is the selection `hold set` and `hold broker-check` are
 	// run with: the old broker, serving.
 	brokers brokerClusters
 	broker  BrokerSelection
-}
-
-// mintersJob is the name of a new minter auditor Job, for a run's --minters-job.
-func (h *heldStack) mintersJob() string {
-	h.jobs++
-	return fmt.Sprintf("minters-run-%d", h.jobs)
 }
 
 // stackDisks is Disks over holdtest's disks, by the disk's name, answering ErrDiskNotFound for
@@ -117,50 +100,25 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 	h := &heldStack{t: t, s: s, op: op, disks: disks, keys: &memoryKeys{versions: map[string][][]byte{}},
 		brokers: twoBrokerClusters([]string{checkedDigest, checkedDigest}, []string{checkedDigest, checkedDigest}),
 		broker:  selected(brokerClusterA, oldBroker)}
-	h.auditor = holdtest.NewMintersAuditor(func() ([]byte, error) { return os.ReadFile(h.report) })
-	t.Cleanup(h.auditor.Close)
-	op.Auditor = h.auditor.Client()
 	h.d = Deps{
 		Records:       func(context.Context, HubFlags, bool) (*holdrecord.Client, error) { return s.Broker.Client(t), nil },
 		Keys:          func(context.Context) (KeyStore, error) { return h.keys, nil },
 		Operator:      func(context.Context, HubFlags) (*Operator, error) { return op, nil },
-		Now:           time.Now,
 		ServingBroker: h.brokers.route(brokerClusterA).Read,
 	}
-	h.acceptMinters(t)
 	return h
-}
-
-// acceptMinters writes the accepted list, empty, and a minter report of now with no finding, which
-// the minter auditor's run pod logs.
-func (h *heldStack) acceptMinters(t *testing.T) {
-	t.Helper()
-	_, err := h.s.Kube.Client.CoreV1().ConfigMaps(AcceptedMintersNamespace).Create(context.Background(), &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: AcceptedMintersConfigMap, Namespace: AcceptedMintersNamespace},
-		Data:       map[string]string{AcceptedMintersKey: "[]"},
-	}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	h.report = filepath.Join(t.TempDir(), "minters.json")
-	report, err := json.Marshal(map[string]any{"run_at": time.Now().UTC().Format(time.RFC3339), "findings": []any{}, "credited": []any{}, "residuals": []any{},
-		"unknown": []any{}, "allowances": []any{}, "renders": testRenders()})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(h.report, report, 0o600))
 }
 
 // commonArgs are the flags every writing command takes, which the row's Deps stand in for.
 var commonArgs = []string{"--broker-url", "https://broker.holdtest", "--token-file", "/dev/null",
 	"--verify-keys", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--signing-key-secret", "projects/holdtest/secrets/" + SigningKeySecret}
 
-// run runs `envoy-infra hold <args>` in the stack, with the common flags, for prepare and set, a
-// new minter auditor Job (mintersJob), for each word that reaches the hub, its client URLs, and for
-// set and broker-check, the serving broker's selection (broker), and returns its exit code and
-// output.
+// run runs `envoy-infra hold <args>` in the stack, with the common flags, for each word that
+// reaches the hub, its client URLs, and for set and broker-check, the serving broker's selection
+// (broker), and returns its exit code and output.
 func (h *heldStack) run(args ...string) (int, string, string) {
 	h.t.Helper()
 	full := append(append([]string{}, args...), commonArgs...)
-	if args[0] == actionPrepare || args[0] == actionSet {
-		full = append(full, "--minters-job", h.mintersJob())
-	}
 	if args[0] == actionSet || args[0] == actionProve {
 		full = append(full, "--probe-token-file", "/dev/null")
 	}
