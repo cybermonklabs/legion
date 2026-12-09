@@ -643,7 +643,7 @@ func decodeSocketClientFrame(data []byte, frame any) error {
 
 // listViewMembers is every member the view of the subscribe frame data names, its kind among them,
 // each as the page spelled it, sorted (LiveView.named): what a list view is held to whatever each
-// member holds, where the decoded view says only which of its fields are not zero. The view is
+// member holds, since a typed field does not retain whether its zero value was named. The view is
 // found as decodeSocketClientFrame finds it, its name matched ignoring case, and no member's value
 // is copied (jsonMember).
 func listViewMembers(data []byte) ([]string, error) {

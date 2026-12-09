@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -109,22 +110,35 @@ func (s *server) agentStatesDecoder() *v2Decoder {
 }
 
 // parseAgentsView reads an agents view's scope into the key its views are held under
-// (agentsScopeOf reads it back), or refuses it: a view that names both query and all, whatever
-// either holds (LiveView.names), or holds neither a query nor all true, is refused INVALID_FRAME,
-// and a query the states read refuses is refused as that read refuses it (readAgentStatesQuery).
+// (agentsScopeOf reads it back), or refuses it: all and seen are decoded as booleans, accepting
+// null as false, and any other value is refused INVALID_FRAME naming the member. A view that
+// names both query and all, whatever either holds (LiveView.names), or holds neither a query nor
+// all true, is refused INVALID_FRAME, and a query the states read refuses is refused as that
+// read refuses it (readAgentStatesQuery).
 // The key holds a scoped view's ids and roles sorted and each once, so two pages that draw one set
 // in another order share a view.
 func parseAgentsView(states *v2Decoder, view LiveView) (string, *LiveError) {
+	var all, seen bool
+	if len(view.All) > 0 {
+		if err := json.Unmarshal(view.All, &all); err != nil {
+			return "", invalidLiveView("INVALID_FRAME", "an agents view's all must be a boolean or null: "+err.Error())
+		}
+	}
+	if len(view.Seen) > 0 {
+		if err := json.Unmarshal(view.Seen, &seen); err != nil {
+			return "", invalidLiveView("INVALID_FRAME", "an agents view's seen must be a boolean or null: "+err.Error())
+		}
+	}
 	switch {
 	case view.names("query") && view.names("all"):
 		return "", invalidLiveView("INVALID_FRAME",
 			"an agents view names query, the sessions and roles a page draws, or all, every session, and not both")
-	case !view.All && view.Query == nil:
+	case !all && view.Query == nil:
 		return "", invalidLiveView("INVALID_FRAME",
 			"an agents view names query, the query of GET /api/v1/agents/states for the sessions and roles a page draws, or all: true for every session")
 	}
 	scope := url.Values{}
-	if view.All {
+	if all {
 		scope.Set("all", "true")
 	} else {
 		query, refusal := readAgentStatesQuery(states, *view.Query)
@@ -136,7 +150,7 @@ func parseAgentsView(states *v2Decoder, view LiveView) (string, *LiveError) {
 		scope.Set("limit", strconv.Itoa(query.Limit))
 		scope.Set("offset", strconv.Itoa(query.Offset))
 	}
-	if view.Seen {
+	if seen {
 		scope.Set("seen", "true")
 	}
 	return scope.Encode(), nil

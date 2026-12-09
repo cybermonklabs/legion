@@ -33,6 +33,8 @@ body: |-
   of its rows, so a heartbeat sends one `last_seen` entry and no row. The roster refresher, which
   an agents or inbox view starts, builds the state rows of each listener answer once and counts
   each of its reads as the agents kind's `listener` read.
+  Only the `agents` view reads `all` and `seen`.
+  Delivery, events and agent views ignore both members, regardless of their JSON types.
   The Inbox view skips issue, project and document changes that cannot change a row.
   It retains document dependencies past its 500-row bound and keeps relevant marks that arrive
   during a read.

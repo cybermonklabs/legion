@@ -400,7 +400,7 @@ func shotLiveViews(issue string) map[string]LiveView {
 	from, to := pipelineFixtureTime(26, 0, 0), pipelineFixtureTime(33, 0, 0)
 	at := pipelineFixtureTime(32, 12, 0)
 	return map[string]LiveView{
-		agentsLiveView:             {DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: true, Seen: true},
+		agentsLiveView:             {DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: json.RawMessage(`true`), Seen: json.RawMessage(`true`)},
 		credentialRequestsLiveView: {DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}},
 		inboxLiveView:              {DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}},
 		deliveryLiveTimeline:       {DeliveryLiveView: timelineRange(from, to, "")},

@@ -90,18 +90,24 @@ type DeliveryLiveRevChanges struct {
 // LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
 // events view, by its kind alone; an agent view, which names the session it watches; or a list
 // view (listLiveKinds), by its kind and, for an agents view, its scope: the query of GET
-// /api/v1/agents/states in Query, the sessions and roles a page draws, or All, every session, and
-// whether it names Seen, the seen maps of its rows (parseAgentsView). Every other kind reads
-// neither All nor Seen, and a list view that names one is refused (unreadListMembers).
+// /api/v1/agents/states in Query, the sessions and roles a page draws, or All true, every session,
+// and whether Seen is true, the seen maps of its rows (parseAgentsView).
 type LiveView struct {
 	DeliveryLiveView
 	SessionID *string `json:"session_id,omitempty"`
-	All       bool    `json:"all,omitempty"`
-	Seen      bool    `json:"seen,omitempty"`
+	// All and Seen are an agents view's members, each held as the frame's raw JSON, as Issue is and
+	// for the same reason: a typed field would make the socket's decode (decodeSocketClientFrame)
+	// refuse a frame whose all or seen is neither a boolean nor null on any kind, before the view
+	// reaches its kind's own checks. Raw, the decode accepts either member of any JSON type. Only
+	// the agents kind's parse reads them, as booleans, and refuses a value that is neither a boolean
+	// nor null (parseAgentsView); a list view of another kind that names either is refused
+	// (unreadListMembers), and a delivery, events or agent view ignores them.
+	All  json.RawMessage `json:"all,omitempty"`
+	Seen json.RawMessage `json:"seen,omitempty"`
 	// named is every member a list view's frame names, its kind among them, as the socket read it
 	// (listViewMembers): a list view is held to the members it names, whatever each holds
-	// (unreadListMembers, LiveView.names), where its fields above say only which are not zero. It
-	// is nil on every other view, which ignores a member it does not read.
+	// (unreadListMembers, LiveView.names), since a typed field does not retain whether its zero
+	// value was named. It is nil on every other view, which ignores a member it does not read.
 	named []string
 }
 

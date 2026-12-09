@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -872,12 +873,12 @@ func TestAListViewThatNamesAnotherMemberIsRefused(t *testing.T) {
 		{"project", "project", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Project: &project}}},
 		{"issue", "issue", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView, Issue: json.RawMessage(`"ACME-1"`)}}},
 		{"session_id", "session_id", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, SessionID: &session}},
-		{"all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, All: true}},
-		{"seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, Seen: true}},
-		{"inbox seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}, Seen: true}},
-		{"inbox all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}, All: true}},
-		{"credential_requests seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}, Seen: true}},
-		{"credential_requests all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}, All: true}},
+		{"all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, All: json.RawMessage(`true`)}},
+		{"seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: testListView}, Seen: json.RawMessage(`true`)}},
+		{"inbox seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}, Seen: json.RawMessage(`true`)}},
+		{"inbox all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}, All: json.RawMessage(`true`)}},
+		{"credential_requests seen", "seen", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}, Seen: json.RawMessage(`true`)}},
+		{"credential_requests all", "all", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}, All: json.RawMessage(`true`)}},
 	} {
 		client.send(t, liveSubscribe(test.sub, test.view, ""))
 		refusal := client.refusal(t, test.sub, "INVALID_FRAME")
@@ -898,10 +899,18 @@ func TestAListViewThatNamesAnotherMemberIsRefused(t *testing.T) {
 // spelled it, and start nothing. A member is matched as the frame's decode matches it, ignoring
 // case. The rule is the list views' alone: a frame of an older kind naming the same members is
 // answered, as a page of a newer build is while a release rolls out.
+// Delivery, events and agent views ignore all and seen, regardless of their JSON types.
+// The agents kind alone decodes those members as booleans.
 func TestAListViewFrameIsRefusedForAMemberItsKindDoesNotReadWhateverItsValue(t *testing.T) {
 	t.Parallel()
 	kind := newTestListKind(rows(testListRow{ID: "a"}))
-	rig := newLiveSocketRig(t, testServerOptions{listKinds: map[string]listKind{testListView: kind.kind()}}, nil)
+	const session = "00000000-7334-4000-8000-000000000001"
+	source := agentstream.NewMemory()
+	source.SetReplay(session, agentstream.Frame(`{"v":1,"session_id":"`+session+`","frames":[]}`))
+	rig := newLiveSocketRig(t, testServerOptions{
+		listKinds:   map[string]listKind{testListView: kind.kind()},
+		agentStream: source,
+	}, nil)
 	seedHubSettings(t, rig.database)
 	for _, test := range []struct{ name, view, member string }{
 		{"a credential_requests view naming a login", `{"kind":"credential_requests","login":"other"}`, "login"},
@@ -913,6 +922,12 @@ func TestAListViewFrameIsRefusedForAMemberItsKindDoesNotReadWhateverItsValue(t *
 		{"a view naming a null window", `{"kind":"` + testListView + `","window":null}`, "window"},
 		{"a view naming a null query", `{"kind":"` + testListView + `","query":null}`, "query"},
 		{"a view naming a null session_id", `{"kind":"` + testListView + `","session_id":null}`, "session_id"},
+		{"an inbox view naming all as an object", `{"kind":"inbox","all":{}}`, "all"},
+		{"an inbox view naming seen as an array", `{"kind":"inbox","seen":[]}`, "seen"},
+		{"a credential_requests view naming all as an object", `{"kind":"credential_requests","all":{}}`, "all"},
+		{"a credential_requests view naming seen as an array", `{"kind":"credential_requests","seen":[]}`, "seen"},
+		{"an agents view naming all as an object", `{"kind":"agents","all":{}}`, "all"},
+		{"an agents view naming seen as an array", `{"kind":"agents","all":true,"seen":[]}`, "seen"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := rig.dial(t, asUser("alice"))
@@ -930,6 +945,34 @@ func TestAListViewFrameIsRefusedForAMemberItsKindDoesNotReadWhateverItsValue(t *
 	}
 	client.sendText(t, []byte(`{"type":"subscribe","sub":"p","view":{"kind":"timeline","window":{"preset":7},"query":"","login":"other","seen":false}}`))
 	client.snapshot(t, "p")
+	for _, test := range []struct{ name, view, kind string }{
+		{"a timeline view ignores all as an object", `{"kind":"timeline","window":{"preset":7},"query":"","all":{}}`, "timeline"},
+		{"a timeline view ignores seen as an array", `{"kind":"timeline","window":{"preset":7},"query":"","seen":[]}`, "timeline"},
+		{"an events view ignores all as an object", `{"kind":"events","all":{}}`, "events"},
+		{"an events view ignores seen as an array", `{"kind":"events","seen":[]}`, "events"},
+		{"an agent view ignores all as an object", `{"kind":"agent","session_id":"` + session + `","all":{}}`, "agent"},
+		{"an agent view ignores seen as an array", `{"kind":"agent","session_id":"` + session + `","seen":[]}`, "agent"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := rig.dial(t, asUser("alice"))
+			client.sendText(t, []byte(`{"type":"subscribe","sub":"legacy","view":`+test.view+`}`))
+			switch test.kind {
+			case "timeline":
+				client.snapshot(t, "legacy")
+			case "events":
+				frame := client.next(t, "the legacy events subscription's start")
+				if start, ok := frame.(LiveEventsStart); !ok || start.Sub != "legacy" {
+					t.Fatalf("frame = %+v, want events_start for legacy", frame)
+				}
+			case "agent":
+				frame := client.next(t, "the legacy agent subscription's responder")
+				if agent, ok := frame.(LiveAgentFrame); !ok || agent.Sub != "legacy" ||
+					agent.Event != "responder" || string(agent.Data) != `{"v":1,"responding":true}` {
+					t.Fatalf("frame = %+v, want the answering agent's responder for legacy", frame)
+				}
+			}
+		})
+	}
 }
 
 // A view and its kind's source stop with the view's last subscription: one tab's unsubscribe

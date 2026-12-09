@@ -62,12 +62,20 @@ func newRosterViewRig(t *testing.T, sessions ...map[string]any) *rosterViewRig {
 
 // rosterScoped is a scoped agents view of query, naming seen where seen is set.
 func rosterScoped(query string, seen bool) LiveView {
-	return LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, Query: &query}, Seen: seen}
+	view := LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, Query: &query}}
+	if seen {
+		view.Seen = json.RawMessage(`true`)
+	}
+	return view
 }
 
 // rosterAll is an agents view of every session, naming seen where seen is set.
 func rosterAll(seen bool) LiveView {
-	return LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: true, Seen: seen}
+	view := LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: json.RawMessage(`true`)}
+	if seen {
+		view.Seen = json.RawMessage(`true`)
+	}
+	return view
 }
 
 // rosterQuery is a states read's query of ids and roles.
@@ -951,12 +959,12 @@ func TestAnAgentsViewNamesAQueryOrAllAndNothingElse(t *testing.T) {
 	}{
 		"both query and all": {both, "not both"},
 		"neither":            {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}}, "or all"},
-		"seen alone":         {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, Seen: true}, "or all"},
-		"a window":           {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, Window: &DeliveryLiveWindow{Preset: &preset}}, All: true}, "window"},
-		"an at":              {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, At: &at}, All: true}, "at"},
-		"a project":          {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, Project: &project}, All: true}, "project"},
-		"an issue":           {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, Issue: json.RawMessage(`"ACME-1"`)}, All: true}, "issue"},
-		"a session_id":       {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: true, SessionID: &session}, "session_id"},
+		"seen alone":         {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, Seen: json.RawMessage(`true`)}, "or all"},
+		"a window":           {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, Window: &DeliveryLiveWindow{Preset: &preset}}, All: json.RawMessage(`true`)}, "window"},
+		"an at":              {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, At: &at}, All: json.RawMessage(`true`)}, "at"},
+		"a project":          {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, Project: &project}, All: json.RawMessage(`true`)}, "project"},
+		"an issue":           {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView, Issue: json.RawMessage(`"ACME-1"`)}, All: json.RawMessage(`true`)}, "issue"},
+		"a session_id":       {LiveView{DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: json.RawMessage(`true`), SessionID: &session}, "session_id"},
 	} {
 		conn := newFakeLiveConn()
 		if rig.served.listHub.Subscribe(t.Context(), conn, aliceCookie, liveSubscribe("v", test.view, "")) {

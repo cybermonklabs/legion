@@ -1478,7 +1478,7 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 	// field, which are the revisions a page subscribing afterwards is sent. The socket reads that
 	// subscribe, and its resume as a DeliveryLiveResume.
 	for kind, view := range map[string]LiveView{
-		agentsLiveView:             {DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: true, Seen: true},
+		agentsLiveView:             {DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: json.RawMessage(`true`), Seen: json.RawMessage(`true`)},
 		credentialRequestsLiveView: {DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}},
 		inboxLiveView:              {DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}},
 	} {
