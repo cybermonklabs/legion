@@ -155,6 +155,8 @@ go_test(
         "closed_address_test.go",
         "cluster_test.go",
         "connections_test.go",
+        "consumerstate_test.go",
+        "delete_streams_test.go",
         "gate_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",
@@ -302,14 +304,16 @@ go_test(
     }),
 )
 
-# The NATS image pin, which scripts/e2e/lib/claude-backend-choices.test.ts reads, itself and
-# through lib/nats-image.sh (//scripts/e2e/lib:bun_test).
+# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
+# targets (//.github/ci/jobs), and that scripts/e2e/lib/claude-backend-choices.test.ts reads, itself
+# and through lib/nats-image.sh (//scripts/e2e/lib:bun_test).
 # keep
 exports_files(
     [
         "nats.go",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
 )

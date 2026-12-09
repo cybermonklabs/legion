@@ -23,7 +23,7 @@ import (
 // once rather than after a backoff: the failure says nothing about the request itself.
 // Client.requestConfirmed returns it, and so do Client.RequestCore (the send route's connection
 // probe), a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets'
-// reads) and a JetStream request RequestOnConnection makes.
+// reads) and a JetStream request RequestOnConnection or RequestOnConnectionWithoutWait makes.
 //
 // A close, and so the replacement that follows one, is the exception. nats.go then fails each
 // request in its request map and wakes each sync subscription itself, with

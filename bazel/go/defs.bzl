@@ -26,7 +26,7 @@ directory of them, so a test that reads a file beside it (its own sources, a fix
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test.
 
-go_vet_darwin is the darwin vet of one Go module, as a step_test.
+go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
 
 load(
@@ -137,7 +137,7 @@ def go_vet_darwin(name, data = [], tags = []):
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
-      tags: tags beside no-sandbox and requires-network (exclusive, to run it alone).
+      tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)

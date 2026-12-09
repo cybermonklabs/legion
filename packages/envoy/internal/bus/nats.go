@@ -659,10 +659,12 @@ type Client struct {
 	// event in that moment.
 	afterInstall func(*nats.Conn)
 	// beforeRequestSend, when not nil, runs on a request's goroutine (requestConfirmed,
-	// RequestCore, RequestOnConnection) after the wait for the connection (ensureConnWithContext)
-	// and after the connection watch is taken and before the send begins. It is nil outside
-	// tests: a test sets it to drop the connection in that window and check that the refused send
-	// waits for the connection and goes out once.
+	// RequestCore, RequestOnConnection, RequestOnConnectionWithoutWait). It runs after any
+	// default-policy connection wait (ensureConnWithContext) and after the connection watch is
+	// taken, before the send begins. RequestOnConnectionWithoutWait skips admission but retains
+	// the watch. It is nil outside tests: a test sets it to drop the connection in that window
+	// and check that, under the default policy, a refused send waits for the connection and goes
+	// out once.
 	beforeRequestSend func()
 	// beforeRequestFlush, when not nil, runs on the goroutine that flushes a Request's publish,
 	// right before that flush begins, while the wait for the request's answer runs beside it

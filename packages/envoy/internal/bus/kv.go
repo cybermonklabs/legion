@@ -720,11 +720,28 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	}
 }
 
+// RequestOnConnectionWithoutWait makes one request under the same pre-send connection watch as
+// RequestOnConnection, without its admission wait or retry of a send nats.go refused while
+// reconnecting. A caller holding a consumer lease uses it to release that lease at the refusal or
+// loss, before waiting for a reconnect outside the lease. The request's native reconnect refusal
+// is returned unchanged; a request lost in flight keeps RequestOnConnection's loss error.
+// Watch acquisition still reads nats.go's connection lock within ctx, so this is not a guarantee
+// of immediate return while a reconnect handshake holds that lock.
+func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	return requestOnConnection(ctx, client, false, request)
+}
+
 // requestOnConnectionOnce is one send of RequestOnConnection's request, once client's connection
 // can take it.
 func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	return requestOnConnection(ctx, client, true, request)
+}
+
+// requestOnConnection is one watched request. waitForConn selects only the admission wait;
+// RequestOnConnection owns the retry of a send that transmitted nothing while reconnecting.
+func requestOnConnection[T any](ctx context.Context, client *Client, waitForConn bool, request func(context.Context) (T, error)) (T, error) {
 	var zero T
-	if client.Connection() != nil {
+	if waitForConn && client.Connection() != nil {
 		if err := client.ensureConnWithContext(ctx); err != nil {
 			return zero, err
 		}
@@ -742,8 +759,8 @@ func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	value, err := request(requestCtx)
-	// A request nats.go refused while it reconnects the connection sent nothing, whatever the
-	// watch has seen of the drop since: RequestOnConnection makes it again.
+	// A request nats.go refused while reconnecting sent nothing, whatever the watch has seen of
+	// the drop since. Preserve that refusal: only RequestOnConnection makes it again.
 	if sentNothingWhileDown(ctx, err) {
 		return value, err
 	}

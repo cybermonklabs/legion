@@ -31,21 +31,14 @@ func onConnection[T any](ctx context.Context, client *bus.Client, request func(c
 
 // readDurable is the take-over's read of the durable's state, under its consumer lease (readHeld).
 func (d *heldDurable) readDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	return readHeld(ctx, d, "NATS consumer read", d.consumerInfo)
+	return readHeld(ctx, d, d.consumerInfo)
 }
 
-// readHeld makes read, one of the take-over's reads under its consumer lease, on the client's
-// connection (onConnection). A read that ends with bus.ErrRequestLostWithConnection is sent again
-// at once while this intake holds its hold: the loss says nothing about what it reads. what names
-// the read in the INFO line that says so.
-func readHeld[T any](ctx context.Context, d *heldDurable, what string, read func(context.Context) (T, error)) (T, error) {
-	for {
-		answer, err := onConnection(ctx, d.nats, read)
-		if !errors.Is(err, bus.ErrRequestLostWithConnection) || !d.holds() {
-			return answer, err
-		}
-		d.tuning.log.Info("dispatch delivery: the "+what+" was lost with its connection; reading it again", "name", d.name)
-	}
+// readHeld makes one take-over read under its consumer lease, with a pre-send connection watch but
+// no admission wait or retry (bus.RequestOnConnectionWithoutWait). A refusal or connection loss
+// ends the take-over, so attempt releases the lease before its next lookup waits for a reconnect.
+func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Context) (T, error)) (T, error) {
+	return bus.RequestOnConnectionWithoutWait(ctx, d.nats, read)
 }
 
 // takeOver makes the durable deliver to this intake, under the hold and the durable's consumer

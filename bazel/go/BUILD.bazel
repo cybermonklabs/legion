@@ -5,9 +5,20 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# A manual stamped run's status command: see the header of bazel/go/contract-order-status.sh.
+# The status command of daemon-go's merge-order unit (--workspace_status_command), which a step of
+# ci-job-daemon-go.yaml names in its flags, and which scripts/daemon-contract-order.test.sh tests.
 # keep
 exports_files(
     ["contract-order-status.sh"],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+# The macros go-tagged-tests.test.sh reads, which holds the go_vet_darwin step to the build tags
+# go_build_tags.py prints.
+exports_files(
+    ["defs.bzl"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
