@@ -38,6 +38,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
 )
 

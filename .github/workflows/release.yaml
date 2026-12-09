@@ -338,7 +338,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -369,11 +369,7 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # Read repository.url back out of the tarball the publish job will hand npm, not out of
-          # the working tree the step above wrote: npm refuses a publish with provenance whose url
-          # is not the publishing repository's, so this is the check that catches a regression at
-          # the moment it would refuse the publish, here in the build job rather than in the job
-          # holding the credentials.
+          # why: .github/ci-notes/release.md#why-the-packed-tarballs-repository-url-is-checked-in-the-build-jobs
           url=$(.github/scripts/repo-paths.sh repository_url)
           tar -xzOf packages/pi-envoy/*.tgz package/package.json \
             | jq -e --arg u "$url" '.repository.url == $u'
@@ -467,11 +463,9 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
-      # The committed manifest declares no contract number: the pack writes the one of this tree
-      # (scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
-      # manifest, as it writes the version.
+      # why: .github/ci-notes/release.md#why-pi_legion_build-writes-the-contract-number
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
         env:
@@ -489,12 +483,7 @@ jobs:
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
-          # gives: npm refuses a publish with
-          # provenance whose repository.url is not the publishing repository's, case for case, and
-          # the publish job packs nothing of its own. The committed manifest keeps today's
-          # repository; this writes whichever one the job runs in, and this job's tree is
-          # discarded.
+          # why: .github/ci-notes/release.md#why-the-packed-tarballs-repository-url-is-checked-in-the-build-jobs
           url=$(.github/scripts/repo-paths.sh repository_url)
           jq --arg u "$url" '.repository.url = $u' \
             packages/pi-legion/package.json > tmp.json \
@@ -508,8 +497,7 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # pi_envoy_build's check, over this package's tarball: the packed manifest, which is
-          # what npm verifies the provenance against, must name the publishing repository.
+          # why: .github/ci-notes/release.md#why-the-packed-tarballs-repository-url-is-checked-in-the-build-jobs
           url=$(.github/scripts/repo-paths.sh repository_url)
           tar -xzOf packages/pi-legion/*.tgz package/package.json \
             | jq -e --arg u "$url" '.repository.url == $u'
@@ -603,7 +591,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -742,8 +730,6 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      # Each artifact goes under the runner's temporary directory, outside the checkout, so no
-      # package's reset of the checkout removes it and no git command sees it.
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
         if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
@@ -1063,11 +1049,7 @@ jobs:
           PI_LEGION_VERSION: ${{ needs.pi_legion_build.outputs.version }}
           PI_LEGION_RELEASED: ${{ steps.pi_legion_release.outcome }}
         run: |
-          # pair_member <build result> <skip> <release outcome> <released version> <tag prefix>:
-          # the version npm carries for the package, or nothing when its release did not publish.
-          # This step's own dispatch is which of the three a run is in; release-push.sh
-          # pair-version turns that answer into a version, reading the newest tag for a package
-          # that released nothing in this run.
+          # pair_member <build result> <skip> <release outcome> <released version> <tag prefix>.
           pair_member() {
             local released=''
             [ "$1" = success ] || return 0
@@ -1228,8 +1210,6 @@ jobs:
     needs: [worker_image, publish]
     if: always() && needs.worker_image.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
-    # The same scopes as worker_image, for the same reason: the grant must cover every
-    # `permissions:` block worker-image.yaml declares, the build's this call skips included.
     permissions:
       contents: read
       packages: write
@@ -1289,8 +1269,13 @@ jobs:
           test -n "$VERSION"
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
+          # The registry's answer is printed only once it is a digest's form.
+          if ! [[ $tagged =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$IMAGE:$VERSION names no sha256 digest in the registry's answer" >&2
+            exit 1
+          fi
           if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image pushed"
+            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image pushed" >&2
             exit 1
           fi
           echo "$IMAGE:$VERSION names $DIGEST"

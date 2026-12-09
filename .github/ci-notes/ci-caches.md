@@ -580,8 +580,8 @@ That leaves no steady 30.9 GB of free room:
 - A push to `main` saves its new entries before the old ones go: the three Go fills about 4.4 GB (go-envoy-test's 690 and 708 MB and go-envoy's 123 and 130 MB, the sizes above, and go-notices' 2.57 GiB, main's entry on 2026-12-07, saved before the notices script took `-trimpath`; the size of an entry saved since is not measured) and the Bazel legs the repository caches, about 0.46 GB, and `refill-superseded` and `bazel-superseded` delete the entries they replace only after every job of their fill has ended.
   While ci-caches.yaml filled every Go family, its Go jobs saved about 8.9 GB a push, and the total peaked at about 28.5 GB by the same sum when the two refills overlapped, where it peaked at about 51.8 GB while the Bazel legs saved about 11.6 GB; the peak without the dropped families is lower, and not measured since.
 
-- The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap` and `index-worker-image`.
-  `buildkit-blob` grows about 5.5 GB a day, so `main`'s caches reach the limit within about 3.4 days, and stay there.
+- The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `codeql-trap`, and until 2026-12-07 `buildkit-blob` and `index-worker-image`, which the worker image's build wrote on main through its cache export and no workflow writes since (.github/ci-notes/ci-job-worker-image.md#why-the-build-reads-and-writes-no-layer-cache).
+  `buildkit-blob` grew about 5.5 GB a day, so `main`'s caches reached the limit within about 3.4 days, and stayed there.
 
 - At the limit, GitHub evicts the entries read least recently first.
   The entries that runs read every day are read most recently, so they go last, and the per-build blobs that no run reads again go first: a refill past the limit evicts those blobs, not the entries the next runs restore.

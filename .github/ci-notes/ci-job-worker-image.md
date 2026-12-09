@@ -107,6 +107,39 @@ The step has no pre-cutover branch: ci.yaml runs from the commit it checks out, 
 The job's step "Run this entry's configuration groups" hands the stamp to `bazel-shards run` as LEGION_CONTRACT_ORDER, and `run` passes its environment to the Bazel command of each group.
 A merge group's image target is therefore stamped with the order of the commit the group builds.
 
+## Why the build reads and writes no layer cache
+
+The `Build and push` step of `.github/workflows/worker-image.yaml#build` passes neither `cache-from` nor `cache-to`, so each build runs every stage of `packages/daemon/docker/worker.Dockerfile` that the runtime stage reaches.
+Until 2026-12-07 every build read the GitHub Actions cache under the scope `worker-image`, and a build on main wrote it with `mode=min`, the final image's layers alone.
+
+A read of that cache could run the job into its limit.
+From 2026-11-14 to 2026-12-07, 9 of the 28,083 jobs of this build ended at the job's `timeout-minutes: 30`, and the 8 of them that still have a log were each cut in this step after 29.2 to 29.6 minutes.
+In 7 of those 8, BuildKit spent the job's last 10 to 27 minutes reading one 440 to 600 MB layer of the cache at 0.2 to 0.5 MB/s.
+In job 144972714333, for one, `#152 [runtime 32/43] COPY --from=notices …` printed `CACHED`, then downloaded the cached layers below it, and printed `DONE` 1687.6 s later.
+Each of the six of those runs that was run again passed in 4.7 to 9.9 minutes.
+The `timeout` attribute of a `type=gha` cache, 10 minutes by default, bounded none of those reads.
+
+A time bound on the cached build, with a build without the cache after it, does not fit (dispatch://INFRA-8091).
+The build runs tests: the tar stage's `make check` and tar checks, the webkit-check, codegraph-text-check and tar-control stages, and the runtime stage's tar gate, tool checks, marker gates and `legion probe-image`.
+A second build after a cut would run again a test the cut stopped, a retry of that test, so a bound could cover only the stages that run no test.
+Those are intermediate stages, and a `mode=min` cache holds no layer of theirs but runtime-base's, so such a first build would read almost nothing from it.
+Sized as a step limit is, 1.5 times the step's longest successful run in the 7 days before the change, the bound would be 34 minutes: from 2026-11-30T11:25Z to 2026-12-07T11:25Z that run was 1337 s (job 143725202614), and 34 minutes is above the job's 30 alone.
+
+A build with no cache fits.
+Job 145532322689 (release.yaml on main, 2026-12-05), a build that took no step from the cache with the tar stage in the Dockerfile, ran this step in 646 s, the tar suite among it, and pushed the image 8.7 minutes in; two such builds before the tar stage, jobs 142428056098 and 143203236313, took 700 s and 729 s.
+The job's other steps took at most 349 s together in the same 7 days, so a build with no cache ends about 18 minutes into the job's 30 at the most.
+The cost is the cache's saving: with the cache the step took 4.5 minutes at the median in those days.
+Without a reader, `cache-to` on main would only fill the repository's Actions cache, where its `buildkit-blob` entries grew about 5.5 GB a day (.github/ci-notes/ci-caches.md#the-cache-footprint-on-main-and-the-storage-limit), so it went with `cache-from`.
+
+Leaving the cache out is the least mechanism.
+`docker/build-push-action` takes no time bound of its own.
+A bound would have needed a second build step whose `if:` reads the first one's outcome, a gate `.github/scripts/check-image-trigger-paths.sh` refuses, or a `run:` step around `docker buildx build`, a build that check refuses as well.
+
+With no cache, each stage that runs a test runs once per job, in the one build, and its failure, or a cut at the job's limit, fails the job.
+The forced control of dispatch://INFRA-8091, a harness kept on that issue, runs the step's inputs against a stand-in builder: a stand-in cache that serves one layer at 0.2 MB/s runs the build of the step before this change past the job's limit and leaves this step's build untouched, and a test stage that fails or runs past the limit ends the job after one build.
+
+One cause of slow builds is no cache read and stays: a `bun install` of the plugin-deps stage that waited 600 to 1081 s on the npm registry, in four of the builds of those 7 days whose logs were read, one of them a cut job (144019028318).
+
 ## Why a kind proof dispatches the build of its own head first
 
 Four hosted proofs run the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.

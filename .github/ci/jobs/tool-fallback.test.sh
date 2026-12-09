@@ -10,7 +10,8 @@
 #   - the package holds the blob of every mirrored row, and every row has a reader;
 #   - `stage` fetches the correct bytes of every row a case serves while the network is whole, and
 #     the origin that stands in for all four sources starts;
-#   - case 5 of the eighteen corrupted payloads (jj's primary), which runs before the fault;
+#   - case 5 of the eighteen corrupted payloads (jj's primary, which the origin serves), which runs
+#     before the fault;
 #   - the stand-in curl, the fault and its probe;
 #   - the negative control: eight installs with nowhere to go, each of which must fail, in its own
 #     time;
@@ -77,20 +78,11 @@ ghcr=$(output origin ghcr)
 npm=$(output origin npm)
 url=$(output origin url)
 
-# why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-18-and-why-it-runs-before-the-fault
-step -- "$proof" corrupt
-step -- bash -euo pipefail -c '
-  proof=.github/scripts/ci-tools-proof.sh
-  corrupted="$RUNNER_TEMP/jj-one-byte-changed"
-  cp -- "$("$proof" payload-path jj)" "$corrupted"
-  "$proof" flip-last-byte "$corrupted"
-  "$proof" seed-mise-jj "$corrupted"
-  rm -f "$corrupted"'
-uses --id jj-primary --continue-on-error --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-jj
-step -- "$proof" report jj-primary --outcome "$(outcome jj-primary)" --row jj --expect-source github-release
+# why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-18-jjs-primary-through-the-origin
+step -- "$proof" corrupt jj
+uses --id jj-primary --continue-on-error --timeout "$bound" --env "CI_TOOLS_GITHUB_BASE=$github" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-jj
+step -- "$proof" report jj-primary --outcome "$(outcome jj-primary)" --row jj --expect-source github-release --expect-untried ghcr-mirror
 
-# why: .github/ci-notes/ci-job-tool-fallback.md#why-mises-install-directory-is-taken-away-again
-step -- rm -rf "$HOME/.local/share/mise"
 # why: .github/ci-notes/ci-job-tool-fallback.md#the-stand-in-curl-what-it-shortens-and-why-it-is-installed-at-this-position
 step -- "$proof" shorten-ladder
 # why: .github/ci-notes/ci-job-tool-fallback.md#the-fault-and-the-routing-of-every-later-step-through-it
@@ -188,11 +180,9 @@ corrupted_case changie-primary changie --expect-source github-release --expect-u
 corrupted_case changie-second-source changie --expect-source ghcr-mirror -- \
   --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-changie
 
-# why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-18-and-what-the-case-before-it-left
-step -- "$proof" corrupt jj
-step -- rm -rf "$HOME/.local/share/mise"
-uses --id jj-second-source --continue-on-error --timeout "$bound" --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-jj
-step -- "$proof" report jj-second-source --outcome "$(outcome jj-second-source)" --row jj --expect-source ghcr-mirror
+# why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-18-jjs-copy-after-the-faulted-primary
+corrupted_case jj-second-source jj --expect-source ghcr-mirror -- \
+  --env "CI_TOOLS_GHCR_BASE=$ghcr" .github/actions/install-jj
 
 # why: .github/ci-notes/ci-job-tool-fallback.md#case-7-of-18-and-the-branch-setup-bun-takes-for-it
 step -- "$proof" corrupt

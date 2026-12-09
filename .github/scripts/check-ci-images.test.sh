@@ -132,6 +132,7 @@ fixture() {
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
   cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
+  cp "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   cp "$script_dir/edited-migrations-base.sh" "$root/.github/scripts/edited-migrations-base.sh"
   cp "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/fetch-depth-if-shallow.sh"
   echo "1.3.14" > "$root/.bun-version"

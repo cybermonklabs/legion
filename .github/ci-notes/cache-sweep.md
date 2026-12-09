@@ -31,8 +31,8 @@ file. A `workflow_dispatch` runs the copy of the file on the ref it names, so th
 where that copy keeps it: a dispatch on a ref whose copy keeps the guard skips the job, so the
 sweep's own steps run only from main, and a dispatch on a ref whose copy dropped it runs that
 copy's steps. On main, the checkout is main's head, sparse to `tools/` and the root's files, and
-the job builds `bazel-sweep` from it: a program of GitHub's REST API alone, which imports no client
-of the bucket, so the job builds none every ten minutes.
+the job builds `bazel-sweep` from it: a program of GitHub's REST API alone, which imports no
+client of the bucket, so the job builds none every ten minutes.
 
 ## What the sweep brings, and what it leaves
 

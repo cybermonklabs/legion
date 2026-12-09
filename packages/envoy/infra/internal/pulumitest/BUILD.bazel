@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/provider",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//integration",

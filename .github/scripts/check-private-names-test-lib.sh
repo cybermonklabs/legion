@@ -211,8 +211,9 @@ GREP
 # without --paginate (losing either paging token would pass on a list GitHub cut short at 250
 # commits), from `$work/compare-rest` when a case wrote one, else `$work/compare`; and, for the
 # issue-key rule, one release by its tag
-# (`$work/release.<tag>`, else a 404 as gh prints it, and a file holding `HTTP 500` a server
-# error), one commit's files (`$work/commit.<sha>`, else a refusal) and the pull request's files
+# (`$work/release.<tag>`, else a 404 as gh prints it, a file holding `HTTP 500` a server error, and
+# `$work/release.<tag>.words` a failure whose words gh writes byte for byte), one commit's files
+# (`$work/commit.<sha>`, else a refusal) and the pull request's files
 # (`$work/pr-files`, one JSON list a page as `gh api --paginate` prints them, else a refusal; read
 # without --paginate, also a refusal). Any other call is refused. A case rewrites those files, then
 # calls run_pr_text, which runs the script and sets `out` and `status`; the stub logs each call it
@@ -417,6 +418,7 @@ case "$1 $2" in
         graphql: {limit: 10000, remaining: $remaining, reset: $reset}}}' | jq -r "$4" ;;
   "api repos/example/repo/releases/tags/"*)
     file="$dir/release.${2#repos/example/repo/releases/tags/}"
+    if [ -e "$file.words" ]; then cat "$file.words" >&2; exit 1; fi
     if [ ! -e "$file" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
     if grep -q -x 'HTTP 500' "$file"; then echo "gh: Server Error (HTTP 500)" >&2; exit 1; fi
     cat "$file" ;;

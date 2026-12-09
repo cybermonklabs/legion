@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 const sharedPackagesFile = PackageDir + "/shared-packages.txt"
@@ -426,11 +427,7 @@ func startsWith(prefix string) func(string) bool {
 func goList(ctx context.Context, dir string, args []string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
 	cmd.Dir = dir
-	out, err := cmd.Output()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return nil, fmt.Errorf("go list: %w: %s", err, exitErr.Stderr)
-	}
+	out, err := testgo.Output(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
 	}
@@ -451,7 +448,7 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	})
 
 	t.Run("the GOOS/GOARCH pairs are go tool dist list's", func(t *testing.T) {
-		out, err := exec.CommandContext(t.Context(), "go", "tool", "dist", "list").Output()
+		out, err := testgo.Output(exec.CommandContext(t.Context(), "go", "tool", "dist", "list"))
 		if err != nil {
 			t.Fatal(err)
 		}

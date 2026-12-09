@@ -28,12 +28,6 @@ what the step did, or because what the step read is gone:
 - oven-sh/setup-bun, the Node action .github/actions/setup-bun pins, runs as a stand-in that keeps
   a Bun of the pinned version already installed and otherwise downloads the release asset that
   action downloads, and that reads no Actions cache;
-- install-jj's mise reads GitHub's API with the job token in the second step of each install that
-  reaches that step, and ci-composite reads the token, when that step's env reads github.token,
-  from the constant path CI_COMPOSITE_GITHUB_TOKEN_FILE names rather than from the runner, so the
-  target's key holds the path and never the token; the shard job writes the file before Bazel runs
-  the entry's tests, and off CI there is none and mise reads the API with no token
-  (.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red);
 - the machine watch (`.github/scripts/disk_watch.py`), a sampler that gated nothing, and the ci-ok
   report left with the jobs.
 
@@ -41,7 +35,7 @@ Both harness targets hold the Bazel-built `//tools/cmd/ci-composite` binary in t
 Their CI_COMPOSITE variable is its rootpath, relative to the runfiles copy that bazel/sh/harness.sh runs from.
 No proof compiles or installs its interpreter at runtime.
 The command runs real Bash step bodies and propagates GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT.
-Its tests exercise those files, expression precedence and contexts, failure()/always(), continue-on-error, unsupported-input refusals, the job token file, and the Bun ZIP install and cache-hit paths.
+Its tests exercise those files, expression precedence and contexts, failure()/always(), continue-on-error, unsupported-input refusals, the refusal of an expression that reads github.token, since no harness gives a composite action a job token, and the Bun ZIP install and cache-hit paths.
 Each rig server records its own PID before waiting for its port.
 On success or failure, the shell harness signals only those recorded origin/fault PIDs whose current command lines still name this job's rig directory, and waits for them to end.
 A live PID whose command line names no rig path is read again, 0.05 s apart, for up to half a second before the harness leaves it alone, because a server inside its exec shows such a command line for a moment; a PID that is gone is left at once.
@@ -55,8 +49,8 @@ the job's set-up, the two checkouts, the runner's download of the actions and, o
 the step that finds the base for the second checkout (1), the two
 steps that read the package and the manifest, and `stage`, which fetches about 323 MB over
 the real sources while the network is whole and so keeps the pinned ladder (2), the
-jj-primary case, which runs before the fault (1), the fault and its probe, whose two
-requests are bounded at 15 s each (1), the one case that keeps the ladder, the head's own
+jj-primary case, which reads the local origin before the fault (1), the fault and its probe,
+whose two requests are bounded at 15 s each (1), the one case that keeps the ladder, the head's own
 `install-crane`, which measured 64 s and which `--retry-max-time 60` bounds at a minute in
 which a new attempt may start plus one last attempt of the row's `max_time` of 60 s (2),
 the other steps whose primary the fault or a dead port holds, each now about a second
@@ -171,37 +165,29 @@ a row whose second source does not exist yet is a pass for nothing.
 ## Why every row is printed beside the two call sites that read its digest
 
 Each row beside the two call sites that read its digest: the line of the manifest that
-holds the literal, and what reads that row in an action or in the rig.
+holds the literal, and what reads that row in an action, in the rig, in a ci_tool repository
+of MODULE.bazel, or in the worker image's build arguments, tools/bazelci/pins/buildargs.go.
+That last reader is read through its own match form, the `r.field("<row>"` and
+`r.digest("<row>"` calls of that file, since no `ci_tools_` call or `row=` line names a row
+there: it is the one reader of the mise row, whose mise the worker image's tools stage
+installs and no CI job does, and the target holds the file through
+//tools/bazelci/pins:all_files.
 One literal is what both paths are held to, and this is the evidence of it — there is no
 second digest in an action to read it out of, which is the point.
 
-## Case 5 of 18, and why it runs before the fault
+## Case 5 of 18, jj's primary through the origin
 
-Case 5 of 18 of the corrupted payloads runs before the fault: the jj binary in mise's
-install directory is one byte changed.
-That directory is where .github/actions/install-jj reads an installed jj from, so a
-changed binary there is the primary path's own mismatch: `mise install` finds the tool
-installed, the action holds the binary mise points at to the jj row, and refuses it.
-It runs before the fault because `mise install` resolves the tool's version list over
-api.github.com even when the install directory already holds it, and the fault that the `Start the fault in front of GitHub's release assets` step starts
-holds every host under github.com. Under the fault that resolve fails, the action takes
-its second source instead, and this case would read the fallback rather than the
-primary — which is what happened at 1725f7ce before this step moved.
-Here it needs no release asset either: the rig seeds mise's directory from the payload
-it staged, so a release-asset outage, which is what this whole job is about, leaves this
-case exactly as it is. api.github.com is not a release-asset host and does not go down
-with one.
-
-## Why mise's install directory is taken away again
-
-What that case seeded goes, so nothing of it reaches the later installs of this job: the head's own
-install-jj meets an empty mise directory, as a fresh runner would.
-It is not what decides that install. Measured in CI at run 42507815176, `mise install`
-resolves the tool's version list over api.github.com even when its install directory
-already holds the tool, so under the fault that the `Start the fault in front of GitHub's release assets` step starts, that install fails whether this
-directory is here or not, and the action reads the copy either way. What a directory
-left here would leave behind is the one-byte-changed jj this case seeded, on a runner
-whose later steps run what this job installed.
+Case 5 of 18: jj's primary, the release tarball, serves one byte changed, and the copy must
+stay untried. .github/actions/install-jj reads the row through .github/scripts/ci-tools.sh, so
+the case hands it the origin through the CI_TOOLS_GITHUB_BASE and CI_TOOLS_GHCR_BASE seams, as
+the crane and uv primary cases are handed it, and the jj tarball comes with one byte changed.
+What the changed byte trips is the row's `primary_digest`, the sha256 of the tarball, before
+the binary is taken out of it, and a mismatch is never a reason to read the copy.
+Until install-jj read the row's primary itself, it installed jj through a tool manager whose
+GitHub backend read the release through api.github.com, and this case seeded a changed binary
+into that tool's install directory before the fault came up. The action reads no API now, so
+the case meets the origin like every other primary case, and it stays at this position only
+because nothing requires it to move.
 
 ## The stand-in curl, what it shortens, and why it is installed at this position
 
@@ -230,14 +216,15 @@ fetches about 303 MB from the real sources while the network is whole and must k
 the pinned ladder for them, and because $GITHUB_PATH reaches the steps after the step
 that writes it and not that step itself.
 It cannot stay straight after `stage` either, which is where it ran before: the
-jj-primary case runs in that window, and its install-jj makes a real fetch of
-github.com through mise which succeeds. github.com is one of the hosts this rig
-faults, so a stand-in installed before that case shortened a fetch this job means to
-succeed and took the pinned ladder off it, while the fault that makes the shortening
-true was not up yet. In job 129841257239 that fetch is the first one the ladder-report
-step printed, `github.com: shortened, curl exit 0, 0s`: 2 attempts over 1 s where the
-pinned ladder gives 7 over 63 s, so one short failure of github.com would redden this
-required job where the pinned ladder rode it out.
+jj-primary case then ran in that window, and its install-jj made a real fetch of
+github.com which succeeded. github.com is one of the hosts this rig faults, so a stand-in
+installed before that case shortened a fetch this job meant to succeed and took the
+pinned ladder off it, while the fault that makes the shortening true was not up yet. In
+job 129841257239 that fetch is the first one the ladder-report step printed,
+`github.com: shortened, curl exit 0, 0s`: 2 attempts over 1 s where the pinned ladder
+gives 7 over 63 s, so one short failure of github.com would redden this required job
+where the pinned ladder rode it out. That case now reads the local origin, but the reason
+the position holds is the next paragraph's, not that case.
 The step after this one starts the fault, so every fetch made from here goes through
 it and no fetch this job did not arrange to fail is ever shortened. The ladder-report
 step refuses the job for exactly that reading — a fetch that was shortened and then
@@ -344,10 +331,10 @@ The head's own installs, under the same fault and with no continue-on-error: eac
 succeed, and the eight whose primary the fault holds do it through the second source
 their row names, with no seam of any kind. The Pulumi CLI, whose primary this fault does
 not hold, is read by the case at the end of this list instead.
-install-jj meets an empty mise data directory here, since nothing warmed one before the
-fault: its `mise install` must reach the release asset mise fetches jj from, which the
-fault holds, so that install fails and the action reads the copy. This step is therefore
-the proof of jj's second source itself, rather than a warm directory answering for it.
+install-jj's one primary, the jj tarball, is a release asset this fault holds, so its fetch
+fails at the primary and reads the copy its row names. This step is therefore the proof of
+jj's second source itself. Its last line is the `jj --version` of the jj it installed, which the
+`Check every tool is the version its row pins` step then holds to the row's version.
 
 ## Why the faulted elan install must read the copy
 
@@ -397,16 +384,12 @@ step, unlike the elan steps, takes nothing away before it.
 Case 1 of 18: crane's primary serves one byte changed, and the second source must stay
 untried — a digest mismatch is a supply-chain signal, never a reason to read elsewhere.
 
-## Case 6 of 18, and what the case before it left
+## Case 6 of 18, jj's copy after the faulted primary
 
-Case 6 of 18: the copy of the jj binary serves one byte changed, with mise unable to
-install the tool at all.
-Its data directory goes, so `mise install` must reach the faulted host and fails, which
-is what sends the action to the second source. Only jj is corrupted, so the action's own
-mise fetch still serves from the origin.
-Case 5, which ran before the fault, left ~/.local/bin/jj as it found it: install-jj
-verifies the binary where mise put it and copies only after that passes, so a refused
-jj never reaches that path.
+Case 6 of 18: the copy of the jj binary serves one byte changed, after the primary — the
+real host, which the fault holds — did not serve the tarball at all.
+Case 5 left ~/.local/bin/jj as it found it: install-jj writes that path only after the
+helper held the bytes to the row, so a refused jj never reaches it.
 
 ## Case 7 of 18, and the branch setup-bun takes for it
 
@@ -498,9 +481,9 @@ nothing and the copy serves the changed byte.
 What this runner holds after the eighteen refusals, said plainly: no corrupted byte was
 installed, and what the installs themselves left is what this step reads.
 .github/scripts/ci-tools.sh verifies the bytes before it puts them at their destination,
-so every refused fetch of the eighteen cases left nothing behind, and the two installs that meet a
-binary a third party put there refuse it without leaving it either. install-jj verifies
-the binary where mise left it and copies to ~/.local/bin/jj only after that passes, so
+so every refused fetch of the eighteen cases left nothing behind, and the one install that
+meets a binary a third party put there, setup-bun's, refuses it without leaving it either.
+install-jj writes ~/.local/bin/jj only after the helper held the binary to its row, so
 the jj here is the pinned one the head's own install under the fault wrote and neither
 jj case moved it. setup-bun removes the bun and the bunx it refused from ~/.bun/bin,
 which is on this job's PATH, so the bun-primary case took away the Bun it refused; the

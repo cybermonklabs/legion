@@ -30,6 +30,7 @@ go_test(
     deps = [
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "@com_github_stretchr_testify//require",
     ],
 )

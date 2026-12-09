@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `scripts/judge-check.sh k10b` lists its control's imports with
+  `GONOPROXY=none` and `GOENV=off` beside `GOPROXY=off`, so a `GONOPROXY` or `GOPRIVATE` the
+  machine sets, or a value written with `go env -w`, no longer sends that listing to the network.
+time: 2026-12-07T10:02:15Z
+custom:
+  Issue: INFRA-8091

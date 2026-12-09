@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The skill-scenario rig's `go run` of `daemon-pane.go` goes through
+  `@legion/test-fixtures/go-command`'s `goOutputSync`, so what go writes on its standard error
+  reaches the run's output as go writes it, and a failure names the command and carries both of
+  go's streams.
+time: 2026-12-07T10:49:09Z
+custom:
+    Issue: INFRA-8091

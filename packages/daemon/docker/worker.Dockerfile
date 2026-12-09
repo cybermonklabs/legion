@@ -133,8 +133,7 @@
 # Bun: the version .bun-version pins.
 ARG BUN_VERSION
 # mise: the mise row's version as the release tag names it (v<version>), and its digest, the
-# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only), which
-# .github/actions/install-jj's mise step checks too.
+# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only).
 ARG MISE_VERSION
 ARG MISE_SHA256
 # jj, gh, gh-stack and Oh My Pi, as the tools stage reads them: `github:<owner>/<repo>@<version>`
@@ -501,9 +500,8 @@ RUN set -eu; \
 # ------------------------------------------------------------------------------------------------
 # tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
 # anything extracts or runs it, the same shape the toolchain stage below uses for uv, Node and the AWS
-# CLI; .github/actions/install-jj reads the same pair for the CI runner's own mise. The image carries
-# this mise for the scripts a role runs (the runtime stage says which), and the build runs nothing of
-# it past `mise --version`.
+# CLI. The image carries this mise for the scripts a role runs (the runtime stage says which), and
+# the build runs nothing of it past `mise --version`.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
 ARG MISE_VERSION
@@ -1054,9 +1052,9 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
 # build's key unchanged. Because this stage never binds tar-options.sh, a change to that script
 # leaves every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
-# worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
-# CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
-# gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
+# worker-image.yaml's build reads and writes no layer cache, so each of its builds runs this whole
+# stage, its test suite included; so does every CI step that needs this stage's /out (the
+# tar-control RUN, the runtime stage's tar gate and its COPY of /out/tar).
 # ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
@@ -1810,9 +1808,9 @@ COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
 # It reruns when a layer above it or either check changes. A build that changes a later layer
 # (the module cache, the toolchain step, the plugins) leaves it cached and does not rebuild the
 # tar stage. BuildKit reads the bind mounts by content, so a rerun of the tar stages that gives
-# the same files leaves it cached too. A rerun needs the tar stage's /out, which
-# worker-image.yaml's cache (mode=min, the final image's layers alone) does not hold.
-# In CI that means building the whole tar stage again, its test suite included.
+# the same files leaves it cached too. A rerun needs the tar stage's /out. worker-image.yaml's
+# build reads and writes no layer cache, so in CI each of its builds runs the whole tar stage, its
+# test suite included, and this gate.
 USER 1000:1000
 RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \

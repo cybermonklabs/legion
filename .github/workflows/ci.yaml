@@ -332,14 +332,6 @@ jobs:
           JOB: ${{ github.job }}
           ENTRY: ${{ matrix.entry.entry }}
         run: .github/scripts/ci-entry-history.sh
-      # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
-      # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
-      # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
-      - name: Write the job token where the tool fallback proofs read it
-        timeout-minutes: 1
-        env:
-          JOB_TOKEN: ${{ github.token }}
-        run: umask 077 && mkdir -p /var/tmp/legion-ci && printf '%s' "$JOB_TOKEN" > /var/tmp/legion-ci/github-token
       # Restore the Go fuzz corpus before its consumer runs, only where the entry's declared
       # restores name airlock-fuzz. Use the same path text as the deep legs' save:
       # `go env GOCACHE` with GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then go-build)
@@ -526,6 +518,7 @@ jobs:
       actions: read # the ci-ok-report step reads this run's jobs
       checks: write # the ci-ok-report step posts ci-ok, and the quality-report step posts its check run
       id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
+      attestations: read # the jj pin-change step's gh attestation verify reads a changed pin's attestations
     strategy:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
@@ -580,6 +573,19 @@ jobs:
       - name: Read the job's start off the real Runner.Worker
         if: ${{ !cancelled() }}
         run: .github/scripts/gh-read.test.sh --runner-worker
+      # The provenance of a changed jj pin, proved once, with the job's token, since a Bazel test
+      # holds none; an unchanged pin reads nothing. The `if:` names the matrix's entry `lint`, the
+      # plan's one lint entry now, so an entry the plan adds beside it does not prove it again.
+      # why: .github/ci-notes/ci.md#a-jj-pin-change-proves-its-archives-provenance
+      - name: Verify the attestation of each archive a changed jj pin names
+        if: ${{ !cancelled() && matrix.entry.entry == 'lint' }}
+        # Two archive fetches of at most 124 s each against a host that hangs (ci_tools_curl's
+        # ladder), the base's one-commit fetch and, for each of the two rows, at most two
+        # verifications of about 4 s (the second only after the first fails): under 5 minutes.
+        timeout-minutes: 6
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/jj-pin-attestation.sh "$(jq -r .ci_base_sha "$RUNNER_TEMP/shard-plan/shard-plan.json")"
       # The quality report's steps, after the targets so the binary its build writes into the
       # checkout is in no target's tree; on a pull request alone, and none of them fails the job.
       # The first puts Bazel's own Bun on PATH, since the report runs a bare `bun`.

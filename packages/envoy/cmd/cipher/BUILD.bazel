@@ -433,6 +433,7 @@ go_test(
         "//packages/envoy/internal/tlsalert/tlsalerttest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_aws_aws_sdk_go_v2//aws",

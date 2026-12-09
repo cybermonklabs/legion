@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The work table (work_test.go) counts the work of a judgment with Go's coverage counters, as
@@ -69,7 +70,7 @@ type countedJudgment struct {
 func countedBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "specform.test")
-	countedCommand(t, "the build of the counted test binary", nil, "go", "test", "-c", "-o", binary,
+	countedGo(t, "the build of the counted test binary", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
 	return binary
 }
@@ -80,7 +81,7 @@ func countedBinary(t *testing.T) string {
 // (text), golang.org/x/text and the rest.
 func countedPackages(t *testing.T) []string {
 	t.Helper()
-	listed := countedCommand(t, "go list of the packages this one imports", nil, "go", "list", "-deps",
+	listed := countedGo(t, "go list of the packages this one imports", "list", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
 	var packages []string
 	for _, line := range strings.Split(listed, "\n") {
@@ -94,20 +95,40 @@ func countedPackages(t *testing.T) []string {
 	return packages
 }
 
-// countedCommand runs name with args, and env added to the test's own, and returns what it wrote.
-// A run that does not end before the shared wait's end (testwait.Context), or that ends with an
-// error, fails t with what it wrote. At the shared wait's end the context kills the run, and
-// CombinedOutput returns once its output closes: the go command's own steps write to pipes of the
-// go command, and the counted build starts no process, so no other process holds that output
-// open, and nothing bounds the wait for it but the run's end.
+// countedGo runs go with args in this package's directory of the checkout and returns its standard
+// output alone, through testgo.Output: go's standard error reaches the test's output as go writes
+// it, and no line go writes there (a module it downloads) is a line of what it lists. A run that
+// does not end before the shared wait's end (testwait.Context), or that ends with an error, fails t
+// with both of go's streams. At the shared wait's end the context kills go, and Output returns
+// once go's output closes: the go command's own steps write to pipes of the go command, so no
+// other process holds that output open, and nothing bounds the wait for it but go's end.
+func countedGo(t *testing.T, what string, args ...string) string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = testcheckout.Dir(t)
+	out, err := testgo.Output(cmd)
+	if ctx.Err() != nil {
+		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v",
+			t.Name(), what, err)
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return string(out)
+}
+
+// countedCommand runs name, the counted test binary, with args, and env added to the test's own,
+// and returns what it wrote. A run that does not end before the shared wait's end
+// (testwait.Context), or that ends with an error, fails t with what it wrote. At the shared wait's
+// end the context kills the run, and CombinedOutput returns once its output closes: the counted
+// build starts no process, so no other process holds that output open, and nothing bounds the wait
+// for it but the run's end.
 func countedCommand(t *testing.T, what string, env []string, name string, args ...string) string {
 	t.Helper()
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
-	if name == "go" {
-		cmd.Dir = testcheckout.Dir(t)
-	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline; its output:\n%s",

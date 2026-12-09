@@ -108,6 +108,7 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 	workflow := flags.String("workflow", "", "the workflow file whose shard timeout bounds each shard configuration (.github/workflows/ci.yaml)")
 	results := flags.String("results", "", "the directory the shard jobs' results artifacts were downloaded into: each in a directory of its name, or the one artifact that matched extracted into it")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
+	annotations := flags.String("annotations", "", "the file report-skips' own workflow commands go to, which the step prints after Bazel's output has left its stop-commands block")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -115,6 +116,12 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bazel-shards report-skips: takes --plan, --configurations, --workflow and --results, and no argument\n%s", usage)
 		return 2
 	}
+	notes, closeNotes, err := annotationsTo(*annotations, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "bazel-shards report-skips: %v\n", err)
+		return 2
+	}
+	defer closeNotes()
 	file, err := configurations.Read(fromWorkingDirectory(*configs), fromWorkingDirectory(*workflow))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards report-skips: %v\n", err)
@@ -142,13 +149,13 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 	for _, s := range skipSuites {
 		i := slices.IndexFunc(file.Configurations, func(c configurations.Configuration) bool { return c.DatabaseSkips == s.report })
 		if i < 0 {
-			fmt.Fprintf(stderr, "::error::bazel-shards report-skips: %s: no configuration of %s declares \"database_skips\": %q, so the report has no Go test log to read\n", s.report, *configs, s.report)
+			fmt.Fprintf(notes, "::error::bazel-shards report-skips: %s: no configuration of %s declares \"database_skips\": %q, so the report has no Go test log to read\n", s.report, *configs, s.report)
 			failed++
 			continue
 		}
 		c := file.Configurations[i]
 		if err := r.report(s, c); err != nil {
-			fmt.Fprintf(stderr, "::error::bazel-shards report-skips: %s (%s): %v\n", s.report, c.Name, err)
+			fmt.Fprintf(notes, "::error::bazel-shards report-skips: %s (%s): %v\n", s.report, c.Name, err)
 			failed++
 		}
 	}

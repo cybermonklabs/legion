@@ -31,6 +31,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	audit := flags.Bool("audit", false, "the daily audit mode: --config=audit after --config=ci")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command each group runs")
+	annotations := flags.String("annotations", "", "the file run's own workflow commands go to, which the step prints after Bazel's output has left its stop-commands block")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -38,6 +39,12 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bazel-shards run: takes --plan, --job (shard, browser or lint), --entry, --keep, --results and --cache, and no argument\n%s", usage)
 		return 2
 	}
+	notes, closeNotes, err := annotationsTo(*annotations, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "bazel-shards run: %v\n", err)
+		return 2
+	}
+	defer closeNotes()
 	p, err := readPlan(fromWorkingDirectory(*planPath))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards run: %v\n", err)
@@ -122,7 +129,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 			},
 		})
 		if err != nil {
-			fmt.Fprintf(stderr, "::error::bazel-shards run: collect %s: %v\n", g.Configuration, err)
+			fmt.Fprintf(notes, "::error::bazel-shards run: collect %s: %v\n", g.Configuration, err)
 			if len(failed) == before {
 				failed = append(failed, g.Configuration+" (collection failed)")
 			} else {
@@ -131,7 +138,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(failed) > 0 {
-		fmt.Fprintf(stderr, "::error::bazel-shards run: %s %s: the Bazel command of %d of its %d configuration groups failed: %s\n",
+		fmt.Fprintf(notes, "::error::bazel-shards run: %s %s: the Bazel command of %d of its %d configuration groups failed: %s\n",
 			*job, e.Entry, len(failed), len(e.Groups), strings.Join(failed, ", "))
 		return 1
 	}

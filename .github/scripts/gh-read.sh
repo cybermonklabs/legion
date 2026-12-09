@@ -100,12 +100,13 @@
 # refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is posted
 # from what one call answered.
 
-# Seconds the deadline must leave after the reset: the repeated call and what the step does after
-# it run in that time. A gh call takes about a second and a paginated read a few.
-GH_WAIT_MARGIN=30
 # This file's absolute path, for the gh the helper puts first on PATH, which sources it: a caller
 # may change directory after sourcing it by a relative path.
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+
+# Seconds the deadline must leave after the reset: the repeated call and what the step does after
+# it run in that time. A gh call takes about a second and a paginated read a few.
+GH_WAIT_MARGIN=30
 
 # Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under
 # `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first

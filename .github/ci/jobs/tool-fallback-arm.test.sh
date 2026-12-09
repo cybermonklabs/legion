@@ -5,7 +5,7 @@
 #   - tool-fallback-arm: the two halves of the Bun install, the healthy one, where the release
 #     asset serves Bun and .github/actions/setup-bun holds it to the bun-linux-aarch64 row, and the
 #     npm one, under the fault, where the release hosts answer nothing; then the arm64 rows of
-#     crane, changie, mise, jj and elan, each installed once from its release asset and once under
+#     crane, changie, jj and elan, each installed once from its release asset and once under
 #     the fault, from its ghcr copy, each faulted install read beside the 504 that sent it there;
 #   - tool-fallback-arm-bazel: setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64 and
 #     bazel-diff-aarch64), proved the same way.
@@ -57,7 +57,6 @@ read_rows() {
       case $row in
         crane-aarch64) printed=$(crane version) ;;
         changie-aarch64) printed=$(changie --version) ;;
-        mise-aarch64) printed=$(mise --version) ;;
         jj-aarch64) printed=$(jj --version) ;;
         elan-aarch64) printed=$(elan --version) ;;
         bazel-aarch64) printed=$(bazel --version) ;;
@@ -91,13 +90,13 @@ read_rows() {
 
   # The healthy path of the other arm64 rows, with nothing faulted: each action picks its -aarch64
   # row from `uname -m`, reads the release asset that row names, and holds the bytes to the row's
-  # digest before it puts the tool on PATH. install-jj does that twice: the mise it installs jj
-  # with is the mise-aarch64 row, and the jj mise installs is held to the jj-aarch64 row.
+  # digest before it puts the tool on PATH. install-jj holds the jj-aarch64 row's release tarball
+  # to the row's `primary_digest` and the binary it takes out of it to the row's digest.
   uses --timeout "$bound" .github/actions/install-crane
   uses --timeout "$bound" .github/actions/install-changie
   uses --timeout "$bound" .github/actions/install-jj
   uses --timeout "$bound" .github/actions/install-elan
-  read_rows "these arm64 installs" crane-aarch64 changie-aarch64 mise-aarch64 jj-aarch64 elan-aarch64
+  read_rows "these arm64 installs" crane-aarch64 changie-aarch64 jj-aarch64 elan-aarch64
 
   # The fault and the routing of every later step through it, as in the x86_64 proof: the rig
   # starts the proxy over the release hosts its own FAULT_HOSTS names and writes the four
@@ -136,12 +135,10 @@ read_rows() {
   step -- "$proof" refusals github.com
 
   step -- "$proof" probe github.com
-  # mise's own install of jj goes, so the faulted install must reach the release host and read the
-  # copy. Two rows meet the fault here: the mise-aarch64 archive the action's first step fetches,
-  # and the jj-aarch64 binary mise cannot fetch, which the second step reads from its copy.
-  step -- rm -rf "$HOME/.local/share/mise"
+  # The action's one fetch meets the fault here: the jj-aarch64 tarball is a release asset the
+  # fault holds, so the action reads the row's copy.
   uses --timeout "$bound" .github/actions/install-jj
-  read_rows "these faulted installs" mise-aarch64 jj-aarch64
+  read_rows "the jj the copy served" jj-aarch64
   step -- "$proof" refusals github.com
 
   step -- "$proof" probe github.com

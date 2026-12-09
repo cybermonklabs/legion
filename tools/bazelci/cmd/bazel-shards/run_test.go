@@ -268,6 +268,31 @@ func TestRunGoesOnPastAFailedGroup(t *testing.T) {
 	}
 }
 
+// The step runs Bazel's output, which can hold a server's reply, inside a stop-commands block and
+// prints --annotations after it, so run's own ::error:: line goes to that file and not to stderr.
+func TestRunWritesItsOwnErrorLineToTheAnnotationsFile(t *testing.T) {
+	f := newRunFixture(t, nil)
+	if err := os.WriteFile(filepath.Join(f.state, "exit.0"), []byte("3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	annotations := filepath.Join(t.TempDir(), "annotations")
+	status, stdout, stderr := f.run("--annotations", annotations)
+	if status != 1 {
+		t.Fatalf("exit %d, want 1: %s%s", status, stdout, stderr)
+	}
+	written, err := os.ReadFile(annotations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "::error::bazel-shards run: shard x86-64-1: the Bazel command of 1 of its 2 configuration groups failed: x86-64-race-900 (exit 3)\n"
+	if string(written) != want {
+		t.Errorf("the annotations file holds %q, want %q", written, want)
+	}
+	if strings.Contains(stderr, "::error::") {
+		t.Errorf("stderr holds a workflow command, which the step's block would turn to text:\n%s", stderr)
+	}
+}
+
 func TestRunAuditPutsTheAuditConfigAfterCI(t *testing.T) {
 	f := newRunFixture(t, nil)
 	if status, stdout, stderr := f.run("--audit"); status != 0 {

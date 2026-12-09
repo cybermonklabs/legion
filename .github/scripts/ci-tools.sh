@@ -118,8 +118,7 @@
 #                                         leaves null reads as an empty string.
 #   ci_tools_digest <row>                 that row's pinned digest.
 #   ci_tools_github_pin <row>             that row's tool as github:<owner>/<repo>@<version>,
-#                                         the pin mise's github backend and the worker image's
-#                                         build name it by.
+#                                         the pin the worker image's build names it by.
 #   ci_tools_check_quint_pairing <manifest>
 #                                         each Quint pairing mismatch as row, field and message,
 #                                         tab-separated; nonzero with a diagnostic on a read error.
@@ -198,9 +197,8 @@
 #                                         primary bytes with it, which for a row whose `digest`
 #                                         is of a member is not the file ci_tools_fetch leaves.
 #   ci_tools_fetch_fallback <row> <dest>  the second source alone, for a row whose primary bytes a
-#                                         third party fetches: setup-bun fetches Bun's zip and
-#                                         mise fetches jj's tarball, so there is no primary here
-#                                         to try.
+#                                         third party fetches: setup-bun fetches Bun's zip, so
+#                                         there is no primary here to try.
 #
 # THE FIELDS OF A ROW THOSE FETCHES READ, beyond the `digest` and the `max_time` every row
 # carries:
@@ -387,8 +385,8 @@ ci_tools_field() {
   printf '%s\n' "$value"
 }
 
-# ci_tools_github_pin <row>: that row's tool as mise's github backend and the worker image's build
-# name it, github:<owner>/<repo>@<version>: the repository of the first of the row's `primary`,
+# ci_tools_github_pin <row>: that row's tool as the worker image's build names it,
+# github:<owner>/<repo>@<version>: the repository of the first of the row's `primary`,
 # `mirror_from` and `url`, in that order, that is a GitHub release-asset address, at the row's
 # version. That address's tag must be `v` and the version. tools/bazelci/pins's githubTool reads
 # the worker image's JJ_TOOL, GH_STACK_TOOL and OMP_TOOL by this same rule.
@@ -490,9 +488,9 @@ PY
 
 # ci_tools_source_name <row> <primary|second>: the one word that source of that row is named by,
 # which is the word its log line and its refusal say.
-# It is what .github/actions/install-jj and .github/actions/setup-bun read their two source words
-# from, so no action holds a source word of its own and a row that moves to another second source
-# moves every sentence about it with one edit.
+# It is what .github/actions/setup-bun reads its two source words from, so no action holds a
+# source word of its own and a row that moves to another second source moves every sentence about
+# it with one edit.
 #
 # `second` is the row's own `second_source` and `primary` is its own `primary_source`, and a
 # word ci_tools__source_fetch below reads no source of that side with is refused rather than
@@ -501,8 +499,8 @@ PY
 # the places ci_tools__source_fetch below names, which that one comment lists.
 #
 # Neither side is a constant. Most rows' primary is a GitHub release asset, the pulumi CLI's
-# is get.pulumi.com and helm's is get.helm.sh, and a third party fetches the primary bytes of jj
-# (mise) and of Bun (oven-sh/setup-bun), which is why those rows carry an empty `primary` and a
+# is get.pulumi.com and helm's is get.helm.sh, and a third party fetches the primary bytes of Bun
+# (oven-sh/setup-bun), which is why the bun rows carry an empty `primary` and a
 # `primary_source` all the same: the word is what their action says about bytes it did not fetch
 # here. The row is read either way, so a call site that names no row of the manifest is refused
 # here rather than answered with a word about a tool this file knows nothing of.
@@ -650,7 +648,8 @@ ci_tools__tempfile() {
 # eight negative controls each drive two ladders, because their primary meets the fault and
 # their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
 # installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, which carry mise's own 10 s). So 126 s is two ladders and not one.
+# and 72 s for jj, whose action then installed a tool manager first, which took 10 s of its
+# own). So 126 s is two ladders and not one.
 # The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
 # through this function: its negative control drives one ladder, against the dead port, after
 # that action's own failed download, and measured 104 s, while its head install and its
@@ -1505,8 +1504,8 @@ ci_tools_fetch_primary() {
 }
 
 # ci_tools_fetch_fallback <row> <dest>: the second source alone, for the rows whose primary bytes a
-# third party fetches. .github/actions/setup-bun and .github/actions/install-jj call it when their
-# own install did not land the file.
+# third party fetches. .github/actions/setup-bun calls it when its own install did not land the
+# file.
 ci_tools_fetch_fallback() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_fetch_fallback takes a row and a destination, and this call gave $#"

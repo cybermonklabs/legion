@@ -9,6 +9,8 @@
 # Run from the checkout root with the run step's Bash -eo pipefail behavior, without nounset.
 set -eo pipefail
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 plan=$RUNNER_TEMP/shard-plan/shard-plan.json
 reads=$(jq -r --arg job "$JOB" --arg entry "$ENTRY" '[.[$job][] | select(.entry == $entry) | .groups[]]
   | (if any(.[]; any((.git_reads // [])[]; . == "order") or any(.flags[]; . == "--workspace_status_command=bazel/go/contract-order-status.sh")) then "order" else empty end),
@@ -18,12 +20,12 @@ reads=$(jq -r --arg job "$JOB" --arg entry "$ENTRY" '[.[$job][] | select(.entry 
 head=$(git rev-parse HEAD)
 base=$(jq -r .ci_base_sha "$plan")
 if grep -qx order <<<"$reads"; then
-  git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+  ci_log_guard git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
 fi
 if grep -qx base <<<"$reads" && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-  .github/scripts/fetch-depth-if-shallow.sh --depth=1 --filter=blob:none --no-tags origin "$base"
+  ci_log_guard .github/scripts/fetch-depth-if-shallow.sh --depth=1 --filter=blob:none --no-tags origin "$base"
 fi
 grep -qx stamp <<<"$reads" || exit 0
 stamp=$(bash scripts/daemon-contract-order.sh --stamp "$head")
-[ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose group's git_reads asks for one"; exit 1; }
+[ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose group's git_reads asks for one" >&2; exit 1; }
 echo "stamp=$stamp" >> "$GITHUB_OUTPUT"

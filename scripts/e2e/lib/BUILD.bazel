@@ -70,8 +70,9 @@ bun_test(
 # test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
 # script and text file (git ls-files) and builds natsversion's natsfloor with the go of the Go SDK
 # the target holds, first on its PATH (bazel/tools/defs.bzl), so it runs in the checkout itself,
-# outside the sandbox, and reads the whole tree, on every change, as lint's own step runs the file.
-# It imports node: and bun: alone.
+# outside the sandbox, and reads the whole tree, on every change, as lint's own step runs the file,
+# with the checkout's node_modules, which the target places from @bun_deps where the checkout has
+# none (it imports @legion/test-fixtures for goOutputSync; bun_checkout, bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test_nats_image",
     srcs = ["nats-image.test.ts"],
@@ -85,7 +86,10 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["go"],
+    tools = [
+        "bun_checkout",
+        "go",
+    ],
 )
 
 # Job lint: "Check the worker image's tar sources and that every tar option called has a

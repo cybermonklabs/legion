@@ -57,7 +57,7 @@ checkout() {
   dir=$(mktemp -d "$work/checkout.XXXXXX")
   git -C "$work" clone -q --no-tags --single-branch --branch "$branch" "$@" "file://$origin" "$dir"
   mkdir -p "$dir/.github/scripts" "$dir/scripts" "$dir/runner/shard-plan"
-  cp "$script_dir/ci-entry-history.sh" "$script_dir/fetch-depth-if-shallow.sh" "$dir/.github/scripts/"
+  cp "$script_dir/ci-entry-history.sh" "$script_dir/ci-log-guard.sh" "$script_dir/fetch-depth-if-shallow.sh" "$dir/.github/scripts/"
   cp "$script_dir/../../scripts/daemon-contract-order.sh" "$dir/scripts/"
   echo "$dir"
 }

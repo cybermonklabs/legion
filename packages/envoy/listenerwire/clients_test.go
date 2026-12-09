@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/wirecheck"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The listener's Go clients encode every request body and decode every answer with a type this
@@ -111,7 +112,7 @@ func TestTheRouteGuardNamesEveryFormOfAListenerRoute(t *testing.T) {
 func TestTheLoadTestCallsTheListenerOnlyThroughItsClient(t *testing.T) {
 	list := exec.Command("go", "list", "-f", "{{.Dir}}{{range .GoFiles}} {{.}}{{end}}", "../loadtest")
 	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list ../loadtest: %v", err)
 	}

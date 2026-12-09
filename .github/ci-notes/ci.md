@@ -213,7 +213,7 @@ A merge group's run, a push, scheduled or dispatched run of `refs/heads/main`, a
 The smaller artifact grants nothing: the upload job reads each run's scope from GitHub's record of it and applies it to whatever the artifact holds (.github/ci-notes/cache-upload.md#what-the-upload-writes-in-which-order).
 A collection error fails the job but leaves later configuration groups to run.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
-The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
+The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, the check of a changed jj pin's attestation (#a-jj-pin-change-proves-its-archives-provenance), and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
 The shared `.github/actions/setup-bazel` action alone enables unprivileged user namespaces for every shard entry before its configuration groups run.
@@ -278,6 +278,26 @@ The step that found main's commit under a merge group left with it: CI_BASE_SHA 
 `//bazel:test_inventory` and `//.github/scripts:ci_bazel_jobs_test` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
 ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
 `//.github/scripts:check_azure_cli_lock_test` is no manual target: it is the check's harness, whose first case runs the check over the files it reads, and the arm64 configuration's `test/test` subtracts it from `//.github/scripts:all`, as it subtracts `:ci_citations_test`, so the lint job alone runs it.
+
+## A jj pin change proves its archive's provenance
+
+`.github/actions/install-jj` fetches the jj that the `jj` and `jj-aarch64` rows of `.github/ci-tools.yaml` pin by its release download address, holds the tarball to the row's `primary_digest` and the binary to its `digest`, and reads no GitHub API.
+An API read spends the run token's hourly budget, which every job of this repository's CI shares, and on 2026-11-21 a tool manager's API reads of the jj release failed every job in the hour that budget was spent.
+A digest proves only that CI installs the bytes a person pinned, so the lint job's step "Verify the attestation of each archive a changed jj pin names" proves once, when a pin moves, which build made them.
+Its script, `.github/scripts/jj-pin-attestation.sh`, reads both rows at the run's base, the CI_BASE_SHA that the shard plan carries (#the-commit-a-change-is-measured-against), and at the head.
+A row's pin is the release it names and the binary its `digest` holds: where neither moved, the step says that the jj pin did not change and reads no archive and no attestation.
+The fields a primary is read by name that same release's archive, and the two that name its signer name who must have attested it, so a row that begins to name them moves no pin.
+Where a pin moved, the row must name `signer_workflow`, the path of the workflow that publishes its repository's releases, and `source_ref`, the ref that workflow publishes from (for `sjawhar/jj`, `.github/workflows/sami-build.yml` and `refs/heads/sami`, as dispatch://INFRA-8426 attests them); a changed row that names either not at all fails before any read.
+Then the script fetches the row's archive from its `primary`, held to its `primary_digest`, and runs `gh attestation verify <archive> --repo <owner>/<repo> --cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref>`.
+An attestation of the repository alone is one any of its workflows could have made on any ref, and a `workflow_dispatch` of the fork's release workflow on a branch publishes a release too (dispatch://INFRA-8091/comment/cd186ce3-3306-410c-87a2-7ca6c30b41a6).
+`--cert-identity` compares the certificate's whole SubjectAlternativeName, its workflow and the ref of its run, where gh 2.98.0's `--signer-workflow` accepts any workflow whose path begins with the one named (dispatch://INFRA-8091/comment/70aab49c-fe9d-48df-b757-1f1e81ef02bb), and `--source-ref` is the ref the run was started on.
+gh answers an attestation that another workflow made in the words it answers one that does not verify, so where that read fails with an attestation present, a second, `--repo <owner>/<repo> --source-ref <source_ref> --format json`, tells them apart.
+The step fails on an attestation that does not verify, saying so in gh's own words; on one that a run on another ref made, in gh's words, which name both refs; on one that another workflow made, naming its identity beside the one the row holds it to; and on a release with no attestation of that archive, naming the release and saying that it has none, so that a person decides that release; the messages differ.
+The pinned `sjawhar/jj` release carries no attestation (`gh attestation verify` answers 404), so a pin change to a release of that fork with none fails this step until a person decides it.
+The step runs in the matrix's `lint` entry alone, after the entry's targets, with the job's token in GH_TOKEN, since a Bazel test holds none; its `if:` names that entry, so an entry the plan adds beside it proves nothing twice.
+The job's `permissions:` block grants the token `attestations: read` for the attestations gh reads (#why-the-routers-permissions-block-is-empty), and a read that the token is refused fails the step.
+The lint job checks out one commit deep, so where the checkout lacks the base the script fetches it from origin without blobs, through `.github/scripts/fetch-depth-if-shallow.sh` (one commit deep into a shallow checkout, whole into a full clone), as the base-reading checks do; that fetch and the manifest blob's own fetch, which its read makes, run inside a stop-commands block.
+`.github/scripts/jj-pin-attestation.test.sh`, the target `//.github/scripts:jj_pin_attestation_test`, holds its seven cases with a stand-in gh that answers as gh 2.98.0 does, in what the real `gh attestation verify` answered for each shape: an unchanged pin, a verified attestation, one that does not verify, one another workflow or ref made, a row that names neither, gh's words that carry a carriage return, which the refusal quotes on its own line with each carriage return a space, and a release with no attestation; `.github/scripts/testdata/jj-pin-attestation/README.md` gives each command.
 
 ## Why the Azure CLI lock check reads two files
 
@@ -721,6 +741,7 @@ Each job's block holds the scopes its own steps use, and the line of each scope 
 - shard, browser, lint and browser-report: `id-token: write`, the OIDC token setup-bazel trades for the remote cache's reader role (#the-remote-cache-each-bazel-job-reads), and the two scopes of the ci-ok-report step each of them ends with.
   `actions: read` reads the run's jobs, which that step names in the check it posts, and `checks: write` posts ci-ok.
   lint's quality-report step posts its own check run with that `checks: write` too (#the-quality-report-in-the-lint-job).
+  lint's `attestations: read` is for its jj pin-change step, whose `gh attestation verify` reads the attestations of a changed pin's archives with the job's GITHUB_TOKEN, which holds only the scopes this block grants (https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/controlling-permissions-for-github_token; #a-jj-pin-change-proves-its-archives-provenance).
 
 - changes: the ghcr.io push its copy makes (#why-the-changes-job-holds-packages-write), and setup-bazel's `id-token: write`.
 
@@ -1059,7 +1080,9 @@ Both builds inherit the job's Go SDK, GOCACHE and GOMODCACHE, so Go can reuse ma
 The report keeps its own versioned binary cache and verifies the binary's version on each side.
 It never reads the boundary target's disposable `TEST_TMPDIR` binary.
 
-The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
+The report's tools write the tree they read.
+On a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`.
+`tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile --ignore-scripts`, then `bun run --if-present postinstall`, and builds `packages/contracts` when that package exists.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
 So the report's steps come after the job's targets, and no target of the job reads what they write.
 
@@ -1310,26 +1333,11 @@ A second source nothing exercises rots — a copy nothing fills, a seam a refact
 This repository's own principle is that testing means booting and running it, so what says the fallback works on the day the assets are down is a proof that takes them down and installs anyway.
 
 Once the fault is up, no step of the proof needs a GitHub release host to answer.
-Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm, PyPI or get.pulumi.com — or, for the Pulumi CLI, whose primary is get.pulumi.com and whose second source is the release asset, the origin serving that release's own staged bytes; the bytes the corrupted cases serve were staged before the fault; and the one case about a binary a third party installed seeds mise's install directory from that staged payload rather than downloading one inside the fault.
+Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm, PyPI or get.pulumi.com — or, for the Pulumi CLI, whose primary is get.pulumi.com and whose second source is the release asset, the origin serving that release's own staged bytes; the bytes the corrupted cases serve were staged before the fault; and the one case about a binary a third party installed, setup-bun's, changes that binary on the runner rather than downloading one inside the fault.
 The remote cache keeps the result green on every other day: each target holds .bun-version, the manifest, the helper beside it, the Bazel-built ci-composite binary and the actions it installs with (the x86-64 one every file under .github/actions), and not the worker image's Dockerfile, so a change that reaches none of them is served the result a run already passed, and only a change to what the proof reads runs it again.
 Both fetch from the network on purpose: they are members of R13's exception class (bazel/fetch/targets.json), and the cache serves their results whole.
 .github/scripts/ci-tools-proof.sh is the rig both harnesses drive, and .github/scripts/ci-tools-proof.test.sh holds its ladder-report verb to logs of its own.
 The copies this proof reads are filled by the changes job (#what-the-changes-job-copies-and-why-the-order-is-the-point), which every shard needs, so the copy of a new row lands before either target reads it.
-
-THE JOB TOKEN MISE READS GITHUB'S API WITH.
-Five of the six install-jj installs of the two targets give the job token to mise, for its GitHub reads, in their second step, as a runner does: three of the four in the x86-64 harness, and both in the arm64 one.
-The sixth, base-jj, the install with nowhere to go, fails in its first step, so its second step never reads `github.token`.
-Only two of the five reach GitHub with the token, the x86-64 harness's case 5 and the arm64 harness's first install-jj, which both run before the fault.
-The fault refuses the GitHub reads of the other three.
-ci-composite reads `github.token` from the file that CI_COMPOSITE_GITHUB_TOKEN_FILE names each time it evaluates the expression, and both targets take one env, `.github/ci/jobs/BUILD.bazel#_TOOL_FALLBACK_ENV`, which names one constant path, /var/tmp/legion-ci/github-token.
-So a test's key holds the path and never the token, which is in no argument, environment value, data file or runfile of the test.
-The shard job writes the token there in a step of its own, before Bazel runs the entry's tests (setup-bazel has already built its helpers with Bazel by then), and no Bazel command's environment holds it.
-GitHub discards the job's runner, and the file with it, at the job's end.
-The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable; the targets keep their sandbox.
-Off CI the file is absent, and mise reads GitHub's API with no token, as it did before.
-Under `GITHUB_ACTIONS=true` a token that is not there (no file named, or the file absent, empty or only whitespace) fails the install, so no CI run reads the API without the token in silence.
-A file that cannot be read fails the install everywhere, and each failure names the path and never the content.
-`tools/cmd/ci-composite/main_test.go#TestCompositeGitHubTokenFileBoundary` holds each case against a local API that reports what the step authenticated with.
 
 WHAT THIS PROOF DRIVES, AND WHAT IT ONLY REASONS ABOUT.
 Everything a case is read on is driven here: the fault, the origin that stands in for all four sources, the corrupted payloads, and the removals each case makes before it.
@@ -1357,7 +1365,7 @@ Each half ends in a reading of what the runner holds: the machine, the version, 
 The npm half says which source served it as well, because neither the version nor the digest can: the release asset and the npm package are one binary by design, so a run where the release host answered after all would read exactly as a run where npm served.
 What says it is the fault proxy's own 504 for github.com after the probe, the refusal that sent the install to its second source.
 The stand-in of oven-sh/setup-bun reads no Actions cache (#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red), and the npm half takes ~/.bun/bin away before its install all the same, so no Bun the healthy half left behind satisfies it.
-After the Bun halves it proves the other arm64 rows the same way: crane-aarch64, changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own.
+After the Bun halves it proves the other arm64 rows the same way: crane-aarch64, changie-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own.
 `setup-bazel`'s arm64 rows (bazelisk-aarch64, bazel-aarch64 and bazel-diff-aarch64) are proved the same way by the steps of tool-fallback-arm-bazel, the second job the target runs, with a RUNNER_TEMP and a HOME of its own, as a second runner had.
 
 ## The browser suite's targets in this router

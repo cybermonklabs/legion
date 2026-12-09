@@ -188,6 +188,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/state"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY

@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+# Tests for `jj-pin-attestation.sh`, the step of ci.yaml's lint job that proves a changed jj pin's
+# archive with its attestation: a pin that did not change from the base reads nothing, and a
+# changed one is fetched by its release download address, held to its row and verified with
+# `gh attestation verify <archive> --repo <owner>/<repo> --cert-identity
+# https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref>`,
+# the workflow and the ref its row names.
+#
+# Each case clones a fixture origin the way actions/checkout leaves the lint job's tree, one commit
+# deep at the head (over file://, so git honours --depth), with a base commit below it whose
+# .github/ci-tools.yaml holds the case's base rows, and runs the real script, the real
+# .github/scripts/ci-tools.sh and the real .github/scripts/fetch-depth-if-shallow.sh from that
+# checkout with the base's sha, as the step does. So every case fetches the base from origin
+# first. The rows' release archives are small tarballs this file builds, served over file://
+# through the helper's CI_TOOLS_GITHUB_BASE seam, and a stand-in curl first on PATH records each
+# address it is handed before it runs the real curl.
+# A stand-in `gh` first on PATH answers `gh attestation verify` as gh 2.98.0 answers it for the
+# attestation the case gives the archives, with the captured shape that answer is, kept in
+# testdata/jj-pin-attestation (its README gives the command that captured each one):
+#   - `genuine`: the attestation of cli/cli's release archive, whose identity and source ref are
+#     those verified-json.out holds. gh compares the identity first, while it verifies the bundle:
+#     a --cert-identity that is not that identity whole, or a --signer-workflow that is not a
+#     prefix of it (gh 2.98.0 reads that flag as a prefix), is answered identity-mismatch. Then a
+#     --source-ref that is not the attestation's ref is answered source-ref-mismatch, which names
+#     refs/heads/other, the one other ref captured. Otherwise it verifies: verified, or
+#     verified-json for --format json;
+#   - `altered`: that attestation with its signature one byte changed, answered does-not-verify;
+#   - `none`: no attestation, answered no-attestation.
+# It records each call it gets, with the sha256 of the archive the call names, so a case reads which
+# archive was verified, how, and for which repository.
+#
+# The seven cases, each beside the control (.github/ci-notes/ci.md#a-jj-pin-change-proves-its-archives-provenance)
+# that it fails under:
+#   1. an unchanged jj pin makes no attestation read and passes: the head's rows name the primary,
+#      the workflow and the ref of the release the base already pinned, as the rows did not before;
+#   2. a changed pin whose archive's attestation verifies passes: both rows move to cli/cli's
+#      release, held to its own workflow and ref;
+#   3. a changed pin whose attestation does not verify fails and says it does not verify;
+#   4. a changed pin whose attestation another workflow or a run on another ref made fails and
+#      names what does not match: rows whose workflow is a shortened prefix of the attestation's
+#      own, `.github/workflows/deploy` for `deployment.yml`, with its own ref, and rows with its own
+#      workflow and another ref;
+#   5. a changed pin whose row names no signer workflow or no source ref fails before any read;
+#   6. gh's words that carry a carriage return, a planted `\r::warning::` in its last line, stay
+#      on the refusal's own line, each carriage return written as a space;
+#   7. a changed pin whose release has no attestation fails and names the release: both rows move to
+#      the sjawhar/jj release the manifest pins.
+# Every case runs under `timeout`, so a script that waits for ever fails its case.
+#
+# NO CASE REACHES THE NETWORK: every case is the fixture origin, the captured files, the stand-in
+# gh and the script.
+#
+# Run from anywhere: .github/scripts/jj-pin-attestation.test.sh
+# CI runs it as //.github/scripts:jj_pin_attestation_test.
+set -euo pipefail
+shopt -s inherit_errexit
+
+# The fixtures are judged on git's defaults wherever the harness runs, so every git variable the
+# environment sets goes before any git runs (.github/scripts/edited-migrations-base.test.sh says
+# why each matters).
+while read -r name; do
+  unset "$name"
+done < <(compgen -e GIT_)
+# The token the step hands gh; the stand-in reads none.
+unset GH_TOKEN GITHUB_TOKEN
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+fixtures="$script_dir/testdata/jj-pin-attestation"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
+
+git_fixture() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
+    -c user.email=ci-test@example.com "$@"
+}
+
+real_curl=$(command -v curl)
+mkdir -p "$work/bin" "$work/stage" "$work/origin"
+{
+  printf '#!/usr/bin/env bash\nwork=%q\nfixtures=%q\n' "$work" "$fixtures"
+  cat <<'GH'
+# The stand-in gh: <work>/stage/attestation is genuine, altered, none or planted, and each call is
+# answered as gh 2.98.0 answers it for that attestation and these flags (the harness's header says
+# how); planted answers what a case wrote to <work>/stage/planted.{out,err,status}, an answer no
+# capture holds.
+set -euo pipefail
+refuse() {
+  printf 'unexpected: %s\n' "$*" >> "$work/gh-calls"
+  echo "the stand-in gh answers no such call: gh $*" >&2
+  exit 2
+}
+[ "${1:-} ${2:-}" = "attestation verify" ] || refuse "$@"
+call=("$@")
+file=${3:-}
+digest=none
+[ ! -f "$file" ] || read -r digest _ < <(sha256sum -- "$file")
+printf '%s | %s\n' "${call[*]}" "$digest" >> "$work/gh-calls"
+shift 3
+repo='' identity='' signer='' ref='' json=''
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --repo) repo=$2 ;;
+    --cert-identity) identity=$2 ;;
+    --signer-workflow) signer=$2 ;;
+    --source-ref) ref=$2 ;;
+    --format) [ "$2" = json ] || refuse "${call[@]}"; json=-json ;;
+    *) refuse "${call[@]}" ;;
+  esac
+  shift 2
+done
+answer() {
+  cat "$fixtures/$1.out"
+  cat "$fixtures/$1.err" >&2
+  exit "$(cat "$fixtures/$1.status")"
+}
+case $(cat "$work/stage/attestation") in
+  none) answer no-attestation ;;
+  altered) answer does-not-verify ;;
+  planted)
+    cat "$work/stage/planted.out"
+    cat "$work/stage/planted.err" >&2
+    exit "$(cat "$work/stage/planted.status")"
+    ;;
+esac
+[ "$repo" = cli/cli ] || refuse "${call[@]}"
+made_by=$(jq -r '.[0].verificationResult.signature.certificate.subjectAlternativeName' "$fixtures/verified-json.out")
+made_on=$(jq -r '.[0].verificationResult.signature.certificate.sourceRepositoryRef' "$fixtures/verified-json.out")
+if [ -n "$identity" ] && [ "$identity" != "$made_by" ]; then
+  answer identity-mismatch
+fi
+if [ -n "$signer" ] && [[ $made_by != "https://github.com/$signer"* ]]; then
+  answer identity-mismatch
+fi
+if [ -n "$ref" ] && [ "$ref" != "$made_on" ]; then
+  [ "$ref" = refs/heads/other ] || refuse "${call[@]}"
+  answer source-ref-mismatch
+fi
+answer "verified$json"
+GH
+} > "$work/bin/gh"
+cat > "$work/bin/curl" <<CURL
+#!/usr/bin/env bash
+# The stand-in curl: the address, the last argument the helper hands curl, recorded, and the real
+# curl run with every argument.
+printf '%s\n' "\${!#}" >> "$work/curl-calls"
+exec "$real_curl" "\$@"
+CURL
+chmod +x "$work/bin/gh" "$work/bin/curl"
+
+# release <owner/repo> <version> <arch>: a release archive of that build, as the fork's releases
+# name it, holding one ./jj, at its address under the origin; prints the archive's sha256 and the
+# binary's.
+release() {
+  local repo=$1 version=$2 arch=$3 build asset dir
+  asset="jj-v$version-$arch-unknown-linux-musl.tar.gz"
+  dir="$work/origin/$repo/releases/download/v$version"
+  build="$work/build/$repo/$version/$arch"
+  if [ ! -f "$dir/$asset" ]; then
+    mkdir -p "$dir" "$build"
+    printf 'jj %s %s, built by %s\n' "$version" "$arch" "$repo" > "$build/jj"
+    tar --mtime=@0 --owner=0 --group=0 -czf "$dir/$asset" -C "$build" ./jj
+  fi
+  printf '%s %s\n' "$(sha256sum < "$dir/$asset" | cut -d' ' -f1)" "$(sha256sum < "$build/jj" | cut -d' ' -f1)"
+}
+
+# rows <owner/repo> <version> <shape> <signer workflow> <source ref>: the manifest's jj and
+# jj-aarch64 rows of that release. <shape> is `address` for rows that read their primary at the
+# release download address, as .github/actions/install-jj reads it, and `third-party` for the
+# rows' shape before that: no `primary` or `primary_member`, and the -aarch64 row with no
+# `primary_digest`. A signer workflow or a source ref of `-` leaves that field out of the rows.
+rows() {
+  local repo=$1 version=$2 shape=$3 signer=$4 from=$5 row arch archive binary url primary member archive_digest of
+  printf 'registry: ghcr.io/example/ci\n\ntools:\n'
+  for row in jj jj-aarch64; do
+    arch=x86_64
+    [ "$row" = jj ] || arch=aarch64
+    read -r archive binary < <(release "$repo" "$version" "$arch")
+    url="https://github.com/$repo/releases/download/v$version/jj-v$version-$arch-unknown-linux-musl.tar.gz"
+    primary=$url member=./jj archive_digest=$archive of="the release tarball, whole"
+    if [ "$shape" = third-party ]; then
+      primary='""' member='""'
+      if [ "$row" = jj-aarch64 ]; then
+        archive_digest='""' of='""'
+      fi
+    fi
+    cat <<ROW
+  - name: $row
+    version: $version
+    digest: $binary
+    digest_of: the jj binary itself, the ./jj member of the release tarball
+    primary_source: github-release
+    primary: $primary
+    primary_digest: $archive_digest
+    primary_digest_of: $of
+    primary_member: $member
+    second_source: ghcr-mirror
+    max_time: 7
+    mirror_from: $url
+    mirror_member: ./jj
+ROW
+    [ "$signer" = - ] || printf '    signer_workflow: %s\n' "$signer"
+    [ "$from" = - ] || printf '    source_ref: %s\n' "$from"
+    printf '\n'
+  done
+}
+
+# run_case <name> <attestation> <base rows: repo version shape workflow ref> <head rows: repo
+# version shape workflow ref>: the origin's base and head commits, the checkout one commit deep at
+# the head, and one run of the script there with the base's sha, the stand-in gh answering for the
+# attestation given. Sets `out`, `status`, `gh_calls` and `curl_calls`.
+run_case() {
+  local name=$1 attestation=$2 origin checkout base
+  shift 2
+  origin="$work/$name/origin.git"
+  checkout="$work/$name/checkout"
+  git_fixture init -q --bare "$origin"
+  # GitHub serves any commit reachable from a ref by its sha, and a blob of it to a fetch without
+  # blobs; a bare repository serves only its tips, and filters nothing, unless told.
+  git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
+  git_fixture -C "$origin" config uploadpack.allowFilter true
+  git_fixture init -q "$work/$name/author"
+  mkdir -p "$work/$name/author/.github"
+  rows "$1" "$2" "$3" "$4" "$5" > "$work/$name/author/.github/ci-tools.yaml"
+  git_fixture -C "$work/$name/author" add .github/ci-tools.yaml
+  git_fixture -C "$work/$name/author" commit -q -m base
+  base=$(git_fixture -C "$work/$name/author" rev-parse HEAD)
+  rows "$6" "$7" "$8" "$9" "${10}" > "$work/$name/author/.github/ci-tools.yaml"
+  git_fixture -C "$work/$name/author" commit -q -am head
+  git_fixture -C "$work/$name/author" push -q "$origin" HEAD:refs/heads/main
+  git_fixture clone -q --depth 1 --branch main "file://$origin" "$checkout"
+  mkdir -p "$checkout/.github/scripts" "$work/$name/runner-temp"
+  cp "$script_dir/jj-pin-attestation.sh" "$script_dir/ci-tools.sh" "$script_dir/ci-log-guard.sh" \
+    "$script_dir/fetch-depth-if-shallow.sh" "$checkout/.github/scripts/"
+  printf '%s\n' "$attestation" > "$work/stage/attestation"
+  : > "$work/gh-calls"
+  : > "$work/curl-calls"
+  set +e
+  out=$(env PATH="$work/bin:$PATH" RUNNER_TEMP="$work/$name/runner-temp" \
+    CI_TOOLS_GITHUB_BASE="file://$work/origin" \
+    timeout 120 "$checkout/.github/scripts/jj-pin-attestation.sh" "$base" 2>&1)
+  status=$?
+  set -e
+  gh_calls=$(cat "$work/gh-calls")
+  curl_calls=$(cat "$work/curl-calls")
+  printf '%s\n' "$out" | sed 's/^/    | /'
+}
+
+# The archive sha256 of a release build, which is the row's primary_digest and what the stand-in
+# gh must have been handed.
+archive_of() {
+  local archive
+  read -r archive _ < <(release "$@")
+  printf '%s\n' "$archive"
+}
+
+# The workflow and the ref of each release, as its rows name them.
+jj_from=(.github/workflows/sami-build.yml refs/heads/sami)
+cli_from=(.github/workflows/deployment.yml refs/heads/trunk)
+cli_identity=https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk
+old=(sjawhar/jj 0.45.1-sami.20260910-043938 address "${jj_from[@]}")
+x86=$(archive_of cli/cli 2.98.0 x86_64)
+arm=$(archive_of cli/cli 2.98.0 aarch64)
+
+echo "case: an unchanged jj pin makes no attestation read and passes"
+# Its control: an overlay that reads every run's attestation, compared or not, fails it.
+run_case unchanged genuine \
+  sjawhar/jj 0.46.0-sami.20261128-120945 third-party - - \
+  sjawhar/jj 0.46.0-sami.20261128-120945 address "${jj_from[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "says the jj pin did not change" "$(contains "$out" '^jj-pin-attestation: the jj pin did not change from [0-9a-f]\{40\}, so no archive and no attestation is read$')"
+check "and names each row's release" \
+  "$(contains "$out" '^  jj-aarch64: github:sjawhar/jj@0.46.0-sami.20261128-120945, binary sha256 [0-9a-f]\{64\}$')"
+check "and asks gh nothing" "$(is "$gh_calls" "")"
+check "and fetches no archive" "$(is "$curl_calls" "")"
+
+echo "case: a changed pin whose archive's attestation verifies passes"
+# Its control: an overlay that refuses every attestation fails it.
+run_case verifies genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "fetches each new archive by its release download address" \
+  "$(is "$curl_calls" "file://$work/origin/cli/cli/releases/download/v2.98.0/jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz
+file://$work/origin/cli/cli/releases/download/v2.98.0/jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz")"
+check "and asks gh once for each archive its row's primary_digest holds, for the repository, the whole identity and the ref the row names" \
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk | $x86
+attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk | $arm")"
+check "and says each attestation verifies, made by that workflow on that ref" \
+  "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
+check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
+
+echo "case: a changed pin whose attestation does not verify fails and says it does not verify"
+# Its control: an overlay that passes every pin fails it.
+run_case does-not-verify altered "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "after it asked gh to verify each archive, held to the row's identity and ref and then to the ref alone" \
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk
+2 attestation verify <archive> --repo cli/cli --source-ref refs/heads/trunk --format json")"
+check "says the attestation does not verify, naming the row, the archive, the repository and gh's words" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
+check "and names no other cause" \
+  "$(is "$(contains "$out" 'has no attestation\|another workflow\|another ref')" false)"
+
+echo "case: a changed pin whose attestation another workflow or a run on another ref made fails and names what does not match"
+# Another workflow, a prefix of the attestation's own: its control replaces --cert-identity with
+# gh 2.98.0's --signer-workflow <owner>/<repo>/<that path>, which accepts the prefix, and fails it.
+run_case other-workflow genuine "${old[@]}" cli/cli 2.98.0 address .github/workflows/deploy refs/heads/trunk
+check "another workflow: exits 1" "$(is "$status" 1)"
+check "and asked gh for the whole identity the row names" \
+  "$(is "$(grep -c -- "--cert-identity https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk --source-ref refs/heads/trunk | " <<<"$gh_calls")" 2)"
+check "and names the identity the attestation carries beside the one the row holds it to" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) verifies for cli/cli on refs/heads/trunk, but another workflow made it: its identity is $cli_identity, and this row holds it to https://github.com/cli/cli/.github/workflows/deploy@refs/heads/trunk$")"
+# Another ref, with the attestation's own workflow: its control takes the ref from the attestation
+# instead of the row, in --cert-identity and --source-ref both, and fails it.
+run_case other-ref genuine "${old[@]}" cli/cli 2.98.0 address .github/workflows/deployment.yml refs/heads/other
+check "another ref: exits 1" "$(is "$status" 1)"
+check "and every read held the archive to the row's ref" \
+  "$(is "$(grep -c -v -- '--source-ref refs/heads/other\( \|$\)' <<<"$gh_calls")" 0)"
+check "after it asked gh four times, held to the row's identity and ref and then to the ref alone" \
+  "$(is "$(grep -c -- '--source-ref refs/heads/other' <<<"$gh_calls")" 4)"
+check "and names the ref the attestation's run was on beside the row's" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) was made by a run on another ref than refs/heads/other, which this row holds it to: Error: expected SourceRepositoryRef to be refs/heads/other, got refs/heads/trunk$")"
+
+echo "case: a changed pin whose row names no signer workflow or no source ref fails before any read"
+# Its control: an overlay that skips the guard on those two fields fails it.
+run_case no-workflow genuine "${old[@]}" cli/cli 2.98.0 address - refs/heads/trunk
+check "no signer workflow: exits 1" "$(is "$status" 1)"
+check "and names the field the row lacks" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the row's signer_workflow is '', and a changed pin's row names the path of the workflow that attests its releases")"
+check "before any read: no archive fetched" "$(is "$curl_calls" "")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+run_case no-ref genuine "${old[@]}" cli/cli 2.98.0 address .github/workflows/deployment.yml -
+check "no source ref: exits 1" "$(is "$status" 1)"
+check "and names the field the row lacks" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj-aarch64: the row's source_ref is '', and a changed pin's row names the ref that workflow publishes from")"
+check "before any read: no archive fetched" "$(is "$curl_calls" "")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+
+echo "case: gh's words that carry a carriage return stay on the refusal's own line"
+# A server's text in gh's last line, planted: kept whole, its carriage return would end the
+# ::error:: line and start one the runner reads as a command.
+: > "$work/stage/planted.out"
+printf 'Error: verifying\r::warning::planted\n' > "$work/stage/planted.err"
+echo 1 > "$work/stage/planted.status"
+run_case planted planted "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "keeps no carriage return of gh's words" "$(is "$(grep -c $'\r' <<<"$out" || true)" 0)"
+check "and quotes gh's line on the refusal's own line" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of .* does not verify for cli/cli: gh attestation verify exited 1: Error: verifying ::warning::planted$")"
+
+echo "case: a changed pin whose release has no attestation fails and names the release"
+# Its control: an overlay that passes every pin fails it.
+run_case no-attestation none "${old[@]}" sjawhar/jj 0.46.0-sami.20261128-120945 address "${jj_from[@]}"
+jj_x86=$(archive_of sjawhar/jj 0.46.0-sami.20261128-120945 x86_64)
+check "exits 1" "$(is "$status" 1)"
+check "after it asked gh once for each archive, held to the release workflow and its ref" \
+  "$(is "$(grep -c -- '^attestation verify .* --repo sjawhar/jj --cert-identity https://github.com/sjawhar/jj/.github/workflows/sami-build.yml@refs/heads/sami --source-ref refs/heads/sami | ' <<<"$gh_calls")" 2)"
+check "and no more" "$(is "$(wc -l <<<"$gh_calls")" 2)"
+check "names the release and says it has no attestation" \
+  "$(contains "$out" "^::error::jj-pin-attestation: jj: the release v0.46.0-sami.20261128-120945 of sjawhar/jj has no attestation: GitHub holds none for its archive jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz (sha256 $jj_x86), so nothing proves which build made it, and a person decides whether CI takes this release$")"
+check "and names no other cause" \
+  "$(is "$(contains "$out" 'does not verify\|another workflow\|another ref')" false)"
+
+summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, and on a release with none, quoting gh's words on its own line"

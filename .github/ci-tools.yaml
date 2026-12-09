@@ -93,9 +93,11 @@
 # a copy too, as crane does, and its primary is its GitHub release asset.
 #
 # WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
-# `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all,
-# and .github/actions/install-jj verifies the mise archive and nothing of the jj binary mise then
-# builds or downloads.
+# `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all, so
+# the bun rows hold the binary that action leaves. The jj rows' copy holds the binary alone, taken
+# out of the release tarball the primary serves, so the binary is the one literal both of jj's
+# sources can be held to; the tarball the primary serves is held to the row's `primary_digest`
+# before the binary is taken out of it, as uv's is.
 # A GitHub zip and an npm tarball are different archives of the same program, so the only literal
 # both can be held to is the digest of the binary that ends up installed.
 # That is what those rows pin, and the check runs on the primary path too: an install that got its
@@ -216,9 +218,9 @@ tools:
     mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
     mirror_member: ""
 
-  # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools
-  # stage installs the same way. The image takes this row's version, with the tag's `v`, and its
-  # digest as its MISE_VERSION and MISE_SHA256.
+  # mise, which the worker image's tools stage installs. The image takes this row's version, with
+  # the tag's `v`, and its digest as its MISE_VERSION and MISE_SHA256
+  # (tools/bazelci/pins/buildargs.go), which is this row's one reader; no CI job installs mise.
   # Take the digest from the output of `gpg --decrypt SHASUMS256.asc` — never by grepping the
   # `.asc` file itself: a forged line added outside its signed block does not stop `gpg --verify`
   # from reporting a good signature, but `gpg --decrypt`'s stdout is exactly the signed text,
@@ -239,37 +241,31 @@ tools:
     mirror_from: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
     mirror_member: ""
 
-  # mise for an arm64 runner, which .github/actions/install-jj installs jj with there. The worker
-  # image builds for linux/amd64 alone, so its build reads no digest of this row: it is the one
-  # the release's own SHASUMS256.txt gives for this tarball, and the version is the mise row's.
-  - name: mise-aarch64
-    version: 2026.8.12
-    digest: 3ec7d4fd8ebd923794612a3cc89cb44617943845ebf0f4cea9a325dbb3756184
-    digest_of: the release tarball mise-v2026.8.12-linux-arm64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
-    mirror_member: ""
-
   # jj, the fork the worker image ships. Its tools stage installs github:<owner>/<repo>@<version>
   # (JJ_TOOL): the repository of the first release-asset address among `primary`, `mirror_from`
-  # and `url` (here `mirror_from`) at this row's version, and the release tag carries a leading
+  # and `url` (here `primary`) at this row's version, and the release tag carries a leading
   # `v` that tool spec does not.
-  # `primary` is empty because mise fetches the primary bytes: .github/actions/install-jj runs
-  # `mise x github:sjawhar/jj@<version>`, and no CI job of this repository reaches that asset
-  # itself. The worker image's tools stage fetches the same archive and holds it to
-  # `primary_digest` (JJ_SHA256), a digest of the archive and not of the binary this row pins:
-  # the `digest` GitHub's API gives that release asset, equal to the sha256 of the archive
-  # downloaded from that address. The jj release carries no attestation (`gh attestation verify`
-  # answers 404). A bump repeats that read.
-  # The digest is of the binary mise installs, so the second source and the primary path are held
-  # to one literal; `mirror_from` is the asset mise reads, and `mirror_member` is the binary inside
-  # it, which is what the copy holds.
+  # Like uv's, this row's `digest` is of a member: the jj binary is the one literal the release
+  # tarball and the copy, which holds the binary alone, can both be held to. `primary` is the
+  # tarball at its release download address, `primary_digest` the tarball whole and
+  # `primary_member` the binary inside it. The worker image's tools stage fetches the same tarball
+  # and holds it to `primary_digest` (JJ_SHA256), the `digest` GitHub's API gives that release
+  # asset, equal to the sha256 of the archive downloaded from that address; a bump repeats that
+  # read. .github/actions/install-jj reads the primary through .github/scripts/ci-tools.sh, as
+  # every other row is read, so it makes no GitHub API call: on 2026-11-21 a tool manager's API
+  # reads of this release failed every job in the hour the run token's budget was spent.
+  # `mirror_from` is the same tarball and `mirror_member` the binary the copy holds.
+  # A change of the release or of the binary this row or the -aarch64 row pins verifies the new
+  # archive's attestation in the lint job of .github/workflows/ci.yaml
+  # (.github/scripts/jj-pin-attestation.sh): for the repository the row names, the workflow its
+  # `signer_workflow` names in that repository, and the ref its `source_ref` names, as
+  # `--cert-identity https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref>` and
+  # `--source-ref <source_ref>`, since an attestation of the repository alone is one any of its
+  # workflows could have made, on any ref. These two are the release workflow of the fork and the
+  # branch it publishes from, as dispatch://INFRA-8426 attests them, and a changed row that names
+  # either not at all fails that step before any read. A release with no attestation fails that
+  # step too, for a person to decide. This release carries none (`gh attestation verify` answers
+  # 404): it was pinned before that step existed.
   # The release is jj 0.46 with the fork's seven changes, and a later pin must carry each of them:
   # - pack mapping: gix-pack maps each pack, index and multi-pack-index in 8 MiB chunks and keeps
   #   the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another budget). Under
@@ -291,32 +287,37 @@ tools:
     digest: 5563fce2d04e98b70150ee25e56c28b51903cb39aba00c10ae86010fd9084b95
     digest_of: the jj binary itself, the 25953792-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: ""
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz
     primary_digest: 7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
     primary_digest_of: the release tarball jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz, whole, which the worker image's tools stage fetches
-    primary_member: ""
+    primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
+    signer_workflow: .github/workflows/sami-build.yml
+    source_ref: refs/heads/sami
 
-  # jj for an arm64 runner: the same fork release, the aarch64 musl build mise installs there. As
-  # on the row above, `primary` is empty because mise fetches the primary bytes, and the digest is
-  # of the binary mise installs; the release's own asset digest answers for the tarball
-  # `mirror_from` names, and this one was read out of it.
+  # jj for an arm64 runner: the same fork release, its aarch64 musl build, read the way the row
+  # above is, and attested by the same workflow on the same ref. `primary_digest` is the digest
+  # GitHub gives that tarball as a release asset, which equals the sha256 of the tarball downloaded
+  # on 2026-12-07, and the binary read out of it is this row's `digest`; no build of the worker
+  # image reads it, since the image builds for linux/amd64 alone.
   - name: jj-aarch64
     version: 0.46.0-sami.20261128-120945
     digest: 9b013d0573e3195b8fc383c38006e8558790ea3908e5cee2222f41c6ec518ad3
     digest_of: the jj binary itself, the 22146016-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: ""
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz
+    primary_digest: d58b76ca3e908120d88745932412347fd8f4dca82f09a0237dfdbd0558c71d95
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, whole
+    primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
+    signer_workflow: .github/workflows/sami-build.yml
+    source_ref: refs/heads/sami
 
   # Oh My Pi, the fork build .github/actions/install-omp installs for the jobs whose tests run it,
   # and the worker image's tools stage ships at /opt/omp (OMP_TOOL, github:<owner>/<repo>@<version>
@@ -548,7 +549,7 @@ tools:
 
   # uv, which .github/actions/install-uv installs: the uv the worker image ships, whose toolchain
   # stage builds uv from this row's version and `primary_digest` (UV_VERSION and UV_SHA256).
-  # This is the one row whose `digest` is of a member. PyPI's wheel and GitHub's tarball are two
+  # Its `digest` is of a member, as the jj rows' are. PyPI's wheel and GitHub's tarball are two
   # archives of one binary, so the binary is the only literal both sources can be held to:
   # `digest` is of it, `primary_member` is where it sits in the tarball, and `primary_digest` is
   # the tarball itself, which is what the image checks.

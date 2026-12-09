@@ -58,8 +58,7 @@ export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
 # Those three are exported rather than written in front of the command, and each go command names
 # its module with `go -C` rather than being run from inside it, so that every one of these lines
 # is a bare go command a reader can follow, with no name choosing the files go compiles and no
-# cd-ing subshell. The legion build
-# is release-build-legion.sh's link mode. The
+# cd-ing subshell. The legion build is release-build-legion.sh's link mode. The
 # notices script is the one command still run from inside its module: it reads the module of the
 # directory it runs in (`go list -m`, and go-licenses over the packages it is given), and takes
 # no -C.

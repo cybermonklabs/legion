@@ -12,9 +12,11 @@ set -euo pipefail
 
 # No OIDC request variable in these Bazel commands' client environment (setup-bazel's Go SDK step).
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-bazel fetch --noshow_progress --ui_event_filters=-info --repo=@bun
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
+ci_log_guard bazel fetch --noshow_progress --ui_event_filters=-info --repo=@bun
 output_base=$(bazel info --noshow_progress --ui_event_filters=-info output_base)
-bun="$output_base/$(bazel cquery --noshow_progress --ui_event_filters=-info --output=files @bun//:bun)"
+bun="$output_base/$(ci_log_guard_stderr bazel cquery --noshow_progress --ui_event_filters=-info --output=files @bun//:bun)"
 if [ ! -x "$bun" ]; then
   echo "::error::quality-bun-path.sh: bazel cquery --output=files @bun//:bun names '$bun', which is no executable" >&2
   exit 1

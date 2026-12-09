@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ] + select({
         "@rules_go//go/platform:aix": [
             "@org_golang_x_sys//unix",

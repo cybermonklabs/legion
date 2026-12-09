@@ -154,6 +154,17 @@ spent_until() { cat "$work/state/spent-until"; }
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 errors() { grep -c '^::error::' <<<"$err" || true; }
 warnings() { grep -c '^::warning::' <<<"$err" || true; }
+# placed <regex>: for each line of $err the regex matches, in order, `in` where it stands inside a
+# stop-commands block (from `::stop-commands::<token>` to `::<token>::`, ci-log-guard.sh) and `out`
+# where it does not, space-separated; blocks: how many blocks $err opens.
+placed() {
+  awk -v re="$1" '
+    !token && /^::stop-commands::[0-9a-f]+$/ { token = substr($0, 18); next }
+    token && $0 == "::" token "::" { token = ""; next }
+    $0 ~ re { printf "%s%s", (n++ ? " " : ""), (token ? "in" : "out") }
+  ' <<<"$err"
+}
+blocks() { grep -c '^::stop-commands::' <<<"$err" || true; }
 below() { [ "$1" -lt "$2" ] && echo true || echo false; }
 # refusals: how many requests the stand-in refused for the secondary limit.
 refusals() { [ -f "$work/state/refused" ] && wc -l < "$work/state/refused" | tr -d ' ' || echo 0; }
@@ -430,6 +441,48 @@ check "and not the refusal's" "$(is "$(contains "$out" 'rate limit exceeded')" f
 check "the call after the wait came no sooner than the reset" "$(at_least "$(nth_at /repos/o/r/pulls/1 2)" "$(spent_until)")"
 check "and any wait it logged reached the log" "$(logged_wait_names '^::warning::the API budget is spent until ')"
 rm -f "$work/words"
+
+# gh's words carry the server's reply, so each copy of a run's stderr that reaches the log sits
+# inside a stop-commands block of its own, and the helper's own lines stand outside every block,
+# where they still annotate the step (gh-read.sh's header).
+echo "case: the refused run's words and the words of the run the helper ends on each sit inside a block of their own"
+github 3600
+sleep_stand_in
+drive JOB_TIMEOUT_MINUTES=120 PATH="$work/sleepbin:$PATH" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
+check "fails, the budget still spent after the wait" "$(is "$status" 75)"
+check "gh's words of each run sit inside a block" "$(is "$(placed 'API rate limit exceeded for installation ID 1')" 'in in')"
+check "one block for each run" "$(is "$(blocks)" 2)"
+check "and the wait's ::warning:: and the ::error:: stand outside every block" \
+  "$(is "$(placed '^::warning::')|$(placed '^::error::')" 'out|out')"
+rm -rf "$work/sleepbin"
+
+echo "case: stdout a caller sends to stderr sits inside a block, from gh_wait_reset and from gh_read"
+github never
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1 >&2'
+check "gh_wait_reset exits 0 and writes nothing to stdout" "$(is "$status|$out" '0|')"
+check "and the answer sits inside a block on stderr" "$(is "$(placed '"title":"t"')|$(blocks)" 'in|1')"
+github never
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1 >&2'
+check "gh_read exits 0 and writes nothing to stdout" "$(is "$status|$out" '0|')"
+check "and the answer sits inside a block on stderr" "$(is "$(placed '"title":"t"')|$(blocks)" 'in|1')"
+
+echo "case: the rate_limit route's words sit inside a block, and the helper's ::error:: outside it"
+# A gh first on PATH that refuses the rate_limit read with words of its own and runs the real gh
+# for every other call, so the refusal is the stand-in's and the read of its reset fails.
+mkdir -p "$work/probebin"
+printf '%s\n' '#!/usr/bin/env bash' 'if [ "${1:-}" = api ] && [ "${2:-}" = rate_limit ]; then' \
+  "  printf '%s\n' 'gh: Bad Gateway (HTTP 502)' '::warning::planted by the rate_limit route' >&2" '  exit 1' 'fi' \
+  "exec $(command -v gh) \"\$@\"" > "$work/probebin/gh"
+chmod +x "$work/probebin/gh"
+github 60
+drive JOB_TIMEOUT_MINUTES=5 PATH="$work/probebin:$PATH" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
+check "fails by name" \
+  "$(is "$status|$(contains "$err" "^::error::GitHub refused this call for its API rate limit, and its rate_limit route did not say when the budget resets")" '75|true')"
+check "both lines of the route's words sit inside a block" \
+  "$(is "$(placed '^gh: Bad Gateway .HTTP 502.$')|$(placed 'planted by the rate_limit route')" 'in|in')"
+check "and so do the refused run's" "$(is "$(placed 'API rate limit exceeded for installation ID 1')" in)"
+check "and the ::error:: stands outside every block" "$(is "$(placed '^::error::')" out)"
+rm -rf "$work/probebin"
 
 echo "case: gh_read takes its attempt through the wait"
 github 3
@@ -771,21 +824,31 @@ done
 echo "case: the real gh starts with INT and QUIT at their default, not ignored"
 # A background simple command starts with both ignored, and gh keeps an ignored INT until it
 # installs a handler of its own, so an INT that comes first would be lost; the helper's gh starts gh
-# from a subshell, whose exec does not ignore them. The gh first on PATH here records the signals it
-# was started with ignored, as a process's SigIgn mask, which an exec keeps, and then runs the real
-# gh; the helper takes it for the real gh.
+# from a subshell, whose exec does not ignore them. The gh first on PATH here records the inherited
+# dispositions before installing any handlers, then runs the real gh. Python preserves an
+# inherited SIG_IGN for INT and QUIT, and unlike /proc's SigIgn field this works on gVisor too.
 rm -rf "$work/maskbin"
 mkdir -p "$work/maskbin"
-printf '%s\n' '#!/usr/bin/env bash' "awk '/^SigIgn:/ { print \$2 }' /proc/self/status > \"$work/sigign\"" \
-  "exec $(command -v gh) \"\$@\"" > "$work/maskbin/gh"
+cat > "$work/maskbin/gh" <<'PY'
+#!/usr/bin/env python3
+import os
+import signal
+import sys
+
+with open(os.environ["GH_READ_TEST_SIGNALS"], "w") as out:
+    out.write("|".join(str(int(signal.getsignal(sig) == signal.SIG_IGN))
+                       for sig in (signal.SIGINT, signal.SIGQUIT)))
+real = os.environ["GH_READ_TEST_REAL_GH"]
+os.execv(real, [real, *sys.argv[1:]])
+PY
 chmod +x "$work/maskbin/gh"
 github never
-drive JOB_TIMEOUT_MINUTES=5 PATH="$work/maskbin:$PATH" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
+drive JOB_TIMEOUT_MINUTES=5 PATH="$work/maskbin:$PATH" GH_READ_TEST_SIGNALS="$work/sigign" \
+  GH_READ_TEST_REAL_GH="$(command -v gh)" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
 sigign=$(cat "$work/sigign" 2> /dev/null)
 check "the call was answered through the recording gh" "$(is "$status|$out" '0|{"title":"t"}')"
-check "and its mask was read" "$([[ $sigign =~ ^[0-9a-f]+$ ]] && echo true || echo false)"
-check "with neither INT (bit 2) nor QUIT (bit 3) ignored" \
-  "$([[ $sigign =~ ^[0-9a-f]+$ ]] && (( (16#$sigign & 0x6) == 0 )) && echo true || echo false)"
+check "both inherited dispositions were recorded" "$([[ $sigign =~ ^[01]\|[01]$ ]] && echo true || echo false)"
+check "with neither INT nor QUIT ignored" "$(is "$sigign" '0|0')"
 rm -rf "$work/maskbin" "$work/sigign"
 
 echo "case: a KILL that ends the command leaves nothing of the helper's in TMPDIR"

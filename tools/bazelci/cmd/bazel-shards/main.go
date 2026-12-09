@@ -14,11 +14,11 @@
 //	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
 //	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
-//	                  [--root <checkout>] [--bazel <command>]
+//	                  [--annotations <file>] [--root <checkout>] [--bazel <command>]
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
 //	bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir>
-//	                  [--root <checkout>]
+//	                  [--annotations <file>] [--root <checkout>]
 //
 // # plan
 //
@@ -227,7 +227,10 @@
 // two_builds_previous is present, run first writes its commit and sha256, one a line, into
 // packages/envoy/scripts/dispatch-previous-build-commit.txt, so the previous build's key follows
 // the commit. A group whose command fails leaves the others to run; run then names each failed
-// group and exits 1.
+// group and exits 1. With --annotations, run writes its own `::error::` lines into that file and
+// not on stderr, and so does report-skips: ci.yaml runs each of them inside a stop-commands block
+// (.github/scripts/ci-log-guard.sh), since Bazel's output can hold a server's reply, and prints
+// the file once the block has ended, so those lines still annotate the run.
 //
 // # tagged-tests
 //
@@ -319,9 +322,9 @@ type deps struct {
 }
 
 const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
-	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
+	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--annotations <file>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
-	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n"
+	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--annotations <file>] [--root <checkout>]\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	if len(args) == 0 {
@@ -360,4 +363,20 @@ func fromWorkingDirectory(path string) string {
 		return filepath.Join(dir, path)
 	}
 	return path
+}
+
+// annotationsTo is where a command writes its own workflow commands (its `::error::` lines):
+// stderr, or the file path names (--annotations, from the working directory). A step runs the
+// command's Bazel output, which can hold a server's reply, inside a stop-commands block, so the
+// runner reads no workflow command in it; the step prints this file after the block ends, so the
+// command's own lines still annotate the run. The close it returns closes that file.
+func annotationsTo(path string, stderr io.Writer) (io.Writer, func(), error) {
+	if path == "" {
+		return stderr, func() {}, nil
+	}
+	file, err := os.Create(fromWorkingDirectory(path))
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, func() { _ = file.Close() }, nil
 }

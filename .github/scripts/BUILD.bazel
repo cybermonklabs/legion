@@ -221,6 +221,7 @@ harness_test(
     src = "check-ci-images.test.sh",
     data = [
         "browser-image.sh",
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "check-ci-images.sh",
@@ -240,6 +241,7 @@ harness_test(
     data = [
         "browser-image.sh",
         "check-ci-images.sh",
+        "ci-log-guard.sh",
         "ci_images.py",
         "mirror-ci-images.sh",
         "test-lib.sh",
@@ -286,6 +288,22 @@ harness_test(
         "//.github/actions/install-model-tools:install.sh",
         "//tools/bazelci/pins:testdata/rows.golden.json",
         "//tools/bazelci/pins:testdata/rows.yaml",
+    ],
+)
+
+# Job test: the lint job's step that verifies the attestation of a changed jj pin's archives (a
+# fixture origin cloned one commit deep, and a stand-in gh). The stand-in answers with gh's
+# captured answers under testdata/jj-pin-attestation, and the script sources ci-tools.sh and
+# ci-log-guard.sh and fetches the base through fetch-depth-if-shallow.sh.
+harness_test(
+    name = "jj_pin_attestation_test",
+    src = "jj-pin-attestation.test.sh",
+    data = glob(["testdata/jj-pin-attestation/**"]) + [
+        "ci-log-guard.sh",
+        "ci-tools.sh",
+        "fetch-depth-if-shallow.sh",
+        "jj-pin-attestation.sh",
+        "test-lib.sh",
     ],
 )
 
@@ -556,8 +574,22 @@ harness_test(
     data = [
         "check-release-credentials.sh",
         "shell_commands.py",
+        "shell_pairs.py",
         "test-lib.sh",
         "//:.github/workflows/browser-image-publish.yaml",
+    ],
+)
+
+# Job test: the stop-commands block a guarded network command's output goes through, read by a
+# parser of the runner's rules, and any inline copies present in the release and reporting
+# workflows (all in //:github_workflows).
+harness_test(
+    name = "ci_log_guard_test",
+    src = "ci-log-guard.test.sh",
+    data = [
+        "ci-log-guard.sh",
+        "test-lib.sh",
+        "//:github_workflows",
     ],
 )
 
@@ -747,6 +779,7 @@ harness_test(
     src = "ci-find-base.test.sh",
     data = [
         "ci-find-base.sh",
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
@@ -760,6 +793,7 @@ harness_test(
     src = "ci-entry-history.test.sh",
     data = [
         "ci-entry-history.sh",
+        "ci-log-guard.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
         "//scripts:daemon-contract-order.sh",
@@ -1021,6 +1055,7 @@ harness_test(
     name = "release_build_legion_test",
     src = "release-build-legion.test.sh",
     data = [
+        "ci-log-guard.sh",
         "release-build-legion.sh",
         "release-push.sh",
         "test-lib.sh",
@@ -1819,6 +1854,7 @@ exports_files(
         "check-private-names.sh",
         "check-workflow-files.sh",
         "ci-fault-proxy.py",
+        "ci-log-guard.sh",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
         "ci-ok-report.sh",

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Every go command a test or a test helper of this module starts runs through the new public
+  package `testgo` (`testgo.Output`), so what go writes on its standard error reaches the test's
+  output as go writes it: a module download that stalls into the test's timeout is named in the
+  log, where a buffer read once go returned was lost with the timeout's panic. The one exception
+  is `internal/dispatch/pmdoc`'s counted-work `go list` and `go test -c`, which keep both of go's
+  streams in a file so that their wait ends when go exits, even while a process go started still
+  holds them. `cmdtest`'s build runs go that way too, and its failure carries both of go's streams.
+  The broker's and the stands' test builds and `scripts/dev-broker.sh` and `scripts/dev-stack.sh`
+  no longer pin `GOTOOLCHAIN` to a version: the tests build with the go that runs them, and the
+  scripts use `GOTOOLCHAIN=auto`.
+time: 2026-12-07T10:49:09Z
+custom:
+    Issue: INFRA-8091
