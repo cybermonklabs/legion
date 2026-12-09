@@ -444,7 +444,11 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 		}
 		// Each trigger migration is a shipped migration's text the test runs itself, timed as the
 		// migration it is, in the transaction whose locks it then reads.
-		if err := testdbcost.Migration(t, locks.Pool.Config().ConnConfig.Database, migrationVersion(name), name, func() error {
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = locks.Pool.Config().ConnConfig.Database
+		}
+		if err := testdbcost.Migration(t, recordedDB, migrationVersion(name), name, func() error {
 			_, err := tx.Exec(ctx, string(text))
 			return err
 		}); err != nil {

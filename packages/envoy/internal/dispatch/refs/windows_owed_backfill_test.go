@@ -37,7 +37,11 @@ func applyWindowMarkerBackfill(t *testing.T, database *store.Store, name string)
 	}
 	digits, _, _ := strings.Cut(name, "_")
 	version, _ := strconv.ParseInt(digits, 10, 64)
-	if err := testdbcost.Migration(t, database.Pool.Config().ConnConfig.Database, version, name, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = database.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, version, name, func() error {
 		_, err := database.Pool.Exec(context.Background(), string(text))
 		return err
 	}); err != nil {

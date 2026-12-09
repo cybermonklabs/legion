@@ -4,6 +4,15 @@ body: |-
   `loopTestDBAt` opens its admin pool and defers its close before reading random bytes for the database name.
   The migration 0005 test reports file-read errors with `t.Fatal(err)`.
   Other migration helper callers keep their formatted read errors.
+  Each `legiontest.joinTrees` call records its existing parent-link update and observation transaction as one seed span.
+  `SeedOneTree` runs it after the `legiontest.Write` span ends.
+  The updated pool-backed seed spans in the delivery, embedqueue, Legion, Legion facts and text-version test helpers, and migrate spans in the store test helpers, copy configuration for database metadata only after `testdbcost.Start` returns a non-nil span.
+  The updated direct `testdbcost.Migration` callers in Envoy's tests and test helpers include `pgmigratetest` and `processestest`.
+  They read the database name from pool or connection configuration only where `testdbcost.Recording()` is true.
+  Otherwise they pass an empty name.
+  `buildPrioritiesReadCorpus` reads its one database name the same way and gives it to both its migrate and seed spans.
+  With recording on, those spans keep their database attribute; with recording off, their metadata lookups do not call `Config`.
+  The guards send no additional SQL and leave ordinary configuration reads unchanged.
 time: 2026-12-08T00:15:32Z
 custom:
   Issue: pr7215

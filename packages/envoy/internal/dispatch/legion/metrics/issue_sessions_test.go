@@ -1631,7 +1631,11 @@ func applyFillRow(t *testing.T, ctx context.Context, db *store.Store, condition 
 		t.Fatalf("the fill-row migration holds %q %d times, want once, so the control cannot rewrite it", fillRowCondition, n)
 	}
 	// The rewritten text is a shipped migration a test runs, so it is timed as one (testdbcost).
-	if err := testdbcost.Migration(t, db.Pool.Config().ConnConfig.Database, issueSessionsFillRowMigration,
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = db.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, issueSessionsFillRowMigration,
 		"20261204124952_issue_sessions_fill.up.sql", func() error {
 			_, err := db.Pool.Exec(ctx, strings.Replace(text, fillRowCondition, condition(emptyAtTriggers), 1))
 			return err

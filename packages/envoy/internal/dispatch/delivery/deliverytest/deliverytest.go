@@ -19,7 +19,10 @@ import (
 func Seed(t testing.TB, pool *store.Pool, spec deliveryseed.Spec) deliveryseed.Fixture {
 	t.Helper()
 	started := time.Now()
-	seed := testdbcost.Start(t, "seed", "deliverytest", testdbcost.DB(pool.Config().ConnConfig.Database))
+	seed := testdbcost.Start(t, "seed", "deliverytest")
+	if seed != nil {
+		seed.Set(testdbcost.DB(pool.Config().ConnConfig.Database))
+	}
 	fixture, err := deliveryseed.Write(t.Context(), pool, spec)
 	seed.End(err)
 	if err != nil {

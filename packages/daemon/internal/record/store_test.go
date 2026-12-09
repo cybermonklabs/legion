@@ -3026,7 +3026,11 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 	for _, migration := range all[:3] {
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, func() error {
-				if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+				var recordedDB string
+				if testdbcost.Recording() {
+					recordedDB = tx.Conn().Config().Database
+				}
+				if err := testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
 					_, err := tx.Exec(ctx, migration.SQL)
 					return err
 				}); err != nil {
@@ -3141,7 +3145,11 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 		}
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, func() error {
-				if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+				var recordedDB string
+				if testdbcost.Recording() {
+					recordedDB = tx.Conn().Config().Database
+				}
+				if err := testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
 					_, err := tx.Exec(ctx, migration.SQL)
 					return err
 				}); err != nil {
@@ -3209,7 +3217,11 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 		}
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, func() error {
-				if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+				var recordedDB string
+				if testdbcost.Recording() {
+					recordedDB = tx.Conn().Config().Database
+				}
+				if err := testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
 					_, err := tx.Exec(ctx, migration.SQL)
 					return err
 				}); err != nil {
@@ -3274,7 +3286,11 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 		}
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, func() error {
-				if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+				var recordedDB string
+				if testdbcost.Recording() {
+					recordedDB = tx.Conn().Config().Database
+				}
+				if err := testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
 					_, err := tx.Exec(ctx, migration.SQL)
 					return err
 				}); err != nil {

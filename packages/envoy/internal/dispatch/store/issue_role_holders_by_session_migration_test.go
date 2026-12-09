@@ -197,7 +197,11 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 	}
 	const file = "20261203183106_issue_role_holders_by_session.up.sql"
 	// The way back is a shipped migration's text the test runs itself, timed as the migration it is.
-	if err := testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, roleHoldersBySessionVersion, file+" (way back)", func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, roleHoldersBySessionVersion, file+" (way back)", func() error {
 		_, err := store.Pool.Exec(ctx, wayBackOf(t, file))
 		return err
 	}); err != nil {

@@ -1608,7 +1608,11 @@ func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 		if len(namers) != 0 {
 			t.Fatalf("migration %d: other forward migrations name %s, the index %s drops, comments aside: %s; so a copy of the newest template with that down file run does not hold what applying every other migration in order holds", version, index, names[0], strings.Join(namers, ", "))
 		}
-		if err := testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, int64(version), strings.TrimPrefix(names[0], "migrations/"), func() error {
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = store.Pool.Config().ConnConfig.Database
+		}
+		if err := testdbcost.Migration(t, recordedDB, int64(version), strings.TrimPrefix(names[0], "migrations/"), func() error {
 			_, err := store.Pool.Exec(ctx, string(down))
 			return err
 		}); err != nil {

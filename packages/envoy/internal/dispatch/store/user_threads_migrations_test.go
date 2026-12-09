@@ -232,7 +232,11 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 		t.Fatalf("begin the seed: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, beforeUserThreads+4, "0098_user_threads_seed.up.sql", func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, beforeUserThreads+4, "0098_user_threads_seed.up.sql", func() error {
 		_, err := tx.Exec(ctx, string(seed))
 		return err
 	}); err != nil {

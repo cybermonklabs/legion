@@ -54,7 +54,11 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("write the key phases has below migration %d: %v", phaseStepKeyVersion, err)
 	}
 	name, fill := embeddedMigration(t, architectUpgradeVersion)
-	if err := testdbcost.Migration(t, pool.Config().ConnConfig.Database, architectUpgradeVersion, name, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, architectUpgradeVersion, name, func() error {
 		_, err := pool.Exec(ctx, fill)
 		return err
 	}); err != nil {

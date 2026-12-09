@@ -63,7 +63,11 @@ func runEventWriteIDsDown(t *testing.T, store *Store) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, int64(eventWriteIDsVersion), "20261207134734_event_write_ids.down.sql", func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	return testdbcost.Migration(t, recordedDB, int64(eventWriteIDsVersion), "20261207134734_event_write_ids.down.sql", func() error {
 		_, err := store.Pool.Exec(context.Background(), string(down))
 		return err
 	})

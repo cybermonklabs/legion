@@ -381,7 +381,11 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := testdbcost.Migration(t, database.Pool.Config().ConnConfig.Database, 20261105014808, "20261105014808_comments_answers.down.sql", func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = database.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, 20261105014808, "20261105014808_comments_answers.down.sql", func() error {
 		_, err := database.Pool.Exec(context.Background(), string(rollback))
 		return err
 	}); err != nil {

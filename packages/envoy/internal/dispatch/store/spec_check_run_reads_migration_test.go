@@ -46,7 +46,11 @@ func runRunReadsDown(t *testing.T, store *Store) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, specCheckRunReadsVersion, file, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	return testdbcost.Migration(t, recordedDB, specCheckRunReadsVersion, file, func() error {
 		_, err := store.Pool.Exec(context.Background(), string(down))
 		return err
 	})

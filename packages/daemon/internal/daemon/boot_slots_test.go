@@ -267,7 +267,11 @@ func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migra
 	widened := false
 	for _, migration := range set {
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = tx.Conn().Config().Database
+			}
+			if err := testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
 				_, err := tx.Exec(ctx, migration.SQL)
 				return err
 			}); err != nil {

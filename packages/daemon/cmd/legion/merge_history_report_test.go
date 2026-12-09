@@ -61,7 +61,11 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return testdbcost.Migration(t, tx.Conn().Config().Database, int64(migration.Version), migration.Name, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = tx.Conn().Config().Database
+			}
+			return testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
 				_, err := tx.Exec(ctx, migration.SQL)
 				return err
 			})

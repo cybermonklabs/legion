@@ -598,7 +598,11 @@ func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []w
 		digits, _, _ := strings.Cut(file, "_")
 		version, _ := strconv.ParseInt(digits, 10, 64)
 		// The build is the migration's own statement, timed as the migration it is.
-		if err := testdbcost.Migration(t, database.Pool.Config().ConnConfig.Database, version, file, func() error {
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = database.Pool.Config().ConnConfig.Database
+		}
+		if err := testdbcost.Migration(t, recordedDB, version, file, func() error {
 			_, err := database.Pool.Exec(ctx, string(migration), pgx.QueryExecModeExec)
 			return err
 		}); err != nil {
@@ -737,7 +741,10 @@ func openSmallCoverageCorpusOn(t *testing.T, c clock.Clock, configure func(*pgxp
 		}
 		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 		// The corpus is the template's seed, timed as one.
-		seed := testdbcost.Start(t, "seed", "embedqueue.openSmallCoverageCorpus", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+		seed := testdbcost.Start(t, "seed", "embedqueue.openSmallCoverageCorpus")
+		if seed != nil {
+			seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+		}
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
 		seed.End(nil)
 		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {

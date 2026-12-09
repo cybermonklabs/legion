@@ -160,7 +160,10 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 		return fmt.Errorf("open the corpus's template: %w", err)
 	}
 	defer database.Pool.Close()
-	name := database.Pool.Config().ConnConfig.Database
+	var name string
+	if testdbcost.Recording() {
+		name = database.Pool.Config().ConnConfig.Database
+	}
 	migrate := testdbcost.Start(t, "migrate", "api.buildPrioritiesReadCorpus", testdbcost.DB(name))
 	err = database.Migrate(ctx)
 	migrate.End(err)

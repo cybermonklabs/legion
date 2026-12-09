@@ -102,7 +102,11 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		func() error { _, err := store.Migrate(ctx); return err },
 		func() error {
 			const name = "20261205174728_release_cyber_policy_holds.up.sql"
-			return testdbcost.Migration(t, store.pool.Config().ConnConfig.Database, releaseHoldsVersion, name, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = store.pool.Config().ConnConfig.Database
+			}
+			return testdbcost.Migration(t, recordedDB, releaseHoldsVersion, name, func() error {
 				_, err := store.pool.Exec(ctx, migrationNamed(t, name))
 				return err
 			})

@@ -265,7 +265,11 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 		// No store reports a migration this check applies by its own code, so it is timed here
 		// (testdbcost.Migration); a non-transactional one goes through ExecNonTransactional, which
 		// reports it.
-		if err := testdbcost.Migration(nil, conn.Config().Database, int64(migration.Version), migration.Name, func() error {
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = conn.Config().Database
+		}
+		if err := testdbcost.Migration(nil, recordedDB, int64(migration.Version), migration.Name, func() error {
 			_, err := tx.Exec(ctx, migration.SQL)
 			return err
 		}); err != nil {
@@ -384,7 +388,11 @@ func CheckCensusNamesTheMigrationsItReads(ctx context.Context, conn *pgx.Conn, f
 				return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
 			}
 			// Timed as auditMigrationLocks times its own (testdbcost.Migration).
-			if err := testdbcost.Migration(nil, conn.Config().Database, int64(migration.Version), migration.Name, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = conn.Config().Database
+			}
+			if err := testdbcost.Migration(nil, recordedDB, int64(migration.Version), migration.Name, func() error {
 				_, err := tx.Exec(ctx, migration.SQL)
 				return err
 			}); err != nil {

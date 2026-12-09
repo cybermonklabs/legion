@@ -29,7 +29,11 @@ const carryMigration = "0037_pod_carry_launcher.up.sql"
 // runCarryMigration runs rewrite, the text of carryMigration, on svc's store, timed as the
 // migration it is (testdbcost.Migration): no store reports a migration a test runs by hand.
 func runCarryMigration(ctx context.Context, t *testing.T, svc *Service, rewrite []byte) error {
-	return testdbcost.Migration(t, svc.Store.Pool.Config().ConnConfig.Database, 37, carryMigration, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = svc.Store.Pool.Config().ConnConfig.Database
+	}
+	return testdbcost.Migration(t, recordedDB, 37, carryMigration, func() error {
 		_, err := svc.Store.Pool.Exec(ctx, string(rewrite))
 		return err
 	})

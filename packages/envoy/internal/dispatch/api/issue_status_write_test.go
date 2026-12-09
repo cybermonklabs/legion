@@ -666,7 +666,11 @@ func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRe
 	if err != nil {
 		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
 	}
-	err = testdbcost.Migration(t, database.Pool.Config().ConnConfig.Database, 20261207134734, eventWriteIDsDown, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = database.Pool.Config().ConnConfig.Database
+	}
+	err = testdbcost.Migration(t, recordedDB, 20261207134734, eventWriteIDsDown, func() error {
 		_, err := database.Pool.Exec(ctx, string(down))
 		return err
 	})

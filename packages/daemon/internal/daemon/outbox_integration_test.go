@@ -1016,7 +1016,11 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 	// (testdbcost.Migration).
 	const kindMigration = 20261102003600
 	name, migration := migrationSQL(t, kindMigration)
-	if err := testdbcost.Migration(t, pool.Config().ConnConfig.Database, kindMigration, name, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, kindMigration, name, func() error {
 		_, err := pool.Exec(ctx, migration)
 		return err
 	}); err != nil {

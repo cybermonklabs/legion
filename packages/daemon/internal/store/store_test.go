@@ -830,7 +830,10 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	template, empty := cloneSource(t, store, all, version)
-	span := testdbcost.Start(t, "migrate", "daemon.store.migrateThrough", testdbcost.DB(store.pool.Config().ConnConfig.Database))
+	span := testdbcost.Start(t, "migrate", "daemon.store.migrateThrough")
+	if span != nil {
+		span.Set(testdbcost.DB(store.pool.Config().ConnConfig.Database))
+	}
 	if template != "" {
 		err := cloneInto(t, store, empty, template)
 		span.End(err)

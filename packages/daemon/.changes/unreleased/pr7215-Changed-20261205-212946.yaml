@@ -9,6 +9,10 @@ body: |-
   The daemon's test helpers that create, drop or migrate a Postgres database, and a scratch Dispatch's first start in `internal/daemon`'s tests, each record a span through Envoy's `testdbcost`, which writes nothing unless `DATABASE_COST_DIR` or `RUNNER_TEMP` is set.
   Only a recorded first start captures when `GET /api/v1` answered 200 (`ready`).
   With recording off, the helper keeps no readiness time.
+  The store tests' `migrateThrough` span copies pool configuration for its database attribute only after `testdbcost.Start` returns a non-nil span, keeping the attribute with recording on and skipping that metadata lookup with recording off.
+  The updated direct `testdbcost.Migration` callers in the daemon's tests read the database name from pool or connection configuration only where `testdbcost.Recording()` is true.
+  Otherwise they pass an empty name.
+  They keep the attribute with recording on and skip that metadata lookup with recording off.
   `emptyStore` keeps admin-pool creation and cleanup registration before generating its random database suffix.
   The moved-at migration lookup follows `select now()` inside the same transaction.
 

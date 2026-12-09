@@ -47,7 +47,10 @@ var author = model.Actor{Kind: "user", ID: "alice"}
 // SeedProject writes project ACME, timed as a seed span of t's (testdbcost).
 func SeedProject(t testing.TB, database *store.Store) {
 	t.Helper()
-	seed := testdbcost.Start(t, "seed", "textversionstest.SeedProject", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	seed := testdbcost.Start(t, "seed", "textversionstest.SeedProject")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	_, err := database.Pool.Exec(t.Context(),
 		`insert into projects (key, name, default_assignee) values ($1, 'Acme', 'alice')`, Project)
 	seed.End(err)
@@ -60,7 +63,10 @@ func SeedProject(t testing.TB, database *store.Store) {
 // document (InsertIssue), timed as one seed span of t's (testdbcost).
 func SeedIssue(t testing.TB, database *store.Store) {
 	t.Helper()
-	seed := testdbcost.Start(t, "seed", "textversionstest.SeedIssue", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	seed := testdbcost.Start(t, "seed", "textversionstest.SeedIssue")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	SeedProject(t, database)
 	Commit(t, database, func(tx pgx.Tx) { InsertIssue(t, tx, 1, "Rotate the signing keys") })
 	seed.End(nil)
@@ -146,7 +152,10 @@ func OneEach(ids ...int64) []Written {
 // event with the versions it starts. The writing is timed as a seed span of t's (testdbcost).
 func WriteIssue(t testing.TB, database *store.Store, broker *events.Broker, n int) []Written {
 	t.Helper()
-	seed := testdbcost.Start(t, "seed", "textversionstest.WriteIssue", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	seed := testdbcost.Start(t, "seed", "textversionstest.WriteIssue")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	var written []Written
 	Commit(t, database, func(tx pgx.Tx) { written = writeIssue(t, tx, broker, n) })
 	seed.End(nil)

@@ -284,10 +284,14 @@ func Seed(t testing.TB, pool *store.Pool, spec Spec) Fixture {
 // Write writes the history spec names into pool's database and answers what it wrote. The
 // project's row is written where the project has none and kept where it has one, so the history
 // can join a project another history, or a person, made first. The writes are timed as one seed
-// span (testdbcost) of no test's: Write has no t, and Seed, which has one, calls it.
+// span (testdbcost) of no test's: Write has no t, and Seed, which has one, calls it. Only a
+// recording span copies the pool's configuration for its database attribute.
 func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	run := build(spec)
-	seed := testdbcost.Start(nil, "seed", "legiontest.Write", testdbcost.DB(pool.Config().ConnConfig.Database))
+	seed := testdbcost.Start(nil, "seed", "legiontest.Write")
+	if seed != nil {
+		seed.Set(testdbcost.DB(pool.Config().ConnConfig.Database))
+	}
 	err := run.write(ctx, pool)
 	seed.End(err)
 	if err != nil {
@@ -399,12 +403,21 @@ func SeedOneTree(t testing.TB, pool *store.Pool, now time.Time) Fixture {
 // parent link of each later root, and the `tree` observation of each later root the sampler saw,
 // which is a root that holds an observation already. The observation goes in as every insert into
 // legion_observations does, under the observations' lock (write).
+//
+// The update and transaction share one seed span, legiontest.joinTrees. SeedOneTree calls joinTrees
+// after Write's span ends. Only a recording span copies the pool's configuration for its database
+// attribute.
 func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
+	seed := testdbcost.Start(nil, "seed", "legiontest.joinTrees")
+	if seed != nil {
+		seed.Set(testdbcost.DB(pool.Config().ConnConfig.Database))
+	}
 	root, later := fixture.Roots[0], fixture.Roots[1:]
 	if _, err := pool.Exec(ctx, `update issues set parent_key = $1 where key = any($2)`, root, later); err != nil {
+		seed.End(err)
 		return fmt.Errorf("move the later roots under %s: %w", root, err)
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		legion.QueueLockObservations(batch)
 		store.QueueExec(batch, "write the tree of the later roots the sampler saw", `
@@ -416,6 +429,8 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 			legion.FieldTree, root, later)
 		return tx.SendBatch(ctx, batch).Close()
 	})
+	seed.End(err)
+	return err
 }
 
 // OneTreeCases is what WriteOneTreeCases wrote over SeedOneTree's history: the issue an event
@@ -439,8 +454,12 @@ type OneTreeCases struct {
 func WriteOneTreeCases(t testing.TB, pool *store.Pool, fixture Fixture) OneTreeCases {
 	t.Helper()
 	// The cases are rows a shared helper writes for its test, so they are a seed of their own
-	// (testdbcost), as Write's are.
-	seed := testdbcost.Start(t, "seed", "legiontest.WriteOneTreeCases", testdbcost.DB(pool.Config().ConnConfig.Database))
+	// (testdbcost), as Write's are. Only a recording span copies the pool's configuration for
+	// its database attribute.
+	seed := testdbcost.Start(t, "seed", "legiontest.WriteOneTreeCases")
+	if seed != nil {
+		seed.Set(testdbcost.DB(pool.Config().ConnConfig.Database))
+	}
 	cases, err := writeOneTreeCases(t.Context(), pool, fixture)
 	seed.End(err)
 	if err != nil {

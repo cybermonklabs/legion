@@ -21,7 +21,10 @@ import (
 // seedExec runs sql, a test's seed of the rows it plans over, on pool, timed as one seed span of
 // t's on the test's database (testdbcost), so the package's seed figure holds it.
 func seedExec(ctx context.Context, t *testing.T, pool *store.Pool, sql string, args ...any) error {
-	seed := testdbcost.Start(t, "seed", "legionfacts plans", testdbcost.DB(pool.Config().ConnConfig.Database))
+	seed := testdbcost.Start(t, "seed", "legionfacts plans")
+	if seed != nil {
+		seed.Set(testdbcost.DB(pool.Config().ConnConfig.Database))
+	}
 	_, err := pool.Exec(ctx, sql, args...)
 	seed.End(err)
 	return err

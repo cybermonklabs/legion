@@ -191,7 +191,11 @@ func applyOriginal(ctx context.Context, database *store.Store, original pgmigrat
 		return fmt.Errorf("begin original %s transaction: %w", original.Name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := testdbcost.Migration(nil, database.Pool.Config().ConnConfig.Database, int64(original.Version), original.Name, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = database.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(nil, recordedDB, int64(original.Version), original.Name, func() error {
 		_, err := tx.Exec(ctx, original.SQL)
 		return err
 	}); err != nil {

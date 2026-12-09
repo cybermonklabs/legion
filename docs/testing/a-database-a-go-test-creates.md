@@ -198,6 +198,17 @@ A binary that starts with the directory set writes an `open` line there before a
 Their `Database` and `Execer` interfaces expose no database name, so these spans have no database attribute and send no discovery SQL.
 `WriteProductionShape` calls the vector write without another span because its outer seed span already includes that work.
 
+`legiontest.joinTrees` records the existing `issues.parent_key` update and the full `legion_observations` transaction as one `seed` span with key `legiontest.joinTrees`.
+`SeedOneTree` calls it after the `legiontest.Write` span ends, so the two spans do not overlap.
+
+The seed spans in `deliverytest.Seed`, `openSmallCoverageCorpusOn`, `legionfacts.seedExec`, `legiontest.Write`, `legiontest.joinTrees`, `legiontest.WriteOneTreeCases` and `textversionstest`'s `SeedProject`, `SeedIssue`, `WriteIssue` and `WriteProductionShape` copy pool configuration for their `db` attribute only after `testdbcost.Start` returns a non-nil span.
+The same guard applies to `migrateThrough` in the daemon's and Dispatch's store tests and to `storetest.migrateWithThisTreeOn`.
+The updated direct `testdbcost.Migration` callers read a database name from a pool's or connection's configuration only where `testdbcost.Recording()` is true.
+Otherwise they pass an empty name.
+`buildPrioritiesReadCorpus` reads its one database name the same way and gives it to both its migrate and seed spans.
+With recording on, each span keeps its database attribute; with recording off, these metadata lookups do not call `Config`.
+The guards send no additional SQL and leave configuration reads needed for ordinary helper work unchanged.
+
 A create or drop span runs each statement it records through `(*testdbcost.Span).Statement`, which returns the statement's error unchanged.
 Each call adds one entry, in order, to the span's `attrs.statements` array: when the statement started (`stmt_start`) and, once it returned, its seconds (`stmt_seconds`), whether it succeeded (`created` in a create span, `dropped` in a drop span), and, where its error is a PostgreSQL error, its SQLSTATE and the server's source location (`sqlstate`, `pg_file`, `pg_line`, `pg_routine`), never the error's text.
 A retried drop records one entry for each attempt, so a reader counts a span's statements from its entries and never reads the helper's `attempts` attribute as a count.

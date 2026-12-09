@@ -101,7 +101,11 @@ func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
 		t.Fatalf("begin the seed's transaction: %v", err)
 	}
 	defer seed.Rollback(ctx)
-	if err := testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, 20261126040600, "20261126040600_refs_decisions_forms_seed.up.sql", func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, 20261126040600, "20261126040600_refs_decisions_forms_seed.up.sql", func() error {
 		_, err := seed.Exec(ctx, string(seedSQL))
 		return err
 	}); err != nil {

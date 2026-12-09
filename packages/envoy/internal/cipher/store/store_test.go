@@ -51,7 +51,11 @@ func applyMigrationFile(t *testing.T, tx pgx.Tx, file string) error {
 	}
 	digits, _, _ := strings.Cut(file, "_")
 	version, _ := strconv.ParseInt(digits, 10, 64)
-	return testdbcost.Migration(t, tx.Conn().Config().Database, version, file, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = tx.Conn().Config().Database
+	}
+	return testdbcost.Migration(t, recordedDB, version, file, func() error {
 		_, err := tx.Exec(context.Background(), string(sql))
 		return err
 	})
@@ -231,7 +235,11 @@ func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := testdbcost.Migration(t, tx.Conn().Config().Database, 5, "0005_credential_requests.up.sql", func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = tx.Conn().Config().Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, 5, "0005_credential_requests.up.sql", func() error {
 		_, err := tx.Exec(ctx, string(sql))
 		return err
 	}); err != nil {

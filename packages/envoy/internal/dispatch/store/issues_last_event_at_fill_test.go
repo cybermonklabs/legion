@@ -92,7 +92,11 @@ func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 	fillerPID := filler.PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
-		done <- testdbcost.Migration(t, filler.Config().Database, 20261125144002, newestEventFillMigration, func() error {
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = filler.Config().Database
+		}
+		done <- testdbcost.Migration(t, recordedDB, 20261125144002, newestEventFillMigration, func() error {
 			_, err := filler.Exec(ctx, string(fill))
 			return err
 		})

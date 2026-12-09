@@ -423,7 +423,11 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		t.Fatalf("begin the back-fill's transaction: %v", err)
 	}
 	defer open.Rollback(ctx)
-	if err := testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, int64(artifactReviewsCarriesVersionBackfillVersion),
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, int64(artifactReviewsCarriesVersionBackfillVersion),
 		"20261130181734_artifact_reviews_carries_version_backfill.up.sql", func() error {
 			_, err := open.Exec(ctx, backFill)
 			return err

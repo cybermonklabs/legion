@@ -1178,7 +1178,11 @@ func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
 		name := filepath.Base(migration)
 		digits, _, _ := strings.Cut(name, "_")
 		version, _ := strconv.ParseInt(digits, 10, 64)
-		if err := testdbcost.Migration(t, pool.Config().ConnConfig.Database, version, name, func() error {
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = pool.Config().ConnConfig.Database
+		}
+		if err := testdbcost.Migration(t, recordedDB, version, name, func() error {
 			_, err := pool.Exec(ctx, string(text))
 			return err
 		}); err != nil {

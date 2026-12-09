@@ -792,7 +792,11 @@ func TestExistingSignInsReadApproveFalseAfterTheMigration(t *testing.T) {
 		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			for len(migrations) > 0 && migrations[0].Version <= version {
 				m := migrations[0]
-				if err := testdbcost.Migration(t, conn.Config().Database, int64(m.Version), m.Name, func() error {
+				var recordedDB string
+				if testdbcost.Recording() {
+					recordedDB = conn.Config().Database
+				}
+				if err := testdbcost.Migration(t, recordedDB, int64(m.Version), m.Name, func() error {
 					_, err := tx.Exec(ctx, m.SQL)
 					return err
 				}); err != nil {

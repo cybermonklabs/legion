@@ -103,7 +103,11 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			// The rollback is a shipped migration's text the test runs itself, timed as the
 			// migration it is.
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				return testdbcost.Migration(t, database.Pool.Config().ConnConfig.Database, qmRevisionVersion, qmRevisionDownFile, func() error {
+				var recordedDB string
+				if testdbcost.Recording() {
+					recordedDB = database.Pool.Config().ConnConfig.Database
+				}
+				return testdbcost.Migration(t, recordedDB, qmRevisionVersion, qmRevisionDownFile, func() error {
 					_, err := tx.Exec(ctx, string(down))
 					return err
 				})

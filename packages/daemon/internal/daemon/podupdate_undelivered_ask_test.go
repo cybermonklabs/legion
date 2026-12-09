@@ -47,7 +47,11 @@ func (r *podUpdateRig) migrate(version int) {
 	}
 	for _, migration := range all {
 		if migration.Version == version {
-			if err := testdbcost.Migration(r.t, r.pool.Config().ConnConfig.Database, int64(migration.Version), migration.Name, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = r.pool.Config().ConnConfig.Database
+			}
+			if err := testdbcost.Migration(r.t, recordedDB, int64(migration.Version), migration.Name, func() error {
 				_, err := r.pool.Exec(r.ctx, migration.SQL)
 				return err
 			}); err != nil {

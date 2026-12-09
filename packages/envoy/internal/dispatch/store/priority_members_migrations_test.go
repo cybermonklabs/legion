@@ -154,7 +154,11 @@ func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first, last int, s
 		}
 		applied := make(chan error, 1)
 		go func() {
-			applied <- testdbcost.Migration(t, runner.Config().Database, migrationVersion(spec.file), spec.file, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = runner.Config().Database
+			}
+			applied <- testdbcost.Migration(t, recordedDB, migrationVersion(spec.file), spec.file, func() error {
 				_, err := tx.Exec(ctx, text)
 				return err
 			})

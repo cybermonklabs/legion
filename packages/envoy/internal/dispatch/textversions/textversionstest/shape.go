@@ -199,7 +199,10 @@ func WriteProductionShape(t testing.TB, database *store.Store, broker *events.Br
 		issues: make([]ShapeIssue, scale+1), prior: make([]string, scale+1), retitles: make([]int, scale+1)}
 	w.large, w.small = corpus.split(rng)
 
-	seed := testdbcost.Start(t, "seed", "textversionstest.WriteProductionShape", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	seed := testdbcost.Start(t, "seed", "textversionstest.WriteProductionShape")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	rounds := 0
 	for _, steps := range plan.steps {
 		rounds = max(rounds, len(steps))

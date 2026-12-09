@@ -1239,7 +1239,10 @@ func assertDatabaseObjectsAbsent(t *testing.T, ctx context.Context, pool *Pool, 
 // database has not recorded, timed as a migrate span of t's on the store's database.
 func migrateThrough(t *testing.T, store *Store, maxVersion int) {
 	t.Helper()
-	span := testdbcost.Start(t, "migrate", "store.migrateThrough", testdbcost.DB(store.Pool.Config().ConnConfig.Database))
+	span := testdbcost.Start(t, "migrate", "store.migrateThrough")
+	if span != nil {
+		span.Set(testdbcost.DB(store.Pool.Config().ConnConfig.Database))
+	}
 	migrateAbove(t, store, 0, maxVersion)
 	span.End(nil)
 }
@@ -2294,7 +2297,11 @@ func applyMigrationFile(t *testing.T, store *Store, name string) {
 		t.Fatalf("begin %s: %v", name, err)
 	}
 	defer tx.Rollback(ctx)
-	if err := testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, migrationVersion(name), name, func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, migrationVersion(name), name, func() error {
 		_, err := tx.Exec(ctx, string(statements))
 		return err
 	}); err != nil {

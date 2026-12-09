@@ -79,7 +79,11 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 
 	// The restatement is a shipped migration's text the test runs itself, timed as the migration
 	// it is.
-	if err := testdbcost.Migration(t, store.Pool.Config().ConnConfig.Database, migrationVersion(storeClassRestatement), storeClassRestatement+".up.sql", func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, migrationVersion(storeClassRestatement), storeClassRestatement+".up.sql", func() error {
 		_, err := tx.Exec(ctx, string(storeClassView))
 		return err
 	}); err != nil {
@@ -181,7 +185,11 @@ func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing
 	defer tx.Rollback(ctx)
 	// The restatement is a shipped migration's text the test runs itself, timed as the migration
 	// it is.
-	if err := testdbcost.Migration(t, fromEmpty.Pool.Config().ConnConfig.Database, migrationVersion(lastRestatement), lastRestatement+".up.sql", func() error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = fromEmpty.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, migrationVersion(lastRestatement), lastRestatement+".up.sql", func() error {
 		_, err := tx.Exec(ctx, string(lastView))
 		return err
 	}); err != nil {

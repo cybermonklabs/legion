@@ -174,7 +174,10 @@ func migrateWithThisTreeOn(databaseURL string, c clock.Clock) error {
 		if c != nil {
 			store.SetLockingClockForTest(database, c)
 		}
-		span := testdbcost.Start(nil, "migrate", "storetest.migrateWithThisTree", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+		span := testdbcost.Start(nil, "migrate", "storetest.migrateWithThisTree")
+		if span != nil {
+			span.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+		}
 		defer func() { span.End(err) }()
 		return migrateOver(ctx, database, store.Migrations())
 	})

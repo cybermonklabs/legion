@@ -970,7 +970,11 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 				t.Fatalf("read the migration transaction's own time: %v", err)
 			}
 			name, migration := movedAtMigration(t)
-			if err := testdbcost.Migration(t, tx.Conn().Config().Database, movedAtVersion, name, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = tx.Conn().Config().Database
+			}
+			if err := testdbcost.Migration(t, recordedDB, movedAtVersion, name, func() error {
 				_, err := tx.Exec(ctx, migration)
 				return err
 			}); err != nil {

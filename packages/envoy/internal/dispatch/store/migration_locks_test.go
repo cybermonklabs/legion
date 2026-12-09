@@ -305,7 +305,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			}
 			// Each migration is a shipped migration's text the test runs itself, timed as the
 			// migration it is, in the transaction whose locks it then reads.
-			if err := testdbcost.Migration(t, runnerConn.Config().Database, int64(m.Version), m.Name, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = runnerConn.Config().Database
+			}
+			if err := testdbcost.Migration(t, recordedDB, int64(m.Version), m.Name, func() error {
 				_, err := tx.Exec(ctx, m.SQL)
 				return err
 			}); err != nil {
@@ -362,7 +366,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 		done := make(chan error, 1)
 		go func() {
-			done <- testdbcost.Migration(t, runnerConn.Config().Database, int64(m.Version), m.Name, func() error {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = runnerConn.Config().Database
+			}
+			done <- testdbcost.Migration(t, recordedDB, int64(m.Version), m.Name, func() error {
 				_, execErr := runnerConn.Exec(ctx, m.SQL)
 				return execErr
 			})
