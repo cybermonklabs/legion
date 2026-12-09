@@ -29,13 +29,13 @@ const PoolImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7d7a27d9e90985cab5cf42
 // (.github/ci-images.yaml, its postgres-3950ad7c row), the server the session-client container tests
 // start with docker, directly and behind PoolImage. 16.4 is the first 16 release with
 // restrict_nonsystem_relation_kind, which every transaction of the session client sets, so it stays
-// at 16.4 or later. CI's daemon-go leg 2 pulls it before those tests run
+// at 16.4 or later. Every plain daemon-go share pulls it before those tests run
 // (.github/actions/pull-test-images reads this constant).
 const Postgres16Image = "ghcr.io/cybermonklabs/legion/ci@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f"
 
 // Postgres18Image is the already mirrored PostgreSQL 18.6 pgvector image. The owned opening
-// and left-setting fixtures run initdb themselves and preload no extension. CI's daemon-go leg 2
-// pulls it before those tests run (.github/actions/pull-test-images reads this constant, as it
+// and left-setting fixtures run initdb themselves and preload no extension. Every plain daemon-go
+// share pulls it before those tests run (.github/actions/pull-test-images reads this constant, as it
 // reads PoolImage and Postgres16Image).
 const Postgres18Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
 
