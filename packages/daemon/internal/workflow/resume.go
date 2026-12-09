@@ -20,7 +20,8 @@ import (
 // pull request already merged is one a release before left there, and the merge will never come
 // again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
 // where its close waits for the issues beneath it and its checks, and no running child is
-// suspended under a mass of lingers. Each issue in verifying is then read again and judged.
+// suspended under a mass of lingers. The sweep then reads and judges verifying issues and
+// each open next change that is not parked (checksJudged).
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
@@ -307,9 +308,9 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // pull requests (record.PullRequest.MergedIntoIssueBase). Then it reads again, completes the merge
 // snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete) from
 // its merged row (completeSnapshotFromRow), since a release before could enter verifying with
-// none, and judges each issue that stands in verifying (judgeEachVerifying): a read whose row a
-// restart stopped runs again as the durable row it is, and one queued where none stands answers a
-// read the release before never made. The read the boot asks of an issue whose snapshot its row
+// none, and recovers eligible close and open-change judgments (judgeEachVerifying). A read whose
+// row a restart stopped runs again as the durable row it is. Recovery queues a read where none
+// waits and makes a waiting one due now. The read the boot asks of an issue whose snapshot its row
 // could not complete fills the fields that row lacks from GitHub (daemon's closeRead). Nothing is
 // told again of a wait that stood in verifying before the boot.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {

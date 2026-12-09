@@ -1043,23 +1043,29 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)})
 }
 
-// judgeEachVerifying reads again and judges the close of each live issue of the project in
-// verifying: the backstop of every event that judges a close (D15), on the controller's tick and at
-// the boot. A read is queued only where none stands.
+// judgeEachVerifying recovers close judgments and eligible open changes on the controller's
+// tick and at boot. Parked changes are excluded by checksJudged. The read is queued or made due
+// now before the stored read is judged under the existing freshness rules.
 func (e *Engine) judgeEachVerifying(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	for _, listed := range issues {
-		if listed.Phase != phase.Verifying {
+		if !checksJudged(listed) {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
 		if err != nil {
 			return err
 		}
-		if issue == nil || issue.Phase != phase.Verifying {
+		if issue == nil || !checksJudged(*issue) {
 			continue
 		}
 		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 			return err
+		}
+		if issue.Phase != phase.Verifying {
+			if err := e.judgeOpenChange(ctx, tx, *issue, nil); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := e.judgeClose(ctx, tx, *issue); err != nil {
 			return err

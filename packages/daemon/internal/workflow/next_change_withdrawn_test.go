@@ -52,6 +52,10 @@ func (r *waitRig) readOfAnotherMerge() {
 // and a read queued before the park judges nothing when it lands (judgeOpenChange). Without that
 // guard the change ends over the park: the issue moves to verifying, a write of testing is queued
 // over the person's backlog, and the next passing read fails its fact.
+// Tick and boot recovery also cover a held/task-stopped change whose last reason was already
+// withdrawn, with no queued or countable read. Only a read recovery queues can answer. A stale
+// answer reaches the existing backoff before a fresh one ends the change and marks its stopped
+// task done. Another open reason preserves the hold. Parked changes stay parked through both entries.
 func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -136,6 +140,184 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 					changeGeneration, after, got.HoldsStart(queued), queuedStarts, waitRoot)
 			}
 		})
+	}
+
+	for _, entry := range []struct {
+		name string
+		fact intake.Fact
+	}{
+		{name: "tick", fact: intake.ControllerTick{}},
+		{name: "boot", fact: intake.DaemonBooted{Boot: 1}},
+	} {
+		for _, tc := range []struct {
+			name        string
+			otherReason bool
+			parked      bool
+		}{
+			{name: "already withdrawn held change"},
+			{name: "held change with another open reason", otherReason: true},
+			{name: "already withdrawn parked change", parked: true},
+		} {
+			t.Run(entry.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newWaitRig(t, "")
+				mergedRoot(t, rig)
+				defects := []int64{rig.seedDefect(waitRoot, "The page is blank after a save.")}
+				if tc.otherReason {
+					defects = append(defects, rig.seedDefect(waitRoot, "The save button stays disabled."))
+				}
+				rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+				rig.started(waitRoot, changeGeneration, 1)
+				queued := changeInImplementing(t, rig)
+				if tc.parked {
+					open := rig.issue(waitRoot)
+					rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: open.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog", Title: open.Title,
+						Rank: open.Rank, ResolvedRepo: waitRepo, ClaimKnown: true, PersonActor: "a-person"})
+				} else {
+					mustTake(t, "stop the change's task", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
+				}
+				rig.withdraw(waitRoot, defects[0], "same as the merged fix")
+				// Recovery begins after the withdrawal committed, with no read left to run.
+				// The stored read belongs to the preceding generation, not this change.
+				rig.ranOut(waitRoot, "close_read")
+				readsQueued(t, rig, 0)
+				var currentReads int
+				if err := rig.pool.QueryRow(t.Context(), "select count(*) from close_reads where issue = $1 and generation = $2",
+					waitRoot, changeGeneration).Scan(&currentReads); err != nil {
+					t.Fatalf("read the change's stored check reads: %v", err)
+				}
+				if currentReads != 0 {
+					t.Fatalf("the current generation has %d stored check reads before recovery, want none", currentReads)
+				}
+				before := rig.issue(waitRoot)
+				taskBefore := taskOf(t, rig.pool, rig.engine, waitRoot)
+				if before.Generation != changeGeneration || before.NextChange != changeGeneration || before.NextChanges != 1 || before.NextChangeFollows != waitRootNumber {
+					t.Fatalf("the change before recovery = %+v, want change %d following pull request %d", before, changeGeneration, waitRootNumber)
+				}
+				var newPullRequests int
+				if err := rig.pool.QueryRow(t.Context(), `select count(*) from pull_requests where issue = $1 and (state <> 'merged' or number <> $2)`,
+					waitRoot, waitRootNumber).Scan(&newPullRequests); err != nil {
+					t.Fatalf("read the change's pull requests: %v", err)
+				}
+				if newPullRequests != 0 {
+					t.Fatalf("the change opened %d pull requests before recovery, want none", newPullRequests)
+				}
+				if rows := rig.defectRows(waitRoot); len(rows) != len(defects) || !rows[0].withdrawn || rows[0].carriedBy != changeGeneration {
+					t.Fatalf("the defects before recovery = %+v, want the first already withdrawn and carried by change %d", rows, changeGeneration)
+				}
+				held := func(when string) {
+					t.Helper()
+					got := rig.issue(waitRoot)
+					if got.Phase != phase.Held || got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != before.NextChanges ||
+						got.Hold == nil || got.Hold.From != phase.Implementing || got.Hold.Reason != record.HoldTaskStopped {
+						t.Fatalf("%s %s stands in %s at generation %d with change %d and hold %+v, want the same change held for its stopped task",
+							waitRoot, when, got.Phase, got.Generation, got.NextChange, got.Hold)
+					}
+					if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.State != record.TaskStopped || task.StoppedReason != stopsBy ||
+						task.Task != taskBefore.Task || task.PlanVersion != taskBefore.PlanVersion || task.Place != taskBefore.Place || task.Counts.Pass != taskBefore.Counts.Pass {
+						t.Fatalf("the task %s = %+v, want the same stopped task at its original place and pass", when, task)
+					}
+				}
+				if !tc.parked {
+					held("before recovery")
+				} else if before.Phase != phase.Done || before.Status != "backlog" {
+					t.Fatalf("the change before recovery stands in %s with %s, want done with backlog", before.Phase, before.Status)
+				}
+				mark := lastOutboxID(t, rig.pool)
+
+				mustTake(t, "recover the already withdrawn change", rig.fact(entry.fact))
+
+				if tc.parked {
+					readsQueued(t, rig, 0)
+					if writes := rowsSince(t, rig.pool, waitRoot, string(record.OutboxKindDispatchStatus), mark); len(writes) != 0 {
+						t.Fatalf("the parked change's recovery queued status writes %+v, want none", writes)
+					}
+					if got := rig.issue(waitRoot); got.Phase != phase.Done || got.Status != "backlog" || got.Generation != before.Generation ||
+						got.NextChange != before.NextChange || got.NextChanges != before.NextChanges {
+						t.Fatalf("the parked change after recovery = %+v, want it unchanged at done with backlog", got)
+					}
+					if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.Task != taskBefore.Task || task.State != taskBefore.State ||
+						task.Place != taskBefore.Place || task.Counts.Pass != taskBefore.Counts.Pass || task.StoppedReason != taskBefore.StoppedReason {
+						t.Fatalf("the parked change's task after recovery = %+v, want it unchanged from %+v", task, taskBefore)
+					}
+					for _, request := range supervisesSince(t, rig.pool, waitRoot, mark) {
+						if request.Op == "start" {
+							t.Fatalf("the parked change's recovery queued a worker start %+v, want none", request)
+						}
+					}
+					return
+				}
+				held("after recovery, before any read result")
+				reads := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+				if len(reads) != 1 || reads[0].nextAt.After(rig.now) || reads[0].id <= mark {
+					t.Fatalf("recovery queued close_read rows %+v, want exactly one new row due now before any read result", reads)
+				}
+				read := reads[0]
+				for _, merge := range []string{waitLaterMerge, waitRootMerge} {
+					if merge == waitRootMerge {
+						retry := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+						if len(retry) != 1 || retry[0].id <= read.id || !retry[0].nextAt.After(rig.now) {
+							t.Fatalf("the stale read queued retries %+v, want one new close_read row on the backoff", retry)
+						}
+						read = retry[0]
+						rig.now = read.nextAt
+					}
+					row := record.OutboxRow{ID: read.id, Kind: record.OutboxKindCloseRead, Issue: waitRoot, Payload: read.payload}
+					payload, err := record.DecodeOutboxPayload(row)
+					if err != nil {
+						t.Fatalf("decode recovery read %d: %v", row.ID, err)
+					}
+					if asked, ok := payload.(record.CloseRead); !ok || asked.Generation != changeGeneration {
+						t.Fatalf("recovery read %d carries %+v, want a read queued for generation %d", row.ID, payload, changeGeneration)
+					}
+					// Capture the row's issue and its live generation when the read starts,
+					// as the close_read executor does. A successful stale answer finishes
+					// that row, and the change's judge queues the retry on its backoff.
+					reading := rig.issue(row.Issue)
+					answer := answerOf(row.Issue, nil, passing("c-after", merge))
+					readAt := rig.now
+					rig.ranOut(row.Issue, string(row.Kind))
+					mustTake(t, "apply the queued recovery read", rig.fact(intake.CloseChecksRead{
+						Issue: row.Issue, Generation: reading.Generation, ReadAt: readAt, Answer: &answer,
+					}))
+					if merge == waitLaterMerge {
+						held("after the stale recovery read")
+					}
+				}
+
+				got := rig.issue(waitRoot)
+				if tc.otherReason {
+					held("after the fresh recovery read with another reason open")
+					if rows := rig.defectRows(waitRoot); len(rows) != 2 || !rows[0].withdrawn || rows[1].withdrawn || rows[1].merged || rows[1].carriedBy != changeGeneration {
+						t.Fatalf("the defects after recovery = %+v, want the second still open and carried by change %d", rows, changeGeneration)
+					}
+				} else {
+					if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != changeGeneration || got.NextChange != 0 ||
+						got.NextChanges != before.NextChanges || got.Hold != nil || got.Awaiting != nil || got.ChildrenWait != nil {
+						t.Fatalf("the change after its fresh recovery read = %+v, want verifying at generation %d with no open change or hold", got, changeGeneration)
+					}
+					if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.State != record.TaskDone || task.StoppedReason != "" ||
+						task.Task != taskBefore.Task || task.PlanVersion != taskBefore.PlanVersion || task.Place != taskBefore.Place || task.Counts.Pass != taskBefore.Counts.Pass {
+						t.Fatalf("the recovered task = %+v, want the original stopped task done without a restart", task)
+					}
+					// Old rows may remain, but neither the outbox nor delivery may start them.
+					if got.HoldsStart(queued) || record.PhaseHolds(&got, queued.Phase, queued.Generation) {
+						t.Fatalf("the ended change still holds its queued task %+v", queued)
+					}
+					for _, request := range superviseRowsOf(t, rig.pool, waitRoot, "start") {
+						if request.Generation == changeGeneration && request.Task != "" &&
+							(got.HoldsStart(request) || record.PhaseHolds(&got, request.Phase, request.Generation)) {
+							t.Fatalf("the ended change still holds executable or deliverable work %+v", request)
+						}
+					}
+				}
+				for _, request := range supervisesSince(t, rig.pool, waitRoot, mark) {
+					if request.Op == "start" {
+						t.Fatalf("recovery queued a worker start %+v, want no restart or task of the ended change", request)
+					}
+				}
+			})
+		}
 	}
 }
 
