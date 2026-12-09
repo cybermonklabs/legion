@@ -10,7 +10,9 @@ Checker tools come from the native graph; mise installs only the independent ins
 The native graph supplies these programs as data of both carriers:
 
 - `//tools/citoolsproof:citoolsproof_workflow_test`, through `CI_TOOLS_WORKFLOW_TEST`.
+
 - `//tools/citoolsproof/cmd/origin`, through `CI_TOOLS_ORIGIN`.
+
 - `//tools/models/cmd/models`, through `CI_TOOLS_MODELS`.
 
 The carriers declare `tools = ["mise", "conftest"]` through `harness_test` and `tool_attributes`.
@@ -26,7 +28,7 @@ The small `reading` invocation helper requires an exact discovered top-level nam
 It passes the actual case, outcome, process status, start/end marks and captured step log.
 Go testing owns assertions, subtests and results.
 An unmatched selection fails before execution.
-The case tables in `workflow_x86_test.go` and `workflow_arm_readings_test.go` describe required readings, not a second scheduler or verdict cache.
+The job tables in `workflow_x86_test.go` and `workflow_arm_readings_test.go` hold each architecture's install cases and the rows its stage does not fetch, not a second scheduler or verdict cache.
 An omitted reading supplies no execution evidence.
 There is no permanent source-echo test or replacement verb interface.
 
@@ -165,7 +167,9 @@ The final-state reader still continues to later tools after an earlier failure.
 On success and failure, the exit trap copies only these surviving work files when present:
 
 - `inventory.json`, `rows.json`, `payload/payload.json` metadata, `records.jsonl`, `cases.jsonl`, `receipts.jsonl`, `origin.jsonl`, `fault.log`, `curl.log` and `mark.json`;
+
 - `subject-config/mise.toml`, `subject-config/mise.lock`, their `mise.toml.before` and `mise.lock.before` copies, and the three subjects' small `mise-install/<row>` path files;
+
 - `origin.ready.json`, `origin.pid`, `origin.stderr`, `fault.pid`, `fault.port`, `corrupt`, `single-corrupt`, `cached.json` and `hidden-oci-clients/moved`.
 
 The trap also retains `step-maps.bash`, a declaration dump of all six existing `STEP_*` maps.

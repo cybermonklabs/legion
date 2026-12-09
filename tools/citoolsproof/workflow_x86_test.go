@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,30 +60,7 @@ func x86Job() *wfJob {
 		"fallback-java-models": wfModelInstall(true, "ghcr-mirror"),
 		"cold-oras":            {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: mise("oras")},
 	}
-	cases := []wfCaseID{{"TestStagePayload", "stage"}, {"TestCurlStandIn", "host-only"}}
-	add := func(test string, ids ...string) {
-		for _, id := range ids {
-			cases = append(cases, wfCaseID{test, id})
-		}
-	}
-	add("TestSingleSourceInstall", "healthy-gitleaks", "gitleaks-checksum")
-	add("TestBaselineBun", "healthy-baseline-bun")
-	add("TestModelAssignments", "healthy-models", "healthy-java-models", "fallback-models", "fallback-java-models")
-	add("TestMiseSeedLocation", "jj-primary")
-	add("TestInstalledTool", "healthy-omp", "healthy-mise-rows", "head-crane", "head-changie", "head-jj", "head-bun", "head-elan", "head-uv", "docker-plugin", "head-pulumi", "head-helm", "head-bazel", "head-omp", "head-mise-rows", "cold-oras")
-	add("TestFaultAssociation", "probe-nowhere", "probe-cold-oras")
-	add("TestNowhereInstalls", x86Nowhere["nowhere-baseline"]...)
-	add("TestNowhereInstalls", x86Nowhere["nowhere-mise-rows"]...)
-	add("TestModelConsumers", "consumers")
-	add("TestModelConcurrentPublication", "concurrent")
-	add("TestChangedInstalledBun", "bun-primary")
-	for _, corruption := range x86Corruptions {
-		add("TestCorruptInstall", corruption.Name)
-	}
-	add("TestFinalInstalledTools", "after-the-refusals")
-	add("TestOCIClientLifecycle", "hide", "restore")
-	add("TestSourceRefusal", "cold-oras")
-	return &wfJob{Installs: installs, Cases: cases, Unstaged: []string{"bazel-remote"}}
+	return &wfJob{Installs: installs, Unstaged: []string{"bazel-remote"}}
 }
 
 // ---------------------------------------------------------------- single-source installs
@@ -469,9 +447,10 @@ func TestCorruptInstall(t *testing.T) {
 }
 
 // x86CachedEvidence holds a cached case to the changed object the reading before its action
-// established, and to no alternate: the origin served this row nothing in this window. The
-// seeded jj must still be the changed bytes, since a download in its place would have installed,
-// and mise must be in place, since a failure before mise read the seed refused nothing.
+// established, and to no alternate: the origin served this row nothing in this window, which only
+// the origin's own log can show. The seeded jj must still be the changed bytes, since a download
+// in its place would have installed, and mise must be in place, since a failure before mise read
+// the seed refused nothing.
 func x86CachedEvidence(t *testing.T, r *wfReading, c x86Corruption) x86Cached {
 	var cached x86Cached
 	file := filepath.Join(r.dir, "cached.json")
@@ -490,6 +469,9 @@ func x86CachedEvidence(t *testing.T, r *wfReading, c x86Corruption) x86Cached {
 	if !established {
 		t.Errorf("no changed cached object established for %s by the reading right before its action (%s; the last reading was %s %s)", c.Name, bytes.TrimSpace(data), r.mark.Test, r.mark.ID)
 		return x86Cached{}
+	}
+	if !r.originLogged {
+		t.Errorf("no origin log at %s when this reading began, so nothing shows that the origin served %s nothing after the cached bytes were refused", filepath.Join(r.dir, "origin.jsonl"), c.Row)
 	}
 	for _, record := range r.origin {
 		if record.Row == c.Row && record.Method == "GET" {
@@ -510,7 +492,8 @@ func x86CachedEvidence(t *testing.T, r *wfReading, c x86Corruption) x86Cached {
 // x86FinalState is what a refused install must leave: no Bun at all for the Bun cases, mise
 // holding exactly the head's tools put back before this row and none from this row on, no jj
 // written for the seeded case, and for every other row each object the job recorded for it still
-// its pinned bytes or gone.
+// its pinned bytes or gone. Each install case of this job that leaves an object of the row ran
+// and was read before the refusals, so its successful record must be there to hold.
 func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Inventory, refused string) {
 	// These snapshots contain filesystem facts, including read errors, not refusal verdicts.
 	home, _ := os.UserHomeDir()
@@ -546,7 +529,8 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 		}
 		return
 	}
-	file, err := os.Open(filepath.Join(r.dir, "records.jsonl"))
+	recorded := filepath.Join(r.dir, "records.jsonl")
+	file, err := os.Open(recorded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,6 +551,33 @@ func x86FinalState(t *testing.T, r *wfReading, c x86Corruption, inventory Invent
 		if err != nil || digest != record.PinnedDigest {
 			t.Errorf("%s, which %s installed, holds sha256 %s (%v) after the refusal, not its pinned %s", record.InstalledPath, record.Case, digest, err, record.PinnedDigest)
 		}
+	}
+	// Without the record of each install case of this row, the loop above reads nothing of what
+	// the refusal left, and an empty records.jsonl would read as the required final state.
+	// TestModelAssignments cases name their objects through the model footprint rather than
+	// Objects; of their rows only Conftest has a corrupted-payload case, a subject read above.
+	job := wfThisJob(t, r.machine)
+	expected := 0
+	for _, id := range slices.Sorted(maps.Keys(job.Installs)) {
+		install := job.Installs[id]
+		if install.Objects == nil {
+			continue
+		}
+		for _, object := range install.Objects(inventory, r.machine) {
+			if object.Row != c.Row {
+				continue
+			}
+			expected++
+			tuple := Tuple{c.Row, r.machine, object.Caller}
+			if !slices.ContainsFunc(records, func(o Observation) bool {
+				return o.Case == id && o.Tuple() == tuple && o.SourceReceipt.Source == install.Source && o.ExitStatus == 0
+			}) {
+				t.Errorf("%s holds no successful record of %s from install case %s (caller %s, source %s), so nothing shows what the refusal %s left of it", recorded, c.Row, id, object.Caller, install.Source, c.Name)
+			}
+		}
+	}
+	if expected == 0 {
+		t.Errorf("no install case of the %s job leaves an object of %s, so %s holds no record the refusal %s can be read against", r.machine, c.Row, recorded, c.Name)
 	}
 }
 
@@ -664,8 +675,9 @@ func TestNowhereInstalls(t *testing.T) {
 
 // TestFinalInstalledTools reads what the runner holds after the retained refusals. Each tool
 // still answers its pinned version through a version process whose status is read apart from
-// its output, jj is its row's bytes, jv still applies a schema, and neither the refused bun nor
-// its bunx remains. Every failure is collected and every later tool is still read.
+// its output, jj is its row's bytes, each installer subject is still the member its row pins,
+// jv still applies a schema, and neither the refused bun nor its bunx remains. Every failure is
+// collected and every later tool is still read.
 func TestFinalInstalledTools(t *testing.T) {
 	t.Run("installed", func(t *testing.T) {
 		r := wfBegin(t)
@@ -717,8 +729,18 @@ func x86FinalInstalledTools(r *wfReading, tree *PayloadTree, inventory Inventory
 	}
 	helm, err := exec.LookPath("helm")
 	read("helm", "helm", helm, err, []string{"version", "--short"}, "")
+	// Each installer subject (Conftest, ORAS and jv) must still be the member its row's verified
+	// archive pins, compared as its install reading compares it. jv's schema reading stands in for
+	// a version answer and adds to that comparison; it does not replace it.
 	for _, object := range wfMiseRows(inventory, r.machine) {
 		path, err := r.miseInstalled(object.Row)
+		pinned := ""
+		if err == nil {
+			var pinErr error
+			if pinned, pinErr = wfPinnedDigest(tree, wfPayloadRow(t, tree, object.Row), path, object.Member); pinErr != nil {
+				problems = append(problems, fmt.Errorf("%s: %w", object.Row, pinErr))
+			}
+		}
 		if object.Check != nil {
 			x86PathEvidence(t, "final-"+object.Row, path)
 			if err != nil {
@@ -728,7 +750,7 @@ func x86FinalInstalledTools(r *wfReading, tree *PayloadTree, inventory Inventory
 			}
 			continue
 		}
-		read(object.Row, object.Row, path, err, object.Version, "")
+		read(object.Row, object.Row, path, err, object.Version, pinned)
 	}
 	states, err := ReadFinalInstalledState(tools, []string{filepath.Join(home, ".bun/bin/bun"), filepath.Join(home, ".bun/bin/bunx")})
 	return states, errors.Join(append(problems, err)...)

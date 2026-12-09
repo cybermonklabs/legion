@@ -60,22 +60,7 @@ func armJob() *wfJob {
 			installs[source.prefix+"-"+name] = wfInstall{Test: "TestInstalledTool", Source: source.source, Objects: armObjects(object)}
 		}
 	}
-	cases := []wfCaseID{{"TestStagePayload", "stage"}, {"TestCurlStandIn", "host-only"}}
-	add := func(test string, ids ...string) {
-		for _, id := range ids {
-			cases = append(cases, wfCaseID{test, id})
-		}
-	}
-	add("TestModelAssignments", "healthy-models", "healthy-java-models", "fallback-models", "fallback-java-models")
-	add("TestArmBaselineReading", "healthy-bun", "healthy-jj")
-	add("TestInstalledTool", "healthy-crane", "healthy-changie", "healthy-elan", "healthy-bazel", "healthy-mise-rows",
-		"fallback-bun", "fallback-crane", "fallback-changie", "fallback-jj", "fallback-elan", "fallback-bazel", "fallback-mise-rows", "cold-oras")
-	add("TestFaultAssociation", "probe-bun", "probe-crane", "probe-changie", "probe-jj", "probe-elan", "probe-bazel", "probe-mise-rows", "probe-cold-oras")
-	add("TestOCIClientLifecycle", "hide", "restore")
-	add("TestSourceRefusal", "fallback-crane", "fallback-changie", "fallback-jj", "fallback-elan", "fallback-bazel", "fallback-mise-rows", "cold-oras")
-	add("TestModelConsumers", "consumers")
-	add("TestModelConcurrentPublication", "concurrent")
-	return &wfJob{Installs: installs, Cases: cases, Unstaged: []string{"bazel-remote-aarch64", "uv-aarch64", "pulumi-cli-aarch64", "pulumi-docker-aarch64", "helm-aarch64"}}
+	return &wfJob{Installs: installs, Unstaged: []string{"bazel-remote-aarch64", "uv-aarch64", "pulumi-cli-aarch64", "pulumi-docker-aarch64", "helm-aarch64"}}
 }
 
 // TestArmBaselineReading reads the healthy upstream Bun and mise/jj installs whose real

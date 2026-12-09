@@ -65,7 +65,9 @@ func procRun(t testing.TB, spec procSpec) procResult {
 	defer stderr.Close()
 	cmd := exec.Command(spec.Args[0], spec.Args[1:]...)
 	cmd.Dir = spec.Dir
-	cmd.Env = append([]string(nil), spec.Env...)
+	// A non-nil Env, even an empty one, is the child's whole environment: os/exec gives a nil Env
+	// this process's environment instead.
+	cmd.Env = append([]string{}, spec.Env...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = spec.Files
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

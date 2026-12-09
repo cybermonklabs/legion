@@ -316,20 +316,23 @@ type wfProxyLine struct {
 // wfReading is one reading of a job: the case it is about and the window of requests since the
 // last reading ended. Its cleanup writes the next mark and, when the test passed, its case record.
 // A setup or cleanup step between an install and its reading sets keep, and leaves the mark.
+// originLogged says the origin's log existed when the reading began; a claim that the origin
+// served nothing needs it, since a log the origin never wrote holds no request either.
 type wfReading struct {
-	t        *testing.T
-	dir      string
-	root     string
-	id       string
-	machine  string
-	mark     wfMark
-	window   ObservationWindow
-	origin   []OriginRecord
-	proxy    []wfProxyLine
-	receipts []SourceReceipt
-	outcome  string
-	probed   bool
-	keep     bool
+	t            *testing.T
+	dir          string
+	root         string
+	id           string
+	machine      string
+	mark         wfMark
+	window       ObservationWindow
+	origin       []OriginRecord
+	originLogged bool
+	proxy        []wfProxyLine
+	receipts     []SourceReceipt
+	outcome      string
+	probed       bool
+	keep         bool
 }
 
 // wfCaseRecord is the domain record a passed reading writes: which case ran, on which machine,
@@ -380,7 +383,7 @@ func wfBeginCase(t *testing.T, id string) *wfReading {
 		r.window.StartedAt = started
 	}
 	wfEvidenceJSON(t, "window.input.json", r.window)
-	r.origin = wfOriginRecords(t, filepath.Join(dir, "origin.jsonl"), r.mark.Origin, r.window)
+	r.origin, r.originLogged = wfOriginRecords(t, filepath.Join(dir, "origin.jsonl"), r.mark.Origin, r.window)
 	r.proxy = wfProxyLines(t, filepath.Join(dir, "fault.log"), r.mark.Fault)
 	t.Cleanup(r.finish)
 	return r
@@ -430,12 +433,15 @@ func (r *wfReading) finish() {
 	}
 }
 
-// wfOriginRecords reads the origin's records written after offset and inside the window.
-func wfOriginRecords(t testing.TB, path string, offset int64, window ObservationWindow) []OriginRecord {
+// wfOriginRecords reads the origin's records written after offset and inside the window, and
+// whether its log exists. The origin creates its log before it reports ready, so once it has
+// started a missing log does not mean it served nothing: a reading that claims the origin served
+// nothing fails without the log, while a reading that needs no origin record may begin without it.
+func wfOriginRecords(t testing.TB, path string, offset int64, window ObservationWindow) ([]OriginRecord, bool) {
 	t.Helper()
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, false
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -450,7 +456,7 @@ func wfOriginRecords(t testing.TB, path string, offset int64, window Observation
 	for {
 		var record OriginRecord
 		if err := decoder.Decode(&record); err == io.EOF {
-			return records
+			return records, true
 		} else if err != nil {
 			t.Fatalf("origin record after byte %d of %s: %v", offset, path, err)
 		}
@@ -835,13 +841,10 @@ type wfInstall struct {
 	Objects func(inventory Inventory, machine string) []wfObject
 }
 
-type wfCaseID struct{ Test, Case string }
-
-// wfJob is one fallback job's case table: its install cases, every reading it runs, in order,
-// and the rows of its machine whose bytes no case serves, which the stage does not fetch.
+// wfJob is one fallback job's case table: its install cases, and the rows of its machine whose
+// bytes no case serves, which the stage does not fetch.
 type wfJob struct {
 	Installs map[string]wfInstall
-	Cases    []wfCaseID
 	Unstaged []string
 }
 
@@ -1545,7 +1548,11 @@ func TestModelConsumers(t *testing.T) {
 			if result.Status != 0 || string(result.Stdout) != layout.Assignments {
 				t.Fatalf("exited %d with stdout %q, not exactly the ordered assignments %q", result.Status, result.Stdout, layout.Assignments)
 			}
-			fetched := wfOriginRecords(t, filepath.Join(r.dir, "origin.jsonl"), before, ObservationWindow{StartedAt: r.window.StartedAt, EndedAt: time.Now().UTC()})
+			originLog := filepath.Join(r.dir, "origin.jsonl")
+			fetched, logged := wfOriginRecords(t, originLog, before, ObservationWindow{StartedAt: r.window.StartedAt, EndedAt: time.Now().UTC()})
+			if len(warm) > 0 && !logged {
+				t.Errorf("no origin log at %s, so nothing shows that the warm rows fetched nothing", originLog)
+			}
 			for _, row := range layout.Rows {
 				if warm[row] {
 					if !regexp.MustCompile(`(?m)^install-model-tools: ` + regexp.QuoteMeta(row) + ` .*: existing-install, already installed; nothing to install$`).Match(result.Stderr) {
@@ -1620,12 +1627,16 @@ func wfConsumerControl(t *testing.T, r *wfReading, tree *PayloadTree, models, wa
 			t.Errorf("an engine %q was not refused before model installation: exit %d, stdout %q, stderr %s", engine.path, result.Status, result.Stdout, result.Stderr)
 		}
 	}
-	before := wfSize(filepath.Join(r.dir, "origin.jsonl"))
+	originLog := filepath.Join(r.dir, "origin.jsonl")
+	if !wfExists(originLog) {
+		t.Errorf("no origin log at %s, so its unchanged size cannot show that the corrupt cached prerequisite downloaded nothing", originLog)
+	}
+	before := wfSize(originLog)
 	if err := os.WriteFile(prepared+".tar.gz", []byte("corrupt prerequisite archive\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	result := wfExec(t, 10*time.Minute, fixture, []string{"MODELS_TOOLS_DIR=" + filepath.Join(fixture, "model-tools")}, models, "tools", "--java")
-	if _, err := os.Stat(filepath.Join(fixture, "model-tools/quint-home")); result.Status != 1 || len(result.Stdout) != 0 || err == nil || !bytes.Contains(result.Stderr, []byte("model tools prerequisite preparation exited 1")) || !bytes.Contains(result.Stderr, []byte("not the pinned ones")) || wfSize(filepath.Join(r.dir, "origin.jsonl")) != before {
+	if _, err := os.Stat(filepath.Join(fixture, "model-tools/quint-home")); result.Status != 1 || len(result.Stdout) != 0 || err == nil || !bytes.Contains(result.Stderr, []byte("model tools prerequisite preparation exited 1")) || !bytes.Contains(result.Stderr, []byte("not the pinned ones")) || wfSize(originLog) != before {
 		t.Errorf("a corrupt cached prerequisite was not a preparation refusal without downloads: exit %d, stdout %q, stderr %s", result.Status, result.Stdout, result.Stderr)
 	}
 	if err := os.Remove(prepared + ".tar.gz"); err != nil {
@@ -1749,9 +1760,12 @@ func wfMove(t testing.TB, from, to string) error {
 	return nil
 }
 
-// wfHideClients moves every copy of every client PATH resolves under hidden, recording one
-// `<kept>\t<was>` line each. A record an earlier hide left is refused, as is a client that
-// still resolves where it was moved from.
+// wfHideClients moves every copy of every client PATH resolves under hidden. Before each move it
+// writes and syncs that move's `<kept>\t<was>` line to the record, so no client is moved without a
+// line that names it; a line whose move then failed names a client that never left, which restore
+// reads from what is on disk. A record an earlier hide left is refused, as is a kept path that
+// already holds something: a move would replace it, and restore could no longer tell from the
+// disk whether the client left. So is a client that still resolves where it was moved from.
 func wfHideClients(t testing.TB, hidden, path string) error {
 	record := filepath.Join(hidden, "moved")
 	if wfSize(record) > 0 {
@@ -1771,10 +1785,13 @@ func wfHideClients(t testing.TB, hidden, path string) error {
 				return fmt.Errorf("%s still resolves after it was moved", found)
 			}
 			kept := filepath.Join(hidden, fmt.Sprintf("%s.%d", client, count))
-			if err := wfMove(t, found, kept); err != nil {
-				return err
+			if _, err := os.Lstat(kept); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%s already holds something (%v), so %s is not moved onto it", kept, err, found)
 			}
-			if err := wfAppendRaw(record, []byte(kept+"\t"+found+"\n")); err != nil {
+			if err := wfAppendSynced(record, []byte(kept+"\t"+found+"\n")); err != nil {
+				return fmt.Errorf("%s is not moved, since its line could not be recorded in %s: %w", found, record, err)
+			}
+			if err := wfMove(t, found, kept); err != nil {
 				return err
 			}
 			previous = found
@@ -1783,8 +1800,24 @@ func wfHideClients(t testing.TB, hidden, path string) error {
 	return nil
 }
 
-// wfRestoreClients puts every recorded client back. A path something else holds again is not
-// overwritten: its line stays recorded, every other client is put back first, and it is refused.
+// wfAppendSynced appends data to path and syncs it to disk before it returns.
+func wfAppendSynced(path string, data []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(data)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	return errors.Join(writeErr, file.Close())
+}
+
+// wfRestoreClients puts back every client the record names, reading every line. A line whose
+// kept path holds nothing while its own path holds the client names a move that never happened,
+// and is dropped. Every other line that cannot be put back stays recorded: a malformed line, a
+// path something else holds again, which is never overwritten, a client at neither path and a
+// failed move. Every client that can be put back is, and the problems are returned together.
 func wfRestoreClients(t testing.TB, hidden string) error {
 	record := filepath.Join(hidden, "moved")
 	data, err := os.ReadFile(record)
@@ -1797,16 +1830,7 @@ func wfRestoreClients(t testing.TB, hidden string) error {
 	var left []string
 	var problems []error
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-		kept, was, ok := strings.Cut(line, "\t")
-		if !ok {
-			return fmt.Errorf("malformed record line %q", line)
-		}
-		if _, err := os.Lstat(was); err == nil {
-			left = append(left, line)
-			problems = append(problems, fmt.Errorf("something is at %s again, so its client stays at %s", was, kept))
-			continue
-		}
-		if err := wfMove(t, kept, was); err != nil {
+		if err := wfRestoreClient(t, line); err != nil {
 			left = append(left, line)
 			problems = append(problems, err)
 		}
@@ -1815,6 +1839,30 @@ func wfRestoreClients(t testing.TB, hidden string) error {
 		return errors.Join(append(problems, os.WriteFile(record, []byte(strings.Join(left, "\n")+"\n"), 0o644))...)
 	}
 	return os.Remove(record)
+}
+
+// wfRestoreClient puts back the client one record line names, telling from what is on disk
+// whether its move happened, or says why the line must stay recorded.
+func wfRestoreClient(t testing.TB, line string) error {
+	kept, was, ok := strings.Cut(line, "\t")
+	if !ok {
+		return fmt.Errorf("malformed record line %q", line)
+	}
+	_, keptErr := os.Lstat(kept)
+	_, wasErr := os.Lstat(was)
+	switch {
+	case keptErr != nil && !errors.Is(keptErr, os.ErrNotExist):
+		return keptErr
+	case wasErr != nil && !errors.Is(wasErr, os.ErrNotExist):
+		return wasErr
+	case keptErr != nil && wasErr == nil:
+		return nil // the hide recorded this move and did not make it: the client never left
+	case keptErr != nil:
+		return fmt.Errorf("neither %s nor %s holds the client this line records", kept, was)
+	case wasErr == nil:
+		return fmt.Errorf("something is at %s again, so its client stays at %s", was, kept)
+	}
+	return wfMove(t, kept, was)
 }
 
 // wfLookIn resolves a command on the given PATH, as exec.LookPath does on the process's own.
@@ -1832,7 +1880,10 @@ func wfLookIn(path, name string) (string, error) {
 }
 
 // TestOCIClientLifecycle hides every OCI client from the cold bootstrap of ORAS (CASE hide) and
-// puts each back (CASE restore), on this runner's own PATH.
+// puts each back (CASE restore), on this runner's own PATH. The restore also runs from the
+// carrier's exit trap after any failure, so it puts the clients back from the work directory
+// (wfDir, the r.dir wfBeginCase reads) before the reading begins: a missing or malformed mark,
+// or any other state of the reading that stops it, then fails the test with the clients back.
 func TestOCIClientLifecycle(t *testing.T) {
 	if err := wfCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -1841,6 +1892,9 @@ func TestOCIClientLifecycle(t *testing.T) {
 	case "":
 	case "hide", "restore":
 		t.Run(id, func(t *testing.T) {
+			if dir := wfDir(); id == "restore" && dir != "" {
+				wfRestoreRecorded(t, filepath.Join(dir, "hidden-oci-clients"))
+			}
 			r := wfBeginCase(t, id)
 			r.keep = true // the restore runs between the cold bootstrap and its reading
 			hidden := filepath.Join(r.dir, "hidden-oci-clients")
@@ -1848,8 +1902,6 @@ func TestOCIClientLifecycle(t *testing.T) {
 				if err := wfHideClients(t, hidden, os.Getenv("PATH")); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := wfRestoreClients(t, hidden); err != nil {
-				t.Fatal(err)
 			}
 			data, _ := os.ReadFile(filepath.Join(hidden, "moved"))
 			t.Logf("hidden clients:\n%s", data)
@@ -1859,12 +1911,36 @@ func TestOCIClientLifecycle(t *testing.T) {
 					t.Errorf("%s still resolves at %s", client, found)
 				}
 			}
-			if id == "restore" && len(data) != 0 {
-				t.Errorf("clients stay hidden: %s", data)
-			}
 		})
 	default:
 		t.Fatalf("CASE %q is neither hide nor restore", id)
+	}
+}
+
+// wfRestoreRecorded puts back every client the record under hidden names and holds the restore
+// to it: each recorded client's own path holds a file again, and the record is empty, since a
+// line restore could not put back stays in it and fails the test.
+func wfRestoreRecorded(t *testing.T, hidden string) {
+	t.Helper()
+	record := filepath.Join(hidden, "moved")
+	before, err := os.ReadFile(record)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Error(err)
+	}
+	if err := wfRestoreClients(t, hidden); err != nil {
+		t.Error(err)
+	}
+	left, _ := os.ReadFile(record)
+	t.Logf("clients still hidden after the restore:\n%s", left)
+	if len(left) != 0 {
+		t.Errorf("clients stay hidden: %s", left)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(string(before), "\n"), "\n") {
+		if _, was, ok := strings.Cut(line, "\t"); ok {
+			if _, err := os.Lstat(was); err != nil {
+				t.Errorf("the client recorded at %s is not back: %v", was, err)
+			}
+		}
 	}
 }
 
