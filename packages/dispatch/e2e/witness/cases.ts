@@ -16,6 +16,8 @@
  *  controls expect no loss: no row asserts a loss, and a measured loss on `main` is marked in
  *  `knownLoss` from its record. The two-paragraph cell request and its writer-alone controls
  *  instead record that the live schema cannot produce the step, with no content-loss conclusion.
+ *  The drag onto a cell makes the table-shape change a person's drag makes, a new cell and the
+ *  empty cells table repair adds, which its record names apart from the judgement (`record.ts`).
  *
  *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
  *  and each seed to the words, marks and box states its case names. */
@@ -80,8 +82,12 @@ export type StepEdit =
   | { readonly kind: "text-cut"; readonly text: string }
   /** The cells from the one reading `from` to the one reading `to` cut, every cell kept. */
   | { readonly kind: "cells-cut"; readonly from: string; readonly to: string }
-  /** The text `text` dragged out of its paragraph into the cell holding `into`. */
-  | { readonly kind: "dragged"; readonly text: string; readonly into: string }
+  /** The paragraph whose whole text is `text` dragged onto the cell reading `cell`, as a person's
+   *  drag in Chromium makes it: `text` leaves its paragraph, which stays empty, for a new cell
+   *  immediately before that cell in its row; that cell keeps its own content; and table repair
+   *  appends one empty cell to every other row (`draggedTableShape`, `step-edits.ts`). `text`
+   *  enters no existing cell, and no cell holds two paragraphs. */
+  | { readonly kind: "dragged-to-new-cell"; readonly text: string; readonly cell: string }
   /** The requested two-paragraph cell, recorded as not producible under the one-paragraph rule. */
   | { readonly kind: "cell-split"; readonly text: string }
   /** The list holding the item that reads `text` changed to a list of type `type`. */
@@ -134,7 +140,7 @@ export const producers = {
   "programmatic-two-paragraphs": { by: "page", makes: ["cell-split"], programmatic: true },
   "table-node-selection-delete": { by: "page", makes: ["table-removed"], programmatic: false },
   "table-menu-delete-row": { by: "page", makes: ["row-removed"], programmatic: false },
-  "text-drag": { by: "page", makes: ["dragged"], programmatic: false },
+  "text-drag": { by: "page", makes: ["dragged-to-new-cell"], programmatic: false },
 } as const satisfies Readonly<Record<string, ProducerSpec>>;
 
 export type ProducerName = keyof typeof producers;
@@ -437,7 +443,8 @@ const tableCases: WitnessCase[] = [
   ),
 ];
 
-/** The cell every cell producer acts in, and the page beside it types `KEPT` in. */
+/** The cell every cell producer acts on (the drag puts its text in a new cell before it), and the
+ *  page beside it types `KEPT` in. */
 const CELL = "B1";
 
 const typeKeptInCell: WitnessStep = {
@@ -501,8 +508,8 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
     {
       adds: [],
       deletes: deleting([]),
-      does: `drags the selected text of the paragraph Intro into the cell ${CELL}`,
-      edit: { into: CELL, kind: "dragged", text: "Intro" },
+      does: `drags the selected text of the paragraph Intro onto the cell ${CELL}: Intro leaves its paragraph, which stays empty, for a new cell immediately before ${CELL}'s cell, ${CELL} stays unchanged in its own cell, and table repair appends an empty cell to every other row`,
+      edit: { cell: CELL, kind: "dragged-to-new-cell", text: "Intro" },
       producers: ["text-drag"],
       writer: "A",
     },

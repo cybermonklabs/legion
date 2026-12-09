@@ -307,6 +307,18 @@ test("the header drag empties cells, while the table menu removes a row with no 
   ]);
 });
 
+test("the drag's step puts Intro in a new cell before B1's cell, never into B1's cell or a two-paragraph cell", () => {
+  const drag = byId.get("C-drag")?.steps[0];
+  expect(drag?.edit).toEqual({ cell: "B1", kind: "dragged-to-new-cell", text: "Intro" });
+  expect(drag?.producers).toEqual(["text-drag"]);
+  expect(drag?.does).toContain("for a new cell immediately before B1's cell");
+  expect(drag?.does).toContain("B1 stays unchanged in its own cell");
+  expect(drag?.does).toContain("table repair appends an empty cell to every other row");
+  expect(drag?.does).not.toContain("into the cell");
+  expect(byId.get("C-drag")?.expected).toBe("no loss");
+  expect(byId.get("control:C-drag:A-alone")?.steps[0]).toBe(drag);
+});
+
 test("outside witness mode the controls cover exactly one seed shape of each class", () => {
   const wanted: Readonly<Record<WitnessClass, string>> = {
     "api-delete": "witness-L-plain-bullet-list-only",

@@ -495,6 +495,12 @@ An API producer's read-back may already contain another writer's released edit, 
 The final judge accounts for both writers' intended deletions and still records every other missing word, mark or box as a loss.
 The header-row menu deletes the row; the separate header drag and Backspace case empties its cells and keeps the row.
 The whole-table control first tries a table-node selection and Delete, then the API's block delete if the click did not select the table.
+`C-drag`'s step is what a person's drag of the paragraph Intro onto the cell B1 does in Chromium, with the drop aimed at a point the view maps back into B1's paragraph.
+Intro leaves its paragraph, which stays empty, for a new cell immediately before B1's cell; B1 stays unchanged in its own cell; and table repair appends one empty cell to every other row.
+`draggedTableShape` (`e2e/witness/step-edits.ts`) is the step's check of the writer's own tree, in a producer trial and in the run alike, and requires exactly that tree: Intro's paragraph kept and empty, the new cell in B1's row right before B1, B1's own paragraph with its block id in the next cell, every row one cell longer, and each other row's added cell holding one empty paragraph.
+Intro inside B1's cell, a cell of two paragraphs, the new cell anywhere else or a row left short is a producer that did not make its step, so an error.
+The record names that change of the table's shape in the drag's producer entry (`tableShape`): each row's cell count before and after, the new cell, B1's cell and each padded cell.
+It is no part of the judgement, which counts words, marks and box states as for every case, never cells.
 
 Before baseline collection, run the observer and store-gate controls alone, on each topology.
 A Playwright run empties its output directory when it starts, so each run below writes under a directory of its own (`--output`, resolved from this package), and no run deletes another's records:

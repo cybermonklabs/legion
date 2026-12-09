@@ -7,7 +7,8 @@
  *  stopped it in `errors`. `missingFields` names each field, and each key a field must hold, that a
  *  record lacks, and `writeWitnessRecord` adds each to `errors` rather than write a record that
  *  reads as complete. An error is no measurement; a not-producible result is a schema reading,
- *  distinct from every judgement of content loss or preservation.
+ *  distinct from every judgement of content loss or preservation; and a drag's change of a table's
+ *  shape is named in its producer's entry (`tableShape`), apart from the judgement too.
  *
  *  No credential reaches a record: what a run records is frames, trees, statuses and Markdown,
  *  never a request's headers, and `writeWitnessRecord` still removes every credential value the
@@ -20,10 +21,11 @@ import { dirname } from "node:path";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import type { DispatchProcess } from "../harness-processes";
-import type { OrderId, WitnessCase, Writer } from "./cases";
+import type { OrderId, StepEdit, WitnessCase, Writer } from "./cases";
 import type { WireAdmission, WireClose, WireFrame, WireNavigation } from "./doc-wire";
 import type { Judgement } from "./judge";
 import type { ElementChange, StoredState } from "./shadow";
+import { draggedTableShape, type TableShapeChange } from "./step-edits";
 import type { GateEvent } from "./store-gate";
 import type { Admission, Answer, PageAccess, PendingRow, TextRead, VersionRead } from "./surfaces";
 
@@ -97,6 +99,11 @@ export interface ProducerRecord {
   readonly fallback: boolean;
   readonly does: string;
   readonly trials?: readonly ProducerTrial[];
+  /** For a drag onto a cell, the change of the table's shape that the writer's own held tree
+   *  shows against the tree it opened (`draggedTableShape`), null where the held tree is not that
+   *  drag's. `writeWitnessRecord` reads it from `admitted`. It is no part of the judgement, which
+   *  counts words, marks and box states, never cells. */
+  readonly tableShape?: TableShapeChange | null;
 }
 
 /** One writer's admission: its process, each connection's granted scope, and its own tree once
@@ -133,6 +140,8 @@ export interface WitnessRecord {
     readonly control: WitnessCase["control"] | null;
     readonly block: string | null;
     readonly expected: WitnessCase["expected"];
+    /** The edit each writer's step names (`StepEdit`, `cases.ts`). */
+    readonly edits: Partial<Record<Writer, StepEdit>>;
   };
   topology: {
     readonly processes: 1 | 2;
@@ -206,6 +215,8 @@ export function emptyRecord(
   how: string,
   markdown: string
 ): WitnessRecord {
+  const edits: Partial<Record<Writer, StepEdit>> = {};
+  for (const step of witnessCase.steps) edits[step.writer] = step.edit;
   return {
     admitted: {},
     afterMerge: [],
@@ -213,6 +224,7 @@ export function emptyRecord(
       block: witnessCase.block ?? null,
       className: witnessCase.className,
       control: witnessCase.control ?? null,
+      edits,
       expected: witnessCase.expected,
       id: witnessCase.id,
       line: witnessCase.line,
@@ -295,16 +307,38 @@ export function recordName(record: WitnessRecord): string {
   return `witness-${record.case.id}-${record.order.id}.json`.replace(/[^A-Za-z0-9._-]+/gu, "_");
 }
 
+/** Names, in the producer entry of each page writer whose step drags text onto a cell, the change
+ *  of the table's shape its held tree shows against the tree it opened (`draggedTableShape`).
+ *  Where that held tree is not the drag's and the run recorded no error, the miss becomes one. */
+function nameTableShapes(record: WitnessRecord): void {
+  for (const writer of ["A", "B"] as const) {
+    const edit = record.case.edits[writer];
+    const producer = record.producer[writer];
+    const admitted = record.admitted[writer];
+    if (edit?.kind !== "dragged-to-new-cell" || producer === undefined) continue;
+    if (admitted === undefined || admitted.opened === null || admitted.held === null) continue;
+    const made = draggedTableShape(edit, admitted.opened, admitted.held);
+    record.producer[writer] = { ...producer, tableShape: "shape" in made ? made.shape : null };
+    if ("why" in made && record.errors.length === 0) {
+      record.errors.push(
+        `${writer}'s held tree names no table-shape change of its drag: ${made.why}`
+      );
+    }
+  }
+}
+
 /** Writes `record` under `sink`'s output directory and attaches it, before the row asserts:
  *  each field it misses and each credential value of `credentials` it held become errors of the
- *  record, which is written without them. Answers the path and the record as written, which is
- *  the one a row reads from then on: the record handed in may still hold what was removed. */
+ *  record, which is written without them. A drag's change of a table's shape is named in its
+ *  producer's entry first (`nameTableShapes`). Answers the path and the record as written, which
+ *  is the one a row reads from then on: the record handed in may still hold what was removed. */
 export async function writeWitnessRecord(
   sink: RecordSink,
   record: WitnessRecord,
   credentials: readonly string[]
 ): Promise<{ readonly path: string; readonly record: WitnessRecord }> {
   record.endedAt ??= Date.now();
+  nameTableShapes(record);
   for (const missing of missingFields(record)) {
     record.errors.push(`the record holds no ${missing}`);
   }

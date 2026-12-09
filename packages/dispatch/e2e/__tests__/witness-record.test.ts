@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
+import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { type OrderId, witnessCases } from "../witness/cases";
 import { judgeNotProducible } from "../witness/judge";
 import {
@@ -243,4 +245,72 @@ test("a not-producible record is complete and its report draws no content-loss c
   expect(Object.hasOwn(written.record.judgement ?? {}, "lost")).toBe(false);
   const failed = { ...written.record, errors: ["a real harness failure"] };
   expect(verdictOf(failed)).toBe("error");
+});
+
+/** The table seed as the drag of Intro onto B1 leaves it (`draggedTableShape`): Intro's paragraph
+ *  empty, a cell holding Intro before B1's own cell, and one empty cell at the end of each other
+ *  row. */
+function dragged(seed: DocumentJSON): DocumentJSON {
+  const [intro, grid] = seed.content ?? [];
+  const rows = (grid.content ?? []).map((row, index) => {
+    const cells = row.content ?? [];
+    if (index !== 2) {
+      const pad = { content: [{ type: "paragraph" }], type: cells[0].type };
+      return { ...row, content: [...cells, pad] };
+    }
+    const paragraph = { content: intro.content, type: "paragraph" };
+    return { ...row, content: [{ content: [paragraph], type: "table_cell" }, ...cells] };
+  });
+  return { ...seed, content: [{ ...intro, content: [] }, { ...grid, content: rows }] };
+}
+
+test("a drag's record names its table-shape change in its producer entry, apart from the judgement", async () => {
+  const entry = witnessCases.find((candidate) => candidate.id === "C-drag");
+  if (entry === undefined) throw new Error("no C-drag case");
+  const seed = fixture(entry.seed).pm_json;
+  const recordOf = (held: DocumentJSON): WitnessRecord => {
+    const record = emptyRecord(entry, "a-first", "A first", fixture(entry.seed).markdown);
+    for (const step of entry.steps) {
+      record.producer[step.writer] = {
+        does: step.does,
+        fallback: false,
+        producer: step.producers[0],
+        programmatic: false,
+      };
+    }
+    record.admitted.A = { connections: [], held, opened: seed, process: "a" };
+    record.admitted.B = { connections: [], held: seed, opened: seed, process: "a" };
+    return record;
+  };
+  const [drag, typed] = entry.steps;
+  expect(recordOf(seed).case.edits).toEqual({ A: drag.edit, B: typed.edit });
+
+  const named = await writeWitnessRecord(sink("drag-shape"), recordOf(dragged(seed)), []);
+  expect(named.record.errors).toEqual([]);
+  expect(named.record.judgement).toBeNull();
+  expect(named.record.producer.A?.tableShape).toEqual({
+    cellsPerRow: { after: [3, 3, 3], before: [2, 2, 2] },
+    dropped: { column: 0, row: 2, text: "Intro" },
+    padded: [
+      { column: 2, row: 0, type: "table_header" },
+      { column: 2, row: 1, type: "table_cell" },
+    ],
+    table: 0,
+    target: { column: 1, row: 2, text: "B1" },
+  });
+  expect(Object.hasOwn(named.record.producer.B ?? {}, "tableShape")).toBe(false);
+
+  // A held tree that is not the drag's names no change; the miss is an error unless the run
+  // already recorded the producer's failure, which it does not repeat.
+  const missed = await writeWitnessRecord(sink("drag-no-shape"), recordOf(seed), []);
+  expect(missed.record.producer.A?.tableShape).toBeNull();
+  expect(missed.record.errors).toHaveLength(1);
+  expect(missed.record.errors[0]).toContain(
+    "A's held tree names no table-shape change of its drag"
+  );
+  const failed = recordOf(seed);
+  failed.errors.push("A's producer text-drag did not make its step");
+  const written = await writeWitnessRecord(sink("drag-failed"), failed, []);
+  expect(written.record.producer.A?.tableShape).toBeNull();
+  expect(written.record.errors).toEqual(["A's producer text-drag did not make its step"]);
 });

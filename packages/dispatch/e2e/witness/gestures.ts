@@ -170,8 +170,12 @@ const deleteRowFromMenu =
     await expect(menu).toHaveCount(0);
   };
 
+/** A person's drag of the paragraph's selected text onto the target cell, aimed inside that cell's
+ *  paragraph. Chromium's drop there puts the text in a new cell before the target, and table
+ *  repair pads the other rows: the step of `dragged-to-new-cell` (`cases.ts`), whose tree
+ *  `draggedTableShape` (`step-edits.ts`) checks. */
 const dragText: Gesture = async ({ place, step }) => {
-  const { into, text } = editOf(step, "dragged");
+  const { cell, text } = editOf(step, "dragged-to-new-cell");
   const page = pageOf(place);
   await selectTextIn(page, documentEditor(page), text);
   // selectTextIn just set this DOM selection, so its range's box is present at this read.
@@ -181,12 +185,11 @@ const dragText: Gesture = async ({ place, step }) => {
     const box = selection.getRangeAt(0).getBoundingClientRect();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   });
-  const target = documentEditor(page).locator("th, td").filter({ hasText: into });
+  const target = documentEditor(page).locator("th, td").filter({ hasText: cell });
   await expect(target).toHaveCount(1);
   await expect(target).toBeVisible();
   // Drop just before the caret after the cell's text, at a point the view itself maps back into
-  // that cell's paragraph. A point that maps to the row between cells makes ProseMirror wrap the
-  // dropped paragraph in a new cell rather than add its text to the cell.
+  // that cell's paragraph, so the drop is aimed inside the cell and no point between cells.
   const to = await page.evaluate((text) => {
     const view = window.__unreadCaretView as unknown as EditorView | undefined;
     if (view === undefined) throw new Error("the writer page holds no document view");
@@ -216,7 +219,7 @@ const dragText: Gesture = async ({ place, step }) => {
       );
     }
     return point;
-  }, into);
+  }, cell);
   if (from === null) throw new Error("the selected text has no box");
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();

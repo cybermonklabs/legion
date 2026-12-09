@@ -11,12 +11,13 @@
  *
  *  A tree is compared by its shape: each node's type, a list item's box state, and each run of
  *  text with its marks. No other attribute counts, so a block id the editor minted or a heading id
- *  it derived is no change. Everything here is pure over its arguments, so the unit rows of
- *  `e2e/__tests__/witness-step-edits.test.ts` read it with no browser. */
+ *  it derived is no change, except where a check names the block it reads by its id
+ *  (`apiEditShown`, `draggedTableShape`). Everything here is pure over its arguments, so the unit
+ *  rows of `e2e/__tests__/witness-step-edits.test.ts` read it with no browser. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-import type { WitnessStep } from "./cases";
+import type { StepEdit, WitnessStep } from "./cases";
 import { expectationOf, holdsWord } from "./judge";
 
 /** The cell types of a table, header cells included. */
@@ -87,6 +88,11 @@ function tablesOf(tree: DocumentJSON): DocumentJSON[] {
     .map(({ node }) => node);
 }
 
+/** The rows of `table`, the header row first. */
+function rowsOf(table: DocumentJSON): DocumentJSON[] {
+  return (table.content ?? []).filter((row) => Object.hasOwn(ROWS, row.type));
+}
+
 /** The table of `tree` that holds a cell reading `text`, its place among the tree's tables, and
  *  the index of the row of that cell, which is the index `delete_row` takes (0 the header row). */
 export function tableHolding(
@@ -94,8 +100,7 @@ export function tableHolding(
   text: string
 ): { readonly table: DocumentJSON; readonly at: number; readonly row: number } | undefined {
   for (const [at, table] of tablesOf(tree).entries()) {
-    const rows = (table.content ?? []).filter((row) => Object.hasOwn(ROWS, row.type));
-    const row = rows.findIndex((candidate) =>
+    const row = rowsOf(table).findIndex((candidate) =>
       (candidate.content ?? []).some((cell) => textOf(cell) === text)
     );
     if (row >= 0) return { at, row, table };
@@ -195,6 +200,120 @@ function withoutFirst(
   return removed ? out : undefined;
 }
 
+/** `tree` with each node of `changes`, found by identity, replaced by its change. */
+function replaced(
+  tree: DocumentJSON,
+  changes: ReadonlyMap<DocumentJSON, DocumentJSON>
+): DocumentJSON {
+  const change = changes.get(tree);
+  if (change !== undefined) return change;
+  if (tree.content === undefined) return tree;
+  return { ...tree, content: tree.content.map((child) => replaced(child, changes)) };
+}
+
+/** One cell of a table: its row, 0 the header row, and its column. */
+export interface CellPlace {
+  readonly row: number;
+  readonly column: number;
+}
+
+/** The change of a table's shape that a drag onto a cell makes (`dragged-to-new-cell`,
+ *  `cases.ts`). A record names it apart from the judgement: the judge counts words, marks and box
+ *  states, never cells, so a cell the drop added or table repair appended is no loss. */
+export interface TableShapeChange {
+  /** The table's place among the tree's tables. */
+  readonly table: number;
+  /** Each row's count of cells, the header row first, before the drag and after it. */
+  readonly cellsPerRow: { readonly before: readonly number[]; readonly after: readonly number[] };
+  /** The new cell, which holds the dragged text, immediately before the target cell. */
+  readonly dropped: CellPlace & { readonly text: string };
+  /** The target cell, which holds its own paragraph unchanged, one column further on. */
+  readonly target: CellPlace & { readonly text: string };
+  /** The empty cell table repair appended at the end of each other row, with its type. */
+  readonly padded: readonly (CellPlace & { readonly type: string })[];
+}
+
+/** Whether `after` is exactly the tree a drag of `edit` makes over `before`: the table-shape
+ *  change it holds where it is, or why it is not.
+ *
+ *  The wanted tree is `before` with three changes. The paragraph whose whole text is `edit.text`,
+ *  outside every table, stays and is empty. In the row of the cell reading `edit.cell`, a new cell
+ *  of that cell's type, holding one paragraph of the dragged text's runs, stands immediately before
+ *  that cell. Every other row ends in one more cell, of the type of the row's last cell, holding
+ *  one empty paragraph. `after` must have that shape, so the text inside the target cell, a cell
+ *  of two paragraphs, the new cell anywhere else, or a row left short does not qualify. The target
+ *  is known by its paragraph's block id, which the drop keeps: the new cell carries the block id
+ *  the target cell had, and the target's paragraph stands in a cell with a new one. */
+export function draggedTableShape(
+  edit: Extract<StepEdit, { kind: "dragged-to-new-cell" }>,
+  before: DocumentJSON,
+  after: DocumentJSON
+): { readonly shape: TableShapeChange } | { readonly why: string } {
+  const source = placedNodes(before).find(
+    ({ above, node }) =>
+      node.type === "paragraph" &&
+      textOf(node) === edit.text &&
+      !above.some((parent) => parent.type === "table")
+  )?.node;
+  if (source === undefined) {
+    return { why: `the tree before holds no paragraph reading ${edit.text} outside a table` };
+  }
+  const found = tableHolding(before, edit.cell);
+  if (found === undefined) {
+    return { why: `the tree before holds no table with a cell reading ${edit.cell}` };
+  }
+  const cellsOf = (row: DocumentJSON | undefined) => row?.content ?? [];
+  const rows = rowsOf(found.table);
+  const targetRow = cellsOf(rows[found.row]);
+  const column = targetRow.findIndex((cell) => textOf(cell) === edit.cell);
+  const target = targetRow[column];
+  const dropped: DocumentJSON = {
+    content: [{ content: source.content ?? [], type: "paragraph" }],
+    type: target.type,
+  };
+  const padded: (CellPlace & { readonly type: string })[] = [];
+  const wantedRows = rows.map((row, index): DocumentJSON => {
+    const cells = cellsOf(row);
+    if (index === found.row) {
+      return { ...row, content: [...cells.slice(0, column), dropped, ...cells.slice(column)] };
+    }
+    const type = cells.at(-1)?.type ?? "table_cell";
+    padded.push({ column: cells.length, row: index, type });
+    return { ...row, content: [...cells, { content: [{ type: "paragraph" }], type }] };
+  });
+  const wanted = replaced(
+    before,
+    new Map<DocumentJSON, DocumentJSON>([
+      [source, { ...source, content: [] }],
+      [found.table, { ...found.table, content: wantedRows }],
+    ])
+  );
+  const difference = firstDifference(shapeOf(after), shapeOf(wanted));
+  if (difference !== undefined) {
+    return {
+      why: `the tree is not the one before with ${edit.text} moved to a new cell before ${edit.cell} and every other row padded: ${difference}`,
+    };
+  }
+  const kept = cellsOf(rowsOf(tablesOf(after)[found.at])[found.row])[column + 1];
+  if (kept.content?.[0]?.attrs?.blockId !== target.content?.[0]?.attrs?.blockId) {
+    return {
+      why: `the cell after the new one holds a paragraph reading ${edit.cell} with another block id, not the one ${edit.cell}'s cell held`,
+    };
+  }
+  return {
+    shape: {
+      cellsPerRow: {
+        after: wantedRows.map((row) => cellsOf(row).length),
+        before: rows.map((row) => cellsOf(row).length),
+      },
+      dropped: { column, row: found.row, text: edit.text },
+      padded,
+      table: found.at,
+      target: { column: column + 1, row: found.row, text: edit.cell },
+    },
+  };
+}
+
 /** How many list items stand above the item that reads `text`, or undefined where none reads it. */
 function itemDepth(tree: DocumentJSON, text: string): number | undefined {
   const found = itemPlaced(tree, text);
@@ -250,12 +369,11 @@ function editShapeShown(
       }
       const table = tablesOf(after)[was.at];
       if (table === undefined) return "the table is gone";
-      const rows = (node: DocumentJSON) =>
-        (node.content ?? []).filter((row) => Object.hasOwn(ROWS, row.type)).length;
-      const wanted = rows(was.table) - 1;
-      return rows(table) === wanted
+      const wanted = rowsOf(was.table).length - 1;
+      const rows = rowsOf(table).length;
+      return rows === wanted
         ? undefined
-        : `the table holds ${rows(table)} rows where ${wanted} were wanted, so no row went`;
+        : `the table holds ${rows} rows where ${wanted} were wanted, so no row went`;
     }
     case "typed": {
       const had = expectationOf(before).words;
@@ -293,21 +411,9 @@ function editShapeShown(
         ? undefined
         : `the cut changed the table's cells: ${difference}`;
     }
-    case "dragged": {
-      const cell = cellHolding(after, edit.into);
-      if (cell === undefined) return `no cell holds ${edit.into}`;
-      if (!textOf(cell).includes(edit.text)) {
-        return `the cell holding ${edit.into} holds no ${edit.text}, so nothing was dropped there`;
-      }
-      const left = placedNodes(after).filter(
-        ({ above, node }) =>
-          node.type === "paragraph" &&
-          textOf(node).includes(edit.text) &&
-          !above.some((parent) => parent.type === "table")
-      );
-      return left.length === 0
-        ? undefined
-        : `${edit.text} is still in a paragraph outside the table`;
+    case "dragged-to-new-cell": {
+      const made = draggedTableShape(edit, before, after);
+      return "why" in made ? made.why : undefined;
     }
     case "cell-split": {
       const cell = cellHolding(after, edit.text);
