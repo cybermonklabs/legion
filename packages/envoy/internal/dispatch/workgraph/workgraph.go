@@ -8,18 +8,17 @@
 package workgraph
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 const (
 	ProtocolVersion       = 1
-	KindOperationNode     = "canonical_work_operation"
-	KindNode              = "canonical_work"
+	KindOperationNode     = graphstore.KindCanonicalWorkOperation
+	KindNode              = graphstore.KindCanonicalWork
 	KindWorkflow          = "workflow"
 	KindTask              = "task"
 	ReservationManagement = "management"
@@ -42,6 +41,25 @@ const (
 	DispositionTransfer   = "transfer"
 )
 
+// The Go sets of the closed words each canonical table's CHECK constraint holds its column to
+// (migration 20261209063000).
+var (
+	// WorkKinds are the kinds of canonical work: canonical_works.kind, which EnsureWork checks.
+	WorkKinds = []string{KindWorkflow, KindTask}
+	// ReservationKinds are the kinds of a reservation: canonical_work_reservations.kind, which
+	// validateReservation checks.
+	ReservationKinds = []string{ReservationManagement, ReservationExecution}
+	// ReservationStates are the states a reservation's row may hold: canonical_work_reservations.state.
+	ReservationStates = []string{StateActive, StateConsumed, StateReleased}
+	// DispositionKinds are the kinds of a disposition: canonical_work_dispositions.kind, which
+	// checkDisposition checks.
+	DispositionKinds = []string{DispositionCancel, DispositionTransfer}
+	// OperationKinds are the kinds of an operation: canonical_work_operations.operation_kind.
+	OperationKinds = []string{OperationSelection, OperationReservation, OperationTransition}
+	// OperationStatuses are the statuses an operation's row may hold: canonical_work_operations.status.
+	OperationStatuses = []string{StatusPending, StatusCommitted, StatusRefused}
+)
+
 var (
 	ErrInvalidInput        = errors.New("invalid canonical work input")
 	ErrNotFound            = errors.New("canonical work record not found")
@@ -52,12 +70,6 @@ var (
 	ErrConsentRequired     = errors.New("canonical work holder has not acknowledged handover")
 	ErrUnauthorized        = errors.New("canonical work source authority required")
 )
-
-// Queryer is shared by a pool and a transaction.
-type Queryer interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
 
 // Actor contains authority established by the API from the authenticated
 // credential and locked source records. Sources names recorded progress writers,

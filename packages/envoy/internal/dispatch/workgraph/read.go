@@ -7,11 +7,13 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // GetOperation reads the durable decision. The API checks the returned actor and
 // source visibility before exposing it to an authenticated caller.
-func GetOperation(ctx context.Context, q Queryer, operationID string) (Operation, error) {
+func GetOperation(ctx context.Context, q store.Queryer, operationID string) (Operation, error) {
 	if err := checkOperationID(operationID); err != nil {
 		return Operation{}, err
 	}
@@ -20,7 +22,7 @@ func GetOperation(ctx context.Context, q Queryer, operationID string) (Operation
 
 // LookupOperation never lets another person reuse an operation key. An equal
 // payload returns the original decision, including a refusal or pending receipt.
-func LookupOperation(ctx context.Context, q Queryer, operationID, actorLogin, payloadSHA256 string) (Operation, error) {
+func LookupOperation(ctx context.Context, q store.Queryer, operationID, actorLogin, payloadSHA256 string) (Operation, error) {
 	held, err := GetOperation(ctx, q, operationID)
 	if err != nil {
 		return Operation{}, err
@@ -55,7 +57,7 @@ func SelectionRegistrations(operation Operation) ([]WorkRegistration, error) {
 // an index (canonical_works_origin_issue_idx, canonical_work_bindings_active_view_idx).
 // Canonical control state is a present-only read; callers must not serve it at a
 // historical cut without a history projection.
-func ReadIssueWork(ctx context.Context, q Queryer, issueKey string) (IssueWork, error) {
+func ReadIssueWork(ctx context.Context, q store.Queryer, issueKey string) (IssueWork, error) {
 	return readRecord[IssueWork](ctx, q, `with works as materialized (
 		select w.* from canonical_works w where w.origin_issue = $1
 		union
@@ -76,7 +78,7 @@ func ReadIssueWork(ctx context.Context, q Queryer, issueKey string) (IssueWork, 
 	)`, issueKey)
 }
 
-func readRecord[T any](ctx context.Context, q Queryer, sql string, args ...any) (T, error) {
+func readRecord[T any](ctx context.Context, q store.Queryer, sql string, args ...any) (T, error) {
 	var record T
 	var data []byte
 	if err := q.QueryRow(ctx, sql, args...).Scan(&data); err != nil {

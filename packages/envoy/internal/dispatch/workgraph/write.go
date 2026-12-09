@@ -13,12 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // EnsureWork finds an immutable origin or creates it with its graph node and facts.
 // Repeating an origin keeps its first id and definition provenance.
 func EnsureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (Work, error) {
-	if (in.Kind != KindWorkflow && in.Kind != KindTask) || in.OriginProject == "" ||
+	if !slices.Contains(WorkKinds, in.Kind) || in.OriginProject == "" ||
 		!strings.HasPrefix(in.OriginIssue, in.OriginProject+"-") || in.OriginGeneration < 0 ||
 		in.DefinitionVersion < 0 || (in.Kind == KindTask && in.OriginBlock == "") {
 		return Work{}, invalid("work requires a kind, source project/issue and nonnegative generation/version; a task also requires its original block")
@@ -66,14 +67,17 @@ func EnsureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (Work, error
 		Kind: KindNode, ID: work.WorkID, Supertag: KindNode, Project: work.OriginProject,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 		MadeAt: work.CreatedAt, SourceEvent: in.SourceEvent,
-		Attributes: map[string]any{
-			"work_kind": work.Kind, "origin_issue": work.OriginIssue, "origin_block": work.OriginBlock,
-			"origin_generation": work.OriginGeneration, "definition_document": work.DefinitionDocument,
-			"definition_version": work.DefinitionVersion,
+		Attributes: graphstore.CanonicalWorkAttributes{
+			WorkKind: work.Kind, OriginIssue: work.OriginIssue, OriginBlock: work.OriginBlock,
+			OriginGeneration: work.OriginGeneration, DefinitionDocument: work.DefinitionDocument,
+			DefinitionVersion: work.DefinitionVersion,
 		},
 	}
 	node.MadeBy.Kind, node.MadeBy.ID = "session", in.Actor.Session
-	tuples := graphstore.AttributeTuples(node, "work_kind", "origin_issue", "origin_block", "origin_generation", "definition_document", "definition_version")
+	tuples, err := graphstore.AttributeTuples(node)
+	if err != nil {
+		return Work{}, err
+	}
 	if err := writeCanonicalGraph(ctx, tx, []graphstore.Node{node}, tuples); err != nil {
 		return Work{}, fmt.Errorf("write canonical work graph node: %w", err)
 	}
@@ -160,7 +164,7 @@ func validateBinding(in BindWorkInput) error {
 
 // checkBindingAvailable is also backed by both partial unique indexes. A lock on
 // the view serializes two different works competing for the same view.
-func checkBindingAvailable(ctx context.Context, q Queryer, in BindWorkInput) error {
+func checkBindingAvailable(ctx context.Context, q store.Queryer, in BindWorkInput) error {
 	rows, err := q.Query(ctx, `select to_jsonb(b) from canonical_work_bindings b
 		where active and (work_id = $1 or view_issue = $2) order by binding_id`, in.WorkID, in.ViewIssue)
 	if err != nil {
@@ -192,7 +196,7 @@ func sameBindingControl(held Binding, in BindWorkInput) bool {
 		held.ManagerClaim == in.ManagerClaim && held.ManagerClaimIssue == in.ManagerClaimIssue && held.AssignedAllocation == in.AssignedAllocation
 }
 
-func activeBinding(ctx context.Context, q Queryer, workID string) (*Binding, error) {
+func activeBinding(ctx context.Context, q store.Queryer, workID string) (*Binding, error) {
 	binding, err := readRecord[Binding](ctx, q, `select to_jsonb(b) from canonical_work_bindings b where work_id = $1 and active`, workID)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil

@@ -151,7 +151,7 @@ func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, erro
 // PlanWriter answers the newest plan node's recorded writer at this generation,
 // or an empty session when the issue has no plan at that generation. It reads the
 // `part_of` tuples into the issue as NewestPlan does, so it costs the issue's own plans alone.
-func PlanWriter(ctx context.Context, q Queryer, issue string, generation int64) (string, error) {
+func PlanWriter(ctx context.Context, q store.Queryer, issue string, generation int64) (string, error) {
 	rows, err := q.Query(ctx, `
 		select coalesce(n.made_by->>'id', '')
 		from workflow_tuples t

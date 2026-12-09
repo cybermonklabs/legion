@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // CommitSelection changes the composition and all named control records together.
@@ -264,7 +266,7 @@ func validateReservation(in ReservationInput) error {
 	if err := checkID(in.WorkID); err != nil {
 		return err
 	}
-	if in.Kind != ReservationManagement && in.Kind != ReservationExecution {
+	if !slices.Contains(ReservationKinds, in.Kind) {
 		return invalid("reservation kind must be management or execution")
 	}
 	switch in.Action {
@@ -283,7 +285,7 @@ func validateReservation(in ReservationInput) error {
 	return nil
 }
 
-func latestReservation(ctx context.Context, q Queryer, workID, kind string) (*Reservation, error) {
+func latestReservation(ctx context.Context, q store.Queryer, workID, kind string) (*Reservation, error) {
 	held, err := readRecord[Reservation](ctx, q, `select to_jsonb(r) from canonical_work_reservations r
 		where work_id = $1 and kind = $2 order by revision desc, reservation_id desc limit 1`, workID, kind)
 	if errors.Is(err, ErrNotFound) {
@@ -562,7 +564,7 @@ func transitionManagementReservation(ctx context.Context, tx pgx.Tx, in Transiti
 }
 
 func checkDisposition(ctx context.Context, tx pgx.Tx, disposition Disposition, expected int64, works map[string]Work) error {
-	if disposition.Kind != DispositionCancel && disposition.Kind != DispositionTransfer {
+	if !slices.Contains(DispositionKinds, disposition.Kind) {
 		return invalid("disposition kind must be cancel or transfer")
 	}
 	if strings.TrimSpace(disposition.Reason) == "" {
@@ -660,7 +662,7 @@ func authorizeReservation(actor Actor, work Work, binding *Binding, held *Reserv
 	return ErrUnauthorized
 }
 
-func dispositionConsent(ctx context.Context, q Queryer, disposition Disposition) ([]Consent, error) {
+func dispositionConsent(ctx context.Context, q store.Queryer, disposition Disposition) ([]Consent, error) {
 	binding, err := activeBinding(ctx, q, disposition.WorkID)
 	if err != nil {
 		return nil, err
@@ -683,7 +685,7 @@ func dispositionConsent(ctx context.Context, q Queryer, disposition Disposition)
 	return participants, nil
 }
 
-func compositionRevision(ctx context.Context, q Queryer, issue string) (int64, error) {
+func compositionRevision(ctx context.Context, q store.Queryer, issue string) (int64, error) {
 	var revision int64
 	err := q.QueryRow(ctx, `select composition_revision from canonical_work_selections where composition_issue = $1`, issue).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) {

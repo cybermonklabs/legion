@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Intent canonicalizes the complete requested decision before consent is collected.
@@ -441,7 +442,7 @@ func consentedActor(op OperationInput, works map[string]Work) Actor {
 
 // LookupDecision checks an immutable request before a caller revalidates mutable
 // source facts. Terminal retries need current access, not a second live claim.
-func LookupDecision(ctx context.Context, q Queryer, input any) (Operation, error) {
+func LookupDecision(ctx context.Context, q store.Queryer, input any) (Operation, error) {
 	intent, err := Intent(input)
 	if err != nil {
 		return Operation{}, err
@@ -456,7 +457,7 @@ func LookupDecision(ctx context.Context, q Queryer, input any) (Operation, error
 	return held, nil
 }
 
-func operationProject(ctx context.Context, q Queryer, in OperationInput, kind string) (string, error) {
+func operationProject(ctx context.Context, q store.Queryer, in OperationInput, kind string) (string, error) {
 	if in.project != "" {
 		return in.project, nil
 	}
@@ -473,7 +474,7 @@ func operationProject(ctx context.Context, q Queryer, in OperationInput, kind st
 	return project, err
 }
 
-func authorizeOperationRefusal(ctx context.Context, q Queryer, in OperationInput, kind string) error {
+func authorizeOperationRefusal(ctx context.Context, q store.Queryer, in OperationInput, kind string) error {
 	work, err := readRecord[Work](ctx, q, `select to_jsonb(w) from canonical_works w where work_id = $1`, in.workID)
 	if errors.Is(err, ErrNotFound) && kind == OperationSelection {
 		if !slices.Contains(in.Actor.Sources, in.compositionIssue) {
@@ -510,10 +511,14 @@ func writeOperationGraph(ctx context.Context, tx pgx.Tx, in OperationInput, kind
 	if !in.existing {
 		node := graphstore.Node{Kind: KindOperationNode, ID: operation.OperationID, Supertag: KindOperationNode,
 			Project: project, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
-			Attributes: map[string]any{"operation_kind": kind}, MadeAt: operation.CreatedAt, SourceEvent: in.SourceEvent}
+			Attributes: graphstore.CanonicalWorkOperationAttributes{OperationKind: kind}, MadeAt: operation.CreatedAt, SourceEvent: in.SourceEvent}
 		node.MadeBy.Kind, node.MadeBy.ID = "session", operation.ActorSession
 		nodes = []graphstore.Node{node}
-		tuples = append(tuples, graphstore.AttributeTuples(node, "operation_kind")...)
+		attributeTuples, err := graphstore.AttributeTuples(node)
+		if err != nil {
+			return err
+		}
+		tuples = append(tuples, attributeTuples...)
 	}
 	for _, fact := range []struct {
 		kind  string
