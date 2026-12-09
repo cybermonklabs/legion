@@ -8780,12 +8780,14 @@ Each item below names a path with its method and identity, then its purpose.
   The order is status, rank, creation time and key, so consecutive offsets cover the listing once while it does not change between reads;
   an issue that enters or leaves what the filters match, or whose status or rank changes, between two reads shifts rows across a page boundary, so one issue is served twice and another never.
   Only the unpaged array is an exact set in one read.
-  A page of one priority's issues and nothing else, one `advances` id with no key but `open`, `limit`, `offset` and `after`, also answers `next_after`, the cursor of its last row, when more rows follow it, but only once the server sends that page's own statement: once it has read the fills of the membership, of the fields and of the order done ("Database migrations").
-  Until then such a page carries no `next_after`, even where more rows follow it, so a caller that gets none pages on by `total`, `limit` and `offset`; the last page carries none either way.
-  `after=<next_after>` reads the page after that row, in place of an offset, so a row that enters or leaves the list before the cursor shifts no row of the pages after it.
-  A page read by `after` answers `offset` 0: its issues are the `limit` rows after the cursor's row, not the rows at `[offset, offset+limit)`.
-  `after` beside an `offset` other than 0, on any other listing, at a past time (`as_of` or a token's cut), or that is no cursor such a page answered, is `400 INVALID_QUERY`, and so is `after` on such a page while the server still sends the listing's text for it, before it has read the three fills done.
-  No other page carries `next_after`, and a release before this one ignores `after` and answers the first page.
+
+  - A page of one priority's issues and nothing else, one `advances` id with no key but `open`, `limit`, `offset` and `after`, also answers `next_after`, the cursor of its last row, when more rows follow it, but only once the server sends that page's own statement: once it has read the fills of the membership, of the fields and of the order done ("Database migrations").
+    Until then such a page carries no `next_after`, even where more rows follow it, so a caller that gets none pages on by `total`, `limit` and `offset`; the last page carries none either way.
+    `after=<next_after>` reads the page after that row, in place of an offset, so a row that enters or leaves the list before the cursor shifts no row of the pages after it.
+    A page read by `after` answers `offset` 0: its issues are the `limit` rows after the cursor's row, not the rows at `[offset, offset+limit)`.
+    `after` beside an `offset` other than 0, on any other listing, at a past time (`as_of` or a token's cut), or that is no cursor such a page answered, is `400 INVALID_QUERY`, and so is `after` on such a page while the server still sends the listing's text for it, before it has read the three fills done.
+    No other page carries `next_after`, and a release before this one ignores `after` and answers the first page.
+
   Filters are optional; `updated_since` is RFC3339 and inclusive, matching issue changes and later issue events.
   `closed_since` and `closed_before` are RFC3339 bounds on the time an issue was closed, `closed_since` inclusive and `closed_before` exclusive, so `closed_since=2026-11-03T00:00:00Z&closed_before=2026-11-04T00:00:00Z` keeps an issue closed at midnight on the 3rd and not one closed at midnight on the 4th, and an open issue matches neither bound.
   A malformed `updated_since`, `closed_since` or `closed_before` is `400 INVALID_UPDATED_SINCE`, `400 INVALID_CLOSED_SINCE` or `400 INVALID_CLOSED_BEFORE`, and a `closed_before` at or before `closed_since` is `400 INVALID_CLOSED_WINDOW`.
