@@ -11,7 +11,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     run(INFRA, ["./..."], f"{at('ci-filters', CHECK_STEP)}: go list over the envoy-infra module", mode="vet", step=CHECK_STEP,
         text=".github/scripts/check-ci-filters.sh"),
 ], reads=reads(
-    ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.go", "the pi_legion gate's go run -overlay compiles it"),
+    ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.go", "the pi_legion gate's go run -overlay and go test -c -overlay compile it"),
+    ("packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go", "the pi_legion gate's go test -c -overlay compiles it"),
     (".github/scripts/check-ci-filters.sh", at("ci-filters", CHECK_STEP)),
     # Its go list closures, every command's and every self-starting test binary's of the
     # daemon and envoy modules, are inside the daemon and envoy runs above.
@@ -39,6 +40,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/ci-ok-classes.jq", "`.github/scripts/ci_filter_coverage.py#CLASSES_PROGRAM` names the program "
                                          "rule 7 holds to ci.yaml's if:s"),
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
+    (".github/scripts/audited-scripts/*.json", "the script audit records read by check-ci-filters.sh"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),

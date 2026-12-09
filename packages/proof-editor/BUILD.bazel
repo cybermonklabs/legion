@@ -1,0 +1,112 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job dispatch-ui: the package's test script
+# (`bun run test`: src/tests and tests). tests/biome-coverage.test.ts asks git which files of src/
+# it tracks (git ls-files), so the copy is a repository whose index holds what the checkout's does,
+# and runs the root's Biome over them with biome.json; tests/check-copies.test.ts copies biome.json
+# and .gitignore into the trees it checks; tests/patched-dependencies.test.ts reads the root
+# manifest and bun.lock (//:bun_install_inputs, which every target with the install holds);
+# tests/entries.test.ts draws the dashboard's display-tree fixture.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//:biome_config",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
+        "//packages/test-fixtures:srcs",
+        # The Go side's tables its tests hold the editor to, read by relative path.
+        "//packages/envoy/going:reads_proof_editor",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
+    ],
+    git_index = True,
+)
+
+# Job dispatch-ui: the package's typecheck (`bun run typecheck`:
+# contracts' gen-api.ts, then tsc over tsconfig.json, which takes src/, tests/ and scripts/).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+)
+
+# Job dispatch-ui: the copies' check (`bun run check:copies`):
+# each file of src/ copied from another project against its snapshot and its record under
+# copies/ (docs/copied-files.md), both sides formatted by the root's Biome with biome.json and
+# the .gitignore its vcs block names.
+bun_script_test(
+    name = "check_copies",
+    data = glob(["**"]) + ["//:biome_config"],
+    script = "check:copies",
+)
+
+# The sources a package that imports @legion/proof-editor reads: the modules its exports map
+# names (src/), tests/pending-fixture.ts, whose helpers the `./testing` entry (src/testing.ts)
+# re-exports, the manifest, its tsconfig.json, and @legion/contracts, which they import. The
+# upstream modules the tarball beside the manifest installs are the install's
+# (//:bun_install_inputs holds the tarball).
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tests/pending-fixture.ts",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The editor's TypeScript, every scroll site of which the reader's-place check's harness holds to
+# its module in its last case (//.github/scripts:check_readers_place_test). The check reads .tsx
+# too, and the editor has none yet: the glob may match none, so a .tsx added later is in it.
+filegroup(
+    name = "reads_github_scripts",
+    srcs = glob(
+        [
+            "src/**/*.ts",
+            "src/**/*.tsx",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# The file: tarball the manifest installs, which //:bun_install_inputs holds.
+filegroup(
+    name = "sdk_tarballs",
+    srcs = glob(["proof-sdk-*.tgz"]),
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
