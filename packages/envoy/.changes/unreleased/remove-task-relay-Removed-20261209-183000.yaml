@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+    The listener no longer relays a Legion claim's task value: it neither opens nor watches the
+    Legion task bucket `legion_tasks`, and publishes no task frame on a session's relay subject. No
+    Legion daemon wrote the bucket, so no session was relayed a value. The listener's NATS grant
+    (`natsgrant.Listener`, which envoy-infra renders for a hub's listener and the broker's NATS auth
+    service answers a listener with) still holds the bucket's reads, for a listener of an earlier
+    release that reads with them, so this release changes no rendered user and replaces no VM hub.
+    `github.com/sjawhar/envoy/legiontasks` keeps only `Bucket`: its task-value codec (`Value`,
+    `Decode`), `Epoch`, `OwnedBy`, `Stream` and the task frame's header names are gone.
+time: 2026-12-09T18:30:00Z
+custom:
+    Issue: remove-task-relay

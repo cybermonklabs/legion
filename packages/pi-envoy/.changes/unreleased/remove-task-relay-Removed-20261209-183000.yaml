@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+    The Envoy plugin no longer passes task values, or each new epoch of its relay, to the Legion
+    plugin, and no longer holds an idle card without a turn while a task-turn mark names the
+    session: the plugin interface's `taskValues` and `taskTurnPending` are gone, and so is
+    `@legion/pi-shared/task-values`. No plugin took a value or set the mark, so every card is
+    delivered as before. Plugin interface version 9: install this release with the
+    `@sjawhar/pi-legion` released beside it.
+time: 2026-12-09T18:30:00Z
+custom:
+    Issue: remove-task-relay

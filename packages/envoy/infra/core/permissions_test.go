@@ -133,11 +133,10 @@ var sessionConsumerPublish = []string{
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
 
-// taskBucketReadPublish are the reads of the Legion daemons' task bucket that the listener's task
-// relay makes (its stream's info, its direct and stored-message gets, its watch's consumer create
-// and delete, and their flow-control replies), which ListenerPermissions alone adds after the
-// session consumers' calls: no create, update or write of the bucket, whose one writer is the
-// daemon.
+// taskBucketReadPublish are the reads of the Legion daemons' task bucket that ListenerPermissions
+// alone adds after the session consumers' calls (its stream's info, its direct and stored-message
+// gets, its watch's consumer create and delete, and their flow-control replies): no create,
+// update or write of the bucket.
 var taskBucketReadPublish = []string{
 	"$JS.API.STREAM.INFO.KV_legion_tasks",
 	"$JS.API.DIRECT.GET.KV_legion_tasks.>",
@@ -658,8 +657,7 @@ func TestTheTaskBucketMatcherAdmitsWhatNATSAdmits(t *testing.T) {
 	}
 }
 
-// The listener's two sets hold the task bucket's reads and none of its writes: the daemon is the
-// bucket's one writer.
+// The listener's two sets hold the task bucket's reads and none of its writes.
 func TestListenerPermissionsReadTheTaskBucketAndWriteNothingOfIt(t *testing.T) {
 	t.Parallel()
 	for name, p := range map[string]core.Permissions{
@@ -680,7 +678,7 @@ func TestListenerPermissionsReadTheTaskBucketAndWriteNothingOfIt(t *testing.T) {
 }
 
 // A host's user is shared by its sessions, so it holds nothing of the task bucket: no session reads
-// another claim's value, and the listener connecting as it relays no task.
+// another claim's value.
 func TestHostPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	requireNoTaskBucketGrant(t, core.HostPermissions("example-host-a"))
@@ -693,7 +691,7 @@ func TestDispatchPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	requireNoTaskBucketGrant(t, core.DispatchPermissions("example-host-a"))
 }
 
-// A session reads its value from the relay frame its listener publishes, never from the bucket.
+// A session's user holds nothing of the task bucket.
 func TestSessionPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	requireNoTaskBucketGrant(t, core.SessionPermissions())
@@ -702,8 +700,7 @@ func TestSessionPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 // An edge listener's user holds nothing of the task bucket, though its set is the listener's with
 // the edge's changes: one bucket holds every project's claims, under keys no grant can hold to the
 // edge's projects, and the listener's reads carry the bucket's direct get, which the edge holds of
-// no bucket. So an edge listener runs no task relay, and a session at the edge is relayed no task
-// value.
+// no bucket.
 func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
@@ -711,15 +708,14 @@ func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	}
 }
 
-// The daemon is the task bucket's one writer, and its user holds nothing of the bucket: the daemon
-// code that writes the bucket brings the daemon's grant.
+// The daemon's user holds nothing of the task bucket.
 func TestDaemonPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	requireNoTaskBucketGrant(t, core.DaemonPermissions())
 }
 
-// The task bucket is the daemon's, not one of the buckets the listener keeps and raises, so the
-// listener grant every user that runs a listener holds grants it nothing.
+// The task bucket is not one of the buckets the listener keeps and raises, so the listener grant
+// every user that runs a listener holds grants it nothing.
 func TestListenerBucketsHoldNoTaskBucket(t *testing.T) {
 	t.Parallel()
 	require.NotContains(t, bus.ListenerBuckets(), legiontasks.Bucket)
