@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A search that finds all four meaning-search slots held no longer fails at once with
+  `503 SEARCH_BUSY`. It waits in line up to 2 s for a slot, first come first served, and searches
+  by meaning if one comes free. If none does, it searches by keywords alone, calls no embedder, and
+  answers its hits marked `degraded: "meaning_busy"`; where that keyword search finds nothing it
+  still answers `503 SEARCH_BUSY` with `Retry-After: 1`, since its meaning half never ran and an
+  empty page would read as "nothing matches". Its request line names `search_shape=keyword-busy`,
+  and its search record lists a `meaning_slot` step. `503 SEARCH_TIMEOUT` now says the result is
+  unknown and matches may exist, not that nothing was found.
+time: 2026-12-09T05:24:25Z
+custom:
+    Issue: INFRA-8556

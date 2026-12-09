@@ -879,9 +879,18 @@ func (b *backgroundWork) wait() {
 const meaningSearchLimit = 4
 const searchBusyRetryAfterSeconds = 1
 
-// meaningSlots bounds concurrent query embeddings and meaning statements. Interactive
-// searches take a shared slot or receive a refusal. The question answerer waits for a
-// shared slot within its deadline. Related checks also need one of the relatedWork places,
+// meaningSlotWait is how long an interactive search waits in line for a meaning slot before it
+// answers by keywords alone (runSearch). A slot is held for the query's embedding and the meaning
+// statement, which can run to searchStatementBound (15 s), so a short wait seldom outlasts a held
+// search; what it buys is that a slot given back within it goes to the searches that waited, in
+// the order they came (semaphore.Weighted is first in, first out), rather than to whichever retry
+// arrives first. Two seconds keeps the worst wait a small part of the bound, and the keyword read
+// that follows a wait that ran out keeps the bound of its own.
+const meaningSlotWait = 2 * time.Second
+
+// meaningSlots bounds concurrent query embeddings and meaning statements. An interactive
+// search waits up to meaningSlotWait for a shared slot, and searches by keywords alone when none
+// came free. The question answerer waits for a shared slot within its deadline. Related checks also need one of the relatedWork places,
 // so those checks cannot occupy the final shared slot.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
@@ -900,12 +909,38 @@ func (s *server) meaningSearchSlots() meaningSlots {
 	return s.meaningSlots
 }
 
-// admitInteractive refuses an interactive search if it cannot take a shared slot at once.
-func (s meaningSlots) admitInteractive() *apiError {
-	if s.shared.TryAcquire(1) {
-		return nil
+// errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within
+// meaningSlotWait while the search's own context still ran.
+var errMeaningSlotsBusy = errors.New("no meaning-search slot came free within the wait")
+
+// tryInteractive takes a shared slot for an interactive search if one is free now.
+func (s meaningSlots) tryInteractive() bool {
+	return s.shared.TryAcquire(1)
+}
+
+// waitInteractive waits in line up to meaningSlotWait for a shared slot, for an interactive
+// search that found none free (tryInteractive). It answers nil with the slot held,
+// errMeaningSlotsBusy with none held when the wait ran out, or the context's own error, with none
+// held, when ctx ended first.
+func (s meaningSlots) waitInteractive(ctx context.Context) error {
+	wait, cancel := context.WithTimeout(ctx, meaningSlotWait)
+	defer cancel()
+	if err := s.shared.Acquire(wait, 1); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errMeaningSlotsBusy
 	}
-	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
+	return nil
+}
+
+// searchBusyError is the refusal of a search that found no meaning slot and whose keyword read
+// found nothing either: 503 SEARCH_BUSY with Retry-After, so the caller asks again rather than
+// take the empty keyword page for "nothing matches".
+func searchBusyError() *apiError {
+	refusal := errorf(apicode.SearchBusy,
+		"Search is busy: no meaning-search slot came free and a search by keywords alone found nothing, so the result is unknown. Try again in %d second.",
+		searchBusyRetryAfterSeconds)
 	refusal.retryAfter = searchBusyRetryAfterSeconds
 	return refusal
 }

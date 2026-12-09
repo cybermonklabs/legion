@@ -1108,7 +1108,7 @@ test(
         Response.json(
           {
             error:
-              "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+              "the search statement ran past its 15s bound before it answered, so the result is unknown: matches may exist; try again later or narrow the query",
             code: "SEARCH_TIMEOUT",
           },
           { status: 503 }

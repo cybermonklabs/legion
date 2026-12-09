@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `SEARCH_DEGRADED_MEANING_BUSY` (`meaning_busy`): a search's `degraded` value when every
+  meaning-search slot stayed held through its wait and a search by keywords alone found hits.
+time: 2026-12-09T05:24:25Z
+custom:
+    Issue: INFRA-8556

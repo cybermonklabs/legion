@@ -919,7 +919,7 @@ test("an attempt listener that throws fails no read: the read answers, and the o
  *  too busy to take. */
 const searchTimedOut = new ApiError(503, {
   code: "SEARCH_TIMEOUT",
-  error: "the search statement ran past its 15s bound, so nothing was found",
+  error: "the search statement ran past its 15s bound before it answered, so the result is unknown",
 });
 const databaseBusy = new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
 

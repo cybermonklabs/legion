@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -12,15 +13,13 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// busyRefusalTarget leaves room for request setup without waiting behind the searches in flight.
-const busyRefusalTarget = 50 * time.Millisecond
 
 // heldSearchEmbedder holds each query embedding until release is closed or receives a value,
 // which lets one held embedding answer. entered receives each query embedding's text as it
@@ -79,35 +78,6 @@ func requireEntered(t *testing.T, e *heldSearchEmbedder, what, want string) {
 	}
 }
 
-// heldSearches is a server whose four meaning slots are each held by a search waiting in the
-// embedder. held receives each held search's answer, and releaseAll lets every embedding answer,
-// those held now and any later one. Each held search gives its slot back by itself at
-// searchEmbedTimeout (3 s), when its embedding times out, so a test must finish within it.
-type heldSearches struct {
-	embedder   *heldSearchEmbedder
-	handler    http.Handler
-	srv        *server
-	held       chan *httptest.ResponseRecorder
-	releaseAll func()
-}
-
-// holdMeaningSlots starts four meaning searches and answers once each has reached the embedder.
-func holdMeaningSlots(t *testing.T) heldSearches {
-	t.Helper()
-	e := newHeldSearchEmbedder()
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
-	hold := heldSearches{
-		embedder:   e,
-		handler:    handler,
-		srv:        srv,
-		held:       make(chan *httptest.ResponseRecorder, 5),
-		releaseAll: sync.OnceFunc(func() { close(e.release) }),
-	}
-	t.Cleanup(hold.releaseAll)
-	startHeldSearches(t, hold.handler, e, hold.held)
-	return hold
-}
-
 // startHeldSearches starts four meaning searches, each of which answers on held, and answers
 // once each has reached the embedder: through its own admission, each holds a meaning slot.
 func startHeldSearches(t *testing.T, handler http.Handler, e *heldSearchEmbedder, held chan *httptest.ResponseRecorder) {
@@ -129,62 +99,172 @@ func startHeldSearches(t *testing.T, handler http.Handler, e *heldSearchEmbedder
 	}
 }
 
-// requireBusy fails the test unless response is the refusal of a full process: 503 SEARCH_BUSY
-// with Retry-After: 1.
+// requireBusy fails the test unless response is the refusal of a search that found every
+// meaning slot held and no keyword hit: 503 SEARCH_BUSY with Retry-After: 1, whose words say the
+// result is unknown rather than empty.
 func requireBusy(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	code, _ := refusalOf(t, response)
+	code, text := refusalOf(t, response)
 	if response.Code != http.StatusServiceUnavailable || code != "SEARCH_BUSY" || response.Header().Get("Retry-After") != "1" {
 		t.Fatalf("%s answered %d Retry-After=%q %s, want 503 SEARCH_BUSY with Retry-After: 1",
 			what, response.Code, response.Header().Get("Retry-After"), response.Body)
 	}
+	if !strings.Contains(text, "the result is unknown") {
+		t.Errorf("%s refused with %q, want it to say the result is unknown, so no caller reads it as no hits", what, text)
+	}
 }
 
-// With four meaning searches held in the embedder, a fifth is refused without waiting: its
-// answer arrives while the four still hold their slots, and within the refusal target. The
-// related-item check's work waits for a slot instead, within its own deadline.
-func TestSearchBusyAnswersAtOnce(t *testing.T) {
-	// Not parallel: captureLog swaps the default logger.
-	hold := holdMeaningSlots(t)
-	type timedAnswer struct {
-		response *httptest.ResponseRecorder
-		took     time.Duration
+// holdEverySlot takes all four meaning slots for the test, as four searches in flight hold them,
+// and answers their release, which the test's cleanup also runs. Holding the slots themselves,
+// rather than four searches waiting in the embedder, keeps them held past searchEmbedTimeout.
+func holdEverySlot(t *testing.T, srv *server) (release func()) {
+	t.Helper()
+	slots := srv.meaningSearchSlots().shared
+	if err := slots.Acquire(t.Context(), meaningSearchLimit); err != nil {
+		t.Fatalf("hold every meaning slot: %v", err)
 	}
-	fifth := make(chan timedAnswer, 1)
-	go func() {
-		started := time.Now()
-		response := searchRequest(t, hold.handler, "q=sextant")
-		fifth <- timedAnswer{response: response, took: time.Since(started)}
-	}()
-	select {
-	case <-hold.embedder.entered:
-		t.Fatal("fifth search started a meaning request instead of returning SEARCH_BUSY")
-	case answer := <-fifth:
-		requireBusy(t, "the fifth search", answer.response)
-		// None of the four has answered, so each still held its slot when the fifth was refused:
-		// the refusal is the limit's, not the end of a held search's embedding timeout.
+	release = sync.OnceFunc(func() { slots.Release(meaningSearchLimit) })
+	t.Cleanup(release)
+	return release
+}
+
+// newPassingSearchEmbedder is a heldSearchEmbedder that holds nothing: each embedding answers at
+// once and is reported on entered. A test that writes content sees the embeddings of that
+// content's own checks on entered too, so it looks only for the words of its searches
+// (requireNoEmbedding, requireEmbedded).
+func newPassingSearchEmbedder() *heldSearchEmbedder {
+	e := newHeldSearchEmbedder()
+	close(e.release)
+	return e
+}
+
+// requireNoEmbedding fails the test if a query embedding of words has started: a search that
+// found no slot must not call the embedder. Embeddings of other texts are passed over.
+func requireNoEmbedding(t *testing.T, e *heldSearchEmbedder, what, words string) {
+	t.Helper()
+	for {
 		select {
-		case response := <-hold.held:
-			t.Fatalf("a held search answered %d before the refusal was read, so the four slots were not all held", response.Code)
+		case text := <-e.entered:
+			if text == words {
+				t.Fatalf("%s: the embedder was asked for %q without a meaning slot", what, text)
+			}
 		default:
+			return
 		}
-		t.Logf("the fifth search was refused in %s, target %s", answer.took, busyRefusalTarget)
-		if answer.took > busyRefusalTarget {
-			t.Errorf("the fifth search was refused in %s, past the %s target", answer.took, busyRefusalTarget)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("fifth search waited instead of returning SEARCH_BUSY")
 	}
+}
+
+// requireEmbedded fails the test unless a query embedding of words starts within two seconds.
+// Embeddings of other texts are passed over.
+func requireEmbedded(t *testing.T, e *heldSearchEmbedder, what, words string) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case text := <-e.entered:
+			if text == words {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("%s: no embedding of %q started", what, words)
+		}
+	}
+}
+
+// requireKeywordBusyRecord fails the test unless the search whose answer is response stored a
+// record of a search that waited for a slot and ran its keyword statement alone: shape
+// keyword-busy, a meaning_slot step that timed out and lasted at least meaningSlotWait, no
+// embedding, and the status wantStatus.
+func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, what, id, wantStatus string) {
+	t.Helper()
+	srv.detached.wait()
+	record := oneSearchRecord(t, database, "id = $1::uuid", id)
+	if record.Shape != searchShapeKeywordBusy || record.Status != wantStatus || record.Embedder != nil || record.EmbedUS != nil {
+		t.Errorf("%s: record shape=%q status=%q embedder=%v embed_us=%v, want shape %q, status %q and no embedding",
+			what, record.Shape, record.Status, record.Embedder, record.EmbedUS, searchShapeKeywordBusy, wantStatus)
+	}
+	var waited *searchStep
+	for i := range record.Steps {
+		if record.Steps[i].Name == searchStepMeaningSlot {
+			waited = &record.Steps[i]
+		}
+		if record.Steps[i].Name == searchStepEmbed {
+			t.Errorf("%s: the record lists an embedding step %+v for a search that had no slot", what, record.Steps[i])
+		}
+	}
+	if waited == nil || waited.Outcome != searchOutcomeTimedOut || time.Duration(waited.US)*time.Microsecond < meaningSlotWait {
+		t.Errorf("%s: the meaning_slot step is %+v, want one that timed out after at least %s (steps %v)",
+			what, waited, meaningSlotWait, searchStepNames(record.Steps))
+	}
+}
+
+// With all four meaning slots held, an interactive search waits meaningSlotWait in line for one,
+// then searches by keywords alone without calling the embedder, and answers its hits marked
+// degraded meaning_busy, on both versions of the route. The keyword-only request takes no slot
+// and answers at once. The related-item check's work waits for a slot within its own deadline.
+// Once the slots are given back, a search runs by meaning again and is not marked.
+func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedBusy(t *testing.T) {
+	// Not parallel: captureLog swaps the default logger.
+	e := newPassingSearchEmbedder()
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	issue := createInteractionIssue(t, handler, "BUSY", "Sextant calibration", "The sextant drifts by a degree.")
+	awaitBackgroundWrites(t, srv)
+	release := holdEverySlot(t, srv)
 	logged := captureLog(t)
-	requireBusy(t, "the v2 search", searchRequestOn(t, hold.handler, "/api/v2/search-results", "q=sextant"))
-	lines := accessLines(t, logged)
-	if len(lines) != 1 || !strings.Contains(lines[0], "search_shape=busy") {
-		t.Errorf("v2 busy search wrote request lines %v, want one with search_shape=busy", lines)
+
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		started := time.Now()
+		response := serveSearch(handler, searchAs(path+"?q=sextant", "alice", ""))
+		took := time.Since(started)
+		id := searchIDOf(t, path, response)
+		// /api/v1 names the hits results and /api/v2 names them items; both carry degraded.
+		answer := decodeBody[struct {
+			Results  []model.SearchResult `json:"results"`
+			Items    []model.SearchResult `json:"items"`
+			Degraded string               `json:"degraded"`
+		}](t, response)
+		if answer.Degraded != contracts.SearchDegradedMeaningBusy {
+			t.Errorf("%s answered degraded %q, want %q", path, answer.Degraded, contracts.SearchDegradedMeaningBusy)
+		}
+		found := false
+		for _, result := range append(answer.Results, answer.Items...) {
+			found = found || (result.Issue != nil && result.Issue.Key == issue.Key)
+		}
+		if !found {
+			t.Errorf("%s answered %+v, want the keyword hit %s", path, append(answer.Results, answer.Items...), issue.Key)
+		}
+		if took < meaningSlotWait {
+			t.Errorf("%s answered in %s, want it to wait %s in line for a slot first", path, took, meaningSlotWait)
+		}
+		requireNoEmbedding(t, e, path, "sextant")
+		requireKeywordBusyRecord(t, srv, database, path, id, searchOutcomeOK)
 	}
+	lines := accessLines(t, logged)
+	if len(lines) != 2 || !strings.Contains(lines[0], "search_shape=keyword-busy") || !strings.Contains(lines[1], "search_shape=keyword-busy") {
+		t.Errorf("the two searches wrote request lines %v, want two with search_shape=keyword-busy", lines)
+	}
+	// A query that matches nothing as typed is run again over its rarest words on this path too,
+	// and the broadened hits are marked busy alike, rather than answered 503 SEARCH_BUSY.
+	broadened := searchResponse(t, handler, "q=sextant+zebraquill")
+	if broadened.Degraded != contracts.SearchDegradedMeaningBusy || !broadened.Query.Broadened || broadened.Total == 0 {
+		t.Errorf("a busy search broadened to its rarest words answered degraded %q broadened %t total %d, want %q, true and the hit",
+			broadened.Degraded, broadened.Query.Broadened, broadened.Total, contracts.SearchDegradedMeaningBusy)
+	}
+
+	started := time.Now()
+	if response := searchRequest(t, handler, "q=sextant&keywords_only=true"); response.Code != http.StatusOK {
+		t.Fatalf("keyword-only search refused: %d %s", response.Code, response.Body)
+	} else if answer := decodeBody[model.SearchResponse](t, response); answer.Degraded != "" {
+		t.Errorf("a keyword-only search answered degraded %q, want none: it asked for the words alone", answer.Degraded)
+	}
+	if took := time.Since(started); took >= meaningSlotWait {
+		t.Errorf("a keyword-only search took %s, want no wait: it takes no meaning slot", took)
+	}
+
 	// Each deadline stands in for the meaning allowance its caller gives it.
 	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endStage()
-	local := hold.srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", nil, nil)
+	local := srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", nil, nil)
 	if local.reason != relatedReasonMeaningTimeout {
 		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", local.reason, relatedReasonMeaningTimeout)
 	}
@@ -192,65 +272,105 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 		t.Errorf("the stage whose deadline ended while it waited for a slot warned %q, want its error to say it waited for a meaning-search slot, "+
 			"not only that its deadline ended, which a slow embedding or statement says too", warning)
 	}
-	select {
-	case text := <-hold.embedder.entered:
-		t.Errorf("with all four slots held, the related stage asked the embedder for %q without a slot", text)
-	default:
-	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
-	if _, crossErr := hold.srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", hold.embedder.Identity()); !errors.Is(crossErr, context.DeadlineExceeded) {
+	if _, crossErr := srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", e.Identity()); !errors.Is(crossErr, context.DeadlineExceeded) {
 		t.Errorf("cross-project related search returned %v with all four slots held until its deadline, want the deadline's end", crossErr)
 	}
-	if response := searchRequest(t, hold.handler, "q=sextant&keywords_only=true"); response.Code != http.StatusOK {
-		t.Fatalf("keyword-only search refused: %d %s", response.Code, response.Body)
+	requireNoEmbedding(t, e, "the related checks", "astrolabe")
+
+	release()
+	answer := searchResponse(t, handler, "q=sextant")
+	if answer.Degraded != "" {
+		t.Errorf("with the slots given back, a search answered degraded %q, want a meaning search", answer.Degraded)
 	}
-	hold.releaseAll()
-	for range 4 {
-		response := <-hold.held
-		if response.Code != http.StatusOK {
-			t.Fatalf("admitted search failed: %d %s", response.Code, response.Body)
-		}
-	}
-	if response := searchRequest(t, hold.handler, "q=sextant"); response.Code != http.StatusOK {
-		t.Fatalf("search slots were not released: %d %s", response.Code, response.Body)
+	requireEmbedded(t, e, "a search once the slots were given back", "sextant")
+	requireMeaningSlotsFree(t, srv, "every search had answered")
+}
+
+// With all four meaning slots held, a search whose keyword statement finds nothing answers 503
+// SEARCH_BUSY with Retry-After: 1, not an empty page: its meaning half never ran, so an empty
+// page would read as "nothing matches" when the search does not know. Its record names the
+// keyword-busy shape and the wait that ran out.
+func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
+	t.Parallel()
+	e := newPassingSearchEmbedder()
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	createInteractionIssue(t, handler, "EMPTY", "Lighthouse roster", "The keeper logs the tide.")
+	awaitBackgroundWrites(t, srv)
+	holdEverySlot(t, srv)
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		response := serveSearch(handler, searchAs(path+"?q=astrolabe", "alice", ""))
+		requireBusy(t, path, response)
+		requireNoEmbedding(t, e, path, "astrolabe")
+		srv.detached.wait()
+		record := oneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
+		requireKeywordBusyRecord(t, srv, database, path, record.ID, searchOutcomeFailed)
 	}
 }
 
-// A search that ends gives back its own slot and no other: with three searches still held, the
-// next meaning search reaches the embedder, and the one after it is refused again.
-func TestSearchBusyFreesItsPlace(t *testing.T) {
-	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
-	// so the steps below must not wait behind a loaded pool.
-	hold := holdMeaningSlots(t)
-	select {
-	case hold.embedder.release <- struct{}{}:
-	case <-time.After(2 * time.Second):
-		t.Fatal("no held search took the release of one embedding")
+// A search waiting in line for a meaning slot takes one that comes free within meaningSlotWait,
+// and searches by meaning: its answer is not marked, and its record lists the wait, ok, before the
+// embedding.
+func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
+	t.Parallel()
+	e := newPassingSearchEmbedder()
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	createInteractionIssue(t, handler, "FREE", "Sextant calibration", "The sextant drifts by a degree.")
+	awaitBackgroundWrites(t, srv)
+	// The test holds the slots itself rather than through holdEverySlot, since it gives one back
+	// midway; the server is the test's own, so a slot left held on failure harms no other test.
+	slots := srv.meaningSearchSlots().shared
+	if err := slots.Acquire(t.Context(), meaningSearchLimit); err != nil {
+		t.Fatalf("hold every meaning slot: %v", err)
 	}
-	select {
-	case response := <-hold.held:
-		if response.Code != http.StatusOK {
-			t.Fatalf("the released search answered %d %s, want 200", response.Code, response.Body)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the released search did not answer")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- serveSearch(handler, searchAs("/api/v1/search?q=sextant", "alice", "")) }()
+	waitUntil(t, "the search to wait in line for a slot", func() bool { return placeIsQueued(slots) })
+	requireNoEmbedding(t, e, "a search waiting in line", "sextant")
+	slots.Release(1)
+	requireEmbedded(t, e, "the search once a slot came free", "sextant")
+	response := testwait.Receive(t, "the search that took the freed slot", answered)
+	id := searchIDOf(t, "the search that took the freed slot", response)
+	if answer := decodeBody[model.SearchResponse](t, response); answer.Degraded != "" {
+		t.Errorf("the search that took a freed slot answered degraded %q, want a meaning search", answer.Degraded)
 	}
-	go func() { hold.held <- searchRequest(t, hold.handler, "q=sextant") }()
-	select {
-	case <-hold.embedder.entered:
-	case response := <-hold.held:
-		t.Fatalf("with three searches held, the next search answered %d %s instead of reaching the embedder", response.Code, response.Body)
-	case <-time.After(2 * time.Second):
-		t.Fatal("with three searches held, the next search did not reach the embedder")
+	srv.detached.wait()
+	record := oneSearchRecord(t, database, "id = $1::uuid", id)
+	names := searchStepNames(record.Steps)
+	slot, embed := slices.Index(names, searchStepMeaningSlot), slices.Index(names, searchStepEmbed)
+	if slot < 0 || embed < slot || record.Steps[slot].Outcome != searchOutcomeOK || record.Shape == searchShapeKeywordBusy {
+		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and a meaning shape",
+			record.Steps, record.Shape)
 	}
-	requireBusy(t, "with four searches held again, a search", searchRequest(t, hold.handler, "q=sextant"))
-	hold.releaseAll()
-	for range 4 {
-		if response := <-hold.held; response.Code != http.StatusOK {
-			t.Fatalf("a held search answered %d %s once released, want 200", response.Code, response.Body)
-		}
+	slots.Release(meaningSearchLimit - 1)
+	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")
+}
+
+// A search whose client goes away while it waits in line for a slot leaves the line holding
+// nothing, and runs no statement: once the test gives its own slots back, every slot is free.
+func TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot(t *testing.T) {
+	t.Parallel()
+	e := newPassingSearchEmbedder()
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	slots := srv.meaningSearchSlots().shared
+	release := holdEverySlot(t, srv)
+	client, leave := context.WithCancel(t.Context())
+	defer leave()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- serveSearch(handler, searchAs("/api/v1/search?q=sextant", "alice", "").WithContext(client))
+	}()
+	waitUntil(t, "the search to wait in line for a slot", func() bool { return placeIsQueued(slots) })
+	started := time.Now()
+	leave()
+	testwait.Receive(t, "the search whose client left", answered)
+	if took := time.Since(started); took >= meaningSlotWait {
+		t.Errorf("the search answered %s after its client left, want it to leave the line at once", took)
 	}
+	requireNoEmbedding(t, e, "a search whose client left", "sextant")
+	release()
+	requireMeaningSlotsFree(t, srv, "the search whose client left had answered")
 }
 
 // The related-item check's meaning stage holds a slot for its embedding and gives it back while

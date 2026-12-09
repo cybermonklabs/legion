@@ -1088,8 +1088,8 @@ func searchStatementEnded(err error) bool {
 
 // errSearchTimedOut is what runSearch answers, wrapped around Postgres's own error, when Postgres
 // ended a search's keyword or meaning statement at its bound (endedSearchStatement) while the
-// caller still waited for it: nothing was found, and a later search may answer. The handler
-// answers it 503 SEARCH_TIMEOUT.
+// caller still waited for it: the search did not answer, so whether anything matches is unknown,
+// and a later search may answer. The handler answers it 503 SEARCH_TIMEOUT.
 var errSearchTimedOut = errors.New("the search statement ran past its statement_timeout")
 
 // endedSearchStatement is a search statement Postgres ended (searchStatementEnded), with the
@@ -1814,7 +1814,8 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // searchAsOfMeaningScopedQuery. A broadened second run names its shape followed
 // by searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone,
 // which runs no statement, names searchShapeNone.
-// A request refused before taking a meaning slot names searchShapeBusy.
+// A request that waited for a meaning slot and found none names keyword-busy for the keyword
+// statement it ran instead (runKeywordBusy), whether that answered hits or 503 SEARCH_BUSY.
 const (
 	searchShapeKeyword           = "keyword"
 	searchShapeKeywordDegraded   = "keyword-degraded"
@@ -1824,7 +1825,7 @@ const (
 	searchShapeMeaningAsOf       = "meaning-as-of"
 	searchShapeMeaningAsOfScoped = "meaning-as-of-scoped"
 	searchShapeNone              = "none"
-	searchShapeBusy              = "busy"
+	searchShapeKeywordBusy       = "keyword-busy"
 	searchShapeBroadened         = "+broadened"
 )
 
@@ -2032,8 +2033,8 @@ func searchTextProblem(searchText string) *apiError {
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (model.SearchResponse, error) {
 	ctx := r.Context()
 	response, err := s.runSearch(ctx, origin, parameters)
-	// A statement its bound ended found nothing, and a later search, or a narrower one, may
-	// answer: 503, naming the bound of the statement that ran out (endedSearchStatement) as its
+	// A statement its bound ended never answered, so whether anything matches is unknown, and a
+	// later search, or a narrower one, may answer: 503, naming the bound of the statement that ran out (endedSearchStatement) as its
 	// statement_timeout held it (store.StatementTimeout), so a caller tells it from a failure and
 	// does not send the same request again at once (the web app and the dispatch command do not).
 	// A timeout that carries no bound of its own names the whole bound, and is still a 503.
@@ -2044,7 +2045,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 			bound = ended.bound
 		}
 		return model.SearchResponse{}, errorf(apicode.SearchTimeout,
-			"the search statement ran past its %s bound, so nothing was found; try again later or narrow the query", store.StatementTimeout(bound))
+			"the search statement ran past its %s bound before it answered, so the result is unknown: matches may exist; try again later or narrow the query", store.StatementTimeout(bound))
 	}
 	if err != nil {
 		return model.SearchResponse{}, err
@@ -2205,26 +2206,44 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
 	default:
-		// Reserve a slot before calling the embedder, so an overloaded request neither
-		// waits for an embedding nor sends another expensive statement to the database.
+		// Reserve a slot before calling the embedder, so a request that finds every slot held
+		// waits in line rather than piling another embedding and meaning statement on the
+		// database; if none comes free within meaningSlotWait it runs the keyword statement
+		// alone (runKeywordBusy).
 		slots := s.meaningSearchSlots()
+		admitted := true
 		if parameters.waitForMeaning {
 			if err := slots.waitForAnswerer(ctx); err != nil {
 				return model.SearchResponse{}, err
 			}
-		} else if refusal := slots.admitInteractive(); refusal != nil {
-			parameters.noteShape(ctx, searchShapeBusy)
-			return model.SearchResponse{}, refusal
+		} else if !slots.tryInteractive() {
+			// Every slot is held: wait in line for one, and search by keywords alone if none
+			// comes free within the wait (runKeywordBusy).
+			step := trace.start(searchStepMeaningSlot)
+			err := slots.waitInteractive(ctx)
+			switch {
+			case errors.Is(err, errMeaningSlotsBusy):
+				step.end(searchOutcomeTimedOut)
+				admitted = false
+				run = s.runKeywordBusy
+			case err != nil:
+				step.endWith(ctx, err)
+				return model.SearchResponse{}, err
+			default:
+				step.end(searchOutcomeOK)
+			}
 		}
-		defer slots.release()
-		// embedQuery records its own step and why the search fell back where it did.
-		vector, err := s.embedQuery(ctx, parameters.text)
-		if err != nil {
-			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
-		} else {
-			trace.noteVectorSet(s.deps.Embedder.Identity())
-			run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
-				return s.runMeaningSearchWithFallback(ctx, parameters, vector)
+		if admitted {
+			defer slots.release()
+			// embedQuery records its own step and why the search fell back where it did.
+			vector, err := s.embedQuery(ctx, parameters.text)
+			if err != nil {
+				slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
+			} else {
+				trace.noteVectorSet(s.deps.Embedder.Identity())
+				run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+					return s.runMeaningSearchWithFallback(ctx, parameters, vector)
+				}
 			}
 		}
 	}
@@ -2263,6 +2282,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			// and the fallback itself.
 			response.TookMS = time.Since(started).Milliseconds()
 		}
+	}
+	// A search that found no meaning slot and whose keyword runs found nothing does not know
+	// whether anything matches (runKeywordBusy).
+	if response.Total == 0 && response.Degraded == contracts.SearchDegradedMeaningBusy {
+		return model.SearchResponse{}, searchBusyError()
 	}
 	step = trace.start(searchStepPostMarks)
 	err = s.stampSearchPostMarks(ctx, response.Results)
@@ -2540,6 +2564,22 @@ func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchPa
 	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
 	if err == nil {
 		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
+	}
+	return response, err
+}
+
+// runKeywordBusy runs the keyword statement for a search that waited meaningSlotWait for a
+// meaning slot and found none free (meaningSlots.waitInteractive), naming searchShapeKeywordBusy
+// on the request line first. Its answer is marked degraded meaning_busy, so a caller knows a hit
+// that uses other words may be missing. A page of no hit, once runSearch's broadened run has
+// tried too, is no answer: the meaning half never ran, so runSearch answers 503 SEARCH_BUSY
+// instead (searchBusyError), as runMeaningSearchWithFallback answers 503 SEARCH_TIMEOUT for an
+// empty read after a meaning statement ran out.
+func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+	parameters.noteShape(ctx, searchShapeKeywordBusy)
+	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
+	if err == nil {
+		response.Degraded = contracts.SearchDegradedMeaningBusy
 	}
 	return response, err
 }

@@ -1291,8 +1291,9 @@ type SearchResponse struct {
 	Offset    int   `json:"offset"`
 	TookMS    int64 `json:"took_ms"`
 	// Degraded names why search returned keyword-only results: "embedder_unavailable"
-	// when no query embedding could be obtained, or "meaning_timeout" when the meaning
-	// statement timed out. Empty for a normal answer, including an explicit keyword search.
+	// when no query embedding could be obtained, "meaning_timeout" when the meaning
+	// statement timed out, or "meaning_busy" when no meaning slot came free within the
+	// search's wait. Empty for a normal answer, including an explicit keyword search.
 	Degraded string `json:"degraded,omitempty"`
 	// Query is how the words were read and Filters what the search narrowed every leg by: the
 	// route answers both on every path, so a caller never has to guess which of its chips the

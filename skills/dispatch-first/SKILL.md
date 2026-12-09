@@ -31,6 +31,7 @@ dispatch search --query 'reviewer threads OR review comments'
 - Research when a file, command or document can show the answer.
 - Ask a person only for what their authority, taste or risk appetite settles. Where a file records the decision, cite it (`file:line`) and follow it; ask again only when the facts it rested on changed.
 - Say what you searched: each part you found with its source, and each part you did not, with the queries you ran.
+- A search that failed or timed out (`SEARCH_BUSY`, `SEARCH_TIMEOUT`) is not "no hits": run it again, and never cite it as proof nothing exists. A `degraded` answer searched by keyword only, so a hit in other words may be missing.
 
 ## Reach a person only through Dispatch
 
