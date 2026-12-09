@@ -10,8 +10,12 @@ Its first line says which ([the rule above](a-test-in-a-package-whose-tests-run-
 A docs test that reads the document service's lines gives each service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds, the service's ygo server and its duty loops), sets its own in the `logger` field of each store it builds itself, and runs beside the others;
 only a test of the default itself sets the default logger (`TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine`).
 
-A test that reads `pg_locks` or `pg_stat_activity` names its own database in the predicate (`database = (select oid from pg_database where datname = current_database())`, or `datname = current_database()`).
+A test that reads `pg_locks` or `pg_stat_activity` names its own database in the predicate (`database = (select oid from pg_database where datname = current_database())`, or `datname = current_database()`), unless it reads only the backend id of a connection the test holds.
 The tests beside it hold the same tables, OIDs and lock keys in databases cloned from the same template, so a predicate on a relation or a lock key alone counts their waiters as its own.
+The exception covers a read that asks only about the held backend: which locks it waits for or holds (`storetest.LockWaitsOf`, `holdsTransactionID` in `item_row_owner_lock_test.go`), or whether it waits behind the test's own holder (`storetest.QueuedBehind`, `storetest.WaitForQueuedBehind`).
+A database predicate would hide the `transactionid` lock that `holdsTransactionID` reads, since that lock's `pg_locks.database` is NULL.
+The exception does not cover a count of every backend queued behind the test's holder (`storetest.LockWaiters`, `storetest.WaitForLockWaiters`), though the holder's connection is the test's own.
+The count follows `pg_blocking_pids` from backend to backend, and through a lock on a shared object, such as a role or a database, that chain can reach a backend of another database.
 
 A test beside seven others shares the runner's four cores with them, so a test that proves two calls run at once, or that a request does not wait on something, by how many milliseconds it took, fails on a correct product whenever the machine is busy.
 Prove it by the order of events instead, with the test binary's deadline as the only bound (`testwait.Receive`): hold each call at the stand-in until all of them have arrived, or hold the thing the request must not wait on until after its response (`comment_delivery_sender_test.go`, `TestMentionLookupsOfOneCommentRunAtOnce`).
