@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -486,21 +487,149 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	awaitNoWakeInFlight(t, reporter)
 }
 
-// Security[untrusted-input]: the listener's own wake subject is refused to every caller of the
-// publish route. A Legion daemon acts on what it reads there — it wakes the pod a role token or
-// a session names, and holds its whole release gate open on a `listener_ready` report — and a
-// caller of this route chooses every field of the envelope and the payload, source "envoy"
-// included, so a session that could publish here could wake pods at will and keep that gate open
-// with a report dated in the future.
-func TestThePublishRouteRefusesTheLegionWakeTopic(t *testing.T) {
+// List 2, the wake subjects of R5: the topics bus.IsLegionWakeSubject names, as the publish route
+// hands it a topic it has trimmed, and the topics it does not. A token no daemon names (INFRA) is
+// still of the form, and so is a wildcard token, whose stored copy a consumer filtering that place
+// with a wildcard reads. Each is spelled out, so a listener that builds a wake subject another way
+// fails the rows.
+var (
+	listedWakeSubjects = []string{
+		"notifications.legion.wake",
+		"notifications.legion.acme.wake",
+		"notifications.legion.other.wake",
+		"notifications.legion.INFRA.wake",
+		"notifications.legion.*.wake",
+		"notifications.legion.>.wake",
+	}
+	listedOtherSubjects = []string{
+		"notifications.legion.acme.state",
+		"notifications.legion.acme.controller",
+		"notifications.legion.acme.wake.more",
+		"notifications.legion.wake.more",
+		"notifications.team.acme.wake",
+	}
+)
+
+// The publish route's test of a wake subject (bus.IsLegionWakeSubject) names each wake subject of
+// list 2 and none of its other subjects. A subject whose token is empty is none either.
+func TestIsLegionWakeSubjectNamesEveryWakeSubjectAndNoOther(t *testing.T) {
 	t.Parallel()
-	recorder, _ := publishThrough(&listenerDeps{}, `{"topic":"`+bus.LegionWakeTopic+`","message":"listener_ready","source":"envoy"}`)
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("publishing %s answered %d; want it refused with 400, body %s", bus.LegionWakeTopic, recorder.Code, recorder.Body)
+	for _, subject := range listedWakeSubjects {
+		if !bus.IsLegionWakeSubject(subject) {
+			t.Errorf("IsLegionWakeSubject(%q) = false, want true: a Legion daemon acts on a wake it reads there", subject)
+		}
 	}
-	if !strings.Contains(recorder.Body.String(), "the listener alone reports a Legion pod wake") {
-		t.Fatalf("the refusal = %s, want it to say the listener alone reports a wake", recorder.Body)
+	for _, subject := range append(slices.Clone(listedOtherSubjects), "notifications.legion..wake") {
+		if bus.IsLegionWakeSubject(subject) {
+			t.Errorf("IsLegionWakeSubject(%q) = true, want false: it is no wake subject", subject)
+		}
 	}
+}
+
+// Security[untrusted-input]: the publish route refuses every wake subject of list 2, the shared one
+// and each project's, to every caller. A Legion daemon acts on what it reads there - it wakes the
+// pod a role token or a session names, and holds its whole release gate open on a
+// `listener_ready` report - and a caller of this route chooses every field of the envelope and the
+// payload, source "envoy" included, so a session that could publish there could wake pods at will
+// and keep that gate open with a report dated in the future.
+//
+// A shared listener answers each 400 naming the subject, and each with a space after it too; with a
+// space before it as well, the topic does not begin notifications., and the route's earlier rule
+// answers that 400. The stream then holds nothing under notifications.legion., so neither the
+// publish nor a wake it raised was stored. The daemon's state lane, notifications.legion.acme.state,
+// is still taken. Each row sends source envoy or none, since the route refuses sources dispatch
+// and github before any rule of the topic (publisherSourceRefusal).
+//
+// An edge listener refuses each 403 topic_not_published by its own rule, which answers first
+// (edgePublishRefusal), its own project's wake subject among them, and stores nothing. Each row
+// is sent as the token's own session under source agent or none, which the edge's sender rule,
+// asked before it, takes (edgeSenderRefusal).
+func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
+	t.Parallel()
+	// heldUnderLegion is every message the stream on client's server holds under
+	// notifications.legion., in stream order.
+	heldUnderLegion := func(t *testing.T, client *bus.Client) []string {
+		t.Helper()
+		held, err := readStored(testwait.Context(t), client, contracts.LegionNoticeTopicPrefix+">")
+		if err != nil {
+			t.Fatalf("read what the stream holds under %s: %v", contracts.LegionNoticeTopicPrefix, err)
+		}
+		subjects := make([]string, 0, len(held))
+		for _, message := range held {
+			subjects = append(subjects, message.Subject)
+		}
+		return subjects
+	}
+
+	t.Run("a shared listener", func(t *testing.T) {
+		t.Parallel()
+		d, client := keptRoleDeps(t)
+		reportWakes(t, d)
+		publish := func(topic, source string) *httptest.ResponseRecorder {
+			fields := map[string]any{"topic": topic, "message": "a forged wake"}
+			if source != "" {
+				fields["source"] = source
+			}
+			recorder, _ := publishThrough(d, messageJSON(t, fields, nil))
+			return recorder
+		}
+		for _, subject := range listedWakeSubjects {
+			for _, topic := range []string{subject, subject + " ", " " + subject + " "} {
+				for _, source := range []string{"envoy", ""} {
+					what := fmt.Sprintf("a publish to %q under source %q", topic, source)
+					refused := publish(topic, source)
+					refusal := requireRefusalNaming(t, what, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
+					notNotifications := strings.HasPrefix(topic, " ") && refusal.Error == "topic must begin with "+bus.NotificationTopicPrefix
+					if !notNotifications && !strings.Contains(refusal.Error, "cannot publish to "+subject+";") {
+						t.Errorf("%s was refused %q, want the refusal to name %s", what, refusal.Error, subject)
+					}
+					// A wake the route raised takes a slot of the reporter before the route
+					// answers, so once none is in flight every one has been stored.
+					awaitNoWakeInFlight(t, d.wakes)
+					if held := heldUnderLegion(t, client); len(held) != 0 {
+						t.Fatalf("after %s the stream holds messages on %v, want nothing stored and no wake", what, held)
+					}
+				}
+			}
+		}
+		const stateLane = "notifications.legion.acme.state"
+		for _, source := range []string{"envoy", ""} {
+			taken := publish(stateLane, source)
+			var item contracts.Envelope
+			if err := json.Unmarshal(taken.Body.Bytes(), &item); taken.Code != http.StatusOK || err != nil || item.Topic != stateLane {
+				t.Fatalf("a publish to %s under source %q: status %d body %s (%v); want 200 with its envelope", stateLane, source, taken.Code, taken.Body.String(), err)
+			}
+		}
+		awaitNoWakeInFlight(t, d.wakes)
+		if held := heldUnderLegion(t, client); !slices.Equal(held, []string{stateLane, stateLane}) {
+			t.Fatalf("the stream holds messages on %v under %s, want the two publishes to %s alone and no wake", held, contracts.LegionNoticeTopicPrefix, stateLane)
+		}
+	})
+
+	t.Run("an edge listener", func(t *testing.T) {
+		t.Parallel()
+		rig := newEdgeRigServing(t, []string{"PRIV"})
+		const sender = "ses_wake_refusal_edge_sender"
+		token := rig.personToken(sender, "PRIV")
+		for _, topic := range []string{
+			"notifications.legion.wake",
+			"notifications.legion.acme.wake",
+			"notifications.legion.other.wake",
+			"notifications.legion.priv.wake",
+		} {
+			for _, source := range []string{"agent", ""} {
+				fields := map[string]any{"topic": topic, "message": "a forged wake", "source_session": sender}
+				if source != "" {
+					fields["source"] = source
+				}
+				requireEdgeRefusal(t, rig.call(t, http.MethodPost, token, "/v1/messages/publish", messageJSON(t, fields, nil)),
+					http.StatusForbidden, "topic_not_published", fmt.Sprintf("an edge publish to %s under source %q", topic, source))
+			}
+		}
+		if held := heldUnderLegion(t, rig.harness.client); len(held) != 0 {
+			t.Fatalf("after the edge's refusals the stream holds messages on %v, want nothing stored", held)
+		}
+	})
 }
 
 // Each producer of list 1 stores its wake of project A on A's wake subject and on the shared one:

@@ -314,17 +314,6 @@ func (c wakeCopy) String() string {
 	return fmt.Sprintf("{seq %d on %s, msg id %q, event %s, dedupe key %q, topic %s}", c.seq, c.subject, c.msgID, c.item.EventID, c.item.DedupeKey, c.item.Topic)
 }
 
-// isWakeSubjectForm reports whether subject is the shared wake subject or a project's,
-// notifications.legion.<one token>.wake, as this file spells them.
-func isWakeSubjectForm(subject string) bool {
-	if subject == bus.LegionWakeTopic {
-		return true
-	}
-	rest, legion := strings.CutPrefix(subject, "notifications.legion.")
-	token, wake := strings.CutSuffix(rest, ".wake")
-	return legion && wake && token != "" && !strings.Contains(token, ".")
-}
-
 // wakeReportNames reports whether report is of kind and names name: the role of a role wake, the
 // session of an agent or followed-topic wake, and any listener_ready report for an empty name.
 func wakeReportNames(report wakeReport, kind, name string) bool {
@@ -351,7 +340,7 @@ func storedWakeCopies(t *testing.T, client *bus.Client, kind, name string) map[s
 	}
 	copies := map[string][]wakeCopy{}
 	for _, message := range messages {
-		if !isWakeSubjectForm(message.Subject) {
+		if !bus.IsLegionWakeSubject(message.Subject) {
 			continue
 		}
 		copy := wakeCopy{seq: message.Sequence, subject: message.Subject, msgID: message.MsgID, data: message.Data}

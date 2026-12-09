@@ -209,14 +209,33 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
-// LegionWakeTopic is the one topic the listener reports a wake of a released Legion issue pod
+// LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
-// the listener's own `listener_ready`. It is a new leaf under notifications.legion.>, which the
-// stream already carries, so it is retained with no stream change and no new grant. Only the
-// listener sees these, and it does not know which daemon owns a session: every Legion daemon
-// consumes the topic on a durable of its own and acts only on a released claim of its own project.
+// the listener's own `listener_ready`. A report of a known project goes on that project's wake
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
+// under notifications.legion.>, which the stream already carries, so it is retained with no stream
+// change and no new grant. Only the listener sees these, and it does not know which daemon owns a
+// session: every Legion daemon consumes the topic on a durable of its own and acts only on a
+// released claim of its own project. The listener's publish route refuses each wake subject to its
+// callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
+
+// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
+// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
+// a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
+// filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
+// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
+// route refuses each to every caller. A topic with a token after the wake
+// (notifications.legion.wake.more) is another subject.
+func IsLegionWakeSubject(topic string) bool {
+	if topic == LegionWakeTopic {
+		return true
+	}
+	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
+	token, wake := strings.CutSuffix(rest, ".wake")
+	return legion && wake && token != "" && !strings.Contains(token, ".")
+}
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery).
