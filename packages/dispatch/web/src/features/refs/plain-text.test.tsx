@@ -326,7 +326,7 @@ async function plainLineOf(
 
 // The task form's comment (`task-comments.ts`) reads as nothing in a plain line of the whole
 // text, which reads as the same tree with only that comment taken out of its JSON; a line drawn
-// with a cut's scope that names no comment reads it as written, as every line did before.
+// with a cut's scope that names no comment reads it as written.
 for (const { checked, name } of FORMS) {
   test(`a plain line of ${name}, its task ${checked ? "checked" : "unchecked"}, reads the block after the comment and no comment`, async () => {
     const drawn = await plainLineOf(formTree(name));

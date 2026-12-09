@@ -10,33 +10,18 @@
  *
  * `withoutFormComments` is the reference a row draws beside the real tree: a copy with only the
  * comment of each task that opens with it alone taken out, read off the JSON, never by cutting
- * the comment's characters out of Markdown, so a drawing of it is what Dispatch draws, as it
- * always has, of the same task with an empty first paragraph and its blocks.
+ * the comment's characters out of Markdown, so a drawing of it is what Dispatch draws of the
+ * same task with an empty first paragraph and its blocks.
  */
 
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-
-import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { fixture, taskFormNearFixtures } from "../../__tests__/pmdoc-fixtures";
 import type { DisplayTree } from "../../api/types";
 
 /** The comment's characters. */
 export const COMMENT = "<!-- -->";
 
-/** The near set's table, beside the corpus's. */
-const NEAR_PATH = fileURLToPath(
-  new URL(
-    "../../../../../envoy/internal/dispatch/pmdoc/testdata/task-form-near.json",
-    import.meta.url
-  )
-);
-
 /** The near set's readings, by name; a file the engine refuses carries no tree. */
-const near = new Map(
-  (JSON.parse(readFileSync(NEAR_PATH, "utf8")) as { name: string; pm_json?: DisplayTree }[]).map(
-    (entry) => [entry.name, entry.pm_json]
-  )
-);
+const near = new Map(taskFormNearFixtures().map((entry) => [entry.name, entry.pm_json]));
 
 /** A fresh copy of the tree pmdoc's generator records for the file `name`, of the corpus or of
  *  the near set: each row gets its own, so a drawing that changed one would change no other. */

@@ -764,7 +764,7 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
 
 // A graph excerpt is a cut of its text, and the server leaves the task form's comment out of the
 // excerpt's tree where it can tell the comment is the form's. So the page draws the tree it is
-// sent with the empty cut (`EMPTY_CUT`): a comment still in the tree draws as it always has, and
+// sent with the empty cut (`EMPTY_CUT`): a comment still in the tree draws as written, and
 // the page hides nothing the server kept, nor changes the tree.
 test("a graph excerpt whose tree holds a task-shaped comment draws it as the server sent it", async () => {
   await warmMarkdownRenderer();

@@ -327,7 +327,7 @@ const SHARING: readonly Sharing[] = [
 ];
 
 /** What `paintInlineMarkdown` draws of `doc` under `scope` with the engine's serializer, and
- *  whether `doc` reads as it did before the paint. */
+ *  whether painting leaves `doc`'s JSON unchanged. */
 function painted(
   engine: MarkdownEngine,
   doc: ProseMirrorNode,

@@ -12,7 +12,6 @@ import {
   type Attrs,
   type DOMOutputSpec,
   DOMSerializer,
-  type Fragment,
   type Mark,
   type Node as ProseMirrorNode,
   type Schema,
@@ -324,12 +323,11 @@ function addClasses(element: Element, className: string): void {
   }
 }
 
-/** Draws `fragment`, the content of `parent`, into `target`. A paragraph that holds the task
+/** Draws the content of `parent` into `target`. A paragraph that holds the task
  *  form's comment alone (`isTaskFormCommentParagraph`, judged at the place it stands in `parent`)
  *  is drawn as its own empty element, so the task draws its box, its state and the blocks after
  *  it, and the comment draws as nothing while it stays in the tree. */
 function drawFragment(
-  fragment: Fragment,
   parent: ProseMirrorNode,
   basePos: number,
   serializer: DOMSerializer,
@@ -340,7 +338,7 @@ function drawFragment(
 ): void {
   let top: Node = target;
   const active: [Mark, Node][] = [];
-  fragment.forEach((node, offset, index) => {
+  parent.content.forEach((node, offset, index) => {
     const nodePos = basePos + offset;
     if (active.length > 0 || node.marks.length > 0) {
       let keep = 0;
@@ -382,7 +380,7 @@ function drawFragment(
       if (contentDOM) {
         if (node.isLeaf) throw new RangeError("Content hole not allowed in a leaf node spec");
         if (!isTaskFormCommentParagraph(node, parent, index)) {
-          drawFragment(node.content, node, nodePos + 1, serializer, doc, contentDOM, textNodes);
+          drawFragment(node, nodePos + 1, serializer, doc, contentDOM, textNodes);
         }
       }
       drawnNode = dom;
@@ -595,7 +593,7 @@ export function drawDisplayTree(
   const textNodes = options.changeDecorations === undefined ? undefined : new Map<number, Text>();
   const topLevelHosts: Node[] = [];
 
-  drawFragment(pmDoc.content, pmDoc, 0, serializer, domDoc, fragment, textNodes, topLevelHosts);
+  drawFragment(pmDoc, 0, serializer, domDoc, fragment, textNodes, topLevelHosts);
 
   if (options.blockIds !== undefined) {
     for (let i = 0; i < topLevelHosts.length && i < options.blockIds.length; i += 1) {

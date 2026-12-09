@@ -2837,7 +2837,7 @@ function plainCommentThenForm(): DisplayTree {
 // words after it, so the palette draws it with a cut's scope: it hides exactly the comments the
 // server judged on the whole text to be the task form's (`snippet_tree_task_comments`), each
 // drawing as the same tree with only those comments taken out, and a hit that names none draws
-// every comment as the palette always has, from a tree it leaves as it was.
+// every comment as written, from a tree it leaves as it was.
 test("a hit's snippet hides only the comments the server names as the task form's", async () => {
   const user = userOnFakeClock();
   const named = taskFormHit(2, formTree("task-form-checked-heading"), [0]);

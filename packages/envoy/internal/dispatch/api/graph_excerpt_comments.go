@@ -2,14 +2,12 @@ package api
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -124,9 +122,8 @@ func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edg
 		return graphExcerptTexts{}, err
 	}
 	texts, _, err := refs.BlockTexts(ctx, tx, who, asked)
-	var pgError *pgconn.PgError
 	switch {
-	case errors.As(err, &pgError) && pgError.Code == "57014": // query_canceled
+	case searchStatementEnded(err): // query_canceled
 		slog.Warn("dispatch: leave the whole texts of graph excerpts unread past their bound",
 			"blocks", len(asked), "bound", graphExcerptTextsTimeout, "error", err)
 		return graphExcerptTexts{asked: asked, timedOut: true}, nil

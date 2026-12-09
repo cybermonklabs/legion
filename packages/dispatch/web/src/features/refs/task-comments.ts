@@ -15,7 +15,7 @@
  * (`isTaskFormCommentParagraph`, at each paragraph's own parent and index), and a cut, which hides
  * exactly the comments its producer judged on the whole text, named by their ordinals among the
  * cut's `<!-- -->` nodes in document order, and no other. A cut whose producer named none is
- * `EMPTY_CUT`, and draws every comment as it always has.
+ * `EMPTY_CUT`, and draws every comment as written.
  *
  * A scope is a value of the render that draws it: nothing here marks a node, and a node a cache
  * hands to two drawings is judged in each by its own scope and place.

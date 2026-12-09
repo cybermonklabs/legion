@@ -42,6 +42,26 @@ func taskFormCorpus(t *testing.T) []fixture {
 	return fixtures
 }
 
+// taskFormFixtureLookup loads the corpus once for a parent test and looks up each fixture by
+// name. Like fixtureNamed, the first fixture of a name wins and a missing name fails its row.
+func taskFormFixtureLookup(t *testing.T) func(*testing.T, string) fixture {
+	t.Helper()
+	byName := make(map[string]fixture)
+	for _, fx := range loadFixtures(t) {
+		if _, held := byName[fx.Name]; !held {
+			byName[fx.Name] = fx
+		}
+	}
+	return func(t *testing.T, name string) fixture {
+		t.Helper()
+		if fx, found := byName[name]; found {
+			return fx
+		}
+		t.Fatalf("fixture %q not found", name)
+		return fixture{}
+	}
+}
+
 func taskFormOracle(t *testing.T, fx fixture) *Node {
 	t.Helper()
 	doc, err := FromJSON(fx.PMJSON)
@@ -156,7 +176,7 @@ func expectFormReading(t *testing.T, doc *Node, want taskFormWant, body bool) {
 		if len(first.Children) != 0 {
 			t.Errorf("body first paragraph holds %s, want empty", BlockNames(first.Children))
 		}
-	} else if len(first.Children) != 1 || first.Children[0].Type != "html" || attrsOf[HTMLAttrs](first.Children[0].Attrs.Core).Value.Value() != "<!-- -->" {
+	} else if len(first.Children) != 1 || first.Children[0].Type != "html" || attrsOf[HTMLAttrs](first.Children[0].Attrs.Core).Value.Value() != TaskFormComment {
 		t.Errorf("first paragraph = %+v, want only the inline HTML atom <!-- -->", first)
 	}
 	for index, typ := range want.blocks {
@@ -270,7 +290,7 @@ func expectTaskFormSource(t *testing.T, markdown string, oracle *Node) {
 	var visit func(*Node, string)
 	visit = func(parent *Node, prefix string) {
 		for index, child := range parent.Children {
-			if child.Type == "text" || child.Type == "html" || child.Type == "hardbreak" || child.Type == "image" || child.Type == "footnote_reference" {
+			if isInlineNodeType(child.Type) {
 				continue
 			}
 			path := prefix + strconv.Itoa(index)
@@ -298,6 +318,7 @@ func expectTaskFormSource(t *testing.T, markdown string, oracle *Node) {
 
 func TestTaskFormInventory(t *testing.T) {
 	t.Parallel()
+	fixtureOf := taskFormFixtureLookup(t)
 	var core []string
 	if err := json.Unmarshal(blockNodeTypesJSON, &core); err != nil {
 		t.Fatal(err)
@@ -344,7 +365,7 @@ func TestTaskFormInventory(t *testing.T) {
 			if !covered {
 				t.Fatalf("schema block %q needs a named task-form fixture", typ)
 			}
-			check(t, fixtureNamed(t, "task-form-checked-"+suffix), typ)
+			check(t, fixtureOf(t, "task-form-checked-"+suffix), typ)
 		})
 	}
 	for _, typ := range schema.Types {
@@ -353,7 +374,7 @@ func TestTaskFormInventory(t *testing.T) {
 		}
 		t.Run("typed/"+typ.Name, func(t *testing.T) {
 			if typ.Name == "callout" {
-				check(t, fixtureNamed(t, "task-form-checked-callout"), typ.Name)
+				check(t, fixtureOf(t, "task-form-checked-callout"), typ.Name)
 				return
 			}
 			if typ.Name == "plan_role" {
@@ -383,7 +404,7 @@ func TestTaskFormInventory(t *testing.T) {
 				expectTaskFormTree(t, doc, oracle)
 				return
 			}
-			check(t, fixtureNamed(t, "task-form-typed-"+typ.Name), typ.Name)
+			check(t, fixtureOf(t, "task-form-typed-"+typ.Name), typ.Name)
 		})
 	}
 }
@@ -523,11 +544,12 @@ func TestTaskFormReadings(t *testing.T) {
 
 func TestTaskMarkerParserAtEndOfInput(t *testing.T) {
 	t.Parallel()
+	fixtureOf := taskFormFixtureLookup(t)
 	for _, row := range []struct{ variant, box string }{
 		{"space", "[x]"}, {"tab", "[ ]"}, {"both", "[X]"},
 	} {
 		for _, ending := range []string{"", "-nl"} {
-			fx := fixtureNamed(t, "task-eof-"+row.variant+ending)
+			fx := fixtureOf(t, "task-eof-"+row.variant+ending)
 			source, err := os.ReadFile(filepath.Join("testdata", "corpus", fx.Name+".md"))
 			if err != nil {
 				t.Fatal(err)
@@ -582,8 +604,9 @@ var taskHeadingBoxFixtures = []string{
 
 func TestTaskHeadingBoxReadsAsText(t *testing.T) {
 	t.Parallel()
+	fixtureOf := taskFormFixtureLookup(t)
 	for _, name := range taskHeadingBoxFixtures {
-		fx := fixtureNamed(t, name)
+		fx := fixtureOf(t, name)
 		t.Run(name, func(t *testing.T) {
 			oracle := taskFormOracle(t, fx)
 			reads := []struct {

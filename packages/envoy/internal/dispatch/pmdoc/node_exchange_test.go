@@ -630,7 +630,7 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 		exchanged := map[string]bool{}
 		for _, named := range trees {
 			if holdsTextblockLedByHTML(named.tree) {
-				requireTodaysBlockHTMLRefusal(t, named.name, renderExchangeForTest(t, named.tree))
+				requireBlockHTMLRefusal(t, named.name, renderExchangeForTest(t, named.tree))
 				continue
 			}
 			_, read := roundTripExchange(t, named.name, named.tree)
@@ -996,7 +996,7 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 			}
 			read, err := ParseExchange(exchange, exchangeTestHeader.Document, NewWriteBudget())
 			if !errors.Is(err, ErrBlockHTML) || !strings.Contains(err.Error(), "block HTML is not accepted by Proof") {
-				t.Errorf("%s: ParseExchange of the exchange both write = %v, want today's refusal of block HTML", pair.name, err)
+				t.Errorf("%s: ParseExchange of the exchange both write = %v, want the refusal of block HTML", pair.name, err)
 			}
 			if read.Doc != nil || read.Revisions != nil {
 				t.Errorf("%s: the exchange both write reads back as a tree, which one of the two is not", pair.name)
@@ -1348,7 +1348,7 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 				t.Errorf("the canonical rendering after an exchange differs from the one before it")
 			}
 			if holdsTextblockLedByHTML(named.tree) {
-				requireTodaysBlockHTMLRefusal(t, named.name, exchange)
+				requireBlockHTMLRefusal(t, named.name, exchange)
 			} else {
 				read := parseExchangeForTest(t, exchange)
 				readMarkdown, readOffsets, err := RenderWithBlockOffsets(read.Doc)
@@ -1383,7 +1383,7 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 // (ErrBlockHTML). The reader cannot read such a body back instead: a textblock holding more nodes
 // writes the same body, as the pairs of TestExchangeRenderParseRenderIsByteStable's refusals show,
 // and only a change of the written form can tell the two apart. So each such file is held to
-// today's refusal (requireTodaysBlockHTMLRefusal) and every other file to its round trip; the fix
+// the refusal (requireBlockHTMLRefusal) and every other file to its round trip; the fix
 // of the written form removes this rule.
 func holdsTextblockLedByHTML(tree *Node) bool {
 	held := false
@@ -1407,17 +1407,17 @@ func ruledTextblockLead(first *Node) bool {
 	return errors.Is(err, ErrBlockHTML)
 }
 
-// requireTodaysBlockHTMLRefusal fails t unless ParseExchange refuses exchange, the exchange of the
-// corpus file name, which holdsTextblockLedByHTML names, with today's refusal of block HTML and
+// requireBlockHTMLRefusal fails t unless ParseExchange refuses exchange, the exchange of the
+// corpus file name, which holdsTextblockLedByHTML names, with the refusal of block HTML and
 // returns nothing it read.
-func requireTodaysBlockHTMLRefusal(t *testing.T, name, exchange string) {
+func requireBlockHTMLRefusal(t *testing.T, name, exchange string) {
 	t.Helper()
 	read, err := ParseExchange(exchange, exchangeTestHeader.Document, NewWriteBudget())
 	switch {
 	case err == nil:
 		t.Errorf("%s: the exchange reads it back: the rule no longer holds, remove it (holdsTextblockLedByHTML)", name)
 	case !errors.Is(err, ErrBlockHTML) || !strings.Contains(err.Error(), "block HTML is not accepted by Proof"):
-		t.Errorf("%s: ParseExchange = %v, want today's refusal of a textblock that starts with an html atom opening a block of HTML, %q", name, err, "block HTML is not accepted by Proof")
+		t.Errorf("%s: ParseExchange = %v, want the refusal of a textblock that starts with an html atom opening a block of HTML, %q", name, err, "block HTML is not accepted by Proof")
 	case read.Doc != nil || read.Revisions != nil:
 		t.Errorf("%s: a refused exchange returns a tree or revisions", name)
 	}

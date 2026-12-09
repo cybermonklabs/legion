@@ -1639,7 +1639,7 @@ test("an ask hit's row reads as nothing only the comments the server names as th
 
 // A block's excerpt is a cut of its record's text whose tree the server reads with the task
 // form's comment already left out where it can tell, so the row draws it with the empty cut
-// (`EMPTY_CUT`): a tree that looks like the task form reads its comment as the picker always has,
+// (`EMPTY_CUT`): a tree that looks like the task form reads its comment as written,
 // from a tree the row leaves as it was.
 test("a block's row whose excerpt tree looks like the task form reads its comment as written", async () => {
   const user = userEvent.setup();

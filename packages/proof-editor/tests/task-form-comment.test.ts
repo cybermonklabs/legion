@@ -13,8 +13,8 @@
  * `drawDisplayTree` is held two ways. The tree it is handed, JSON or a node, reads the same after
  * the draw (`toJSON()`), which a draw that took the comment out of its input to hide it fails
  * however right its drawing: the mutant rows show the check failing such a draw. And it draws
- * what ProseMirror's DOMSerializer draws over the same schema, which is what it draws today with
- * no option given, of the expected tree: the tree itself where no paragraph is the form's, and
+ * what ProseMirror's DOMSerializer draws over the same schema, with no option given, of the
+ * expected tree: the tree itself where no paragraph is the form's, and
  * where one is, a copy built from the tree's JSON with only that comment taken out, the task's
  * state, its empty first paragraph and the blocks after it kept. No row makes that copy by cutting
  * the comment's characters out of Markdown and reading it again. The drawing rows of a tree that
@@ -48,6 +48,7 @@ import { changesOnlyDerived } from "../src/sync-wire";
 import { TASK_FORM_COMMENT_CLASS, taskFormCommentKey } from "../src/task-form-comment-plugin";
 import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
+import { placeCaret } from "./paste";
 import {
   type Fixture,
   fixtureSchema,
@@ -363,7 +364,7 @@ function isNode(input: ProseMirrorNode | DocumentJSON): input is ProseMirrorNode
 type Draw = typeof drawDisplayTree;
 
 /** What `draw` draws of `input` in `window`, as HTML and as text, with the fixtures' schema and
- *  `serializer` where one is given, and whether `input` reads as it did before the draw: a node's
+ *  `serializer` where one is given, and whether drawing leaves `input`'s JSON unchanged: a node's
  *  `toJSON()`, the JSON itself. */
 function drawKeeping(
   window: Window,
@@ -384,7 +385,7 @@ function drawKeeping(
 }
 
 /** ProseMirror's own drawing of `json` over the fixtures' schema, as HTML: what `drawDisplayTree`
- *  draws today of a tree when given no option. */
+ *  draws of a tree when given no option. */
 function referenceHTML(window: Window, json: DocumentJSON): string {
   const document = window.document as unknown as Document;
   const host = document.createElement("div");
@@ -486,7 +487,7 @@ for (const { name, build } of CASES) {
 
 for (const { name, build, occurrences } of CASES) {
   const hides = occurrences.some(({ taken }) => taken);
-  const drawing = hides ? "the task with its comment hidden" : "the tree as it draws it today";
+  const drawing = hides ? "the task with its comment hidden" : "the tree with its comments kept";
   test(`task form comment/drawDisplayTree/${name}: draws ${drawing}`, async () => {
     await withDomWindow((window) => {
       const doc = build();
@@ -714,7 +715,7 @@ for (const name of SINGLE_FORMS) {
         const { paragraph } = formParagraph(view.state.doc);
         // The comment is the paragraph's one child: it starts right inside the paragraph.
         const at = paragraph + (side === "before" ? 1 : 2);
-        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+        placeCaret(view, at);
         typeText(view, "WORD");
         const words = view.state.doc.nodeAt(paragraph)?.textContent;
         expect(words, "the paragraph holds the words").toBe("WORD");

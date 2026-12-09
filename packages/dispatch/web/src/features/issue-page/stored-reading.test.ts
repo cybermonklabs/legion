@@ -574,7 +574,7 @@ test("an ordered list from 3 reads its start as the server's reading does, and o
 });
 
 /** The corpus files of the task form's fixtures whose stored reading the rows below read: the
- *  form before each block and each typed block, its blank-line families and nested task, the
+ *  form before each block and each typed block, its `task-form-blank-*` cases and nested task, the
  *  literal and escaped boxes and the emptied task as the writers write them, and a box in the
  *  paragraph after an empty list item, the controls of that family among them. */
 const TASK_FORM_READINGS = pmdocFixtures.filter(

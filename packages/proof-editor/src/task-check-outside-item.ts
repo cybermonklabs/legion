@@ -14,7 +14,7 @@
  *
  * This extension replaces the compiler's handlers of the box's exits. Where the box opens the
  * paragraph that is its list item's first child, it runs GFM's own handler, which sets the item's
- * `checked`, and GFM's paragraph handler then drops the space or tab after the box as before.
+ * `checked`, and GFM's paragraph handler then drops the space or tab after the box.
  * Anywhere else it sets `checked` on no node and reads the box's source as the compiler reads
  * any other characters of a paragraph, so the paragraph's text opens with the box, from the box's
  * own start, as it would with no task syntax at all.

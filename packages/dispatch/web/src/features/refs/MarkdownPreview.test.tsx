@@ -546,7 +546,7 @@ async function drawnPreview(
 // The task form's comment (`task-comments.ts`) draws as nothing in the preview's line and in its
 // title, from the tree pmdoc's generator recorded for each file of the case table
 // (`task-form-drawing-fixture.ts`): each drawing is the drawing of the same tree with only that
-// comment taken out of its JSON, and every other comment draws as it always has.
+// comment taken out of its JSON, and every other comment draws as written.
 for (const { hidden, name, shown, tree } of DRAWING_CASES) {
   test(`a preview of ${name} draws its line and its title as the same tree with only the form's comment taken out`, async () => {
     const drawn = await drawnPreview(tree());

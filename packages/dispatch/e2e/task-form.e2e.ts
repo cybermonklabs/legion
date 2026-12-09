@@ -36,7 +36,7 @@ import { installedSchema } from "./block-schema";
 import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, type Route, type TestInfo, test } from "./test";
 import { keepDocumentView } from "./unread-caret";
 import { readStored, storedForRecord } from "./witness/shadow";
 
@@ -46,7 +46,7 @@ const trees = { headers: { "Dispatch-Trees": "1" } };
 const near = taskFormNearFixtures();
 const nearNames = new Set(near.map(({ name }) => name));
 const entries: readonly Entry[] = [
-  ...pmdocFixtures.filter(({ name }) => name.startsWith("task-")).map(({ name }) => fixture(name)),
+  ...pmdocFixtures.filter(({ name }) => name.startsWith("task-")),
   ...near,
 ];
 const pasteOracles = taskFormPasteOracles();
@@ -584,8 +584,11 @@ async function editorTree(page: Page): Promise<Node> {
   });
 }
 
-/** Capture the receiver of an actual setMarkdown call without replacing the parser or its result. */
-async function keepMarkdownHandle(page: Page): Promise<() => number> {
+/** Capture the receiver of an actual setMarkdown call without replacing the parser or its result.
+ *  Dispose of the chunk rewrite route once the page has retained that receiver. */
+async function keepMarkdownHandle(
+  page: Page
+): Promise<{ sites: () => number; dispose: () => Promise<void> }> {
   let sites = 0;
   await page.addInitScript(() => {
     Object.defineProperty(Object.prototype, "__taskFormMarkdown", {
@@ -596,7 +599,8 @@ async function keepMarkdownHandle(page: Page): Promise<() => number> {
       },
     });
   });
-  await page.route(/\.js(\?|$)/, async (route) => {
+  const pattern = /\.js(\?|$)/;
+  const rewrite = async (route: Route): Promise<void> => {
     const response = await route.fetch();
     const source = await response.text();
     const body = source.replace(/\.setMarkdown\(/g, () => {
@@ -607,8 +611,9 @@ async function keepMarkdownHandle(page: Page): Promise<() => number> {
     delete headers["content-encoding"];
     delete headers["content-length"];
     await route.fulfill({ body, headers, status: response.status() });
-  });
-  return () => sites;
+  };
+  await page.route(pattern, rewrite);
+  return { dispose: () => page.unroute(pattern, rewrite), sites: () => sites };
 }
 
 interface MarkdownHandle {
@@ -632,7 +637,7 @@ async function loadWithSetMarkdown(
   refusal?: string;
   readOnly?: { tree: Node; visible_text: string };
 }> {
-  const sites = await keepMarkdownHandle(page);
+  const { dispose, sites } = await keepMarkdownHandle(page);
   const priority = await createPriority({
     description: fixture("paragraphs").markdown,
     owner: "alice",
@@ -642,6 +647,7 @@ async function loadWithSetMarkdown(
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toBeEditable();
   await expect.poll(() => page.evaluate(() => window.__taskFormHandle !== undefined)).toBe(true);
+  await dispose();
   expect(sites(), "an actual setMarkdown call site was instrumented").toBeGreaterThan(0);
   await keepDocumentView(page, "Description");
   const refusal = await page.evaluate((markdown) => {

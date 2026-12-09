@@ -3006,8 +3006,8 @@ describe("A long body parsed in the worker", () => {
  * task's first paragraph where the task's content is a block, and the body draws that comment as
  * nothing while the tree keeps it. Each row draws a tree pmdoc's generator recorded for one of
  * its files (`task-form-drawing-fixture.ts`) beside its reference, the same tree with only that
- * comment taken out of its JSON, which the body draws as it always has; the two drawings must be
- * the same markup, and the tree handed over must read as it did before.
+ * comment taken out of its JSON; the two drawings must be the same markup, and the tree handed
+ * over must read as it did before.
  */
 describe("the task form's comment", () => {
   /** A body of `tree` as `MarkdownBody` draws it once its paint has landed: its markup, its text,

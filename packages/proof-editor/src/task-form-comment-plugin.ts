@@ -41,7 +41,7 @@ function hiddenComments(doc: ProseMirrorNode): DecorationSet {
     }
     return false;
   });
-  return hidden.length === 0 ? DecorationSet.empty : DecorationSet.create(doc, hidden);
+  return DecorationSet.create(doc, hidden);
 }
 
 export const taskFormCommentPlugin = $prose(

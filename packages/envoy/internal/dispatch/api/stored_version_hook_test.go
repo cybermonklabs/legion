@@ -163,7 +163,7 @@ func TestTheStoredVersionHookSeedsABrowsersTreeIntoAnEmptyDocument(t *testing.T)
 		return pmdoc.Update(transaction, fragment, parsed)
 	})
 
-	empty := newHookDocument(t, handler, issue.Key, "drawing.md", "")
+	empty := createIssueDocument(t, handler, issue.Key, "drawing.md", "").ID
 	number := seedStoredVersionThroughHook(t, handler, empty, map[string]any{"markdown": source, "yjs_update_v1_b64": update})
 	if number != 2 {
 		t.Fatalf("the hook answered version %d, want 2, the one after the empty document's first", number)
@@ -178,13 +178,13 @@ func TestTheStoredVersionHookSeedsABrowsersTreeIntoAnEmptyDocument(t *testing.T)
 	}
 	requireHookTree(t, database, empty, want, "once the owed settlement ran")
 
-	full := newHookDocument(t, handler, issue.Key, "notes.md", "Already here.\n")
+	full := createIssueDocument(t, handler, issue.Key, "notes.md", "Already here.\n").ID
 	invalid, _ := browserStateOf(t, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		// A callout holding no block, which the schema's "block+" refuses.
 		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
 		return nil
 	})
-	untouched := newHookDocument(t, handler, issue.Key, "untouched.md", "")
+	untouched := createIssueDocument(t, handler, issue.Key, "untouched.md", "").ID
 	for _, refusal := range []struct {
 		name, document, code string
 		status               int
@@ -219,19 +219,6 @@ func seedStoredVersionThroughHook(t *testing.T, handler http.Handler, document s
 		t.Fatalf("the stored-version hook answered %d %s, want 200", answer.Code, answer.Body.String())
 	}
 	return decodeBody[storedVersionAnswer](t, answer).Version.Number
-}
-
-// newHookDocument uploads a new document of the issue named name holding content, and answers its
-// id.
-func newHookDocument(t *testing.T, handler http.Handler, issueKey, name, content string) string {
-	t.Helper()
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
-		"name": name, "content": content,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create %s: status=%d body=%s", name, created.Code, created.Body.String())
-	}
-	return decodeBody[uploadedArtifact](t, created).Artifact.ID
 }
 
 // browserStateOf is the whole state of a document a client wrote with write, as one Yjs V1 update,
