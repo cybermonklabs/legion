@@ -112,6 +112,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testdoc",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
     ],
@@ -124,7 +125,7 @@ go_test(
 # through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
 # entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
 # that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
-# workspace's go.work and go.work.sum, since go.work names both modules.
+# workspace's go.work, go.work.sum and tools module files, since go.work names every module.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -140,6 +141,8 @@ go_test_part(
         "//:go.work.sum",
         "//packages/daemon:tree",
         "//packages/envoy:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
     tags = [
         "no-sandbox",
@@ -148,9 +151,8 @@ go_test_part(
 )
 
 # The credential check (credential_argument_test.go), which reads every text file of the
-# repository: under Bazel it walks its runfiles, so its data is the whole tree. Job text-checks
-# runs it with the package's other tests (`go test ./internal/textcheck/`), which read only
-# textcheck_test's data.
+# repository: under Bazel it walks its runfiles, so its data is the whole tree. text-checks' unit
+# runs it on every change; the package's other tests read only textcheck_test's data.
 # keep
 go_test_part(
     name = "textcheck_repository_walk_test",
