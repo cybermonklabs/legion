@@ -73,7 +73,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialize starts even when the preceding in-flight row ends between reads.
 	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
 		return false, err
@@ -111,7 +111,7 @@ func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var ended *time.Time
 	err = tx.QueryRow(ctx, `select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update`, repo, id).Scan(&ended)
 	if errors.Is(err, pgx.ErrNoRows) {
