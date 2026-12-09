@@ -382,6 +382,7 @@ exports_files(
     ],
     visibility = [
         "//docs/site:__pkg__",
+        "//packages/contracts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//scripts/e2e/lib:__pkg__",
