@@ -1218,18 +1218,12 @@ jobs:
       # why: .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step
       - name: Refuse a draft pull request
         if: ${{ github.event.pull_request.draft }}
-        run: |
-          echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
-          exit 1
+        run: .github/scripts/ci-ok-refuse.sh draft
 
       # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
-          exit 1
+        run: .github/scripts/ci-ok-refuse.sh rerun
 
       # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
       - name: Read ci-ok's classes off each job's condition
