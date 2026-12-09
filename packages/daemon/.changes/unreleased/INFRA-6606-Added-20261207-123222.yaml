@@ -12,6 +12,15 @@ body: |-
   nothing. A list that cannot be read trusts no repository, with one line that says so, and a
   step that cannot start prints `prepush: the push step could not start (<what failed>), not
   checked` and lets the push go on.
+  The step runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read out of that
+  commit, once on each pushed commit, all of them under one 240-second bound and their work under
+  215 seconds. That script checks the commit in a private detached worktree through the quality
+  checks of the required-target plan CI makes for it (`bazel-shards plan --quality`, then
+  `bazel-shards run`). The verdict is the script's exit status alone: 0 a pass, 1 a FAIL, which
+  refuses the push, and any other status incomplete, which lets the push go on; a commit whose
+  tree holds no `bazel/prepush.sh` is incomplete. After it kills the work's session, the step
+  reads each commit's native failure records before it removes anything, so a check that failed
+  before a kill still refuses the push.
   Cleanup removes only this push's worktrees and leftover registrations, matching both the given
   and physical paths. Its directory removal uses only the time left in the 240-second bound,
   leaving one second for the kill. When no time remains, it starts no directory removal and
