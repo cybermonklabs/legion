@@ -81,7 +81,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// Not parallel: the message must reach the session within 500 ms of the reconnect.
 	url := testnats.URL(t)
 	hub := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{hub.URL()}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener's main connection through the proxy: %v", err)
 	}
@@ -112,9 +112,8 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	if _, err := rig.deps.consumers.consumers.Info(testnats.Context(t), sessionID); err != nil {
 		t.Fatalf("the session-consumer connection did not answer after its reconnect: %v", err)
 	}
-	// This span bounds what the negative checks below read while the main connection is down;
-	// the later reconnect does not prove when a failing read would have run.
-	time.Sleep(500 * time.Millisecond)
+	testwait.Span(t, 500*time.Millisecond,
+		"the main connection's down status and the held restart turn are snapshots; real NATS I/O is outside synctest, and a later reconnect cannot show whether the stored-interest read failed while the proxy was cut")
 	if client.Connected() {
 		t.Fatal("the main connection is back while the proxy is cut")
 	}
@@ -129,7 +128,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// restart's pull can deliver it.
 	direct := testnats.Connect(t, url)
 	t.Cleanup(direct.Close)
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the test's connection: %v", err)
 	}
@@ -162,7 +161,6 @@ type relayPullReadyWriter struct {
 	io.Writer
 	ctx       context.Context
 	consumers *bus.SessionConsumers
-	sessionID string
 	marker    string
 }
 
@@ -171,8 +169,10 @@ func (w relayPullReadyWriter) Write(line []byte) (int, error) {
 	if err != nil {
 		return n, err
 	}
-	var record relayLifecycle
-	if json.Unmarshal(line, &record) == nil && record.Message == relayPullReadyLine && record.SessionID == w.sessionID {
+	var record struct {
+		Message string `json:"msg"`
+	}
+	if json.Unmarshal(line, &record) == nil && record.Message == relayPullReadyLine {
 		if err := w.consumers.Publish(w.ctx, &natsgo.Msg{Subject: w.marker, Data: line}); err != nil {
 			return n, err
 		}
@@ -180,7 +180,7 @@ func (w relayPullReadyWriter) Write(line []byte) (int, error) {
 	return n, nil
 }
 
-// A reconnect ends a real pull with its frame still held. The existing stored-row-read gate
+// A reconnect ends a real pull with its frame still held. The afterStoredRowRead hook
 // observes run.lost on that run's goroutine and holds the restart. On release, the pull-ready
 // marker must precede the successor frame on NATS. The old token must cause no +ACK before a
 // successor token proves itself live with +WPI. The frozen relay clock cannot pause or retry.
@@ -200,7 +200,7 @@ func TestARelayWhosePullWasLostRetiresItsTokensBeforeItsNextDelivery(t *testing.
 	acks := watchRelayAcks(t, observer, sessionID)
 	rig.relays.logger = logging.NewWithWriter("test", relayPullReadyWriter{
 		Writer: rig.harness.logs, ctx: ctx, consumers: rig.deps.consumers.consumers,
-		sessionID: sessionID, marker: marker,
+		marker: marker,
 	})
 	var armed atomic.Bool
 	var original atomic.Pointer[relayRun]
@@ -246,12 +246,10 @@ func TestARelayWhosePullWasLostRetiresItsTokensBeforeItsNextDelivery(t *testing.
 			t.Fatalf("lost-pull producer ordering: no successor delivery after pull-ready: %v", err)
 		}
 		if msg.Subject == marker {
-			var record relayLifecycle
-			if err := json.Unmarshal(msg.Data, &record); err != nil {
-				t.Fatalf("decode the real pull-ready marker: %v", err)
-			}
-			if record.Run == original.Load().id && record.RestartedAt >= from {
-				ready = true
+			for record := range relayLifecycleLines(t, string(msg.Data), sessionID, relayPullReadyLine) {
+				if record.Run == original.Load().id && record.RestartedAt >= from {
+					ready = true
+				}
 			}
 			continue
 		}

@@ -287,6 +287,15 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, false)
 }
 
+// An epoch-1 frame that arrives late, after the epoch change, still counts as stale. The row is
+// TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt's, except that after the
+// forgeries s2's consumer is deleted and s2 registers epoch-1 again, which recreates the consumer
+// the way a lost consumer and the session's next heartbeat do, while s2's callback holds the next
+// epoch-1 frame it gets before queueing it. Released only after the epoch-2 barrier, that frame is
+// the first queued, yet it is no current delivery: a done on its token must cause no +ACK of the
+// held frame before a live-token +WPI (the relay stale-token assertion in awaitLiveRelayFrame). The
+// control is the relay final control: a frame received after the barrier draws a +WPI for its
+// progress reply on its live token, and s2's own done then acknowledges it.
 func TestAnotherSessionsDoneStillDeliversAfterALateFrameFromThePreviousEpoch(t *testing.T) {
 	t.Parallel()
 	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, true)
@@ -306,8 +315,7 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
 	var holdFrame atomic.Bool
 	frameHeld, releaseFrame := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseFrame) }) }
+	release := sync.OnceFunc(func() { close(releaseFrame) })
 	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string {
 		if holdFrame.CompareAndSwap(true, false) {
 			close(frameHeld)
@@ -567,21 +575,20 @@ const (
 
 // relayLifecycle is one lifecycle line of a listener's relay, as the listener logs it in JSON.
 type relayLifecycle struct {
-	Message     string `json:"msg"`
-	SessionID   string `json:"session_id"`
-	NewEpoch    bool   `json:"new_epoch"`
-	Heard       uint64 `json:"heard"`
-	PreviousRun uint64 `json:"previous_run_id"`
-	Run         uint64 `json:"run_id"`
-	Replaced    bool   `json:"replaced"`
-	RestartedAt uint64 `json:"restarted_at"`
+	Message     string
+	SessionID   string
+	NewEpoch    bool
+	Heard       uint64
+	PreviousRun uint64
+	Run         uint64
+	Replaced    bool
+	RestartedAt uint64
 }
 
 // relayLifecycleLines ignores non-JSON output and other messages. A matching lifecycle record
 // must carry every field its barrier reads. JSON numbers are parsed as uint64 without rounding;
 // zero is a valid marker, but absence, null, a fraction or a string is not.
 func relayLifecycleLines(t *testing.T, output, sessionID, msg string) iter.Seq2[relayLifecycle, string] {
-	t.Helper()
 	return func(yield func(relayLifecycle, string) bool) {
 		for line := range strings.SplitSeq(output, "\n") {
 			var fields map[string]any
@@ -630,8 +637,9 @@ func relayLifecycleLines(t *testing.T, output, sessionID, msg string) iter.Seq2[
 	}
 }
 
-// Join the initial application before publishing or taking a later output offset. The relay
-// may have started from a cache change, so its deliveries alone do not join this notice.
+// awaitRelayInitialNoticeApplied waits for the listener to apply sessionID's initial registration
+// notice; a row calls it before publishing or taking a later output offset. The relay may have
+// started from a cache change, so its deliveries alone do not join this notice.
 // Unlike the later epoch barrier, this registration may have found no previous run.
 func awaitRelayInitialNoticeApplied(t *testing.T, listener *listenerProcess, sessionID string) {
 	t.Helper()
@@ -709,7 +717,7 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	s1 := newSessionUser(t, "ses_own_grant_")
 	uri, listenerURI, listener := startSessionGrantHub(t, "relay-own-grant", s1)
 	consumers := observeConsumers(t, listenerURI)
-	publisher := connectPublisher(t, listenerURI)
+	publisher := connectPublisher(t, listenerURI, bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
 	registerAsTheClientDoes(t, listener.port, fmt.Sprintf(
 		`{"session_id":%q,"topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"epoch-1"},"capabilities":["aside","btw","steer"]}`, s1.id))
@@ -1033,25 +1041,12 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
-		select {
-		case <-done:
-			return
-		default:
-		}
 		wait := testwait.UntilGiveUp(t)
 		if t.Failed() {
 			wait = testwait.CleanupShare
 		}
-		timer := time.NewTimer(wait)
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
-			select {
-			case <-done:
-			default:
-				t.Errorf("the relay loop did not stop after cancellation in cleanup")
-			}
+		if _, joined := testwait.Within(done, wait); !joined {
+			t.Errorf("the relay loop did not stop after cancellation in cleanup")
 		}
 	})
 	go func() {
@@ -1059,8 +1054,9 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 		rig.relays.relayNATS(ctx, &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}})
 	}()
 	// Wait for the loop to pull the frame; it then holds it (or, under the mutation, acknowledges it).
+	reads := testwait.Context(t)
 	testwait.Eventually(t, "the relay to pull the held frame", func() bool {
-		info, infoErr := rig.consumers.Info(context.Background(), sessionID)
+		info, infoErr := rig.consumers.Info(reads, sessionID)
 		return infoErr == nil && info.Delivered.Consumer >= 1
 	})
 	cancel()
@@ -1128,12 +1124,12 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 // both closed when the test ends. name labels the pair in any failure.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect %s: %v", name, err)
 	}
 	t.Cleanup(client.Close)
-	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	reg, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)
 	}

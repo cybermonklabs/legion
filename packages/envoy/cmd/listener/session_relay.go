@@ -529,8 +529,8 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 	return reason
 }
 
-// relayRunIDs gives lifecycle observations process-local identities. The records do not decide
-// delivery, cancellation or retry.
+// relayRunIDs numbers each relay run in this process for its lifecycle lines (apply, start,
+// relayNATS); the lines decide no delivery, cancellation or retry.
 var relayRunIDs atomic.Uint64
 
 // relayRun is one start of a session's relay: it runs until it is stopped or replaced. A run whose
@@ -1457,9 +1457,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		run.lost.Stop()
 		run.lost = nil
 	}
-	// The run's earlier pull and its frames are forgotten, so a reply to any of them moves
-	// nothing from here on (onReply): the pull-ready line says so for this run and its restart
-	// mark.
+	// The run's earlier pull and its frames are forgotten: replies looked up after forget move
+	// nothing. A reply onReply looked up before forget can still answer the consumer after this
+	// pull-ready line, since onReply answers outside framesMu.
 	m.logger.Info("session relay pull ready",
 		slog.String("session_id", sessionID),
 		slog.Uint64("run_id", run.id),
