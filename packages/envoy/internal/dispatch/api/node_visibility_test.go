@@ -213,13 +213,20 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	// author's hit of the document names the private block as the block it matched, the block
 	// whose text holds the phrase. The second person's hit of the document names a block of that
 	// window too, and never the private one: the page's test of each covered block
-	// (searchPageAndTailReading's visible block) leaves it out for them alone.
+	// (searchPageAndTailReading's visible block) leaves it out for them alone. The second person's
+	// search at the cut is recorded as every read of theirs is, so each statement it issues is held
+	// to binding the registry's predicate (requirePredicatesInSQL).
 	cut := databaseCut(t, held.database)
 	fillTextVersionsPast(t, held.database, cut)
 	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
 	past := map[string]*model.SearchResult{}
 	for _, who := range []string{"bob", "alice"} {
-		response := dispatchRequest(t, held.handler, http.MethodGet, pastTarget, nil, who)
+		var response *httptest.ResponseRecorder
+		if who == "bob" {
+			response = asReader("search at the cut", pastTarget)
+		} else {
+			response = dispatchRequest(t, held.handler, http.MethodGet, pastTarget, nil, who)
+		}
 		if response.Code != http.StatusOK {
 			t.Fatalf("search at the cut as %s: status=%d body=%s", who, response.Code, response.Body.String())
 		}
@@ -634,7 +641,10 @@ var storeTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:graph_nodes|gr
 //   - every visibility rule a statement states is one the registry rendered
 //     (refs.VisibilityMarker opens each of them), so no read carries a copy of the rule; the
 //     column a loader selects to answer a node's stored state and visibility reads
-//     `visibility` too and tests nothing, and refs.StoredNodeMarker opens each such read.
+//     `visibility` too and tests nothing, and refs.StoredNodeMarker opens each such read; and a
+//     column a statement projects under its own name (`p.visibility as visibility`, the project's
+//     own visibility as the projects shadow of a search at a cut selects it, asof's
+//     projectsShadow) tests nothing either.
 func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 	t.Helper()
 	if len(reads) == 0 {
@@ -655,7 +665,9 @@ func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 				t.Errorf("%s reads the store's tables in a statement that binds no predicate of the registry's:\n%s",
 					read.name, statement.SQL)
 			}
-			if rules := strings.Count(statement.SQL, ".visibility") - strings.Count(statement.SQL, refs.StoredNodeMarker); markers != rules {
+			rules := strings.Count(statement.SQL, ".visibility") - strings.Count(statement.SQL, refs.StoredNodeMarker) -
+				strings.Count(statement.SQL, ".visibility as visibility")
+			if markers != rules {
 				t.Errorf("%s states %d visibility rule and the registry rendered %d of them:\n%s",
 					read.name, rules, markers, statement.SQL)
 			}
