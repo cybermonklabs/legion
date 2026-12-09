@@ -11,7 +11,10 @@ and `-tags=` for the set with no tag. No line is ever empty, since a shell's com
 substitution drops trailing empty lines and with them a last set with no tag:
 
     cd packages/envoy && flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-    while IFS= read -r flag; do GOOS=darwin GOARCH=arm64 go vet "$flag" ./...; done <<< "$flags"
+    tool=$(go env GOTOOLDIR)/vet
+    while IFS= read -r flag; do
+      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+    done <<< "$flags"
 
 The first set is every tag a build constraint of the module names. Then, for each file no set
 so far compiles whose constraint names a tag, every choice of that file's own tags is tried
@@ -21,7 +24,8 @@ the target platform and the set, says so, so Go's own constraint grammar, file-n
 and toolchain names decide every answer. This script only reads which names a constraint uses
 (constraint_names) and which of those are tags (is_tag). The darwin vets (the go_vet_darwin
 targets of packages/daemon, packages/envoy and packages/envoy/infra) loop over the sets it prints,
-so a tag a file is built under is a set they vet.
+as above, so a tag a file is built under is a set they vet; go-vet-tool.sh says why each vet runs
+cmd/vet through it.
 """
 
 import itertools

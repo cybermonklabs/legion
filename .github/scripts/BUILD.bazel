@@ -586,6 +586,7 @@ harness_test(
     src = "go-tagged-tests.test.sh",
     data = [
         "go-tagged-tests.sh",
+        "go-vet-tool.sh",
         "go_build_tags.py",
         "test-lib.sh",
         "//bazel/go:defs.bzl",
@@ -1241,8 +1242,9 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py and go-vet-tool.sh, which the darwin vets of the Go modules run (their
+# go_vet_darwin targets), and ci_ok_classes.py with its jq program, which bazel/coverage-list.py
+# reads ci-ok's classes with.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1294,6 +1296,7 @@ exports_files(
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go-tagged-tests.sh",
+        "go-vet-tool.sh",
         "go_build_tags.py",
         "go_legs.py",
         "harness-pool.sh",

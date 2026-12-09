@@ -244,14 +244,13 @@ PY
 check "every file that darwin can build is covered, including all three header forms" \
   "$(is "$covered" "beta.go blocked.go indented.go legacy.go lib.go marked.go noprobe.go only.go probe.go")"
 
-echo "case: the replacement Darwin vet command vets the file under a negated tag"
-root=$(fixture vet-negated)
-mkdir -p "$root/.github/scripts" "$root/deep/module"
-cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
-printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
-printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
-printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
-PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
+# vet_fixture <root>: a module at <root>/deep/module beside the two scripts the darwin vet runs, and
+# <root>/step.sh, the script of the go_vet_darwin step of bazel/go/defs.bzl for that directory.
+vet_fixture() {
+  local root=$1
+  mkdir -p "$root/.github/scripts" "$root/deep/module"
+  cp "$script_dir/go_build_tags.py" "$script_dir/go-vet-tool.sh" "$root/.github/scripts/"
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
 import ast
 import sys
 from pathlib import Path
@@ -265,10 +264,38 @@ scope["go_vet_darwin"]("fixture")
 command = steps[0]["command"]
 Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
 PY
+}
+
+echo "case: the replacement Darwin vet command vets the file under a negated tag"
+root=$(fixture vet-negated)
+vet_fixture "$root"
+printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
+printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
+printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
 status=0
 loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
 check "the actual vet command fails on the negated file" "$(is "$status" 1)"
 check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
 check "the error names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
+
+# go vet put the tag set into the cache key of every package's vet (.github/scripts/go-vet-tool.sh
+# says how), so each set vetted every package again. -x prints each run of the vet tool after the
+# `cd` into the package's directory; the build cache is the case's own, so the first set finds none.
+echo "case: the Darwin vet command vets a package that both tag sets build alike once"
+root=$(fixture vet-shared)
+vet_fixture "$root"
+mkdir -p "$root/deep/module/plain"
+printf 'module example.com/shared\n\ngo 1.21\n' > "$root/deep/module/go.mod"
+printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
+printf '//go:build !feature\n\npackage module\n\nvar Off = 1\n' > "$root/deep/module/off.go"
+printf 'package plain\n\nfunc Plain() {}\n' > "$root/deep/module/plain/plain.go"
+mkdir "$root/gocache"
+status=0
+loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-x GOCACHE="$root/gocache" bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
+vets() { grep -A1 -x -F "cd $1" <<<"$loop" | grep -c 'vet\.cfg$' || true; }
+check "the vet command passes" "$(is "$status" 0)"
+check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
+check "the package whose files the tag chooses is vetted under each set" "$(is "$(vets "$root/deep/module")" 2)"
+check "the package both sets build alike is vetted once" "$(is "$(vets "$root/deep/module/plain")" 1)"
 
 summary "go-tagged-tests.sh"

@@ -510,6 +510,16 @@ reads. The job runs on ubuntu-24.04 alone, the runner envoy-go-build runs on, an
 that runner's architecture as every family's does. A job of its own, so neither this fill nor the
 envoy jobs' can stop the other.
 
+The vet runs cmd/vet through .github/scripts/go-vet-tool.sh, so the key go vet stores each
+package's vet under holds no tag set (that script says why). Before, it held one: each of the
+module's tag sets vetted every package again, and a change that added a tag to the module missed
+every vet the entry held. INFRA-3928's pull request #6289 added two, and envoy-go-build ran past
+its 15 minutes in jobs 148069399410 and 148082539175, this step 593 s and 586 s of them. Measured
+at its head 4ef5ad36 on 4 CPUs of a devbox, on the entry main's fill had made: each of its 9 sets
+vetted all 1,786 packages (285 of the standard library, 783 of the module's dependencies, 718 of
+the module itself), 347 s and 1,229 CPU seconds; through go-vet-tool.sh the first set vetted them
+and each later set only the 3 to 42 packages its tags build differently, 163 s and 433 CPU seconds.
+
 ## Why the fills delete the module zips
 
 Go reads a module it has extracted from its tree, ~/go/pkg/mod/<module>@<version>. The zip that
