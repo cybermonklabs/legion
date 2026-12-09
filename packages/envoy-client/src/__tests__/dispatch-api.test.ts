@@ -747,7 +747,7 @@ describe("each kind of answer", () => {
     expect(picture.code, picture.stdout).toBe(0);
     expect(picture.bytes).toEqual(PNG);
     expect(picture.stderr).toStartWith(
-      `dispatch: ${join(cwd, ".opencode", "envoy.json")} is not read`
+      `dispatch: warning: ${join(cwd, ".opencode", "envoy.json")} is not read`
     );
 
     const whoami = await dispatch(["api", "--path", "/api/v1/whoami"], env, "", cwd);
