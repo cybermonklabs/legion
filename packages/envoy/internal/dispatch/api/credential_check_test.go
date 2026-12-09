@@ -206,7 +206,7 @@ type checkPair struct {
 func seedCheckCookie(t *testing.T, database *store.Store) http.Header {
 	t.Helper()
 	ctx := context.Background()
-	if err := store.NewPgPeopleStore(database.Pool, testSigningKey, nil).SignIn(ctx, checkPerson, "refresh-token"); err != nil {
+	if err := store.NewPgPeopleStore(database.Pool, testSigningKey, nil).SignIn(ctx, checkPerson, "refresh-token", ""); err != nil {
 		t.Fatalf("record the sign-in: %v", err)
 	}
 	generation, err := store.NewPgSessionStore(database.Pool).EnsureSession(ctx, checkPerson)

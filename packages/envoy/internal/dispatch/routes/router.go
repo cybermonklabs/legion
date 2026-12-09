@@ -683,7 +683,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	// the address (auth.PeopleStore.SignInSubject), so this process's entries for the address go
 	// once the write is done. A write that failed may have landed all the same, and a drop costs
 	// only a read.
-	err = r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken)
+	err = r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
 		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
