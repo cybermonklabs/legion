@@ -55,11 +55,24 @@ def _registered_action(action):
 
 def _configured_consumer_impl(target, ctx):
     dependencies = []
+    file_nodes = []
     if ctx.rule:
         for name in _TRAVERSED_ATTRIBUTES:
             value = getattr(ctx.rule.attr, name, None)
             values = value if type(value) == "list" else value.keys() if type(value) == "dict" else [value]
-            dependencies.extend([dep for dep in values if type(dep) == "Target" and _ConfiguredConsumerBindingInfo in dep])
+            for dep in values:
+                if type(dep) != "Target":
+                    continue
+                if _ConfiguredConsumerBindingInfo in dep:
+                    dependencies.append(dep)
+                else:
+                    # Bazel applies no aspect to a source file target (an exported file such as
+                    # @bun//:bun): this aspect runs on every rule target an edge reaches, so the
+                    # configured edge that reaches a file records the file's node.
+                    file_nodes.append(json.encode({
+                        "label": str(dep.label),
+                        "files": sorted([file.path for file in dep[DefaultInfo].files.to_list()]),
+                    }))
     native = QualityCheckInfo in target
     info = target[QualityCheckInfo] if native else None
     configuration = quality_configuration(ctx, info.platform if native else "")
@@ -80,7 +93,7 @@ def _configured_consumer_impl(target, ctx):
     return [_ConfiguredConsumerBindingInfo(
         record = record,
         inputs = info.inputs if native else depset(),
-        nodes = depset([node], transitive = [dep[_ConfiguredConsumerBindingInfo].nodes for dep in dependencies]),
+        nodes = depset([node] + file_nodes, transitive = [dep[_ConfiguredConsumerBindingInfo].nodes for dep in dependencies]),
     )]
 
 configured_consumer_bindings = aspect(
