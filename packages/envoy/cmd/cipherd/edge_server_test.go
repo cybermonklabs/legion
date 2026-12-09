@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheEdgeKeepsAnIdleConnectionLongerThanItsLoadBalancer: the edge's server keeps an idle
@@ -86,9 +86,7 @@ func (r *edgeLogRig) lines() []map[string]any {
 // before any answer, as it does when the handler panics, and that second request writes a line too.
 func (r *edgeLogRig) send(t *testing.T, method, target string, headers http.Header, body string) int {
 	t.Helper()
-	ctx, cancel := callContext(t)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, r.url+target, strings.NewReader(body))
+	req, err := http.NewRequest(method, r.url+target, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +335,9 @@ func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
 		_, _ = io.WriteString(w, "second\n")
 	})
 	rig := newEdgeLogRig(t, mux)
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, rig.url+"/streams", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rig.url+"/streams", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ package main
 import (
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -185,9 +186,11 @@ func enrolProjectSession(t *testing.T, cli, base string, by launcher, person, ru
 // runKeygen runs the real client's keygen into keyDir and answers the thumbprint it printed.
 func runKeygen(t *testing.T, cli, base, keyDir string) string {
 	t.Helper()
-	ran := runAtStart(t, "agent-secrets keygen", cli, agentSecretsEnv(base, keyDir), "keygen", "--out", keyDir)
-	if ran.exit != 0 {
-		t.Fatalf("agent-secrets keygen --out %s exited %d: %s", keyDir, ran.exit, ran.stderr)
+	cmd := exec.Command(cli, "keygen", "--out", keyDir)
+	cmd.Env = agentSecretsEnv(base, keyDir)
+	thumbprint, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("agent-secrets keygen --out %s: %v", keyDir, err)
 	}
-	return strings.TrimSpace(ran.stdout)
+	return strings.TrimSpace(string(thumbprint))
 }

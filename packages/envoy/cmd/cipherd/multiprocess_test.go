@@ -550,14 +550,17 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 // mustRequest GETs path at addr over a connection of its own and answers the status and the body.
 // A transport per call, never a client's idle keep-alive connection: what a drain is about is
 // whether the listener is still ACCEPTING, which only a connection opened after the signal can
-// show. Its one bound is the test binary's deadline (testwait.Context): a broker the machine's
-// load slows is waited for, and one that never answers fails the row when the test gives up, with
-// the error naming the request. Every caller asserts what the broker ANSWERED, so a request that
-// never reached it at all is the row's failure rather than its observation.
+// show. Its one bound is the test binary's deadline (testwait.GiveUpAt, through callContext): a
+// broker the machine's load slows is waited for, and one that never answers fails the row when
+// the test gives up, with the error naming the request. Every caller asserts what the broker
+// ANSWERED, so a request that never reached it at all is the row's failure rather than its
+// observation.
 func mustRequest(t *testing.T, addr, path string) (int, string) {
 	t.Helper()
 	target := "http://" + addr + path
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatalf("GET %s: %v", target, err)
 	}

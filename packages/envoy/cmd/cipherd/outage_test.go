@@ -173,9 +173,14 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 
 	t.Log("--- the survivor: a key from keygen, enrolled by the launcher into its key dir, a renewer, and a fetch through the CLI")
 	keyDir := filepath.Join(t.TempDir(), "survivor")
-	thumbprint := runKeygen(t, cli, front.url, keyDir)
+	keygen := exec.Command(cli, "keygen", "--out", keyDir)
+	keygen.Env = agentSecretsEnv(front.url, keyDir)
+	thumbprint, err := keygen.Output()
+	if err != nil {
+		t.Fatalf("agent-secrets keygen --out %s: %v", keyDir, err)
+	}
 	const survivorUID = "survivor-pod"
-	survivorID := enrollKey(broker, launcher, survivorUID, thumbprint, podToken(survivorUID, podAccount))
+	survivorID := enrollKey(broker, launcher, survivorUID, strings.TrimSpace(string(thumbprint)), podToken(survivorUID, podAccount))
 	writeWhole(t, filepath.Join(keyDir, "enrollment"), survivorID+"\n")
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWhole(t, tokenFile, podToken(survivorUID, podAccount))
@@ -193,14 +198,39 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	fetch := func(when string) {
 		t.Helper()
 		started := time.Now()
-		ran := runAtStart(t, "the survivor's fetch "+when, cli, agentSecretsEnv(front.url, keyDir),
-			secretName, "--", "sh", "-c", `printf %s "$`+secretName+`"`)
-		took := time.Since(started)
-		if ran.exit != 0 || ran.stdout != secretValue {
-			t.Fatalf("the survivor's fetch %s = exit %d, stdout %q, want %q; its stderr:\n%s\nits renewer's:\n%s",
-				when, ran.exit, ran.stdout, secretValue, ran.stderr, renewer.Output.String())
+		command := exec.Command(cli, secretName, "--", "sh", "-c", `printf %s "$`+secretName+`"`)
+		command.Env = agentSecretsEnv(front.url, keyDir)
+		var stdout, stderr strings.Builder
+		command.Stdout, command.Stderr = &stdout, &stderr
+		if err := command.Start(); err != nil {
+			t.Fatalf("start the survivor's fetch %s: %v", when, err)
 		}
-		t.Logf("the survivor's fetch %s was served in %s: %s", when, took.Round(time.Millisecond), strings.TrimSpace(ran.stderr))
+		ran := make(chan error, 1)
+		go func() { ran <- command.Wait() }()
+		waited := false
+		// Join the one Wait owner even when Receive fails the test. Only read the captured
+		// builders after that owner has finished the output copiers.
+		defer func() {
+			if waited {
+				return
+			}
+			_ = command.Process.Kill()
+			timer := time.NewTimer(testwait.CleanupShare)
+			defer timer.Stop()
+			select {
+			case <-ran:
+			case <-timer.C:
+				t.Errorf("the survivor's fetch %s did not exit after cleanup killed it", when)
+			}
+		}()
+		err := testwait.Receive(t, "the survivor's fetch "+when+" to finish", ran)
+		waited = true
+		took := time.Since(started)
+		if err != nil || stdout.String() != secretValue {
+			t.Fatalf("the survivor's fetch %s = %v, stdout %q, want %q; its stderr:\n%s\nits renewer's:\n%s",
+				when, err, stdout.String(), secretValue, stderr.String(), renewer.Output.String())
+		}
+		t.Logf("the survivor's fetch %s was served in %s: %s", when, took.Round(time.Millisecond), strings.TrimSpace(stderr.String()))
 	}
 	fetch("before the outage")
 

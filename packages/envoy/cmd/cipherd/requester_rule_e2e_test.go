@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -664,7 +665,12 @@ func (s requesterSession) run(t *testing.T, cli, brokerURL string, args ...strin
 func enrolCLISession(t *testing.T, cli, base string, by launcher, person, runtimeID, sessionName string) requesterSession {
 	t.Helper()
 	keyDir := filepath.Join(t.TempDir(), runtimeID)
-	thumbprint := runKeygen(t, cli, base, keyDir)
+	keygen := exec.Command(cli, "keygen", "--out", keyDir)
+	keygen.Env = agentSecretsEnv(base, keyDir)
+	thumbprint, err := keygen.Output()
+	if err != nil {
+		t.Fatalf("agent-secrets keygen --out %s: %v", keyDir, err)
+	}
 	b := podBroker{t: t, base: base}
 	signed, err := proof.SignLauncher(by.key, by.credentialID, http.MethodPost, base+"/v1/enrollments", time.Now())
 	if err != nil {
@@ -672,7 +678,7 @@ func enrolCLISession(t *testing.T, cli, base string, by launcher, person, runtim
 	}
 	status, answer := b.post("/v1/enrollments", map[string]string{"Proof": signed}, map[string]any{
 		"kind": "session", "runtime_id": runtimeID, "operator": person,
-		"thumbprint": thumbprint, "session_id": sessionName,
+		"thumbprint": strings.TrimSpace(string(thumbprint)), "session_id": sessionName,
 	})
 	var enrolled struct {
 		EnrollmentID string `json:"enrollment_id"`
@@ -697,8 +703,13 @@ func enrolCLISession(t *testing.T, cli, base string, by launcher, person, runtim
 func enrolCLIPod(t *testing.T, cli string, pods podBroker, by launcher, service, account, podUID string) requesterSession {
 	t.Helper()
 	keyDir := filepath.Join(t.TempDir(), podUID)
-	thumbprint := runKeygen(t, cli, pods.base, keyDir)
-	enrollmentID := enrollKey(pods, by, podUID, thumbprint,
+	keygen := exec.Command(cli, "keygen", "--out", keyDir)
+	keygen.Env = agentSecretsEnv(pods.base, keyDir)
+	thumbprint, err := keygen.Output()
+	if err != nil {
+		t.Fatalf("agent-secrets keygen --out %s: %v", keyDir, err)
+	}
+	enrollmentID := enrollKey(pods, by, podUID, strings.TrimSpace(string(thumbprint)),
 		mintPodToken(t, pods.issuer, pods.key, account, pods.audience, podUID))
 	writeWhole(t, filepath.Join(keyDir, "enrollment"), enrollmentID+"\n")
 	// A pod enrols under no session name, so the pod UID its token proved is both its runtime id

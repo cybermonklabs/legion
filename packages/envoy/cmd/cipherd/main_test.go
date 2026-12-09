@@ -939,7 +939,9 @@ func (p *brokerProcess) MetricsAddr(t *testing.T) string {
 // Prometheus text format writes it. It fails t unless the port answers 200.
 func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+"/metrics", nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

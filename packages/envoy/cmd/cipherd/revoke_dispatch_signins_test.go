@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -101,16 +103,18 @@ func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T)
 		t.Fatalf("a second run printed %q, want %q: the first revoked them all", again, want)
 	}
 
-	extra := runAtStart(t, "broker "+revokeDispatchSignInsCommand+" extra", binary,
-		[]string{"BROKER_DATABASE_URL=" + databaseURL, "PATH=" + os.Getenv("PATH")}, revokeDispatchSignInsCommand, "extra")
-	if extra.exit != 2 || !strings.Contains(extra.output(), "usage: broker "+revokeDispatchSignInsCommand+", with no argument") {
-		t.Errorf("broker %s extra = exit %d: %s; want 2 and the usage line", revokeDispatchSignInsCommand, extra.exit, extra.output())
+	cmd := exec.Command(binary, revokeDispatchSignInsCommand, "extra")
+	cmd.Env = []string{"BROKER_DATABASE_URL=" + databaseURL, "PATH=" + os.Getenv("PATH")}
+	output, err := cmd.CombinedOutput()
+	if exit := exitCodeOf(t, err); exit != 2 || !strings.Contains(string(output), "usage: broker "+revokeDispatchSignInsCommand+", with no argument") {
+		t.Errorf("broker %s extra = exit %d: %s; want 2 and the usage line", revokeDispatchSignInsCommand, exit, output)
 	}
 
-	noDB := runAtStart(t, "broker "+revokeDispatchSignInsCommand+" without BROKER_DATABASE_URL", binary,
-		[]string{"PATH=" + os.Getenv("PATH")}, revokeDispatchSignInsCommand)
-	if noDB.exit != 1 || !strings.Contains(noDB.output(), "BROKER_DATABASE_URL is required") {
-		t.Errorf("broker %s with no database setting = exit %d: %s; want 1 naming BROKER_DATABASE_URL", revokeDispatchSignInsCommand, noDB.exit, noDB.output())
+	cmd = exec.Command(binary, revokeDispatchSignInsCommand)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	output, err = cmd.CombinedOutput()
+	if exit := exitCodeOf(t, err); exit != 1 || !strings.Contains(string(output), "BROKER_DATABASE_URL is required") {
+		t.Errorf("broker %s with no database setting = exit %d: %s; want 1 naming BROKER_DATABASE_URL", revokeDispatchSignInsCommand, exit, output)
 	}
 }
 
@@ -126,4 +130,19 @@ func runRevokeDispatchSignIns(t *testing.T, binary, databaseURL string, wantExit
 		t.Fatalf("broker %s exited %d, want %d:\n%s", revokeDispatchSignInsCommand, ran.exit, wantExit, out)
 	}
 	return out
+}
+
+// exitCodeOf is the exit code a finished command's error carries, 0 for one that succeeded; any
+// other failure to run the binary fails t.
+func exitCodeOf(t *testing.T, err error) int {
+	t.Helper()
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exitErr):
+		return exitErr.ExitCode()
+	}
+	t.Fatalf("run the broker: %v", err)
+	return 0
 }

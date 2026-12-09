@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // appScope is the scope of a github-app profile of the one account that reads its repositories'
@@ -250,8 +249,7 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 	if giveBack == nil || len(machine.GiveBacks) != 1 {
 		t.Fatalf("the machine's GiveBacks hold %d types, github-app's %t; want github-app's alone", len(machine.GiveBacks), giveBack != nil)
 	}
-	ctx := testwait.Context(t)
-	minted, err := machine.Minters[policy.TypeGitHubApp](ctx, secrets.MintRequest{
+	minted, err := machine.Minters[policy.TypeGitHubApp](t.Context(), secrets.MintRequest{
 		Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org"),
 	})
 	if err != nil {
@@ -266,7 +264,7 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 		t.Fatalf("the minted value holds no token for acme-org: %v", err)
 	}
 	reads := func() int {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, service.URL()+"/repos/acme-org/proofs", nil)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/repos/acme-org/proofs", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -281,7 +279,7 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 	if status := reads(); status != http.StatusOK {
 		t.Fatalf("a read with the minted token answered %d, want 200", status)
 	}
-	giveBack(ctx, "APP_KEY", minted.Value, githubname.ValueInstallations)
+	giveBack(t.Context(), "APP_KEY", minted.Value, githubname.ValueInstallations)
 	if status := reads(); status != http.StatusUnauthorized {
 		t.Fatalf("a read with the given-back token answered %d, want 401", status)
 	}

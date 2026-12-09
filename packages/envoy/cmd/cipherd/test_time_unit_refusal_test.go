@@ -366,29 +366,26 @@ type ranAtStart struct {
 	stdout, stderr string
 }
 
-// output is the command's stdout followed by its stderr.
 func (r ranAtStart) output() string {
 	return r.stdout + r.stderr
 }
 
-// runAtStart runs binary with args and env under the shared wait's bound (testwait.GiveUpAt). A
+// runAtStart runs binary with args and env under the shared wait's bound (testwait.Context). A
 // binary that runs on, as a broker that took a setting it must refuse and then served would, is
 // killed at that bound and fails t with what it wrote, rather than holding the test to its own
 // timeout. name is what a failure calls the binary.
 func runAtStart(t *testing.T, name, binary string, env []string, args ...string) ranAtStart {
 	t.Helper()
-	ctx, cancel := callContext(t)
-	defer cancel()
+	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = env
-	cmd.WaitDelay = testwait.CleanupShare
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	ran := ranAtStart{stdout: stdout.String(), stderr: stderr.String()}
 	var exited *exec.ExitError
 	switch {
-	case err != nil && ctx.Err() != nil:
+	case ctx.Err() != nil:
 		t.Fatalf("%s still ran when the test's waits gave up (%v); want it to end at its start. Its stdout:\n%s\nIts stderr:\n%s", name, ctx.Err(), ran.stdout, ran.stderr)
 	case errors.As(err, &exited):
 		ran.exit = exited.ExitCode()

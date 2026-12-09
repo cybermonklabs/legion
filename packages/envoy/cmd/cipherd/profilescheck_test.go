@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1300,31 +1302,31 @@ func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	binPath := buildBroker(t)
 	path := profilesFile(t, twoProfiles)
 
-	ran := runAtStart(t, "broker profiles check", binPath, nil, profilesCommand, profilesCheckCommand, path)
-	out := ran.output()
-	if ran.exit != exitUnknown {
-		t.Fatalf("broker profiles check %s = exit %d, want exit %d\n%s", path, ran.exit, exitUnknown, out)
+	out, err := exec.Command(binPath, profilesCommand, profilesCheckCommand, path).CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != exitUnknown {
+		t.Fatalf("broker profiles check %s = %v, want exit %d\n%s", path, err, exitUnknown, out)
 	}
 	t.Logf("broker profiles check %s printed:\n%s", path, out)
 	for _, want := range []string{"is valid: 2 profiles and 2 kinds", `kind "openai": hosts api.openai.com`, `UNKNOWN: profile "GITHUB_ADMIN_PAT"`} {
-		if !strings.Contains(out, want) {
+		if !strings.Contains(string(out), want) {
 			t.Fatalf("the binary's report does not say %q: %s", want, out)
 		}
 	}
 
 	exitsTwo := func(t *testing.T, want []string, args ...string) string {
 		t.Helper()
-		ran := runAtStart(t, "broker "+strings.Join(args, " "), binPath, nil, args...)
-		out := ran.output()
-		if ran.exit != 2 {
-			t.Fatalf("broker %s = exit %d, want exit 2\n%s", strings.Join(args, " "), ran.exit, out)
+		out, err := exec.Command(binPath, args...).CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+			t.Fatalf("broker %s = %v, want exit 2\n%s", strings.Join(args, " "), err, out)
 		}
 		for _, w := range want {
-			if !strings.Contains(out, w) {
+			if !strings.Contains(string(out), w) {
 				t.Fatalf("broker %s does not say %q: %s", strings.Join(args, " "), w, out)
 			}
 		}
-		return out
+		return string(out)
 	}
 	exitsTwo(t, []string{profilesCheckUsage}, profilesCommand)
 	exitsTwo(t, []string{profilesCheckUsage}, profilesCommand, "validate", path)

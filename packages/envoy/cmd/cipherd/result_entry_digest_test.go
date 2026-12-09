@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -95,7 +98,11 @@ func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 	if thumbprint == "" {
 		t.Fatal("count the tokens of no thumbprint")
 	}
-	conn := connectToBroker(t, databaseURL)
+	conn, err := pgx.Connect(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
 	var bound int
 	if err := conn.QueryRow(testwait.Context(t), `select count(*) from oauth_access_tokens where strpos(request::text, $1) > 0`, thumbprint).Scan(&bound); err != nil {
 		t.Fatal(err)

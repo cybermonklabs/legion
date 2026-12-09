@@ -90,7 +90,6 @@ func TestOneServicesTwoAccountsEachGetItsSecret(t *testing.T) {
 	}
 }
 
-// testPods shares the process-owned HTTP client and bounds every exchange by the test's waits.
 func testPods(t *testing.T, base string, token func(account, podUID string) string) podclient.Pods {
 	return podclient.Pods{T: t, Base: base, Token: token, Context: testwait.Context(t), HTTP: brokerHTTP}
 }

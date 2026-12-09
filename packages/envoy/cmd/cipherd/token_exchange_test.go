@@ -2047,7 +2047,9 @@ func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (i
 // holds the answer to one of them, such as the Retry-After of a 503.
 func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brokerCall) (int, http.Header, []byte) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), call.method, l.base+call.path, strings.NewReader(call.body))
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, call.method, l.base+call.path, strings.NewReader(call.body))
 	if err != nil {
 		t.Fatal(err)
 	}
