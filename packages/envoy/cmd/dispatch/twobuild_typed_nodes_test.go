@@ -176,6 +176,8 @@ func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owe
 // previous build that does not read them refuses every write of this test, and the test skips,
 // naming its block schema version.
 func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	build := openPreviousBuild(t)
 	manifest := readManifest(t, build.path("pmdoc", "schema", "blocks.json"))
 	reads, creates := true, true

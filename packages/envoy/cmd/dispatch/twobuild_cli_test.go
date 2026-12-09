@@ -128,6 +128,8 @@ var (
 // build. Each command of a list valid for both CLIs exits 0, and its effect reads back through the
 // server of the CLI's own build. A read command reads what the other server wrote just before it.
 func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
@@ -272,6 +274,8 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 // release too. It reads nothing of the day from the previous build's own answers, which carry no
 // due_date before due dates and the day after.
 func TestThePreviousBuildKeepsADueDateItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	// day is the due date as the API writes it, a JSON string.
 	const day = `"2026-12-03"`
 	builds := newTwoBuilds(t)

@@ -23,9 +23,18 @@
 // run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
-// reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
-// polls, tens of seconds each. That job builds the previous release and the first-rollout release
-// with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+// reason the multiprocess suite has its own: a row waits for durable hand-overs, tens of seconds
+// each. That job builds the previous release and the first-rollout release with
+// build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+//
+// The rows run beside each other within the package's process slots (dispatchSlots). Each row
+// calls t.Parallel() and then, before any helper, reserves the processes it runs at once
+// (dispatchSlots.reserve); a row that starts none reserves none. The lane's database template is
+// made once, inside a sync.Once, by whichever row asks for it first (laneDatabase), and making it
+// boots two processes on that row's t, one after the other. The owner lock probe boots one under a
+// package mutex (previousBuildOwnerLockProtocol). The slot pool cannot see a wait on either, so a
+// row that makes the template must already hold its slots. Two rows stay serial, since load from
+// rows beside them could break their time bounds, and each says why.
 
 package main
 

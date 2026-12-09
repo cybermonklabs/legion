@@ -34,3 +34,10 @@ Three top-level tests run alone:
 `TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` and `TestTableRowsOfSpannedTablesShareOneSpanBudget` read the test process's `TotalAlloc`, which other tests would add to, and `TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound` builds the stored copies the parallel tests clone.
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.
 It reserves the most processes its schedule runs at once before its first start that runs beside another of its own.
+
+In `cmd/dispatch`'s `//go:build twobuild` files, a parallel two-build row that starts Dispatch processes calls `dispatchSlots.reserve(t, n)` as its second statement, right after `t.Parallel()` and before any helper, where `n` is the most processes it runs at once; a row that starts none reserves none.
+The lane's database template is made inside a `sync.Once` by whichever row asks for it first (`laneDatabase`), and making it boots two processes on that row's `t`.
+The owner lock probe boots one process under a package mutex (`previousBuildOwnerLockProtocol`).
+The slot pool ends every wait because no test waits for a slot while it holds one (`process_slots_test.go`), and it cannot see a wait on the `sync.Once` or on the mutex.
+So a row that boots a process inside either must already hold its slots, or it could wait for slots that the rows waiting on it hold.
+Two rows stay serial, each with a `// Not parallel:` reason, since load from rows beside them could break their time bounds.

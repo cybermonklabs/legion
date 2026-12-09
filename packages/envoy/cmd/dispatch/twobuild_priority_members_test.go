@@ -81,6 +81,8 @@ import (
 // rewrites leaves the issue's rows with the pair they held, and the census refuses them, so the
 // case of the append to a member issue is never reached.
 func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 4)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
