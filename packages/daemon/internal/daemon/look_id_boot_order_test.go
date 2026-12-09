@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,20 +30,31 @@ const (
 	runLeftLineText = "workflow: production check of a run that left with no merge closes as not run"
 )
 
-// listingBoard is a Dispatch whose project listing answers listing, with every other call
-// unavailable, as a Dispatch whose dependencies are down answers (checkWakeDispatch): what the
-// boot's other calls of Dispatch get is not what this test is about.
+// listingBoard is a Dispatch whose project listing answers listing, and whose event log of each
+// listed issue is an empty page, since the listing leaves out of admission a listed issue whose
+// log it reads and Dispatch fails to serve (listedWrite). Every other call is unavailable, as a
+// Dispatch whose dependencies are down answers (checkWakeDispatch): what the boot's other calls of
+// Dispatch get is not what this test is about.
 func listingBoard(t *testing.T, listing []map[string]any) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" {
-			if err := json.NewEncoder(w).Encode(listing); err != nil {
-				t.Errorf("write Dispatch issues: %v", err)
-			}
+		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/events")
+		var body any
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+			body = listing
+		case r.Method == http.MethodGet && events &&
+			slices.ContainsFunc(listing, func(row map[string]any) bool { return row["key"] == key }):
+			// An empty page supplies no new status-change authority for a listed issue.
+			body = []json.RawMessage{}
+		default:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Errorf("write Dispatch %s: %v", r.URL.Path, err)
+		}
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
