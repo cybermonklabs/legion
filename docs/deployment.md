@@ -1553,15 +1553,14 @@ fetched from the shared clone in one transfer when the clone is made and at each
 head's merge bases with the default branch, the commits from them to the head (the 1000 nearest
 the head, with a log line where there are more), the head, the default branch and each local
 branch with their parents, and the common ancestors jj merges for each merge among them; and
-only the blobs the review reads. git fetches any other tree or blob from the shared clone at its
-first read; jj fetches none. A refresh builds jj's index again (`jj debug reindex`) before it
+only the blobs the review reads. Git and jj fetch any other tree or blob from the shared clone at its
+first read. A refresh builds jj's index again (`jj debug reindex`) before it
 moves the working copy to the head: jj keeps each shallow root it imported as a root until then,
 and would neither show the history a refresh fetched below it nor find a common ancestor there.
 It then runs `jj workspace update-stale` before `jj new <head>`: a provision cut off after its jj
 recorded an operation and before it updated the working copy leaves that working copy stale, and
 jj refuses `jj new` there, so every later launch of the reviewer would fail. Where jj cannot update
-it, as where @ was moved to a commit whose files the clone lacks, which jj never fetches, the clone
-is made again beside it, with a log line, and replaces it once whole.
+it, the clone is made again beside it, with a log line, and replaces it once whole.
 The head is the head of the issue's pull request that the daemon records; a head the shared
 clone lacks is fetched from GitHub alone straight into a clone made for it, with the implement
 App's read token, and never through the shared clone's configuration, and so is each parent of

@@ -132,9 +132,6 @@ ARG MISE_VERSION=v2026.8.12
 # command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# A fork of jj, at a release built from sjawhar/jj#17 on top of sjawhar/jj#15, sjawhar/jj#14,
-# sjawhar/jj#13, sjawhar/jj#11 and the earlier sjawhar/jj#9, sjawhar/jj#8, sjawhar/jj#7,
-# sjawhar/jj#6, sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
@@ -150,15 +147,12 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
 # half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
 # disk.
-# sjawhar/jj#11 attests each release archive's build provenance, #13 takes serde_json 1.0.157
-# for RUSTSEC-2026-0649 and RUSTSEC-2026-0650, and #14 and #15 change the fork's tests and a
-# push's error output.
-# sjawhar/jj#17 fetches a tree, blob or symlink a partial clone lacks through the configured git
+# jj fetches a tree, blob or symlink a partial clone lacks through the configured git
 # and the repository's promisor remotes, batching a checkout's or merge's known missing inputs.
 # A reviewer's own clone is a partial clone of the issue's shared clone, so its jj reads reach
 # objects the clone lacks.
-# A later pin must carry all eight fixes (#3 through #9 and #17), or one jj command on a large
-# pack fills an issue pod again, a role's merge silently reverts work, a fresh workspace's import
+# A later pin must retain these fixes, or one jj command on a large pack fills an issue pod again,
+# a role's merge silently reverts work, a fresh workspace's import
 # takes about an hour, a large tree's checkout takes two to five times as long again, or a checkout
 # or merge in a partial clone stops again on an object the clone lacks.
 ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261209-063922

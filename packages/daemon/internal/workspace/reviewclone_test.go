@@ -147,8 +147,6 @@ var objectNotFound = regexp.MustCompile(`Object [0-9a-f]+ of type \w+ not found`
 
 // jjReads fails the test where jj, run as the reviewer runs it in its clone at dir, does not answer
 // `diff --git -r` and `show` of each of commits, by name, or prints an error in its default log.
-// jj fetches no object the clone lacks, so a read that needs one exits 255 naming an object not
-// found (objectNotFound), and the log prints that error in place of a merge's `(empty)`.
 func (f reviewFixture) jjReads(t *testing.T, dir string, commits map[string]string) {
 	t.Helper()
 	for name, commit := range commits {
@@ -747,9 +745,8 @@ func TestNoGitOfTheReviewCloneStartsAutomaticMaintenance(t *testing.T) {
 }
 
 // A review clone holds the history the review reads, here every commit of the shared clone, and, of
-// the trees, only those of the commits jj's reads of the review read. jj fetches no object a clone
-// lacks, and a merge's diff, and the log's `(empty)` mark of it, read the trees of its parents and
-// of their common ancestor, which jj merges. Here main is
+// the trees, only those of the commits jj's reads of the review read. A merge's diff and the log's
+// `(empty)` mark of it read the trees of its parents and their common ancestor, which jj merges. Here main is
 // base, m1, m2 and m3, and the issue's branch is first, a child of base, then merge, m3 merged into
 // it, the head given. The clone holds every commit, m1 included; the trees of merge, first, m3 (the
 // merge base), m2 (m3's parent) and base (the common ancestor of merge's parents); and not m1's
@@ -808,8 +805,8 @@ func TestAReviewCloneHoldsTheTreesJJReadsOfAMergedHead(t *testing.T) {
 // The trees of the commits from the merge base to the head are fetched only up to the limit,
 // nearest the head first, with a line that says so: with a limit of 1 and three commits past the
 // merge base, the line names the head and the limit, the head's tree is fetched, and the
-// tree of the farthest of the three is not, so jj could not read that commit. The clone is a review
-// clone made at the merge base, which the bounding of its history to the three commits' head
+// tree of the farthest of the three is not. The clone is a review clone made at the merge base,
+// which the bounding of its history to the three commits' head
 // (boundReviewHistory) brings the three commits to, without their trees.
 func TestAReviewClonesTreesStopAtTheLimitOfCommitsPastTheMergeBase(t *testing.T) {
 	t.Parallel()
@@ -2039,12 +2036,7 @@ func TestAReviewCloneWhoseExcludeFileCannotBeWrittenIsMadeAgain(t *testing.T) {
 // then on a second, so it holds the files of both, and a jj that ignores the working copy moves @
 // to a new change on another commit, which records an operation and leaves the working copy
 // stale, as `jj status` then says. The next provision, at a third head, stands the clone on that
-// head with a working copy jj no longer finds stale. In the first row @ moves onto the first head,
-// whose files the clone holds, and the refresh updates the working copy. In the second it moves
-// onto the default branch's commit, whose file the clone lacks and jj never fetches, as git's
-// `rev-list --missing=print` of that commit shows before the next provision (a row whose commit
-// holds no blob the clone lacks would test nothing), so jj cannot update the working copy, and
-// the clone is made again, with a log line naming the stale working copy.
+// head with a working copy jj no longer finds stale.
 func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
