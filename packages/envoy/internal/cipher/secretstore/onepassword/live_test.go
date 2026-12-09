@@ -61,9 +61,6 @@ func liveVault(t *testing.T) string {
 	return vault
 }
 
-// livePrefix is a title prefix of this run's own (onepasswordtest.LivePrefix).
-func livePrefix(t *testing.T) string { return onepasswordtest.LivePrefix(t) }
-
 // liveClient is the SDK client signed in with the service account token. When t ends it archives
 // every active item the run made, which are the items titled with prefix
 // (onepasswordtest.ArchiveUnder).
@@ -82,7 +79,7 @@ func liveClient(t *testing.T, vault, prefix string) onepassword.Client {
 // the read lag the store documents, which the fake's clock skips.
 func TestOnePasswordLiveRunsTheStoreContract(t *testing.T) {
 	secretstoretest.StoreContract(t, "onepassword", func(t *testing.T) secretstoretest.StoreRig {
-		vault, prefix := liveVault(t), livePrefix(t)
+		vault, prefix := liveVault(t), onepasswordtest.LivePrefix(t)
 		return onepasswordtest.StoreRig(liveClient(t, vault, prefix), vault, prefix, time.Now,
 			func(t *testing.T, d time.Duration) { t.Helper(); time.Sleep(d) })
 	})
@@ -94,7 +91,7 @@ func TestOnePasswordLiveRunsTheStoreContract(t *testing.T) {
 func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 	secretstoretest.WriterContract(t, "onepassword", func(t *testing.T) secretstoretest.WriterRig {
 		vault := liveVault(t)
-		prefix := livePrefix(t)
+		prefix := onepasswordtest.LivePrefix(t)
 		// The writer's own sign-in makes its client, so the faults take it as it is made.
 		faults := onepasswordtest.NewFaults(nil)
 		live := onepassword.Options{
@@ -131,7 +128,7 @@ func TestOnePasswordLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
 	if readOnly == "" {
 		t.Skip("OP_SERVICE_ACCOUNT_TOKEN_READONLY is not set")
 	}
-	prefix := livePrefix(t)
+	prefix := onepasswordtest.LivePrefix(t)
 	ctx := testwait.Context(t)
 	// The read-write client is made first, so its sweep of the prefix (liveClient) is registered
 	// before any write: in the failure this control exists to catch, a read-only token that can
@@ -185,7 +182,7 @@ func TestOnePasswordLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
 // secretstore.ErrTagsChanged, a definite refusal, and the vault keeps the other writer's change.
 func TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *testing.T) {
 	vault := liveVault(t)
-	prefix := livePrefix(t)
+	prefix := onepasswordtest.LivePrefix(t)
 	ctx := testwait.Context(t)
 	other := liveClient(t, vault, prefix)
 	faults := onepasswordtest.NewFaults(nil)
@@ -248,7 +245,7 @@ func TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *test
 // saying that write may have been undone. op must be on PATH.
 func TestOnePasswordLiveThroughOpAWriteKeepsOrReportsAnotherWritersChange(t *testing.T) {
 	vault := liveVault(t)
-	prefix := livePrefix(t)
+	prefix := onepasswordtest.LivePrefix(t)
 	ctx := testwait.Context(t)
 	other := liveClient(t, vault, prefix)
 	faults := onepasswordtest.NewFaults(nil)
