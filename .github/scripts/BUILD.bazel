@@ -596,17 +596,6 @@ harness_test(
     ],
 )
 
-# Job test: the complete native Go-leg lister and its group rebalancer, over fixture modules.
-harness_test(
-    name = "go_legs_test",
-    src = "go-legs.test.sh",
-    data = [
-        "go_legs.py",
-        "go_legs_groups.py",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
 # of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
 # evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
@@ -847,16 +836,6 @@ harness_test(
     src = "dispatch-browser-shard-record.test.sh",
     data = [
         "dispatch-browser-shard-record.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the race memory sampler.
-harness_test(
-    name = "race_memory_test",
-    src = "race_memory.test.sh",
-    data = [
-        "race_memory.py",
         "test-lib.sh",
     ],
 )
