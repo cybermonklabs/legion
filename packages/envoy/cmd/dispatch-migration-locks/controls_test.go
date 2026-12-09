@@ -427,6 +427,15 @@ insert into control_fill_b (id) select generate_series(1, 100);
 `
 	controlNoop = "create function control_noop() returns trigger language plpgsql as $$ begin return null; end $$;\n"
 	set500      = "set local lock_timeout = '500ms';\n"
+	// fkTables is a table between a parent its foreign key references and a child whose foreign
+	// key references it, with a hundred rows each and two parents.
+	fkTables = `create table control_fk_parent (id bigint primary key);
+create table control_fk_mid (id bigint primary key, parent_id bigint not null references control_fk_parent (id), note text);
+create table control_fk_child (mid_id bigint primary key references control_fk_mid (id) on delete cascade);
+insert into control_fk_parent (id) values (1), (2);
+insert into control_fk_mid (id, parent_id) select generate_series(1, 100), 1;
+insert into control_fk_child (mid_id) select generate_series(1, 100);
+`
 )
 
 // controlRows are the controls, row by row, over the three original migrations' texts.
@@ -493,6 +502,34 @@ func controlRows(questionMap, sendKey, roleGrammar string) []controlRow {
 						t.Errorf("run %s read no committed transaction writing control_fill_a: %+v", r.Options.label(), r.Transactions)
 					}
 				}
+			},
+		},
+		{
+			// A fill of one table that changes no key column. Its foreign key's parent and the
+			// child whose foreign key references it are tables the release uses, but PostgreSQL
+			// checks a foreign key on an update only where a key changes, so the transaction
+			// locks no row of either: it writes one table's rows.
+			name:     "one_table_fill_with_foreign_keys",
+			file:     "20261207200015_control_one_table_fill_with_foreign_keys.up.sql",
+			pre:      fkTables,
+			sql:      set500 + "update control_fk_mid set note = 'filled' where note is null;\n",
+			kept:     []string{"control_fk_parent", "control_fk_mid", "control_fk_child"},
+			runs:     []controlRun{holderRun("control_fk_mid"), unheldRun("control_fk_mid")},
+			verdicts: "P P P P P",
+		},
+		{
+			// The same fill where it changes the foreign key's value: PostgreSQL locks the new
+			// parent's row (ROW SHARE), so the transaction writes one table's rows and locks
+			// another's. The child's key does not change, so none of its rows is locked.
+			name:     "one_table_fill_changing_a_foreign_key",
+			file:     "20261207200016_control_one_table_fill_changing_a_foreign_key.up.sql",
+			pre:      fkTables,
+			sql:      set500 + "update control_fk_mid set parent_id = 2 where id <= 10;\n",
+			kept:     []string{"control_fk_parent", "control_fk_mid", "control_fk_child"},
+			runs:     []controlRun{unheldRun("control_fk_mid")},
+			verdicts: "F P P P P",
+			fails: map[string][]controlDiagnostic{
+				ruleOneTable: {{relation: "control_fk_mid, control_fk_parent", mode: "ROW SHARE"}},
 			},
 		},
 		{
