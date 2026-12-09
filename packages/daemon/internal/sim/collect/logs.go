@@ -148,6 +148,10 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 			return err
 		}
 		firstGate := len(c.gates)
+		historyFile, historyListed, err := c.history.source(file)
+		if err != nil {
+			return err
+		}
 		var sum string
 		sum, err = readElementsSource(file, want, true, func(file string, at int, element []byte) error {
 			line, ok := daemonLine(element)
@@ -159,6 +163,9 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 				return fmt.Errorf("collect: %s line %d: %w", file, at, err)
 			}
 			if parsed == nil {
+				if historyListed {
+					return c.history.keep(line, nil, &sum, c.reach)
+				}
 				return nil
 			}
 			when := parsed.Head().Time
@@ -166,6 +173,11 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 				return nil
 			}
 			if when.Before(c.reach) {
+				if historyListed {
+					if err := c.history.keep(line, parsed, &sum, c.reach); err != nil {
+						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
+					}
+				}
 				if audit != nil && audit.preReach != nil {
 					if err := audit.preReach(line, parsed, &sum); err != nil {
 						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
@@ -203,6 +215,9 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 		}
 		for i := firstGate; i < len(c.gates); i++ {
 			c.gates[i].source.SourceSHA256 = sum
+		}
+		if historyListed {
+			c.history.files[historyFile] = true
 		}
 		if audit != nil {
 			if err := audit.add(file, sum); err != nil {

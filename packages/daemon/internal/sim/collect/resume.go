@@ -89,14 +89,16 @@ type marker struct {
 	SkipRepositories []string `json:"skipRepositories"`
 	// Clones is each repository a clone was given for, by name alone: the paths are the
 	// operator's to move, and a collection reads the same window under either.
-	Clones        []string `json:"clones"`
-	Logs          []string `json:"logs"`
-	LauncherLogs  []string `json:"launcherLogs"`
-	Provider      string   `json:"provider"`
-	Manifests     []string `json:"manifests"`
-	CarriedGates  string   `json:"carriedGates,omitempty"`
-	CarriedSlots  string   `json:"carriedSlots,omitempty"`
-	CarriedPhases string   `json:"carriedPhases,omitempty"`
+	Clones         []string `json:"clones"`
+	Logs           []string `json:"logs"`
+	LauncherLogs   []string `json:"launcherLogs"`
+	Provider       string   `json:"provider"`
+	Manifests      []string `json:"manifests"`
+	CarriedGates   string   `json:"carriedGates,omitempty"`
+	CarriedSlots   string   `json:"carriedSlots,omitempty"`
+	CarriedPhases  string   `json:"carriedPhases,omitempty"`
+	CarriedHistory string   `json:"carriedHistory,omitempty"`
+	HistoryScope   string   `json:"historyScope,omitempty"`
 }
 
 // markerOf is the marker of the configuration cfg.
@@ -229,6 +231,12 @@ func (c *collection) marker() marker {
 	}
 	if c.files[raw.RawCarriedPhasesFile] != "" || c.takes(raw.RawCarriedPhasesFile) {
 		held.CarriedPhases = raw.RawCarriedPhasesFile
+	}
+	if c.files[raw.RawCarriedHistoryFile] != "" || c.takes(raw.RawCarriedHistoryFile) {
+		held.CarriedHistory = raw.RawCarriedHistoryFile
+	}
+	if c.files[raw.RawHistoryScopeFile] != "" || c.takes(raw.RawHistoryScopeFile) {
+		held.HistoryScope = raw.RawHistoryScopeFile
 	}
 	return held
 }
@@ -576,6 +584,10 @@ func kindOf(name string) (rawKind, bool) {
 		return ofLines(func(line []byte) error { _, _, err := raw.ParseCarriedSlotLine(line); return err })
 	case raw.RawCarriedPhasesFile:
 		return ofLines(func(line []byte) error { _, _, err := raw.ParseCarriedPhaseLine(line); return err })
+	case raw.RawCarriedHistoryFile:
+		return ofLines(func(line []byte) error { _, _, err := raw.ParseCarriedHistoryLine(line); return err })
+	case raw.RawHistoryScopeFile:
+		return rawKind{parse: func(content []byte) error { _, err := raw.ParseHistoryScopeRecord(content); return err }}, true
 	case raw.RawLauncherFile:
 		return ofLines(func(line []byte) error { _, err := raw.ParseLauncherEntry(line); return err })
 	case raw.RawProviderFile:

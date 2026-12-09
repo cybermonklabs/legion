@@ -82,6 +82,25 @@ Beyond a ready move's mark at the reach, the retained pre-reach observation crea
 The work reader still excludes slot carry.
 No other work before the reach enters the window, and no carry changes caps, parts, boots, down spans or kept-message types.
 
+An optional bounded history carry keeps earlier evidence without replaying it.
+Give `collect` both `--history-scope <file>` and `--history-scope-sha256 <hex>`.
+The scope is a JSON object with `retained_root` (an absolute directory path), `issues` (the issue keys) and `union.file_list` (paths relative to that root).
+The digest must match the complete scope file; a mismatch or missing required field is refused before any write or request.
+Only files already given with `--log` can contribute, and only if their relative paths are listed under the retained root.
+A symlink out of the root contributes nothing.
+From before `From - Before`, the carry keeps admission messages (a `msg` starting with `admission`), `workflow: phase changed`, gate registrations, openings and closings, and `workflow: issue left the workflow`.
+The subject must be one of the scope's issues, either in `issue` or among the `given`, `taken` or `passed` entries of `admission: a pass moved slots`.
+A tree, blocker or claim naming an issue does not make it the subject.
+`carried/history.jsonl` holds each observation once, in time order, with its exact payload bytes and the digest of its complete gathered source file, using the same `sourceSha256` and `line` fields as the other carries.
+`carried/history-scope.json` records the scope file's digest, its issues, the number of listed files read, and the listed paths not found among those read.
+Its `coverage` maps each kind (`admission`, `phase`, `gate`, `leave`) and issue to `lines`, `first` and `last`; an empty pair has zero lines and zero instants.
+A shared admission pass counts once for each scoped subject it names.
+Each kind's coverage starts where the retained files start: a first kept line is not the first historical occurrence.
+Both files belong to `collect.json` and `raw.json`; `build` validates them, but does not use this history in its trace yet.
+The option sends no request, changes no window boundary, and leaves the other three carries' rules unchanged.
+Without it, collection output is unchanged; a resume or refresh keeps an existing history carry and scope record byte for byte.
+Keep original collections immutable and run collection on copies when adding this evidence.
+
 
 The daemon's own lines:
 
@@ -347,6 +366,9 @@ What each flag of the window means:
 - `--collector` is the commit the collection runs from, which the window records.
 
 - `--github-rate` paces the requests, and `--github-reserve` (3,000 by default) is the share of GitHub's quota the collection leaves the daemon and everything else.
+
+- `--history-scope <file>` with `--history-scope-sha256 <hex>` retains only the listed files' pre-reach admission, phase, gate and leave observations of the listed issues, as step 1 describes.
+  Neither flag may be given alone.
 
 - `--skip-repository` reads nothing of a repository, which is how a window skips one whose history is huge and whose pull requests the project never queued.
 

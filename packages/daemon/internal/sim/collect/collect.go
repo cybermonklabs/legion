@@ -96,6 +96,13 @@ type Config struct {
 	// collection rather than leaving a hole in the window.
 	Manifests []string
 
+	// HistoryScope is an optional JSON scope of retained pre-reach history: retained_root,
+	// issues and union.file_list. HistoryScopeSHA256 must match its complete bytes. Only those
+	// issues' admission, phase, gate and leave observations from listed gathered files enter
+	// carried/history.jsonl. It makes no request and changes neither the log reach nor the trace.
+	// Without it, a resume or refresh keeps any history carry and scope the directory holds.
+	HistoryScope, HistoryScopeSHA256 string
+
 	// GitDirs is the local clone of each repository, by its owner/name: the collection runs git in
 	// it and reaches no remote. A clone of a repository GitHub renamed serves it under either of
 	// its names. A repository with no clone here has every head and base commit of it as an input
@@ -350,6 +357,7 @@ type collection struct {
 	phases        map[string]carriedPhaseMove
 	phaseExits    map[string]carriedPhaseMove
 	phaseOrder    uint64
+	history       *historyCarry
 	issues        map[string]*issueFacts
 	// work is what the record this collection has written makes of the work the window holds:
 	// the issue each pull request is of, and the end of each stretch of each issue's recorded
@@ -466,6 +474,10 @@ func newCollection(cfg Config) (*collection, error) {
 		collectors: []string{cfg.Collector},
 	}
 	c.mergeCap, _ = mergeCapOf(cfg.Merges)
+	var err error
+	if c.history, err = readHistoryScope(cfg.HistoryScope, cfg.HistoryScopeSHA256); err != nil {
+		return nil, err
+	}
 	if err := c.openOut(); err != nil {
 		return nil, err
 	}
@@ -496,6 +508,9 @@ func (c *collection) read(ctx context.Context) error {
 	if err := c.writeCarriedPhases(); err != nil {
 		return err
 	}
+	if err := c.writeCarriedHistory(); err != nil {
+		return err
+	}
 	return c.readGitHub(ctx)
 }
 
@@ -521,6 +536,8 @@ func (cfg Config) check() error {
 	case cfg.MemoryCap < 0:
 		return fmt.Errorf("collect: the memory cap of git's processes is %d bytes; it may not be below zero, under which "+
 			"the guard kills every command it runs", cfg.MemoryCap)
+	case (cfg.HistoryScope == "") != (cfg.HistoryScopeSHA256 == ""):
+		return errors.New("collect: give --history-scope and --history-scope-sha256 together")
 	case len(cfg.Logs) == 0:
 		return errors.New("collect: no file of the daemon's lines is named")
 	case cfg.DispatchProxySocket == "" && (cfg.DispatchURL == "" || cfg.DispatchToken == ""):

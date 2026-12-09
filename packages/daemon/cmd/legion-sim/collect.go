@@ -41,10 +41,11 @@ type collectFlags struct {
 	reserve       int
 	rate          float64
 
-	logs      []string
-	launcher  []string
-	provider  string
-	manifests []string
+	logs                             []string
+	launcher                         []string
+	provider                         string
+	manifests                        []string
+	historyScope, historyScopeSHA256 string
 
 	gitDirs      []string
 	memoryCap    int64
@@ -128,6 +129,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
 		Collector: f.collector, Out: f.out, Resume: f.resume, RefreshLogs: f.refreshLogs,
 		NativeEvidenceManifest: f.nativeManifest, Merges: f.merges, Raw: f.raw, MergesLeft: f.mergesLeft,
+		HistoryScope: f.historyScope, HistoryScopeSHA256: f.historyScopeSHA256,
 	}
 	var err error
 	if cfg.From, err = readTime("--from", f.from); err != nil {
@@ -328,6 +330,14 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"admission before the reach with its class counts, and the discovery closure of the issues the restored "+
 			"lines name, which the saved directory alone must prove; a refusal leaves every file as it was and sends no "+
 			"request. The simulator's page gives the manifest's fields")
+	cmd.Flags().StringVar(&flags.historyScope, "history-scope", "",
+		"the JSON scope of bounded pre-reach admission, phase, gate and leave history: retained_root, issues and "+
+			"union.file_list; only listed gathered files and named subjects contribute, with no request for missing "+
+			"files. Requires --history-scope-sha256. Writes carried/history.jsonl and carried/history-scope.json; "+
+			"without this option a resume or refresh keeps any existing history carry unchanged")
+	cmd.Flags().StringVar(&flags.historyScopeSHA256, "history-scope-sha256", "",
+		"the required SHA-256 of the complete --history-scope file; a mismatch or incomplete scope is refused "+
+			"before any write or request")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+
 			"state at is read with the paths it changes, its merge base and its tip, and every merge left is an "+

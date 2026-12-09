@@ -498,6 +498,31 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			d.carriedPhases = append(d.carriedPhases, phase)
 			return nil
 		})
+	case RawCarriedHistoryFile:
+		reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
+		var previous time.Time
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
+			_, parsed, err := ParseCarriedHistoryLine(line)
+			if err != nil {
+				return fmt.Errorf("line %d: %w", lineNo, err)
+			}
+			at := parsed.Head().Time
+			if !at.Before(reach) {
+				return fmt.Errorf("line %d: carried history is not before log reach %s", lineNo, reach)
+			}
+			if at.Before(previous) {
+				return fmt.Errorf("line %d: carried history is not in time order", lineNo)
+			}
+			previous = at
+			return nil
+		})
+	case RawHistoryScopeFile:
+		content, err := source.whole()
+		if err != nil {
+			return err
+		}
+		_, err = ParseHistoryScopeRecord(content)
+		return err
 	case RawLauncherFile:
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			parsed, err := ParseLauncherEntry(line)
