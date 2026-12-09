@@ -856,11 +856,8 @@ func (c *comparisonReader) commitStands(
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: owner.linked}
 		}
 		if compared.unread != "" {
-			// A reader takes the repository the answer names as the one whose read did not
-			// answer, so it names the linked one only where this read's discovery failed there,
-			// and none where the discovery that failed was of another repository.
 			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread}
-			if owner.linked != "" && c.failedDiscoveries[check.IssueKey][strings.ToLower(owner.linked)] {
+			if owner.linked != "" && c.discoveryFailedFor(check.IssueKey, strings.ToLower(owner.linked)) {
 				stands.Repo = owner.linked
 			}
 			return stands
@@ -1269,6 +1266,8 @@ func (c *comparisonReader) discoveryFailed(issueKey, repo string) {
 // discoveryFailedFor reports whether a failed discovery could extend the heads of issueKey's
 // `before_merge` check of scope (headBases): any of the issue's for a check of no scope, and one in
 // that repository, compared without case, for a check CI proves that names one in `ci_repo`.
+// commitStands also passes a nonempty, lowercased linked repository to decide whether its unknown
+// answer names that repository.
 func (c *comparisonReader) discoveryFailedFor(issueKey, scope string) bool {
 	repos := c.failedDiscoveries[issueKey]
 	if scope == "" {

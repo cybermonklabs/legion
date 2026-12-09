@@ -163,11 +163,13 @@ The driver's `cells` list is the order they run in.
 
   the head's reads equal the client's own baseline reads, and the delayed ones exit 0 under 60 s
 
-- 5, faults, base beside head, each read in `--json` (`c5*-base`, `c5*-head`).
+- 5a–5f, including 5b2, faults, base beside head, each read in `--json` (`c5*-base` and their paired `c5*-head` cells).
   Dispatch retries a timeout, a 502 and a 504 alone, so a 502 is three requests and one fetch, and a 500 or a 403 is one request.
-  Each base cell is recorded, and each head cell keeps a file of its differences from the base (`base-difference-<n>.txt`).
+  Each base cell in 5a–5f is recorded, and each paired head cell keeps a file of its differences from the base (`base-difference-<n>.txt`).
   Where the head reads a failed discovery as not known (`failedDiscoveryProblems`): each result at the failed commit reads `unknown` for `read_failed`, every other result of a check holding one that the oracle places at no basis reads the same, a result the oracle places at a basis stays there, each `before_merge` check reads its pass `unknown` for `read_failed`, from `yes` and from `no` alike, each subject the read still names keeps the oracle's answer, and every other check answers as the oracle does.
   A result of a `before_merge` check that reads `unknown` for `read_failed` names a repository (`commit_stands.repo`, which a client prints as the repository whose read did not answer) only where it is of a linked repository whose discovery the cell fails, and then names that one, so a result of a linked repository whose discoveries all answered, or of the own repository, names none.
+  The fixture's discovery faults affect the own repository alone, so the live repository judge requires omission of `commit_stands.repo` on results of answered linked repositories and of the own repository.
+  The existing Go test `TestAFailedDiscoveryLeavesTheCheckNotKnown` covers the positive rows that require naming the linked repository whose discovery failed; this live fixture does not exercise them.
   The driver derives the repositories each cell fails from its fault and the manifest (`failedDiscoveryRuleOf`): (a), (b) and (c) fail commits of the own repository alone.
   (b2) fails the own repository's alone too: the fake answers each repository under the installation its seed names, mints each installation a token of its own and holds a request by the installation of the token it carries, and the manifest gives each of the three repositories an installation of its own, so the gate on the own repository's installation holds no request of a linked one
 

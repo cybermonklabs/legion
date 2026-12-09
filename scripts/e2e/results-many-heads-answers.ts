@@ -509,7 +509,7 @@ const headOnlyPhrases = ["so a head may be missing", "heads Dispatch knows read 
 
 /** The block a check prints in the text of `dispatch results`: its head line, `- <id> (`, and
  *  every line under it up to the blank line before the next check, or "" where none is. */
-function checkBlockOf(text: string, id: string): string {
+export function checkBlockOf(text: string, id: string): string {
   return text.split("\n\n").find((block) => block.startsWith(`- ${id} (`)) ?? "";
 }
 

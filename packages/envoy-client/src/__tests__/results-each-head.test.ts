@@ -430,7 +430,7 @@ describe("dispatch results: the state at each head", () => {
   // check's unknown with no reason does. The control: the same heads unknown for pass_and_fail, a
   // reason the server names, count the heads. Unknown for read_failed is a discovery of the
   // check's heads that did not answer, so the line names that cause first and counts the heads
-  // Dispatch knows, one of which may be missing.
+  // Dispatch knows; the head the discovery may have missed is not among those counted.
   test("counts the heads for an unknown only where the server names its reason", () => {
     const h31 = hex("1");
     const subjects = [{ basis: openHead(31, h31), answer: "no", reason: "no_result" }];

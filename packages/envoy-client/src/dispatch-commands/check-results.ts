@@ -287,7 +287,7 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
     const read = `${counted.yes} of ${counted.heads} heads read yes`;
     if (pass.answer === "no") return `A pass stands: no, as ${read}`;
     if (pass.reason === "read_failed") {
-      return `A pass stands: not known, as a read Dispatch made did not answer, so a head may be missing; ${counted.yes} of the ${counted.heads} heads Dispatch knows read yes`;
+      return `A pass stands: not known, as ${reasonText("read_failed")}, so a head may be missing; ${counted.yes} of the ${counted.heads} heads Dispatch knows read yes`;
     }
     if ((pass.reason ?? "") !== "") return `A pass stands: not known, as ${read}`;
   }
@@ -314,7 +314,7 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
       // read that names a commit, a `before_merge` check whose merged pull requests Dispatch
       // cannot order. For a check CI proves its own `ci` is the read that did not answer, and its
       // head line names that read and why; a check with no `ci` names no read here.
-      return "A pass stands: not known, as a read Dispatch made did not answer";
+      return `A pass stands: not known, as ${reasonText("read_failed")}`;
     default:
       return "A pass stands: not known";
   }

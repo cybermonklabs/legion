@@ -52,6 +52,7 @@ import {
   atAnswerProblems,
   type CredentialRow,
   type CredentialWant,
+  checkBlockOf,
   checksOfAnswer,
   credentialProblems,
   defaultAnswerProblems,
@@ -1732,17 +1733,14 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   const wordsRule = readFailedWordsRuleOf(wordsCell?.fault ?? undefined, manifest);
   let bareTally: JsonValue | undefined;
   if (headRead !== undefined && headAnswer !== undefined && releasedRead !== undefined) {
-    const blocks = headRead.stdout.split("\n\n");
-    const at = blocks.findIndex((block) => block.startsWith(`- ${wordsRule.check} (`));
-    const block = blocks[at];
-    const planted = block?.replace(
+    const block = checkBlockOf(headRead.stdout, wordsRule.check);
+    const planted = block.replace(
       headReadFailedWords,
       (_words: string, yes: string, heads: string) =>
         `A pass stands: not known, as ${yes} of ${heads} heads read yes.`
     );
-    if (block !== undefined && planted !== undefined && planted !== block) {
-      blocks[at] = planted;
-      bareTally = blocks.join("\n\n");
+    if (planted !== block) {
+      bareTally = headRead.stdout.replace(block, () => planted);
     }
   }
   plant(
@@ -1861,7 +1859,7 @@ if (mode === "cells") {
   process.exit(0);
 }
 if (mode === "released") {
-  for (const label of new Set<string>([...releasedClients, wordsClient])) console.log(label);
+  for (const label of [...releasedClients, wordsClient]) console.log(label);
   process.exit(0);
 }
 if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
