@@ -444,13 +444,7 @@ job_steps_test(
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:go-tagged-tests.sh",
         "//:go_work",
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
-        "//packages/envoy/cmd/cipher:go_files",
-        "//packages/envoy/cmd/cipherd:all_files",
-        "//packages/envoy/internal/cipher/store:files_migrations_any",
-        "//packages/envoy/scripts:all_files",
-        "//packages/envoy/scripts:audit-check.sh",
+        "//packages/envoy:tree",
     ],
 )
 

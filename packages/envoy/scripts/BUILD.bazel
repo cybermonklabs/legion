@@ -687,7 +687,6 @@ all_files()
 # keep
 exports_files(
     [
-        "audit-check.sh",
         "backend-count.sh",
         "build-dispatch-build.sh",
         "corpus-copy.sh",
