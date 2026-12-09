@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -146,6 +147,10 @@ type Deps struct {
 	GitHub *githubapp.Client
 	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
 	GitHubConnections *store.GitHubConnections
+	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
+	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
+	// refreshes and revokes nothing.
+	GitHubOAuth *githuboauth.Client
 	// Architecture imports a project's architecture model from its configured
 	// sources; the ticker, the Refresh route, and the sync tool share it, so this process never
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
@@ -439,7 +444,10 @@ type DepsInput struct {
 	GitHubAPIBase string
 	// GitHubTokenKeys seal connection tokens. Empty keys disable linked-reader access.
 	GitHubTokenKeys auth.SigningKeys
-	OIDC            ServiceTokenVerifier
+	// GitHubOAuth is the GitHub App's OAuth client of the account link, which the router builds of
+	// its GitHub-link settings (routes.GitHubLink) where they are complete; see Deps.GitHubOAuth.
+	GitHubOAuth *githuboauth.Client
+	OIDC        ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
 	// counts on (githubapp.WithRateCounter) and the rate reading reports; nil counts none.
 	GitHubRate *githubrate.Counter
@@ -590,6 +598,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Events:                 input.Events,
 		GitHub:                 github,
 		GitHubConnections:      connections,
+		GitHubOAuth:            input.GitHubOAuth,
 		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
 		Renames:                input.Renames,
 		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),

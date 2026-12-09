@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
 
-// GitHubConnections reads sealed GitHub connections. Keys are immutable verified principals, not email addresses.
+// GitHubConnections reads and writes sealed GitHub connections and the pending flows that link
+// them (github_link_flow.go). Keys are immutable verified principals, not email addresses.
 type GitHubConnections struct {
 	pool *Pool
 	seal githubTokenSeal
@@ -20,6 +23,14 @@ type GitHubConnections struct {
 
 func NewGitHubConnections(pool *Pool, keys auth.SigningKeys) *GitHubConnections {
 	return &GitHubConnections{pool: pool, seal: newGithubTokenSeal(keys)}
+}
+
+// GitHubProvider is GitHub's side of a linked account's tokens: the refresh of a token pair and the
+// revocation of one access token, as githuboauth.Client answers them. The store calls it only
+// between its own short transactions, never inside one.
+type GitHubProvider interface {
+	Refresh(ctx context.Context, refreshToken string) (githuboauth.Tokens, error)
+	Revoke(ctx context.Context, accessToken string) error
 }
 
 // GitHubConnection contains metadata only. Tokens never enter an API response or shared cache.
@@ -32,14 +43,24 @@ type GitHubConnection struct {
 	Now              time.Time
 }
 
+// githubConnectionColumns are the columns of a connection row scanGitHubConnection reads, in its
+// order, with the database's clock last.
+const githubConnectionColumns = `state, coalesce(github_user_id, 0), coalesce(github_login, ''),
+	connection_generation, token_generation, access_expires_at, refresh_expires_at, clock_timestamp()`
+
 // Get reads current connection state, including an ended connection's generation. No row means generation zero.
 func (s *GitHubConnections) Get(ctx context.Context, principal auth.Principal) (GitHubConnection, error) {
+	return scanGitHubConnection(s.pool.QueryRow(ctx, `select `+githubConnectionColumns+`
+		from github_connections where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject), principal)
+}
+
+// scanGitHubConnection is principal's connection as row holds it, githubConnectionColumns and then
+// the values extra scans into; a row that does not exist is the unlinked connection of generation
+// zero, and extra is left as it is.
+func scanGitHubConnection(row pgx.Row, principal auth.Principal, extra ...any) (GitHubConnection, error) {
 	c := GitHubConnection{ReaderKey: githubauthority.ReaderKey{Issuer: principal.Issuer, Subject: principal.Subject}, State: "unlinked"}
 	var access, refresh *time.Time
-	err := s.pool.QueryRow(ctx, `select state, coalesce(github_user_id, 0), coalesce(github_login, ''),
-		connection_generation, token_generation, access_expires_at, refresh_expires_at, clock_timestamp()
-		from github_connections where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject).
-		Scan(&c.State, &c.GitHubUserID, &c.Login, &c.ConnectionGeneration, &c.TokenGeneration, &access, &refresh, &c.Now)
+	err := row.Scan(append([]any{&c.State, &c.GitHubUserID, &c.Login, &c.ConnectionGeneration, &c.TokenGeneration, &access, &refresh, &c.Now}, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, nil
 	}
@@ -56,16 +77,36 @@ func (s *GitHubConnections) Get(ctx context.Context, principal auth.Principal) (
 // the connection as it stands after the end. It sets the state to unlinked, removes both sealed
 // tokens, the GitHub identity and the token expiries, and moves the connection generation, so no
 // proof, refresh or callback made under the earlier generation stands. It also deletes the reader
-// proofs of principal. It changes no row of another principal. A connection that is already
-// unlinked, or a principal with no row, is answered as it is, and nothing moves.
+// proofs of principal and every link flow of principal still pending or completing
+// (github_pending_links), so a completion that exchanged its code meanwhile links nothing
+// (CompleteLink). It changes no row of another principal. A connection that is already unlinked,
+// or a principal with no row, keeps its connection row as it is; its link flows end all the same.
 func (s *GitHubConnections) Disconnect(ctx context.Context, principal auth.Principal) (GitHubConnection, error) {
+	return s.Unlink(ctx, principal, nil)
+}
+
+// Unlink is Disconnect, and then, where provider is given, the revocation at GitHub of the access
+// token the ended connection held (GitHubProvider.Revoke): that token alone, never the App's
+// whole grant for the user. It revokes after the transaction commits, so GitHub's answer holds no
+// database connection. A revocation that fails, and a token no signing key of the set opens any
+// more, are logged without the token and change nothing of the answer: the connection is ended in
+// Dispatch either way.
+func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal, provider GitHubProvider) (GitHubConnection, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return GitHubConnection{}, fmt.Errorf("begin GitHub disconnect: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	var sealed *string
+	var githubUserID *int64
+	err = tx.QueryRow(ctx, `select access_token, github_user_id from github_connections
+		where issuer = $1 and subject = $2 and state <> 'unlinked' for update`, principal.Issuer, principal.Subject).Scan(&sealed, &githubUserID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return GitHubConnection{}, fmt.Errorf("read the GitHub connection of the principal: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `update github_connections set state = 'unlinked', github_user_id = null, github_login = null,
 		access_token = null, refresh_token = null, access_expires_at = null, refresh_expires_at = null,
+		refresh_claimant = null, refresh_claim_until = null,
 		connection_generation = connection_generation + 1, updated_at = clock_timestamp()
 		where issuer = $1 and subject = $2 and state <> 'unlinked'`, principal.Issuer, principal.Subject); err != nil {
 		return GitHubConnection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
@@ -74,10 +115,37 @@ func (s *GitHubConnections) Disconnect(ctx context.Context, principal auth.Princ
 	if _, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
 		return GitHubConnection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `delete from github_pending_links where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
+		return GitHubConnection{}, fmt.Errorf("end the principal's pending GitHub link flows: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return GitHubConnection{}, fmt.Errorf("commit GitHub disconnect: %w", err)
 	}
+	if provider != nil && sealed != nil && githubUserID != nil {
+		key := githubauthority.ReaderKey{Issuer: principal.Issuer, Subject: principal.Subject, GitHubUserID: *githubUserID}
+		s.revoke(ctx, provider, key, *sealed, "an unlinked GitHub account's token")
+	}
 	return s.Get(ctx, principal)
+}
+
+// revoke revokes at GitHub the access token sealed holds for key's owner, what names the token in
+// its log lines: on ctx's values with no cancellation of its own, so the request that asked for
+// it ending cannot leave the token live. It logs a token that does not open, and a revocation that
+// fails, never the token.
+func (s *GitHubConnections) revoke(ctx context.Context, provider GitHubProvider, key githubauthority.ReaderKey, sealed, what string) {
+	token, err := s.seal.open(githubConnectionOwner(key), githubAccessToken, sealed)
+	if err != nil {
+		slog.Warn("dispatch: "+what+" did not open, so GitHub was not asked to revoke it", "github_user_id", key.GitHubUserID, "reason", err.Error())
+		return
+	}
+	s.revokeToken(ctx, provider, key.GitHubUserID, token, what)
+}
+
+// revokeToken revokes token at GitHub as revoke does, for an opened token.
+func (s *GitHubConnections) revokeToken(ctx context.Context, provider GitHubProvider, githubUserID int64, token, what string) {
+	if err := provider.Revoke(context.WithoutCancel(ctx), token); err != nil {
+		slog.Warn("dispatch: GitHub did not revoke "+what, "github_user_id", githubUserID, "error", err)
+	}
 }
 
 // githubConnectionOwner binds a seal to both the principal and GitHub identity. Length prefixes

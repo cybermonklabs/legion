@@ -13,7 +13,12 @@ create table github_connections (
   refresh_expires_at timestamptz,
   connection_generation bigint not null default 1 check (connection_generation > 0),
   token_generation bigint not null default 1 check (token_generation > 0),
+  -- One refresh claim per connection: the process that set them spends the refresh token, and
+  -- every other process waits for its outcome until refresh_claim_until.
+  refresh_claimant uuid,
+  refresh_claim_until timestamptz,
   updated_at timestamptz not null default now(),
+  check ((refresh_claimant is null) = (refresh_claim_until is null)),
   primary key (issuer, subject),
   check (issuer <> '' and subject <> ''),
   check (access_token is null or access_token like 'gh1:%'),
@@ -23,14 +28,17 @@ create table github_connections (
 create index github_connections_user on github_connections (github_user_id);
 
 -- The signed cookie keeps the PKCE verifier. This row supplies durable expiry and replay state.
+-- A completion sets consumed_at before it exchanges the code; an unlink deletes the row.
 create table github_pending_links (
   nonce text primary key,
   person text not null,
   issuer text not null,
   subject text not null,
   connection_generation bigint not null,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  consumed_at timestamptz
 );
+create index github_pending_links_principal on github_pending_links (issuer, subject);
 create index github_pending_links_person on github_pending_links (person);
 
 -- Invalidation only advances this counter. A GitHub answer is valid at its starting generation.

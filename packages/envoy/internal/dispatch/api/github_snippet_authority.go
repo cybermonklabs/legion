@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -24,7 +25,11 @@ func gitHubReaderReadKey(key githubauthority.ReaderKey) string {
 // where it is a person at a browser (human): the connection of the verified principal that
 // browser's own credential names for that person (identity.PrincipalIdentity's Principal), read
 // without signing the person in again. It never derives a principal from an email, an actor's
-// owner or a bearer token.
+// owner or a bearer token. A connected connection whose access token has expired is refreshed
+// first (store.GitHubConnections.Refresh, one process at a time across replicas), and the reader
+// is the connection the refresh left: linked under the new token generation, or not linked where
+// the refresh ended the connection (reconnect_required) or could not reach GitHub. A server with
+// no GitHub OAuth client refreshes nothing, and an expired token links no reader.
 func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) (githubauthority.Reader, githubapp.Credential, error) {
 	var reader githubauthority.Reader
 	principals, ok := s.deps.Identity.(identity.PrincipalIdentity)
@@ -39,8 +44,13 @@ func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	if err != nil {
 		return reader, githubapp.Credential{}, err
 	}
+	if c.State == "connected" && accessExpired(c) && s.deps.GitHubOAuth != nil {
+		if c, err = s.deps.GitHubConnections.Refresh(r.Context(), c, s.deps.GitHubOAuth); err != nil {
+			slog.Warn("dispatch: a linked GitHub account's token was not refreshed", "github_user_id", c.GitHubUserID, "state", c.State, "error", err)
+		}
+	}
 	reader.Key, reader.TokenExpiresAt = c.ReaderKey, c.AccessExpiresAt
-	if c.State != "connected" || (!c.AccessExpiresAt.IsZero() && !c.Now.Before(c.AccessExpiresAt)) {
+	if c.State != "connected" || accessExpired(c) {
 		return reader, githubapp.Credential{}, nil
 	}
 	token, err := s.deps.GitHubConnections.AccessToken(r.Context(), c)
@@ -49,6 +59,12 @@ func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	}
 	reader.Linked = true
 	return reader, githubapp.UserCredential(token, c.GitHubUserID), nil
+}
+
+// accessExpired reports whether c's access token has expired by the database's clock as c was
+// read: never for a token that does not expire.
+func accessExpired(c store.GitHubConnection) bool {
+	return !c.AccessExpiresAt.IsZero() && !c.Now.Before(c.AccessExpiresAt)
 }
 
 // currentSnippetReader ends an in-flight grant if its initiating connection changed.

@@ -129,6 +129,18 @@ func (o hostOrigins) callbackURL(req *http.Request) string {
 	return o.publicOrigin(req) + "/auth/callback"
 }
 
+// serves reports whether origin, as publicOrigin writes one, is an origin the server answers as
+// itself: the canonical origin or a served address. A former address is none, and so is any
+// origin of an unconfigured local deployment, whose ServerURL names none, since there a request's
+// own Host made the origin. The GitHub link's callback relays a code only to such an origin
+// (authGitHubCallback).
+func (o hostOrigins) serves(origin string) bool {
+	if origin == "" || o.canonical == "" {
+		return false
+	}
+	return origin == o.canonical || slices.ContainsFunc(o.served, func(served tableOrigin) bool { return served.origin == origin })
+}
+
 // atFormer reports whether req's Host names a former address's host, at any port: the former
 // fence, behind which the router serves no sign-in (googleSignInHere) and no browser write
 // (enforceCookieOrigin).

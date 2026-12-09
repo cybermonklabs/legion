@@ -652,12 +652,14 @@ Each item below names a variable, then its purpose.
   It must be an absolute http(s) URL with a host; a GitHub Enterprise base keeps its path (`/api/v3`).
   A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone; any other value that is no such URL is refused too, printed only as the URL rule prints a URL.
   The server and `redeliver-webhooks` both refuse it before anything connects.
+  A GitHub account link reads the account a user token acts for (`GET /user`) and revokes an unlinked account's token (`DELETE /applications/{client_id}/token`) at this base too.
   With `DISPATCH_DEV_SIGNIN=1` and an App private key loaded, it must name `127.0.0.1`, `[::1]` or `localhost`.
   That checks the host, not what listens there: every App call hands a signed App JWT to whatever owns the port, so the key must be a throwaway.
 
 - `DISPATCH_GITHUB_WEB_ORIGIN`
 
   The GitHub web origin that a GitHub account link start (`POST /auth/github/start`) sends the browser to, for `/login/oauth/authorize`; empty means `https://github.com`.
+  The link's completion exchanges the code, and a linked account's expired token pair is refreshed, at its `/login/oauth/access_token`.
   Tests and e2e point it at a fake.
   It must be an absolute http(s) origin with no path, user, query or fragment.
   The server refuses any other value before anything connects, and names the setting alone.
@@ -666,6 +668,7 @@ Each item below names a variable, then its purpose.
 
   The one callback URL that the GitHub App registers: `<DISPATCH_SERVER_URL>/auth/github/callback`.
   Each GitHub account link names it as its `redirect_uri`, from each origin where a link can start.
+  The callback exchanges nothing: it relays the code, in the address's fragment, to the origin where the link started, and that origin's completion exchanges it (`/auth/github/callback` and `/auth/github/complete`, under Routes).
   It must be an absolute http(s) URL with no user, query or fragment.
   The server refuses any other value before anything connects, and names the setting alone.
   When it is empty, a link start answers `503 GITHUB_LINK_UNCONFIGURED` and links nothing; the other routes serve as before.
@@ -3595,10 +3598,11 @@ Its pre-deploy census returns zero.
   Access and refresh tokens use the GitHub token seal under `DISPATCH_SIGNING_KEY`.
   The seal binds the principal, GitHub user id and token kind.
   An ended row retains its generation.
+  `refresh_claimant` and `refresh_claim_until` hold the one refresh claim of the connection, set and cleared together.
 
-- `github_pending_links` stores a pending flow's nonce, person, principal, connection generation and creation time.
+- `github_pending_links` stores a pending flow's nonce, person, principal, connection generation, creation time and, once a completion has taken it, `consumed_at`.
   The signed browser cookie holds the PKCE verifier.
-  The OAuth completion implementation owns creation and consumption of these records.
+  The link start (`POST /auth/github/start`) writes the row; the completion (`POST /auth/github/complete`) takes it before it exchanges the code and deletes it when it writes the connection; an unlink deletes it at any point between.
 
 - `github_repository_generations` stores each repository's invalidation counter and numeric GitHub id.
   A repository with no invalidation starts at generation zero.
@@ -3622,7 +3626,16 @@ Claims and publication use short transactions.
 No transaction or database connection stays open during GitHub HTTP.
 The harness reset clears all eight tables.
 The account status route reads connection metadata without opening tokens.
-No OAuth exchange or refresh writes a connection yet.
+
+The account link writes a connection only through its completion, which proves the flow cookie, the PKCE verifier, the same verified person and session generation, and the pending row before it exchanges the code (`/auth/github/complete`, under Routes).
+It writes the sealed tokens and moves the connection generation, only while the generation the flow started from still stands.
+A refresh of an expired access token is claimed on the connection row by one process at a time across replicas (`store.GitHubConnections.Refresh`, `internal/dispatch/store/github_connection_refresh.go`).
+The claim lasts 60 seconds, twice GitHub's 30-second request bound, so no claim lapses while its claimant may still be answered.
+Every other process reads the row every 50 ms until the claimant's outcome is committed, and never spends the same refresh token.
+The claimant holds no transaction or connection while GitHub answers, and writes the new pair under the next token generation only while the connection and token generations and its claim still stand; an unlink or a revocation meanwhile defeats the write, and the new access token is revoked at GitHub instead.
+A refresh GitHub refuses (`bad_refresh_token`), and one whose answer is lost or cut off, which may have spent the refresh token, make the connection `reconnect_required` with no token, so no proof is made with it until the person reconnects.
+A refresh that never reached GitHub, or whose client credentials GitHub refused, spent nothing: the claim is released and the connection stays as it was.
+A connection with no refresh token, or one whose refresh token has expired, becomes `reconnect_required` without asking GitHub.
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
@@ -8199,12 +8212,54 @@ Each item below names a path with its method and identity, then its purpose.
   A verified principal gets `303` to `<DISPATCH_GITHUB_WEB_ORIGIN>/login/oauth/authorize` with the App's `client_id`, `redirect_uri` set to `DISPATCH_GITHUB_LINK_CALLBACK_URL`, a signed `state` and an S256 `code_challenge`.
   The `state` holds the origin where the link started, a digest of the principal and of the session generation, a nonce and an expiry ten minutes after the start; it names no person.
   The response sets the `dispatch_github_link` cookie (HttpOnly, SameSite=Strict, path `/auth/github`, ten minutes), signed for its own purpose: the nonce, the PKCE verifier, the person, the principal, the session generation and the origin.
-  No process keeps the flow, and the start writes nothing to the database.
+  No process keeps the flow.
+  Where the server keeps GitHub connections, the start records the flow's nonce in `github_pending_links` for the person and principal, at the principal's current connection generation, dated by the database's clock; it first deletes that principal's flows older than ten minutes.
+  The completion takes that row once, so it bounds the flow to ten minutes on the database's clock and refuses a replay; an unlink deletes it.
   `401 NO_IDENTITY` for a caller who is not signed in (under IAP, the refusal of the assertion);
   `403 BROWSER_SIGN_IN_REQUIRED` for a request that carries an `Authorization` header, with or without a cookie;
   for a person whose request holds no verified principal, `303` to `/auth/start?next=/settings` where this server runs a sign-in, and `403 BROWSER_SIGN_IN_REQUIRED` where it runs none (IAP, dev sign-in, header identity);
   `503 GITHUB_LINK_UNCONFIGURED` when the App's client ID, `DISPATCH_GITHUB_LINK_CLIENT_SECRET`, `DISPATCH_GITHUB_WEB_ORIGIN` or `DISPATCH_GITHUB_LINK_CALLBACK_URL` is empty;
-  `500 GITHUB_LINK_START_FAILED` when the random values cannot be drawn or the state or the flow cannot be signed.
+  `500 GITHUB_LINK_START_FAILED` when the random values cannot be drawn, the state or the flow cannot be signed, or the pending flow cannot be recorded.
+
+- `/auth/github/callback` (GET; no credential)
+
+  The one callback the GitHub App registers, `DISPATCH_GITHUB_LINK_CALLBACK_URL`, where GitHub sends the browser back with the code and the state.
+  It exchanges nothing and reads no person.
+  It verifies the state's signature and expiry, and that the origin the start wrote into it is the canonical origin or a served address (`DISPATCH_SERVED_ORIGINS`), never a former address or an origin a request names.
+  It then answers `303` to that origin's `/auth/github/complete`, the relay document, with the code and the state in the address's fragment, which no browser sends to a server or in a `Referer`.
+  The answer sends `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+  `400 GITHUB_LINK_PARAMS_INVALID` when GitHub sent an `error` (the person cancelled), or no code or state, or a code longer than 2048 bytes;
+  `400 GITHUB_LINK_STATE_INVALID` when the state does not verify, has lapsed, or names an origin the server does not serve.
+  Neither relays anything.
+
+- `/auth/github/complete` (GET; no credential)
+
+  The relay document, at the origin where the link started.
+  Its one script reads the code and the state from the fragment, removes the fragment from the address and the history entry (`history.replaceState`), and posts both with `fetch` to `POST /auth/github/complete` at its own origin, which sends the page's `Origin` and no `Referer`.
+  A completed link returns the browser to `/settings`; a refusal stays on the page and says why.
+  The page sends `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and the page headers every page sends, with its script's hash in the report-only policy.
+
+- `/auth/github/complete` (POST; cookie, or an IAP assertion; form `code` and `state`)
+
+  Complete the link the browser started at this origin.
+  The request must come from the same origin: from another origin it is `403 ORIGIN_REFUSED` (`enforceCookieOrigin`), and an `Authorization` header does not skip that check.
+  Every answer clears the `dispatch_github_link` cookie, and sends `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+  Before anything reaches GitHub it proves, in order: the request's verified browser principal; the code and the state; the flow cookie and the state, each verifying for its own purpose, not lapsed, naming one nonce and this origin; the same person, principal and session generation that started the flow (the flow cookie, and the state's digest); and the flow's pending row, which it takes in one statement (`consumed_at`).
+  Only then does it exchange the code at `<DISPATCH_GITHUB_WEB_ORIGIN>/login/oauth/access_token` with the App's client ID and secret, the flow's PKCE verifier and `DISPATCH_GITHUB_LINK_CALLBACK_URL` as `redirect_uri`, and read the numeric GitHub account the token acts for at `<DISPATCH_GITHUB_API_BASE>/user`; a login or an id the request names is never read.
+  It then writes the sealed connection, `connected`, with the account's id and login and both tokens and their expiries, and moves the connection generation, only while the pending row still stands and the principal's connection generation is the one the flow started from.
+  A GitHub answer with a refresh token and lifetimes, and one with neither (a token that does not expire), are both kept.
+  A token no connection keeps (GitHub's `/user` refused it, or an unlink overtook the completion) is revoked at GitHub.
+  `200 {"ok": true}` for a completed link;
+  `401 NO_IDENTITY` for a request that proves no person, a browser signed out since the start among them (under IAP, the refusal of the assertion);
+  `403 BROWSER_SIGN_IN_REQUIRED` for a request that carries an `Authorization` header, or a person whose request holds no verified principal;
+  `400 GITHUB_LINK_PARAMS_INVALID` when the code or the state is missing or too long;
+  `400 GITHUB_LINK_STATE_INVALID` when the browser holds no flow cookie of this flow at this origin (another browser, another person's browser, the other hostname), the flow cookie or the state does not verify or has lapsed, or the pending row is gone: expired, completed already, or ended by an unlink;
+  `403 GITHUB_LINK_PERSON_CHANGED` when another person, principal or session generation completes the flow;
+  `400 GITHUB_LINK_REFUSED` when GitHub refuses the code or refuses the token at `/user`;
+  `409 GITHUB_LINK_ENDED` when an unlink, a revocation or another completion ended the flow or moved the connection generation while the code was exchanged;
+  `502 GITHUB_LINK_FAILED` when GitHub does not answer, refuses the client's own credentials, or answers with no token or no account (a rate-limited `/user` among them);
+  `500 GITHUB_LINK_FAILED` when the pending row or the connection cannot be read or written;
+  `503 GITHUB_LINK_UNCONFIGURED` when the link's settings are incomplete or the server keeps no connections (no database).
 
 - `/auth/whoami` (GET; cookie or trusted header)
 

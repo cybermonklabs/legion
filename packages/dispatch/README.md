@@ -103,9 +103,11 @@ Settings shows the linked login and Connect GitHub, Reconnect GitHub or Disconne
 Connect and Reconnect submit an ordinary form to `/auth/github/start` at the page's current origin.
 A browser without `principal_key` receives the verified sign-in link, `/auth/start?next=%2Fsettings`.
 Disconnect uses the keyed `DELETE /api/v2/me/github-account` path.
-It ends only that principal's connection and proofs.
+It ends only that principal's connection, proofs and link flows in progress, and the server revokes that connection's access token alone at GitHub.
 It does not replace Dispatch sign-in.
-The server starts authorization but does not yet complete links, refresh tokens or revoke them at GitHub.
+GitHub sends the browser back to the one registered callback, which relays the code in the address's fragment to `/auth/github/complete` at the origin where Connect was pressed.
+That relay page removes the fragment from the address and posts the code to the same origin, which proves the flow cookie, the PKCE verifier and the same verified person before it exchanges the code; a completed link returns the browser to Settings.
+The server refreshes an expired token pair on demand, one replica at a time, and a refresh GitHub refuses or whose answer is lost shows Reconnect GitHub.
 
 ## Development
 

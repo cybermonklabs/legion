@@ -214,7 +214,7 @@ const withoutFragment = (url: string) => url.split("#")[0] ?? url;
  *  state names, with the code and the state in the URL fragment (`#code=…&state=…`) and never the
  *  code in the query; the relay removes the fragment (`history.replaceState`) and posts
  *  `POST /auth/github/complete` to its own origin. A callback that refuses answers 4xx and relays
- *  nowhere. `callbackRelay` holds the relay by that path. */
+ *  nowhere. `callbackRelay` holds the relay by holding the callback's own request. */
 export async function settleCallback(
   page: Page,
   open: () => Promise<unknown>
@@ -343,26 +343,34 @@ export function authorizeAndComplete(page: Page): Promise<CallbackResult> {
 /** Opens `callbackUrl` with its relay held: the callback answers, its Location is read, and the
  *  relay document never loads, so no completion is posted. Answers the relay address, which a row
  *  may then open where it chooses (another hostname, another browser). The callback must answer a
- *  redirect. */
+ *  redirect.
+ *
+ *  The relay is a redirect hop of the callback's navigation, and Playwright calls no route handler
+ *  for a redirect hop, so the hold is on the callback's own request: its answer is fetched without
+ *  following the redirect, and the browser's navigation is aborted before it reaches the relay. */
 export async function callbackRelay(page: Page, callbackUrl: string): Promise<URL> {
-  const relayRoute = "**/auth/github/complete**";
-  await page.route(relayRoute, async (route) => {
-    if (route.request().method() === "GET") await route.abort();
-    else await route.fallback();
+  const answers: { location: string; status: number; url: string }[] = [];
+  const callback = (url: URL) => url.pathname === "/auth/github/callback";
+  await page.route(callback, async (route) => {
+    const answer = await route.fetch({ maxRedirects: 0 });
+    answers.push({
+      location: answer.headers().location ?? "",
+      status: answer.status(),
+      url: route.request().url(),
+    });
+    await route.abort();
   });
   try {
-    const answered = page.waitForResponse(
-      (response) => pathOf(response) === "/auth/github/callback"
-    );
-    // The held relay aborts the navigation the callback's redirect starts.
+    // The held callback aborts the navigation.
     await page.goto(callbackUrl).catch(() => undefined);
-    const answer = await answered;
-    expect(answer.status(), "the callback's redirect to its relay").toBeGreaterThanOrEqual(300);
-    expect(answer.status(), "the callback's redirect to its relay").toBeLessThan(400);
-    return new URL(answer.headers().location ?? "", answer.url());
+    await expect.poll(() => answers.length, "the callback's answer").toBeGreaterThan(0);
   } finally {
-    await page.unroute(relayRoute);
+    await page.unroute(callback);
   }
+  const answer = answers[0];
+  expect(answer?.status, "the callback's redirect to its relay").toBeGreaterThanOrEqual(300);
+  expect(answer?.status, "the callback's redirect to its relay").toBeLessThan(400);
+  return new URL(answer?.location ?? "", answer?.url);
 }
 
 /** Opens a relay address directly, as another hostname or another browser would, and waits for

@@ -12,7 +12,7 @@
  *  flow cookie, the PKCE verifier, the same verified person and session generation before the
  *  code is exchanged (e2e/github-account.ts, `settleCallback`). */
 import { randomBytes } from "node:crypto";
-import type { BrowserContext, Cookie, Page, Request } from "@playwright/test";
+import type { BrowserContext, Cookie, Page, Route } from "@playwright/test";
 
 import { createProject, mintAgentToken, putProjectDefaultRepository } from "./api";
 import {
@@ -148,23 +148,53 @@ async function verifiedBrowser(
 }
 
 /** Presses Authorize on the consent page `page` shows and holds the callback GitHub sends the
- *  browser to: the request is aborted, so a browser of the row's choosing opens it. Answers its
- *  address. */
+ *  browser to, so a browser of the row's choosing opens it. Answers its address.
+ *
+ *  The fake GitHub answers the Authorize POST with a 302 to the callback, and Playwright calls no
+ *  route handler for a redirect hop, so the callback could not be held there. Instead the POST is
+ *  routed: its answer is fetched without following the redirect (`route.fetch` with
+ *  `maxRedirects: 0`), and the browser is given, at that same fake GitHub address, a 200 document
+ *  whose script navigates to the callback named in the answer's Location
+ *  (`location.replace`). That navigation is a new top-level request the fake GitHub's page starts,
+ *  cross-site to Dispatch, not a redirect hop: the browser withholds the SameSite=Strict session
+ *  cookie from it as it does from GitHub's own redirect, and Playwright routes it. The callback's
+ *  route records its address and aborts it, so nothing reaches Dispatch and the code stays held.
+ *  A POST answered with no Location is passed to the browser as the fake GitHub answered it. */
 async function holdCallback(page: Page): Promise<string> {
   const seen: string[] = [];
-  const watch = (request: Request) => {
-    if (new URL(request.url()).pathname === "/auth/github/callback") seen.push(request.url());
-  };
-  page.on("request", watch);
-  await page.route("**/auth/github/callback**", (route) => route.abort());
+  const authorize = (url: URL) => url.pathname === "/login/oauth/authorize";
+  const callback = (url: URL) => url.pathname === "/auth/github/callback";
+  await page.route(callback, async (route: Route) => {
+    seen.push(route.request().url());
+    await route.abort();
+  });
+  await page.route(authorize, async (route: Route) => {
+    const request = route.request();
+    if (request.method() !== "POST") {
+      await route.fallback();
+      return;
+    }
+    const answer = await route.fetch({ maxRedirects: 0 });
+    const location = answer.headers().location;
+    if (location === undefined) {
+      await route.fulfill({ response: answer });
+      return;
+    }
+    const target = new URL(location, request.url()).href;
+    await route.fulfill({
+      body: `<!doctype html><script>location.replace(${JSON.stringify(target)});</script>`,
+      contentType: "text/html",
+      status: 200,
+    });
+  });
   try {
     await page.getByRole("button", { exact: true, name: "Authorize" }).click();
     await expect
       .poll(() => seen.length, "the callback GitHub sent the browser to")
       .toBeGreaterThan(0);
   } finally {
-    page.off("request", watch);
-    await page.unroute("**/auth/github/callback**");
+    await page.unroute(authorize);
+    await page.unroute(callback);
   }
   const held = new URL(seen[0] ?? "about:blank");
   expect(held.origin + held.pathname, "the ONE registered callback").toBe(registeredCallback());
@@ -496,6 +526,8 @@ test("cross-site Strict-cookie callback completes only as its initiating person"
   await startLink(page, alice.login);
   const forAlice = await holdCallback(page);
   // GitHub's navigation to the callback is cross-site, so the Strict session cookie stays home.
+  // The listener reads each callback's cookies after its route already held it, so wait for both.
+  await expect.poll(() => callbacks.length, "the held callbacks whose cookies were read").toBe(2);
   for (const held of callbacks) {
     expect(held.cookie, "the cookies of the cross-site callback").not.toMatch(
       /(?:^|;\s*)dsession=/

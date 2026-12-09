@@ -17,12 +17,13 @@ import (
 // browserWrites is every route the server mounts beside the API's table that serves a write, and
 // why it takes no Idempotency-Key: each is the browser's, and no agent client calls it.
 var browserWrites = map[string]string{
-	"POST /auth/logout":        "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
-	"POST /auth/github/start":  "the GitHub link start sets the browser's signed flow cookie and redirects; it writes no Dispatch state, and a repeat starts a fresh flow",
-	"POST /api/csp-reports":    "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
-	"POST /api/v2/rum/forward": "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
-	githubapi.Prefix:           "the GitHub proxy answers every method but GET 405 and writes nothing",
-	"/":                        "the dashboard's files are read and never written",
+	"POST /auth/logout":          "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
+	"POST /auth/github/start":    "the GitHub link start refuses a machine credential, sets the browser's signed flow cookie and records a pending flow under a fresh nonce; a repeat starts another flow and replaces none",
+	"POST /auth/github/complete": "the GitHub link completion refuses a machine credential and takes its flow's pending row once, so a repeat of the same POST finds it taken and links nothing",
+	"POST /api/csp-reports":      "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
+	"POST /api/v2/rum/forward":   "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
+	githubapi.Prefix:             "the GitHub proxy answers every method but GET 405 and writes nothing",
+	"/":                          "the dashboard's files are read and never written",
 }
 
 // recordingMux is the ServeMux the census hands the real mounting code (mount), keeping the

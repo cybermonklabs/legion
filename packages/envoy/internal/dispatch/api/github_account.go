@@ -41,8 +41,11 @@ func (s *server) getGitHubAccount(w http.ResponseWriter, r *http.Request) {
 	s.githubAccount(w, r, false)
 }
 
-// disconnectGitHubAccount ends only the caller's connection. The shared pool transaction joins
-// the keyed-write commit mark: under an Idempotency-Key the caller was signed in before the key was
+// disconnectGitHubAccount ends only the caller's connection, and its link flows in progress, and
+// then revokes at GitHub that connection's access token alone where the server has the GitHub
+// OAuth client (store.GitHubConnections.Unlink), after the database commit; a revocation GitHub
+// refuses is logged and changes nothing of the answer. The shared pool transaction joins the
+// keyed-write commit mark: under an Idempotency-Key the caller was signed in before the key was
 // claimed (keyedWrites), and the principal read writes nothing, so the disconnect is the one write
 // the key marks. Cookie writes pass the router's same-origin guard.
 func (s *server) disconnectGitHubAccount(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +83,11 @@ func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 	if s.deps.GitHubConnections != nil {
 		var connection store.GitHubConnection
 		if disconnect {
-			connection, err = s.deps.GitHubConnections.Disconnect(r.Context(), principal)
+			var provider store.GitHubProvider
+			if s.deps.GitHubOAuth != nil {
+				provider = s.deps.GitHubOAuth
+			}
+			connection, err = s.deps.GitHubConnections.Unlink(r.Context(), principal, provider)
 		} else {
 			connection, err = s.deps.GitHubConnections.Get(r.Context(), principal)
 		}

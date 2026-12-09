@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -337,6 +338,12 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if opts.AssetStore != nil {
 		dashboardAssets = apiAssets{store: opts.AssetStore}
 	}
+	// The account link's OAuth client, which refreshes and revokes linked tokens too, exists only
+	// where every setting a code exchange needs is set; the callback URL is the router's alone.
+	var githubOAuth *githuboauth.Client
+	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
+		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
+	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                  opts.Store,
 		Identity:               opts.Identity,
@@ -364,6 +371,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubTokenKeys:        opts.SigningKey,
+		GitHubOAuth:            githubOAuth,
 		GitHubRate:             opts.GitHubRate,
 		OIDC:                   opts.OIDC,
 		BrokerTokens:           opts.BrokerTokens,
@@ -561,6 +569,9 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("POST "+githubLinkStartPath, accesslog.HandlerFunc(githubLinkStartPath, r.authGitHubStart))
+	mux.HandleFunc("GET "+githubLinkCallbackPath, accesslog.HandlerFunc(githubLinkCallbackPath, r.authGitHubCallback))
+	mux.HandleFunc("GET "+githubLinkCompletePath, accesslog.HandlerFunc(githubLinkCompletePath, r.authGitHubRelay))
+	mux.HandleFunc("POST "+githubLinkCompletePath, accesslog.HandlerFunc(githubLinkCompletePath, r.authGitHubComplete))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
 	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
 	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
@@ -1402,19 +1413,21 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
 // its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
 // Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin. The RUM forward and the GitHub
-// link start (authGitHubStart) likewise read only person identity, so an Authorization header
-// there never skips this guard, and a link start another site's page posts is refused here. A POST
-// /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it carries, at a former
-// address's host too: a browser sends a page's CSP report with or without the reader's cookie and
-// with an Origin of its own choice, and the route reads no credential and writes nothing as anyone
-// (takeCSPReports).
+// to the socket's own upgrade, which holds it to the page's origin. The RUM forward, the GitHub
+// link start (authGitHubStart) and the link's completion (authGitHubComplete) likewise read only
+// person identity, so an Authorization header there never skips this guard, and a link start or
+// completion another site's page, or a page at another of the server's addresses, posts is
+// refused here. A POST /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it
+// carries, at a former address's host too: a browser sends a page's CSP report with or without
+// the reader's cookie and with an Origin of its own choice, and the route reads no credential and
+// writes nothing as anyone (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
-		personRoute := docSocket || (req.Method == http.MethodPost && (req.URL.Path == rumForwardPath || req.URL.Path == githubLinkStartPath))
+		personRoute := docSocket || (req.Method == http.MethodPost &&
+			(req.URL.Path == rumForwardPath || req.URL.Path == githubLinkStartPath || req.URL.Path == githubLinkCompletePath))
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
 			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)
