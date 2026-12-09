@@ -286,11 +286,14 @@ what each arm faults, not a price: the budgets count retried calls.
   coding-intl.dashscope.aliyuncs.com, hyper.charm.land and zenmux.ai. www.authelia.com is where
   authelia.com's go-get page sends the go command (the Envoy arm's proxy passed both), and
   www.gonum.org is where gonum.org's does. pkg.go.dev is the one the go.dev entry faulted in job
-  138409597020 beside go.dev, first at 159.5 s. Three more are the tar stage's, which main's
-  #6697 added after those jobs: distfiles.alpinelinux.org, launchpad.net and launchpadlibrarian.net,
-  where launchpad.net's source-file addresses send the download (a 303). Run 1 lists all of them
-  (its alpinelinux.org entry covers distfiles.alpinelinux.org), and the later runs the clusters THE
-  WORKER RUNS names.
+  138409597020 beside go.dev, first at 159.5 s. More are those of the tar stage, which main's
+  #6697 added after those jobs: distfiles.alpinelinux.org, the first address of musl's release,
+  and the addresses of Ubuntu's two tar source files. archive.ubuntu.com is now their first
+  address, snapshot.ubuntu.com their second, and launchpad.net and launchpadlibrarian.net, where
+  launchpad.net's source-file addresses send the download (a 303), their last fallback. Run 1
+  lists the first address of each fetch, distfiles.alpinelinux.org (its alpinelinux.org entry
+  covers it) and archive.ubuntu.com, and none of their fallbacks, which no arm reaches in a 60 s
+  outage (THE WORKER RUNS); the later runs list the clusters THE WORKER RUNS names.
 - The Envoy image, 25 hosts: dl-cdn.alpinelinux.org (faulted alone in `envoy-apk`);
   registry.npmjs.org; deb.debian.org; proxy.golang.org, sum.golang.org, golang.org and
   google.golang.org; storage.googleapis.com; github.com, which its proxy passed ten requests to in
@@ -365,13 +368,22 @@ from dl-cdn.alpinelinux.org, as go-base's does. The next RUN fetches
 where `branch` is the first two fields of `/etc/alpine-release`. musl.libc.org is last because it
 keeps dropping connections from GitHub's runners while distfiles.alpinelinux.org serves the file.
 The third RUN fetches each of `tar_${TAR_VERSION%-*}.orig.tar.xz` and `tar_${TAR_VERSION}.debian.tar.xz`
-from `https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}`,
-which redirects to launchpadlibrarian.net, then tries
+from `https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}`, then tries
 `https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}` and
-`https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}`, in that order.
+`https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}`,
+which redirects to launchpadlibrarian.net, in that order.
 Each address goes through the canonical `retry 65`: curl has a 15 s connect timeout and a
 60 s transfer limit, inside the retry's 65 s per-attempt bound, at which `timeout` sends TERM,
 and KILL five seconds later if TERM did not end curl.
+archive.ubuntu.com comes first because it serves the pinned files from Ubuntu's pool directly,
+with no redirect, while launchpadlibrarian.net can hold a transfer past curl's 60 s `--max-time`
+with no bytes sent, and `fetch()` tries the next address only when an address's ladder gives up:
+five 60 s attempts and the 10, 20, 40 and 80 s waits between them, about 450 s for each file.
+Once resolute-security supersedes TAR_VERSION, archive.ubuntu.com keeps a file in its pool only
+while a published version of tar still uses it, so it drops at least TAR_VERSION's own
+debian.tar.xz and answers 404 for it, which the RUN's `permanent` pattern gives up on at once,
+and snapshot.ubuntu.com, which keeps serving the pool as it was at UBUNTU_SNAPSHOT, serves it;
+THE TAR PIN LIMIT below says what that answer does to the worker runs.
 And Oh My Pi's model catalog, which images job 138228770096 showed passing (round 62):
 api.commandcode.ai (commandcode.ai), api.kilo.ai (kilo.ai), api.venice.ai (venice.ai),
 catalog.stencil.so (stencil.so), coding-intl.dashscope.aliyuncs.com (aliyuncs.com),
@@ -441,16 +453,36 @@ comes in a clean no-cache build:
   which stays bare (the Dockerfile says why). Run 5 first reached azcliprod.blob.core.windows.net
   at 313.9 s in job 138996340699, within 230 s after its outage, so it did not fault it.
 - Run 6, `worker-6`, about 30-70 s in: the tar stage's two Ubuntu source downloads, from
-  launchpad.net and launchpadlibrarian.net, where launchpad.net's source-file addresses send the
-  download (a 303). They are a run of their own because they come within G of the outage run 2
-  opens for the tar stage's musl download, so run 2 passes them on as that call going on, and a run
-  that faults them with raw.githubusercontent.com opens its outage there and leaves the notices
-  stage's fetches outside it: in job 143866572349, launchpad.net, first requested at 66.7 s, opened
-  that run's only outage, and raw.githubusercontent.com came at 144.3 s, after it ended, not
-  faulted. Each source file has snapshot.ubuntu.com and archive.ubuntu.com fallback addresses,
-  as the tar RUNs above describe. No arm reaches those addresses, or musl's later addresses (the
-  distfiles v<branch> path and musl.libc.org), in a 60 s outage: the first address's ladder
-  outlasts the outage and recovers before `fetch()` can try the next address.
+  archive.ubuntu.com, their first address. They are a run of their own because they come within
+  G of the outage run 2 opens for the tar stage's musl download, so run 2 passes them on as that
+  call going on, and a run that faults them with raw.githubusercontent.com opens its outage there
+  and leaves the notices stage's fetches outside it: in job 143866572349, which ran while
+  launchpad.net was the first address, the tar RUN's first request, to launchpad.net at 66.7 s,
+  opened that run's only outage, and raw.githubusercontent.com came at 144.3 s, after it ended,
+  not faulted. Each source file has snapshot.ubuntu.com and launchpad.net fallback addresses,
+  launchpad.net sending the download to launchpadlibrarian.net (a 303), as the tar RUNs above
+  describe. No arm reaches those addresses, or musl's later addresses (the distfiles v<branch>
+  path and musl.libc.org), in a 60 s outage: the first address's ladder outlasts the outage and
+  recovers before `fetch()` can try the next address.
+
+THE TAR PIN LIMIT. Once resolute-security supersedes the pinned tar (ARG TAR_VERSION),
+archive.ubuntu.com answers 404 for each pinned file that no published version of tar still uses,
+at least TAR_VERSION's own debian.tar.xz. The build still passes,
+from snapshot.ubuntu.com: the tar RUN's `permanent` pattern names that 404, so retry() gives the
+address up at once and `fetch()` tries the next. But retry() prints
+`attempt <k> of 5 failed with an answer no retry changes` for each such file, and the attempt
+check refuses that line, a 404 being an answer no retry changes, so the images proof fails until
+the pin moves. The refusal reaches every worker run, not run 6 alone: each run builds with
+`--no-cache` and asks archive.ubuntu.com first, faulted or not, and the build log's reading in
+`.github/scripts/download-retry-proof.sh#report` prints its F line, "with an answer no retry
+changes, so its RUN failed there", for each such line whatever host it names; here the RUN did
+not fail, since `fetch()` went on. The let-through rule,
+`.github/scripts/download-retry-proof.sh#excuse`, spares only an address whose ladder ran out
+on a host the arm did not fault, never one that an answer no retry changes stopped. The e2e
+tar-pin proof, `scripts/e2e/tar-pin.sh`, which e2e.yaml's nightly runs on main, says when the
+pin must move: it fails once resolute-security holds a newer tar and prints the three new
+`ARG TAR_` lines, and the comment above ARG TAR_VERSION in
+packages/daemon/docker/worker.Dockerfile says how a person moves them.
 
 THE STATED LIMIT. Five fetching RUN lines meet no fault in these arms (coverage measured in
 run 45590427437 at c7939327bc14, dispatch://INFRA-1545/artifact/r67-image-run-coverage-md).

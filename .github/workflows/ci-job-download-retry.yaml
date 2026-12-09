@@ -980,7 +980,7 @@ jobs:
           # Run 1: deb.debian.org and dl-cdn.alpinelinux.org, the first minute's apt and apk RUNs.
           # It lists every host any run lists.
           - run: worker
-            hosts: debian.org,npmjs.org,github.com,githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,postgresql.org,google.com,astral.sh,pypi.org,pythonhosted.org,playwright.dev,microsoft.com,windows.net,alpinelinux.org,registry.yarnpkg.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io,commandcode.ai,kilo.ai,venice.ai,stencil.so,aliyuncs.com,charm.land,zenmux.ai,launchpad.net,launchpadlibrarian.net
+            hosts: debian.org,npmjs.org,github.com,githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,postgresql.org,google.com,astral.sh,pypi.org,pythonhosted.org,playwright.dev,microsoft.com,windows.net,alpinelinux.org,registry.yarnpkg.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io,commandcode.ai,kilo.ai,venice.ai,stencil.so,aliyuncs.com,charm.land,zenmux.ai,archive.ubuntu.com
           # Run 2: go, npm, github and toolchain downloads, about 10-20 s in, and the tar stage's
           # musl download, about 20 s in.
           # distfiles.alpinelinux.org's edge path is first; its v<branch> path and musl.libc.org are fallbacks.
@@ -998,11 +998,11 @@ jobs:
           - run: worker-5
             hosts: playwright.dev,microsoft.com,windows.net
           # Run 6: the tar stage's two Ubuntu source downloads, about 30-70 s in.
-          # launchpad.net redirects to launchpadlibrarian.net; snapshot.ubuntu.com and archive.ubuntu.com
+          # archive.ubuntu.com is the first address; snapshot.ubuntu.com and launchpad.net
           # are fallbacks. Each address uses retry 65. fetch() advances only when
           # that address's ladder gives up; no arm reaches a fallback in a 60 s outage.
           - run: worker-6
-            hosts: launchpad.net,launchpadlibrarian.net
+            hosts: archive.ubuntu.com
     steps:
       # As the download-retry job's first step, and for the reason its comment gives: a
       # `no_proxy` or `NO_PROXY` of `*` reads every host past the proxy, and the probe below is

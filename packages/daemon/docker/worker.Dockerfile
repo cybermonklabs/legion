@@ -309,10 +309,11 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
 # of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz.
-# The stage fetches each file from Launchpad's +sourcefiles address, which serves every version
-# Ubuntu published, a superseded one too, where the archive's pool drops it. When Launchpad fails,
-# it fetches the file from the second address, Ubuntu's snapshot service at UBUNTU_SNAPSHOT below,
-# and when that fails too, from the third, the archive's pool. It checks each file against its
+# The stage fetches each file from the archive's pool (archive.ubuntu.com). When that fails, it
+# fetches the file from the second address, Ubuntu's snapshot service at UBUNTU_SNAPSHOT below,
+# and when that fails too, from the third, Launchpad's +sourcefiles address, which serves every
+# version Ubuntu published, a superseded one too, where the archive's pool drops it. The note on
+# ARG UBUNTU_SNAPSHOT below says why they come in that order. It checks each file against its
 # SHA-256 here, whichever address served it, before anything reads it. The three lines move
 # together, in one commit that also moves ARG UBUNTU_SNAPSHOT below, pasting the three that
 # scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed Sources index: its
@@ -327,15 +328,24 @@ ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e
 # UTC time in the form YYYYMMDDTHHMMSSZ. The address
 # https://snapshot.ubuntu.com/ubuntu/<ID>/pool/main/t/tar/<file> serves the archive's pool as it
 # was at that time, so it keeps serving TAR_VERSION's two files after the archive's own pool drops
-# a superseded version. The tar stage fetches them there when Launchpad fails, and from the
-# archive's pool (archive.ubuntu.com) when that fails too. At this ID the pool held both files of
-# TAR_VERSION: the SHA-256s above are what it serves. When the three tar lines move, this line
-# moves in the same commit, to a time after resolute-security published the new version, such as
-# the time of that commit. An ID older than the new version makes only the snapshot address fail.
-# The archive's pool then serves the version resolute-security holds. The name is UBUNTU_SNAPSHOT,
-# not TAR_..., because scripts/e2e/tar-pin.sh tells a person to paste its three lines over the
-# `ARG TAR_` lines (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be
-# pasted over.
+# a superseded version. The tar stage fetches them from the archive's pool (archive.ubuntu.com)
+# first, then here, then from Launchpad. The archive's pool comes first because it serves the
+# pinned files from Ubuntu's pool directly, with no redirect, while Launchpad's +sourcefiles
+# addresses send the download to launchpadlibrarian.net, which can hold a transfer past curl's
+# 60 s --max-time with no bytes sent. fetch() moves to the next address only when an address's
+# ladder gives up, and five 60 s attempts with the 10, 20, 40 and 80 s waits between them take
+# about 450 s, so a slow first address costs every build that long for each file before the next
+# address is tried. Once resolute-security supersedes TAR_VERSION, the archive's pool keeps a file
+# only while a published version of tar still uses it, so it drops at least TAR_VERSION's own
+# debian.tar.xz and answers 404 for it, which the RUN's `permanent` pattern gives up on
+# at once, and this address serves it. At this ID the pool held both files of TAR_VERSION: the
+# SHA-256s above are what it serves. When the three tar lines move, this line moves in the same
+# commit, to a time after resolute-security published the new version, such as the time of that
+# commit. An ID older than the new version makes only the snapshot address fail: the archive's
+# pool, asked before it, serves the version resolute-security holds, and Launchpad, asked after
+# it, serves that version too. The name is UBUNTU_SNAPSHOT, not TAR_..., because
+# scripts/e2e/tar-pin.sh tells a person to paste its three lines over the `ARG TAR_` lines
+# (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be pasted over.
 ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
@@ -1494,9 +1504,9 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
     }; \
     for file in "$orig" "$debian"; do \
       fetch "/src/$file" "$file" \
-        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
-        "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}" \
         "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}" \
+        "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}" \
+        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
         || { echo "tar: $file did not download from any of its addresses" >&2; exit 1; }; \
     done; \
     printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
