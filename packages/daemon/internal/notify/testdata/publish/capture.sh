@@ -28,8 +28,8 @@
 # alone.
 #
 # Environment:
-#   CAPTURE_RUN   required: what each fixture's run holds, a placeholder for the run that made it
-#                 (job/<capture-job>), which names no host and no private name
+#   CAPTURE_RUN   required: public identifier of the actual Job or run, saved in each fixture's run
+#                 with no host or private name
 #   CAPTURE_OUT   where the fixtures are written (default: fixtures/ in CAPTURE_WORK); copy them
 #                 into this directory after the run
 #   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d)
@@ -39,11 +39,13 @@
 # github.com/sjawhar/envoy with ../envoy. So the script refuses to start when git status shows a
 # change under packages/daemon or packages/envoy, before it builds anything.
 #
-# Each capture removes its fixture from CAPTURE_OUT before it publishes. It must exit
-# successfully and write a nonempty fixture. The fixture records whatever the listener answered.
-# Exit 0 means capture completed, not that the answers satisfy a contract. The optional
-# 400-forward-refused attempt can complete without a fixture when that answer cannot be produced.
-# The run exits 1 when a capture fails or writes no required fixture, or die stops a setup step.
+# Each capture removes its fixture from CAPTURE_OUT before it publishes. The capture program must
+# exit successfully and write a nonempty fixture, whatever the listener answered.
+# 503-maybe-stored-in-process requires HTTP 503 with code maybe_stored in the parsed response body
+# within three tries. The optional 400-forward-refused attempt can complete without a fixture
+# when that answer cannot be produced. Exit 0 does not mean every response contract was checked.
+# The run exits 1 when a required capture fails, a required fixture is missing, or die stops setup.
+# It also exits 1 if the race gives no matching response in three tries.
 # It exits 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change under
 # packages/daemon or packages/envoy). Other failing commands retain their exit status (set -e).
 set -euo pipefail
@@ -63,7 +65,7 @@ die() {
 	exit 2
 }
 [ -n "${CAPTURE_RUN:-}" ] || {
-	echo "capture.sh: CAPTURE_RUN is required: what each fixture's run holds, a placeholder for the run that made it (job/<capture-job>), which names no host and no private name" >&2
+	echo "capture.sh: CAPTURE_RUN is required. Use the public identifier of the actual Job or run, with no host or private name." >&2
 	usage
 	exit 2
 }
@@ -94,7 +96,7 @@ mkdir -p "$bin" "$logs" "$work/setup" "$out"
 # id it makes confirming, every answer of a listener that confirms a role message before it
 # answers but the two 413s, and 400-forward-refused, which the run tries (forward_refused); the
 # 413s and 504-receipt-timeout are made only when named (named_only), each from the listener this
-# directory's README.md names for it. These ids select capture scenarios, not response checks.
+# directory's README.md names for it. These ids select capture scenarios.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
 	403-publish-denied 400-forward-refused 500-claim-unreadable 503-bus-unanswered
@@ -525,7 +527,7 @@ forward_refused() {
 	if ! main_nats kv put envoy_sessions "$dotted" "$record" >"$logs/400-forward-refused.kv-put.log" 2>&1; then
 		echo "capture.sh: 400-forward-refused: nats kv put refused the key $dotted: $(cat "$logs/400-forward-refused.kv-put.log")"
 		if ! main_nats pub --jetstream "\$KV.envoy_sessions.$dotted" "$record" >"$logs/400-forward-refused.pub.log" 2>&1; then
-			echo "capture.sh: 400-forward-refused is no answer of the list: the NATS server took no record under $dotted: $(cat "$logs/400-forward-refused.pub.log")"
+			echo "capture.sh: 400-forward-refused: optional attempt produced no fixture: the NATS server took no record under $dotted: $(cat "$logs/400-forward-refused.pub.log")"
 			return
 		fi
 		echo "capture.sh: 400-forward-refused: the NATS server stored the record under $dotted: $(cat "$logs/400-forward-refused.pub.log")"
@@ -541,7 +543,7 @@ forward_refused() {
 		echo "capture.sh: 400-forward-refused: fixture recorded, outside the retained product-test cases"
 	else
 		mv "$out/400-forward-refused.json" "$logs/400-forward-refused.json"
-		echo "capture.sh: 400-forward-refused is no answer of the list: the listener answered $(jq -c '.response | {status, body}' "$logs/400-forward-refused.json" | cut -c1-600)"
+		echo "capture.sh: 400-forward-refused: optional attempt retained no fixture: the listener answered $(jq -c '.response | {status, body}' "$logs/400-forward-refused.json" | cut -c1-600)"
 	fi
 }
 
@@ -668,17 +670,19 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		row=$((1170 + try))
 		[ "$try" = 1 ] && row=117
 		kill -STOP "${cluster_pids[1]}" "${cluster_pids[2]}"
-		if capture 503-maybe-stored-in-process http://127.0.0.1:19030 -issue ACME-9008 -row "$row"; then
+		if capture 503-maybe-stored-in-process http://127.0.0.1:19030 -issue ACME-9008 -row "$row" &&
+			jq -e '.response.status == 503 and ((.response.body | fromjson).code == "maybe_stored")' \
+				"$out/503-maybe-stored-in-process.json" >/dev/null 2>&1; then
 			captured=1
 		fi
 		kill -CONT "${cluster_pids[1]}" "${cluster_pids[2]}"
 		[ "$captured" = 1 ] && break
-		echo "capture.sh: 503-maybe-stored-in-process: capture try $try failed"
+		echo "capture.sh: 503-maybe-stored-in-process: try $try did not capture HTTP 503 with code maybe_stored"
 		for i in 1 2 3; do
 			until_true 120 "n$i's JetStream answering again" nats_healthy "823$i"
 		done
 	done
-	[ "$captured" = 1 ] || die "503-maybe-stored-in-process: capture failed after three tries"
+	[ "$captured" = 1 ] || die "503-maybe-stored-in-process: did not capture HTTP 503 with code maybe_stored after three tries"
 	stop "$cluster_listener"
 	for i in 0 1 2; do
 		stop "${cluster_pids[$i]}"

@@ -50,7 +50,7 @@ A fixture holds:
 | `listener` | the commit of the listener that answered |
 | `base` | the commit the capture program was built at, whose `Publish` sent the request: the commit of the checkout `capture.sh` runs from (`git rev-parse HEAD`) |
 | `command` | the `capture.sh` command that made the fixture: the listener's commit in full, and the answer ids it was given |
-| `run` | the run that made it: the value of `CAPTURE_RUN`, a placeholder that names no host and no private name |
+| `run` | the value of `CAPTURE_RUN`, which must identify the actual Job or run for new captures, with no host or private name |
 | `request.method`, `request.path` | `POST`, `/v1/messages/publish` |
 | `request.headers` | the request's headers as `Publish` set them, with the `Host` it was sent with; `Authorization` keeps its scheme alone (`Bearer <redacted>`) |
 | `request.body` | the JSON body, indented as the fixture is: compacted (`json.Compact`), it is the bytes `request.body_sha256` names |
@@ -131,6 +131,7 @@ Each fixture records the capture program's commit in `base`, the listener's comm
 `listener`, and the capture command in `command`.
 The retained `run` value is the placeholder `job/<capture-job>`, not an identifiable execution
 record; it does not establish which build Job made these captures.
+Do not use this literal value for a new capture.
 The response bytes and size bands above are retained, not a claim of a new capture on the current
 source.
 Every name in them is the script's own: the neutral key `ACME` (`ACME-9001`,
@@ -145,8 +146,10 @@ be made at, in which `git status` shows no change under `packages/daemon` or `pa
 with `CAPTURE_OUT` at a scratch directory outside the checkout, and copy the fixtures into this
 directory after every capture run completes:
 
+Replace `<actual-public-job-name>` below with the public name of the Job that runs these commands.
+
 ```sh
-export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d)"
+export CAPTURE_RUN='job/<actual-public-job-name>' CAPTURE_OUT="$(mktemp -d)"
 packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 packages/daemon/internal/notify/testdata/publish/capture.sh 43f31250427b7084ac960d97b0d37d2947e3cfbb 413-too-large-before-role 413-forward-too-large
@@ -167,9 +170,8 @@ bearer from a file in `CAPTURE_WORK` (`-token-file`).
 
 Its environment:
 
-- `CAPTURE_RUN` (required): the public execution identifier each new fixture's `run` will hold.
-  Replace the example `job/<capture-job>` with the actual Job name; it must name no host or
-  private name.
+- `CAPTURE_RUN` (required): the public identifier of the actual Job or run, saved in each new fixture's `run`.
+  It must name no host or private name.
 - `CAPTURE_OUT`: where the fixtures go, `fixtures/` in `CAPTURE_WORK` when unset. Keep it outside
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.
@@ -185,7 +187,11 @@ script refuses to start, before it builds anything, when `git status` shows a ch
 Before each capture the script removes that answer's fixture and gzipped body from `CAPTURE_OUT`.
 The capture program must exit successfully and leave a nonempty `<id>.json`, or the capture fails.
 The program prints the recorded response's status and body excerpt, whatever the listener answered.
-Capture completion does not validate the response contract or mean that a test passed.
+Recording a fixture alone does not validate the response contract or mean that a test passed.
+
+The `503-maybe-stored-in-process` scenario requires HTTP 503 and `code: maybe_stored` in the parsed response body.
+It makes at most three attempts and resumes the stopped followers after each attempt.
+After an unsuccessful attempt, it waits for all three servers' JetStream endpoints to answer again.
 
 `400-forward-refused` is an optional attempt, including in a run with no answer ids.
 When NATS refuses the session record, or the listener answers something else, the evidence stays in
@@ -193,7 +199,8 @@ When NATS refuses the session record, or the listener answers something else, th
 If the listener gives that 400, the script retains its fixture without rejecting an unlisted answer.
 
 The script exits 0 when the requested capture scenarios complete and their required fixtures exist.
-It exits 1 when a capture fails or writes no required fixture, or when the script stops a setup step.
+It exits 1 when a required capture fails or writes no fixture, or when the script stops a setup step.
+It also exits 1 if the race gives no matching response in three tries.
 It exits 2 when it refuses to start: no listener commit, no `CAPTURE_RUN`, or a change under
 `packages/daemon` or `packages/envoy`.
 Other failing commands retain their exit status.
