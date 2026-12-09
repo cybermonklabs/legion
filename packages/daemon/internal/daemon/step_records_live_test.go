@@ -289,11 +289,12 @@ func (l *stepRecordsLive) readByIssue() {
 func (l *stepRecordsLive) writerRefused() {
 	t := l.t
 	id := uuid.NewString()
+	startedAt := time.Now().UTC().Format(time.RFC3339)
 	write := func(actor string) map[string]any {
 		return map[string]any{
 			"actor": map[string]string{"kind": "session", "id": actor}, "task": "default", "step": 1, "kind": "step",
 			"role": "planner", "type": "planning", "agent": string(l.token(claim.RolePlanner)), "generation": 1,
-			"started_at": time.Now().UTC().Format(time.RFC3339),
+			"started_at": startedAt,
 		}
 	}
 	status, answer := l.putStep(l.dispatch.token, id, write("ses_step_agent"))
