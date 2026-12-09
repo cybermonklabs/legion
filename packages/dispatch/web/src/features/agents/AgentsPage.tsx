@@ -1368,18 +1368,22 @@ const GROUPING_PROPS_AFTER_HOLD: "data"[] = ["data"];
 
 /**
  * Whether the list's first draw waits for the reads that place a row in its group, given whether
- * either of them has its first fetch since the mount out (`firstFetchOut`). A row drawn before
- * their answers is drawn in a group an answer can move it out of, and a press on it as it moves
- * reaches no row. A return to the page is no different: the refetch of an answer the cache kept
- * can move a row as far as a first answer can. So the list waits from the page's mount until no
- * such fetch is out - each read has answered, failed for good, had its fetch paused by the
- * network, or fetched nothing because its kept answer is fresh - or until `GROUPING_HOLD_MS` has
- * passed, whichever comes first. After that time the rows are drawn from what the cache holds - a
- * kept answer, or with none, as after a read that failed - and the answer can still move them
- * when it comes. Once the hold ends, it does not start again while the page stays mounted: a
- * later fetch, or a paused fetch that goes on, would put the loading state in place of rows that
- * hold the reader's draft, selection or focus. The timer starts at the mount, and is cleared when
- * the hold ends, so a grouping that answered in time causes no render when the time runs out.
+ * that wait is `out`: either of them has its first fetch since the mount out (`firstFetchOut`),
+ * and the agent list has not answered, or has answered with rows. A row drawn before their
+ * answers is drawn in a group an answer can move it out of, and a press on it as it moves reaches
+ * no row. A return to the page is no different: the refetch of an answer the cache kept can move a
+ * row as far as a first answer can. So the list waits from the page's mount until no such fetch is
+ * out - each read has answered, failed for good, had its fetch paused by the network, or fetched
+ * nothing because its kept answer is fresh - until the agent list answers with no rows, current,
+ * refilling or failed, which leaves no row to move, or until `GROUPING_HOLD_MS` has passed,
+ * whichever comes first. After that time the rows are drawn from what the cache holds - a kept
+ * answer, or with none, as after a read that failed - and the answer can still move them when it
+ * comes; a row that joins a list that answered with none is drawn and moved the same way. Once
+ * the hold ends, it does not start again while the page stays mounted: a later fetch, a paused
+ * fetch that goes on, or a row that joins a list that answered with none would put the loading
+ * state in place of the page and what the reader holds in it, a draft, a selection or the focus.
+ * The timer starts at the mount, and is cleared when the hold ends, so a grouping that answered
+ * in time causes no render when the time runs out.
  */
 function useGroupingHold(out: boolean): boolean {
   const [ended, setEnded] = useState(!out);
@@ -1441,8 +1445,12 @@ export function AgentsPage(): ReactNode {
   // (`groupingHeld`), so a row is first drawn in the group their answers put it in. A row drawn
   // before the grouping is answered is placed in Active, Idle or Quiet by its own activity.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
+  // A list that has answered with no rows - current, refilling or failed - leaves the reads no row
+  // to place, so that answer ends their hold (`useGroupingHold`): the page says at once that
+  // nobody is connected, that the list is refilling, or why it could not load.
   const groupingHeld = useGroupingHold(
-    firstFetchOut(sessionCountsRead) || firstFetchOut(agentStateRead)
+    (firstFetchOut(sessionCountsRead) || firstFetchOut(agentStateRead)) &&
+      (isPending || agents.length > 0)
   );
   // The hold ends once on a mount (`useGroupingHold`), so from the commit it ends in, the reads
   // tell the page of their answers alone (`groupingProps`).
@@ -1728,9 +1736,10 @@ export function AgentsPage(): ReactNode {
   if (isError && agents.length === 0 && !refilling) {
     return <p className={dangerText}>Could not load agents: {error}</p>;
   }
-  // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
-  // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
-  // keeps the page the last read settled, its header, its rows and its note of a failure.
+  // The skeleton holds until a first read of the list settles (`useAgentRows`), and while the
+  // reads that group its rows hold them (`groupingHeld`, from `useGroupingHold`), which ends once
+  // the list answers with no rows: a poll that is out keeps the page the last read settled, its
+  // header, its rows and its note of a failure.
   if (isPending || groupingHeld) return <LoadingSkeleton label="Loading agents" />;
 
   return (
