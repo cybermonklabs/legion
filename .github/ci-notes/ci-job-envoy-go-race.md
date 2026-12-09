@@ -21,14 +21,14 @@ It fails a package whose forced-order tests all skip.
 
 The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
 `forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
-The rig opens its database through `storetest.Open`, so the forced-order job starts the same pinned Postgres image, settings, shared memory and health check as the other jobs in this workflow.
-It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.bazelrc` supplies to Bazel's tests.
-The job reads the service settings back and checks the connection ceiling before the tests run.
-An absent database must not turn this proof into skipped tests.
+The rig opens its database through `storetest.Open`, so `forced_order_linked_test` names `services = ["postgres"]`.
+The target starts its own PostgreSQL server from the pinned archive, under `block-network`, and Bazel gives the test its URL.
+The forced-order job starts no Postgres service and sets no database URL.
+A target that has no server must not turn this proof into skipped tests: `storetest.Open` fails on GitHub Actions when the URL is missing.
 
 Each Go package keeps its 10-minute `GO_TEST_TIMEOUT`.
 Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
 The linked target's three package deadlines are not three extra 10-minute steps outside that 900-second bound.
 The three non-exclusive targets can overlap, followed by the exclusive v2.10.29 target.
 If all three fit concurrently, those are two execution waves of at most 900 seconds each: 30 minutes of test actions.
-Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the unchanged 45-minute job ceiling.
+Tool and cache setup and Bazel analysis are outside those actions and share the unchanged 45-minute job ceiling.

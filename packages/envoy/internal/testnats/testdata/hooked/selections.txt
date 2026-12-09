@@ -6,7 +6,7 @@
 2.10.29 -C packages/envoy -server 2.10.29 -tags natslive,natsv2_10_29 -run ^(TestADeployedCapBelowTheCompiledOneIsRaisedAndTheOlderServerRefusesIt|TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage)$ ./internal/bus/
 2.10.29 -C packages/envoy -server 2.10.29 ./internal/testnats/hooktest/
 2.15.1 -C packages/daemon ./internal/testnats/
-2.15.1 -C packages/envoy ./internal/testnats/hooktest/ ./cmd/listener/
+2.15.1 -C packages/envoy ./internal/testnats/hooktest/ ./cmd/listener/ ./internal/dispatch/legion/
 2.15.1 GOWORK=off -C packages/envoy/scripts/testdata/forced-order-summary ./mixed ./pass
 2.15.3 -C packages/daemon -server 2.15.3 -run ^(TestDaemonPermissionsOnRealServers)$ ./internal/daemon/
 2.15.3 -C packages/daemon -server 2.15.3 ./internal/testnats/
