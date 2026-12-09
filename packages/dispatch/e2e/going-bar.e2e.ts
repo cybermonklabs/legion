@@ -209,7 +209,7 @@ test("the chip names what the bar will act on, and nothing where the page names 
     await context.close();
   }
 });
-
+// SLOW(>=2s): three issues and a document seeded, then the bar's scope read on the table and Board.
 test("the bar acts on the issues the table has selected, and leaving the table clears them @phone", async ({
   browser,
 }) => {
@@ -348,12 +348,15 @@ test("the bar opened on a project page that has not settled survives that page's
     );
 
     await page.goto("/projects/CORE");
+    // Wait until AuthenticatedApp and ProjectPage have mounted and sent the held sources read,
+    // so the global `/` keymap listener is registered before the bar opens.
+    const heldSources = await sources.held;
     await page.locator("body").focus();
     await openBar(page, ["/"]);
     const box = page.getByRole("combobox", { name: "Search" });
     await expect(box).toBeVisible();
 
-    await (await sources.held).continue();
+    await heldSources.continue();
     await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
 
     // The redirect has landed and the bar is still there, and still the same box to type in:
