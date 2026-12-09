@@ -150,7 +150,7 @@ The evaluator asks the worker about the layer's merges at that pull request's he
 Where no open pull request has that head branch, the head of the base is not known, and each approval that needs the merges since an earlier commit is not ready, its verdict naming the branch (`proveBaseUnknown`).
 That is a refusal rather than an unread fact, since it holds until the pull request is retargeted or such a pull request opens.
 
-`Evaluator.carry` obtains immutable Git proofs from the worker memo and current commit-account links for each changed input, including a new review ID.
+`Evaluator.carry` obtains immutable Git proofs from the worker memo and current commit-account links for each changed input, including a new review ID, then derives approval proofs through `ProveCarry`, as `Judge` does.
 It sends one forward-merge request for each base it asks at, and the memo (`workerMemo`) keys each answer by its pair and that base, so the answers at a lower layer's head live beside those at the default branch's head, and the memo resets only when the default branch's head moves.
 GitHub's account links are mutable and have no indefinite cross-input cache.
 An unchanged completed input repeats no proof work.
@@ -192,7 +192,7 @@ With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` n
 A question left unanswered leaves the pull request that asks it Not judged, unless an answered question holds it.
 `Questions` has no carry lookups and does not derive approval proofs, so in review mode a holder newly proved by `Judge` can require a directional conflict question it did not list; without that answer `Judge` returns Not judged naming the conflict.
 Its types are aliases of those of `mergewindow` and `conflicts`, so it holds no copy of a rule.
-`Judge` accepts recorded approval evidence (`Approvals`, `ApprovalReads` and `FirstApproved`), but overwrites each standing approval's proof that the window needs with the proof the live evaluator derives: `ProveCarry` calls the same private prover over the caller's forward-merge answers and conflict-merge accounts (`CarryLookups`), with no I/O or changes to the recorded input.
+`Judge` accepts recorded approval evidence (`Approvals`, `ApprovalReads` and `FirstApproved`) and derives each needed standing approval's proof through `ProveCarry`, as `Evaluator.carry` does; `ProveCarry` calls the window's private prover over the supplied forward-merge answers and conflict-merge accounts (`CarryLookups`), with no I/O or changes to the recorded input.
 A missing answer, including a nil lookup, leaves a needed carry unread, naming the approval carry rather than settling the pull request as not ready.
 `Judge` refuses only a recorded delivery rank, naming the pull request and `Rank`, since the snapshot derives it from the issue facts.
 `Judge` adds no time the window began to watch the repository and no run published at a head, so it judges a repository never read as Not judged rather than given way, and under a cap keeps no published run.

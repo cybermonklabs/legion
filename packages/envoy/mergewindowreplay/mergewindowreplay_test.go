@@ -250,7 +250,8 @@ func TestJudgeLeavesAnUnplannedCarryDependentConflictUnread(t *testing.T) {
 	if len(questions) != 0 {
 		t.Fatalf("Questions listed %+v before the approvals were proved", questions)
 	}
-	e, err := Judge(in, 0, answerAll(in, 0, VerdictClean), CarryLookups{
+	// Leave the conflict unanswered: Judge must report the missing answer.
+	e, err := Judge(in, 0, Answers{}, CarryLookups{
 		Answer: func(base string, pair ForwardMergePair) (ForwardMergeAnswer, bool) {
 			if base != in.BaseSHA || pair.To != first.Head || pair.From != in.BaseSHA && pair.From != first.FirstApproved {
 				t.Fatalf("unexpected carry question at %s: %+v", base, pair)

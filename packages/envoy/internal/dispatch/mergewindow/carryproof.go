@@ -11,6 +11,8 @@ type ConflictMerge = conflictMerge
 
 // CarryLookups is what a carry proof reads. Each reports whether it holds an answer;
 // an item with no answer is an unread fact, never a clean one. A nil lookup holds no answers.
+// ProveCarry may call a lookup more than once with the same argument; lookups must be idempotent
+// and cheap, and a caller whose lookup does I/O memoises it.
 type CarryLookups struct {
 	// Answer is the worker's forward-merge answer for pair, asked at the head of a base branch.
 	Answer func(base string, pair conflicts.ForwardMergePair) (conflicts.ForwardMergeAnswer, bool)
@@ -32,12 +34,12 @@ func ProveCarry(s Snapshot, l CarryLookups) Snapshot {
 		}
 		p.Approvals = slices.Clone(p.Approvals)
 		base, known := heads[p.BaseRef]
-		if unknown := !known && s.BaseSHA != ""; unknown {
+		if !known && s.BaseSHA != "" {
 			proveBaseUnknown(p)
 			continue
 		}
 		answers := map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer{}
-		if l.Answer != nil {
+		if l.Answer != nil && known {
 			pairs := approvalPairs(*p, base)
 			// With unread history, proveApprovals still reads standing suffixes. The live
 			// evaluator can hold one that another pull request at the same head asked for.
@@ -50,7 +52,9 @@ func ProveCarry(s Snapshot, l CarryLookups) Snapshot {
 				}
 			}
 			for _, pair := range pairs {
-				if answer, ok := l.Answer(base, pair); ok {
+				// The live evaluator keeps an answer only with no error and a conflict merge list:
+				// an older worker omits the list, and an answer without it proves nothing.
+				if answer, ok := l.Answer(base, pair); ok && answer.Error == "" && answer.ConflictMerges != nil {
 					answers[pair] = answer
 				}
 			}

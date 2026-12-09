@@ -28,13 +28,14 @@ func TestProveCarryMatchesEvaluatorCarry(t *testing.T) {
 		name                             string
 		makerOnly, noAnswers, noBoundary bool
 		noSuffix, unknownBase, stacked   bool
-		sharedSuffix                     bool
+		sharedSuffix, noBase             bool
 		wantHead, wantSource             mergewindow.Readiness
 	}{
 		{name: "independent review ready", wantHead: ready, wantSource: ready},
 		{name: "maker-only resolving merge refused", makerOnly: true, wantHead: refused, wantSource: refused},
 		{name: "unread with no answer", noAnswers: true, wantHead: unread, wantSource: unread},
 		{name: "base unknown", unknownBase: true, wantHead: mergewindow.Readiness{Reason: "the head of base branch gone is not known"}, wantSource: mergewindow.Readiness{Reason: "the head of base branch gone is not known"}},
+		{name: "unknown base before the first read", unknownBase: true, noBase: true, wantHead: unread, wantSource: unread},
 		{name: "independent review clears an unread boundary", noBoundary: true, wantHead: ready, wantSource: ready},
 		{name: "maker cannot settle an unread boundary", makerOnly: true, noBoundary: true, wantHead: unread, wantSource: unread},
 		{name: "each standing approval needs its own suffix", noSuffix: true, wantHead: ready, wantSource: unread},
@@ -54,6 +55,9 @@ func TestProveCarryMatchesEvaluatorCarry(t *testing.T) {
 			}
 			s := window(p)
 			s.Repo = mergewindowtest.Repo
+			if row.noBase {
+				s.BaseSHA = ""
+			}
 			base := s.BaseSHA
 			if row.stacked {
 				s.PullRequests[0].BaseRef = "b2"
@@ -126,6 +130,9 @@ func TestProveCarryMatchesEvaluatorCarry(t *testing.T) {
 					return mergewindow.ConflictMerge{Commit: commit, Author: "maker", Committer: "committer"}, true
 				},
 			})
+			if row.noBase && len(lookupPairs) != 0 {
+				t.Errorf("ProveCarry made %d carry lookups before the first base read, want none", len(lookupPairs))
+			}
 			wantPairs := workerPairs
 			if row.sharedSuffix {
 				wantPairs = append([]conflicts.ForwardMergePair{{From: source, To: head}}, workerPairs...)
@@ -180,7 +187,7 @@ func TestProveCarryKeepsItsInputIntact(t *testing.T) {
 
 func TestProveCarryNilLookupsLeaveNeededProofsUnread(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"both nil", "answer nil", "account nil"} {
+	for _, name := range []string{"both nil", "answer nil", "account nil", "answer with error", "answer without merge list"} {
 		t.Run(name, func(t *testing.T) {
 			p := pull(1, issueRank(2, "ACME", "A"))
 			p.FirstApproved = "first"
@@ -190,6 +197,22 @@ func TestProveCarryNilLookupsLeaveNeededProofsUnread(t *testing.T) {
 			if name == "account nil" {
 				l.Answer = func(_ string, pair conflicts.ForwardMergePair) (conflicts.ForwardMergeAnswer, bool) {
 					return conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{"merge"}}, true
+				}
+			}
+			if name == "answer with error" || name == "answer without merge list" {
+				// The live evaluator keeps neither: an answer with an error, or one that omits
+				// the conflict merges of an older worker, leaves the carry unread.
+				l.Answer = func(_ string, pair conflicts.ForwardMergePair) (conflicts.ForwardMergeAnswer, bool) {
+					a := conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}}
+					if name == "answer with error" {
+						a.Error = "fetch refused"
+					} else {
+						a.ConflictMerges = nil
+					}
+					return a, true
+				}
+				l.Account = func(commit string) (mergewindow.ConflictMerge, bool) {
+					return mergewindow.ConflictMerge{Commit: commit, Author: "maker", Committer: "committer"}, true
 				}
 			}
 			if name == "answer nil" {

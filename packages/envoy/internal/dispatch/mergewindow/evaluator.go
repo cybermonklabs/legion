@@ -813,11 +813,12 @@ func baseHeads(s Snapshot) map[string]string {
 }
 
 // carry obtains immutable Git proofs from the worker memo, but reads current account links for
-// every new input. It clones the loader's approval slices before applying derived Proof fields.
+// every new input. It passes both to ProveCarry, which clones the loader's pull requests and the
+// standing approvals it proves before deriving their Proof fields.
 // It asks each pull request's pairs at the head of its own base branch (baseHeads), one request
-// for each base, and asks nothing for a pull request whose base head s does not know
-// (proveBaseUnknown). An older worker that omits conflict merges supplies no proof. With no base
-// the worker is asked nothing and the pass is complete, as before the first repository read.
+// for each base, and asks nothing for a pull request whose base head s does not know.
+// An older worker that omits conflict merges supplies no proof. With no base the worker is asked
+// nothing and the pass is complete, as before the first repository read.
 func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, cost *passCost) bool {
 	// review is whether s's repository is in review mode: in check mode approval is the approval
 	// check alone, so no pull request needs approval proof and the worker is asked for none.

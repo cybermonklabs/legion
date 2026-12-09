@@ -173,14 +173,14 @@ func snapshot(in SnapshotInput, queueCap uint, now time.Time) mergewindow.Snapsh
 // pass adds two more things, which Judge leaves out (Evaluator.classify). One is the time the
 // window began to watch a repository never read (mergewindow.GiveWayUnreadSince), so with ReadAt
 // nil each pull request not queued is NotJudged, "GitHub not read yet", and never gives way. The
-// other is the runs published at heads (Snapshot.Published), which only a cap reads: under a cap the pass keeps
-// the run published at the head of a pull request the recorded queue names whose queue move waits
-// for a read, where the cap alone decides that head's verdict (keptAsRecorded, kept in
-// queuecap.go), and Judge, which knows of no published run, keeps none and gives each such head the
-// window's own verdict.
+// other is the runs published at heads (Snapshot.Published), which only a cap reads: under a cap
+// the pass keeps the run published at the head of a pull request the recorded queue names whose
+// queue move waits for a read, where the cap alone decides that head's verdict (keptAsRecorded,
+// kept in queuecap.go), and Judge, which knows of no published run, keeps none and gives each such
+// head the window's own verdict.
 //
-// Judge accepts Approvals, ApprovalReads and FirstApproved as recorded, but ignores any caller's
-// standing Approval.Proof and derives it through carry, exactly as the live evaluator does.
+// Judge accepts Approvals, ApprovalReads and FirstApproved as recorded, but derives the Proof of
+// each approval the window needs through carry, exactly as the live evaluator does.
 // Missing carry evidence leaves a needed proof unread, naming "the approval carry of #<n>".
 // In check mode reviews and their proofs do not affect readiness, as in the live evaluator.
 //
