@@ -821,7 +821,11 @@ func (k searchKinds) candidateKinds() searchKinds {
 // project scope and the related-item check's, leaves those two arms out
 // (buildSearchMeaningBody), and finds documents and comments by their keyword arms alone until
 // those kinds have an index of their own. A search at a cut reads their windows by walks of its
-// own (searchAsOfMeaningBody) and keeps both arms.
+// own (searchAsOfMeaningBody) and keeps both arms. An index of their own for those two kinds, a
+// binary HNSW graph of each kind's vectors alone, removes every use of this set at once: the mask
+// in buildSearchMeaningBody, runSearch's keyword route for a set that readsMeaning refuses, and
+// the empty meaning texts searchKinds.statements leaves such a set. Restoring the arms alone
+// would leave a search of comments or documents alone answered by keywords for good.
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
 // readsMeaning reports whether the meaning statement of the present over this set reads any
@@ -1437,11 +1441,11 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 
 // buildSearchMeaningBody emits the selected meaning arms. keywordLegs must use the same
 // project scope, date window and kinds so the fused result observes the same filters. It
-// leaves out the document and comment arms whatever kinds selects (searchMeaningUnindexedKinds):
-// they stay written here, and keywordLegs and exclude still rank, count and page those kinds'
-// keyword rows, so only their meaning rows are gone. kinds must rank a kind outside
-// searchMeaningUnindexedKinds (searchKinds.readsMeaning): a body with no meaning arm does not
-// prepare (statements).
+// leaves out the document and comment arms whatever kinds selects (searchMeaningUnindexedKinds,
+// which says what removes this mask): they stay written here, and keywordLegs and exclude still
+// rank, count and page those kinds' keyword rows, so only their meaning rows are gone. kinds must
+// rank a kind outside searchMeaningUnindexedKinds (searchKinds.readsMeaning): a body with no
+// meaning arm does not prepare (statements).
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := searchMeaningIssueArm(scope, window, seen)
 	document := `meaning_document_candidates as (

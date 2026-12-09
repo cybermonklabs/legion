@@ -1560,10 +1560,12 @@ export class DispatchApiClient {
    *  reads the number in that project instead. `keywords_only` runs the keyword leg alone and
    *  makes no embedding call, whatever embedder the deployment configured, which is what the
    *  bar sends behind a keystroke; a request leaving it out searches by meaning too wherever an
-   *  embedder is configured. The route refuses a value it cannot read under its own code
-   *  (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`, `INVALID_STATUS`,
-   *  `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The bar searches
-   *  while a person types,
+   *  embedder is configured, but a search of the present finds comments and documents by their
+   *  words alone, and one whose `kind` names comments, documents or both and no other kind runs
+   *  the keyword leg alone, as `keywords_only` does. The route refuses a value it cannot read
+   *  under its own code (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`,
+   *  `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The
+   *  bar searches while a person types,
    *  so it passes the `signal` of the search it is still interested in: an aborted request ends
    *  the route's own work with it, the embedding a search by meaning had asked for included.
    *  The path is `everyBuildReadsSearch`'s to pick, because a Dispatch released before the
