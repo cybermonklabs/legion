@@ -296,7 +296,12 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the synthetic corpus's database: %v", err)
 	}
-	steps := []string{fmt.Sprintf("migration %v", time.Since(started).Round(time.Millisecond))}
+	// The present searches the test times read the search indexes, which a boot builds after its
+	// migrations (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes on the synthetic corpus's database: %v", err)
+	}
+	steps := []string{fmt.Sprintf("migration and search indexes %v", time.Since(started).Round(time.Millisecond))}
 
 	var embedded, logged, indexed bool
 	if err := database.Pool.QueryRow(ctx, `

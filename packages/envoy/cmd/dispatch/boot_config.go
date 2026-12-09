@@ -183,6 +183,16 @@ type bootConfig struct {
 	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, under the
 	// test hooks, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
 	SearchFillStandbyRetry time.Duration
+	// SearchIndexBackground has the boot read search_items as larger than searchIndexSyncLimit,
+	// whatever its size, so it leaves the search indexes to the background task
+	// (buildSearchIndexesAtBoot). Only DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1, under the test
+	// hooks, sets it, since no test can afford a table of that size.
+	SearchIndexBackground bool
+	// SearchIndexRetry replaces the background build's interval between tries
+	// (api.SearchIndexBuildRetry, a minute), zero for that. Only DISPATCH_TEST_SEARCH_INDEX_RETRY,
+	// under the test hooks, sets it, so a test whose held key keeps the build waiting sees it try
+	// again soon after the key is free; resolveBootConfig refuses one longer than a minute.
+	SearchIndexRetry time.Duration
 	// HTTPDrain is how long shutdown waits for the requests in flight before the document service
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
 	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test

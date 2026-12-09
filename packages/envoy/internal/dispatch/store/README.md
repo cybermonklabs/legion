@@ -238,4 +238,10 @@ The fill (`Store.FillSearchItems`) walks the five kinds in key order in committe
 The migration records the fill done itself on a database that holds no searchable item.
 Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
-A search of the present reads the table through its bm25 and GIN indexes (`../api/search_bm25.go`), and refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done.
+A search of the present reads the table through its bm25 and GIN indexes (`../api/search_bm25.go`), and refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done and every one of those indexes is built.
+
+**No migration builds the search indexes; `Store.BuildSearchIndexes` does, after the boot's migrations.**
+`searchIndexes` (`search_indexes.go`) lists the ten, each with its concurrent build's statement, and says why each is so and why no migration builds them: at production's volume their builds took 18 minutes, and a bm25 build cannot be cancelled once it scans.
+`BuildSearchIndexes` takes `SearchIndexLockKey`, session-level, on the one connection its builds run on, and returns `ErrSearchIndexBuildHeld`, building nothing, where another session holds it.
+It skips each index the catalog reads valid, ready and live, and builds each other through `pgmigrate.Locking.ExecNonTransactional`, the migration runner's own concurrent build, which drops an `INVALID` leftover of the name first.
+`SearchIndexesReady` reads in one statement whether all ten are built, and `SearchItemsSize` is the `pg_total_relation_size` the boot compares with its limit (`../../../cmd/dispatch/README.md`, "Database migrations").

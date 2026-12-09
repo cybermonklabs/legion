@@ -39,8 +39,9 @@ import (
 
 // searchBM25Index is the bm25 index of every search_items row's text, and searchBM25NameIndex the
 // partial one of every name, whose corpus statistics the read scores its candidates on, so the
-// scores of two kinds compare (20261208053703_search_items_bm25, 20261208053705_search_items_name_bm25).
-// No list scans either: each list reads one partial index a kind (searchBM25KindIndex).
+// scores of two kinds compare. No list scans either: each list reads one partial index a kind
+// (searchBM25KindIndex). store's searchIndexes holds each index's statement and why it is so, and
+// store.BuildSearchIndexes builds them after the boot's migrations.
 const (
 	searchBM25Index     = "search_items_bm25"
 	searchBM25NameIndex = "search_items_name_bm25"
@@ -48,7 +49,7 @@ const (
 
 // searchBM25KindIndex is the partial bm25 index of the text of one kind's items, which the body list
 // reads for that kind, and searchBM25KindNameIndex the one of its names, which the title list reads
-// (20261208133619_search_items_bm25_issue to 20261208133625_search_items_name_bm25_document).
+// (store's searchIndexes, search_items_bm25_<kind> and search_items_name_bm25_<kind>).
 func searchBM25KindIndex(kind string) string     { return "search_items_bm25_" + kind }
 func searchBM25KindNameIndex(kind string) string { return "search_items_name_bm25_" + kind }
 
@@ -666,17 +667,47 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 }
 
 // searchItemsNotFilledRefusal is the refusal of a search of the present asked while the fill of
-// search_items has not finished (searchItemsReady).
+// search_items has not finished (searchItemsReady), or while its indexes are still being built
+// (searchIndexesReady).
 var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
 
 // prepareSearchOfThePresent makes search_items ready for a search of the present to read: it
-// refuses the search until the table's fill has finished (searchItemsReady), and then drains
-// search_items_queue where no search items worker runs (drainSearchItemsBeforeSearch).
+// refuses the search until the table's fill has finished (searchItemsReady) and its indexes are
+// built (searchIndexesReady), and then drains search_items_queue where no search items worker
+// runs (drainSearchItemsBeforeSearch).
 func (s *server) prepareSearchOfThePresent(ctx context.Context) error {
 	if err := s.searchItemsReady(ctx); err != nil {
 		return err
 	}
+	if err := s.searchIndexesReady(ctx); err != nil {
+		return err
+	}
 	return s.drainSearchItemsBeforeSearch(ctx)
+}
+
+// searchIndexesReady refuses a search of the present while any of the indexes it reads on
+// search_items is missing or not yet valid (store.SearchIndexesReady): a bm25 read that names a
+// kind's index answers an error where that index is not there, and a count without the GIN index
+// scans the whole table. On a large table the boot leaves the build to a background task of the
+// serving process (cmd/dispatch's startup_search_indexes.go), which takes minutes, so the refusal
+// is 503 SEARCH_ITEMS_NOT_FILLED, the code a search refuses with while the table is not ready to
+// read, and the build goes on meanwhile. A search at a past time reads none of these indexes and
+// is never refused here. Nothing drops an index at run time, so the server reads the catalog only
+// until it reads every index built (server.searchIndexesBuilt).
+func (s *server) searchIndexesReady(ctx context.Context) error {
+	if s.searchIndexesBuilt.Load() {
+		return nil
+	}
+	ready, err := s.deps.Store.SearchIndexesReady(ctx)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return errorf(apicode.SearchItemsNotFilled,
+			"search is not ready: the search indexes are still being built; try again in a few minutes")
+	}
+	s.searchIndexesBuilt.Store(true)
+	return nil
 }
 
 // searchItemsReady refuses a search of the present while the fill of search_items has not

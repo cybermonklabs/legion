@@ -55,6 +55,10 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
+	// The indexes a search of the present reads on search_items are built here, after the
+	// migrations, where the table is small, and otherwise by a background task once the process
+	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
+	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
@@ -238,6 +242,7 @@ func (startup *startupState) openDatabase() {
 	startup.webDistDir = webDistDir
 	startup.dashboardBuild = dashboardBuild
 	startup.fileStore = fileStore
+	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
 }
 

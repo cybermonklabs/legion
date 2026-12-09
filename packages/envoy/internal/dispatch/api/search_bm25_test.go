@@ -964,7 +964,7 @@ func requireSearchItemsReadThroughTheCount(t testing.TB, name string, plan json.
 }
 
 // searchItemsSearchIndex is the GIN index over search_items.search that the capped count reads
-// (migration 20261208053704_search_items_search).
+// (store's searchIndexes).
 const searchItemsSearchIndex = "search_items_search"
 
 // requirePresentSearchReads holds a search of the present for parameters to its reads of

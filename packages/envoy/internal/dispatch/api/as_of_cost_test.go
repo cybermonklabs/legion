@@ -336,7 +336,12 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the corpus copy: %v", err)
 	}
-	t.Logf("migrated the copy in %v", time.Since(started).Round(time.Millisecond))
+	// The present searches the test times read the search indexes, which a boot builds after its
+	// migrations (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes on the corpus copy: %v", err)
+	}
+	t.Logf("migrated the copy and built its search indexes in %v", time.Since(started).Round(time.Millisecond))
 	derived, _ := deriveAsOfCorpus(t, database)
 
 	var newest time.Time

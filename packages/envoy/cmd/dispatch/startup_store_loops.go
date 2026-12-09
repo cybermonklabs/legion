@@ -66,8 +66,9 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
-	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady).
-	// Two writers keep it, both started here, among the loops, and stopping with ctx as they do.
+	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady)
+	// and the indexes are built (api's searchIndexesReady, below). Two writers keep it, both
+	// started here, among the loops, and stopping with ctx as they do.
 	//
 	// The worker runs in every process with no lease: every second it drains the queue the
 	// triggers fill inside each person's write, at once again while a batch is full, and each of
@@ -81,6 +82,11 @@ func (startup *startupState) startStoreLoops() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	// The search indexes the boot left to the background, where search_items was too large to
+	// build them before serving (buildSearchIndexesAtBoot): the task takes no lease, since the
+	// build's own advisory key keeps a second process from building beside it, and it tries again
+	// every minute until every index is built, by this process or another, and then stops.
+	startup.startSearchIndexBuild()
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no

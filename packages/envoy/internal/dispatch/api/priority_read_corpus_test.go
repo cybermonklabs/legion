@@ -162,6 +162,10 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the corpus's template: %w", err)
 	}
+	// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
+	}
 	at := time.Now().UTC().Add(-62 * 24 * time.Hour).Truncate(time.Second)
 	projectRows := make([][]any, 0, len(readCorpusProjects)+len(readCorpusEmptyProjects))
 	issueRows := make([][]any, 0, len(readCorpusProjects))

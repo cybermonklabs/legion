@@ -202,6 +202,15 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("migrate database: %w", err)
 		}
 	}
+	// The search indexes, as a server's boot builds them after its migrations on a table this
+	// small (store.BuildSearchIndexes): the database is empty (refuseFilledDatabase), so the builds
+	// take about a second, and the seed's rows of search_items go into them as a server's own
+	// writes do. A server started on the seeded database then finds them built and serves a search
+	// of the present from its first request, where on the seeded table it would build them in the
+	// background first, for minutes.
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes: %w", err)
+	}
 	_, err = seed(ctx, database, s, out)
 	return err
 }

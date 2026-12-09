@@ -1952,10 +1952,10 @@ Run again, it starts or reuses the same `dispatch-pg` container, which runs its 
 pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded, whose `vector` and `pg_textsearch` extensions the migrations need.
 The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
 A migration creates each of the three extensions.
-`pg_textsearch` provides the BM25 index access method that search's keyword half will rank by.
-The indexes ship in a later release.
+`pg_textsearch` provides the BM25 index access method that search's keyword half ranks by.
 A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+No migration builds the search indexes: the boot builds them after its migrations (Database migrations, below).
 The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump that container's databases and restore them into a new container on the pinned image; it refuses a `dispatch-pg` whose server runs with `pg_textsearch.compress_segments` on the same way (Search, below, says why the setting is off).
 The database retains the migrated schema; tests only truncate rows they create.
 
@@ -2456,6 +2456,7 @@ What the two processes share, and what each keeps to itself:
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
+  the search index build takes no lease either, since it builds under a session advisory lock of its own, held on the builds' own connection (Database migrations, below);
   the comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
 - The parent status fix runs once per database, at boot, before the server listens.
@@ -3180,6 +3181,10 @@ A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass siz
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
 
+**The search index build** (`api.RunSearchIndexBuild`, Database migrations below) runs only where the boot found `search_items` past 64 MiB with a search index missing, and has none of the three shapes above.
+It takes no lease: each try takes the build's own session advisory lock on the connection its builds run on, and builds nothing where another session holds it.
+It tries again every minute until every index is valid, by this process or another, and then stops for good.
+
 **The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
 Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
 it fills the coverage counts where no fill has ended, then folds the writes' delta rows into them every 10 s, plus up to 1 s, and recounts them, each recount starting 11 minutes less `coverageRecountTimeout` after the one before started (with a jitter while that bound is under a minute), so a write the triggers missed is counted within 11 minutes.
@@ -3470,6 +3475,39 @@ After migrations succeed, Dispatch logs `dispatch: pg_textsearch` with the serve
 Either field is `none` if that version is absent.
 Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
 If the catalog read fails, Dispatch logs a warning and continues to start.
+
+**The search indexes are built after the migrations, not by one.**
+The ten indexes a search of the present reads on `search_items` (Search, below), the nine `bm25` indexes and the GIN index `search_items_search`, are a list in Go (`internal/dispatch/store/search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+Built by the migration runner they held the boot:
+at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
+And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
+`pg_cancel_backend` and `pg_terminate_backend` do not stop it, and a pod killed in mid-build leaves its backend building and holding its locks until the scan is over, when the backend aborts and leaves the index `INVALID`.
+
+After the migrations, a boot that finds every index valid builds nothing.
+Otherwise it reads `pg_total_relation_size('search_items')`.
+At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), which every test, development and browser-harness database is, it builds them before it serves, logging `dispatch: built the search indexes before serving`:
+1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
+Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
+A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
+
+`store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
+There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
+Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`):
+the runner's build settings, each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed or was killed.
+It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.
+The lock is held on the builds' own connection, so it outlives a process killed in mid-build:
+the killed process's backend goes on building and holding the lock, and every other process's try finds it held until that backend ends.
+The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
+Once the backend has ended, the next try drops the `INVALID` index it left and builds it again.
+The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
+A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
+
+While any of the ten is missing or not valid, a search of the present answers `503 SEARCH_ITEMS_NOT_FILLED`, saying the search indexes are still being built and to try again in a few minutes (`searchIndexesReady`, `api/search_bm25.go`), with `keywords_only` too, since its keyword lists read the `bm25` indexes; a search at a past time reads none of them and is not refused.
+Each process reads the catalog on each search of the present until it reads every index built, and then no more, since nothing drops one at run time.
+A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
+
+For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read the table as past the limit and `DISPATCH_TEST_SEARCH_INDEX_RETRY` shortens the task's minute, both only under `DISPATCH_TEST_HOOKS=1`.
+Open's template of `storetest` and the store package's own head template are built with the indexes, so every database a Go test clones from them holds them, and `dispatch-seed` builds them on its empty database before it seeds.
 
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
@@ -6612,10 +6650,10 @@ A query is not normalised and is limited to 1,000 characters.
 A query Postgres's query parser cannot hold, more than about 30 dashes before one word, is refused `400 INVALID_QUERY` (`searchQueryTooComplex`), since that parser holds at most 32 pending operators.
 A search of the present ranks its keyword half by BM25:
 a question of plain words matches an item that holds any of them, and BM25 gives a rare word more weight than a common one and an item that holds more of the words a higher score, so the item that holds all of them leads.
-The keyword candidates come from `bm25` indexes over `search_items`, each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults, one partial index a kind:
-the read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text` from that kind's index (`20261208133619_search_items_bm25_issue` to `20261208133623_search_items_bm25_message`), and the best of each issue's and document's `name` (`20261208133624_search_items_name_bm25_issue`, `20261208133625_search_items_name_bm25_document`).
+The keyword candidates come from `bm25` indexes over `search_items`, each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults, one partial index a kind, which the boot builds after its migrations (Database migrations, above):
+the read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text` from that kind's index (`search_items_bm25_issue` to `search_items_bm25_message`), and the best of each issue's and document's `name` (`search_items_name_bm25_issue`, `search_items_name_bm25_document`).
 One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row.
-Each kind's index scores on its own kind's statistics, so the read scores every candidate on the indexes over every kind's text and name (`20261208053703_search_items_bm25`, `20261208053705_search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` so that no scan can choose them.
+Each kind's index scores on its own kind's statistics, so the read scores every candidate on the indexes over every kind's text and name (`search_items_bm25`, `search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` so that no scan can choose them.
 The body list holds the candidates of the text scans by their text's score.
 The title list holds every candidate whose name holds every word of the question, by its name's score and then its text's, so a match in a title weighs more than one in a body, and among names that score alike (every spec document is named spec) the best text leads.
 It reads the question's words as `store.SearchNameWords` writes a name's, in lower case and apart at a dash, an underscore, a dot and any space, bound beside the question (`searchBM25ReadArguments`), so `SRCH-1042 controller` finds the name `srch 1042 controller`.
@@ -6633,7 +6671,7 @@ One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_t
 Postgres's reading ANDs the words beside an operator, so `alpha "beta gamma"` requires alpha as well as the phrase.
 A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them.
 The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
-The answer's `total` counts, through the GIN index on `search_items.search` (`20261208053704_search_items_search`) and up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, or, where it ranks by no word (`the -ferry`), those that meet its conditions.
+The answer's `total` counts, through the GIN index on `search_items.search` (`search_items_search`) and up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, or, where it ranks by no word (`the -ferry`), those that meet its conditions.
 A question with neither counts no item.
 The total adds the hits that count leaves out and that the fused lists hold before the page is cut, so they are reachable:
 an issue named by key alone, and a hit the meaning list alone found.
@@ -6714,7 +6752,7 @@ The name is an issue's key and title, joined by `store.SearchNameOfIssue`, or a 
 It holds no issue status, no `updated_at` and nothing of who may see an item, so a change of either writes nothing to it.
 No person's write writes it: the triggers of migration `20261201082432` write at most one row of `search_items_queue` inside the write (none for a message on no issue, which no arm searches), and the worker writes the item's row from the live tables within a second or two (Background loops, above).
 The fill writes the rows of the items stored before those triggers, once, and records itself done in `search_items_fill`; a database with no searchable item at `20261201082431` reads done from the migration.
-A search of the present reads the table through its bm25 and GIN indexes, and refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done (`searchItemsReady`).
+A search of the present reads the table through its bm25 and GIN indexes, and refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done (`searchItemsReady`) and while any of those indexes is still being built (`searchIndexesReady`, Database migrations, above).
 It refuses the same way, and logs an error, while the fill's row in `search_items_fill` is missing, since nothing then says whether the table holds every item; inserting the row again with `done` false makes the next boot's fill write every item's row.
 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:

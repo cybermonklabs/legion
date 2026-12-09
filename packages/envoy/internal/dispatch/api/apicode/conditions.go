@@ -545,8 +545,9 @@ var (
 	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
-	// SearchItemsUnfilled is a search of the present asked while the fill of search_items, the
-	// table it reads, has not finished.
+	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
+	// reads, is not ready to read: its fill has not finished, or its search indexes are still
+	// being built.
 	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}

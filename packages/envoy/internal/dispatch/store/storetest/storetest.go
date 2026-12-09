@@ -120,11 +120,24 @@ func Open(t testing.TB) *store.Store {
 }
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
-// embedded set (store.Migrations), and then runs each of templateSteps on it, in order: a build of
-// Open's template (migrateWith). It closes its pool before it returns, so the build is left with
-// no connection.
+// embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), and
+// then builds the search indexes (store.Store.BuildSearchIndexes), as a boot does after its
+// migrations on a table this small: a build of Open's template. So every clone of it, and every
+// Filled and Built copy, holds them, and a search of the present reads them as on a booted server;
+// templateForm names their statements. The templates of a database history (migrateWith's other
+// callers) hold none, as a boot of that history left them, and the later Migrate a test runs over
+// one builds none either. It closes its pool before it returns, so the build is left with no
+// connection.
 func migrateWithThisTree(databaseURL string) error {
-	return migrateWith(databaseURL, store.Migrations())
+	if err := migrateWith(databaseURL, store.Migrations()); err != nil {
+		return err
+	}
+	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
+			return fmt.Errorf("build the search indexes on the template: %w", err)
+		}
+		return nil
+	})
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a

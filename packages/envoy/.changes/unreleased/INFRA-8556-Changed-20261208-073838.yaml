@@ -2,11 +2,12 @@ kind: Changed
 body: |-
   Search of the present ranks its keyword half by BM25 (pg_textsearch), so a common word no longer
   takes a search past its 15 s bound. One partial bm25 index a kind over `search_items`
-  (`20261208133619` to `20261208133623`) answers each asked kind's best 100 matches of its text,
-  and one a kind over issues' and documents' names (`20261208133624`, `20261208133625`) the title
-  list's, so a kind few of a common word's matches belong to keeps its own best matches. Each list
-  orders its candidates across kinds by their scores on the index over every item's text or name
-  (`20261208053703_search_items_bm25`, `20261208053705_search_items_name_bm25`), so scores compare
+  (`search_items_bm25_issue` to `search_items_bm25_message`) answers each asked kind's best 100
+  matches of its text, and one a kind over issues' and documents' names
+  (`search_items_name_bm25_issue`, `search_items_name_bm25_document`) the title list's, so a kind
+  few of a common word's matches belong to keeps its own best matches. Each list orders its
+  candidates across kinds by their scores on the index over every item's text or name
+  (`search_items_bm25`, `search_items_name_bm25`), so scores compare
   across kinds; the title list reads the query's words apart at a dash, an underscore and a dot, as
   names are written. A query of plain words matches an item holding any of them, and a word Postgres
   reads as a phrase of its parts alone (`search_items`, `well-known`, `INFRA-8556`) is a plain word.
@@ -23,13 +24,13 @@ body: |-
   the items that meet its conditions, and adds the reachable hits that count leaves out (an issue
   named by key, a meaning hit), so it may exceed 1,000; `total_capped` says the count stopped at its
   cap. A search of the present answers `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of
-  `search_items` has finished, and while that fill's record is missing. A search at a past time
-  keeps its statements, and its count has no cap. On 74,500 items of
-  1,500 words each, `Spec Legion` in one project took 1.8 s to 2.0 s with a cold cache before and
-  about 0.8 s after, and about 0.2 s warm. A search that finds all four of the process's
-  meaning-search slots held no longer fails at once with `503 SEARCH_BUSY`. It waits in line up to
-  2 s for a slot, first come first served, and searches by meaning if one comes free. If none does,
-  it searches by keywords alone, calls no embedder, and answers its hits marked
+  `search_items` has finished, while that fill's record is missing, and while the search indexes
+  are still being built. A search at a past time keeps its statements, and its count has no cap.
+  On 74,500 items of 1,500 words each, `Spec Legion` in one project took 1.8 s to 2.0 s with a cold
+  cache before and about 0.8 s after, and about 0.2 s warm. A search that finds all four of the
+  process's meaning-search slots held no longer fails at once with `503 SEARCH_BUSY`. It waits in
+  line up to 2 s for a slot, first come first served, and searches by meaning if one comes free.
+  If none does, it searches by keywords alone, calls no embedder, and answers its hits marked
   `degraded: meaning_busy`; where that keyword search finds nothing it still answers
   `503 SEARCH_BUSY` with `Retry-After: 1`, since its meaning half never ran and an empty page would
   read as "nothing matches". Its request line and record name the shape `keyword-busy`, its record
@@ -41,6 +42,20 @@ body: |-
   that name): pg_textsearch 1.5.1 cannot read a compressed posting block near the end of a
   segment, and every search that reads such an index then fails with `XX000 Invalid logical page`
   until a `REINDEX` (timescale/pg_textsearch#584, fixed in 1.6.0).
+
+  No migration builds the ten search indexes (the nine bm25 indexes and the GIN index
+  `search_items_search`): at production's volume, 3.84 GB of text in 696,000 rows, their builds
+  through the migration runner took 18 min 22 s, past the 10 minutes the rollout waits, and
+  pg_textsearch 1.5.1 builds a bm25 index under one lock it holds for the whole scan, so neither
+  `pg_cancel_backend` nor `pg_terminate_backend` stops a build once it scans. Dispatch builds them
+  after its migrations instead (`store.BuildSearchIndexes`), one at a time, concurrently, with the
+  runner's build settings, under a session advisory lock of their own on the builds' connection:
+  before it serves where `search_items` is at most 64 MiB (`pg_total_relation_size`), which holds
+  every test, development and browser-harness database, and otherwise in a background task once
+  it serves, which tries again each minute while another session holds the lock and stops once all
+  ten are valid. A pod killed in mid-build leaves its backend building and holding the lock, so the
+  next process waits for that backend to end, then drops the INVALID index it left and builds it
+  again.
 time: 2026-12-08T07:38:38Z
 custom:
     Issue: INFRA-8556

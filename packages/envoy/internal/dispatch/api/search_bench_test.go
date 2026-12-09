@@ -72,6 +72,11 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate corpus database: %v", err)
 	}
+	// A search of the present reads the search indexes, which a boot builds after its migrations
+	// (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes on the corpus database: %v", err)
+	}
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{

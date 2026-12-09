@@ -126,7 +126,7 @@ func MigrateUpgradedFromMain8684184e(databaseURL string) error {
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate upgraded database to head: %w", err)
 	}
-	return nil
+	return buildSearchIndexes(ctx, database)
 }
 
 // MigrateUpgradedFromMain8e961beb applies this build's files between main 8e961beb's two verbatim
@@ -175,6 +175,15 @@ func MigrateUpgradedFromMain8e961beb(databaseURL string) error {
 	}
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate upgraded database to head: %w", err)
+	}
+	return buildSearchIndexes(ctx, database)
+}
+
+// buildSearchIndexes builds the search indexes on a database just migrated to head, as a boot of
+// head does after its migrations on a table this small (store.BuildSearchIndexes).
+func buildSearchIndexes(ctx context.Context, database *store.Store) error {
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the upgraded database: %w", err)
 	}
 	return nil
 }
