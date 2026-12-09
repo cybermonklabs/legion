@@ -70,7 +70,7 @@ type backlinkReportRow struct {
 }
 
 // backlinkReportRows is every report row of definition by process, read through q, oldest first.
-func backlinkReportRows(t *testing.T, q Queryer, definition, process string) []backlinkReportRow {
+func backlinkReportRows(t *testing.T, q store.Queryer, definition, process string) []backlinkReportRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select reported_at, worker_age_ms, query_age_ms, issue_marks, marks_untaken from backlink_count_reports
@@ -214,7 +214,7 @@ func requireReportCounts(t *testing.T, row backlinkReportRow, issueMarks, untake
 }
 
 // backlinkMarkAt is the at of raw mark id, read through q.
-func backlinkMarkAt(t *testing.T, q Queryer, id int64) time.Time {
+func backlinkMarkAt(t *testing.T, q store.Queryer, id int64) time.Time {
 	t.Helper()
 	var at time.Time
 	if err := q.QueryRow(context.Background(), `select at from backlink_marks where id = $1`, id).Scan(&at); err != nil {

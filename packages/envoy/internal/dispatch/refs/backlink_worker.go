@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The worker of the issue's backlink count kept in the background. Each write of what the count
@@ -106,7 +107,7 @@ var ErrBacklinkCatalogMoved = errors.New("the catalog no longer reads as the bac
 // BacklinkPool is the part of the Dispatch connection pool the worker uses: statements of its own,
 // and the transactions of its passes.
 type BacklinkPool interface {
-	Queryer
+	store.Queryer
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }

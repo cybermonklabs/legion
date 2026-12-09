@@ -28,7 +28,7 @@ import (
 // definition, by table: its row of backlink_count_definitions, and its rows of each table of the
 // count with a definition_id column (its stored counts, its issue marks, its queue of raw marks and
 // its report rows), each such table found in the catalog.
-func definitionRows(t *testing.T, q Queryer, definition string) map[string]int {
+func definitionRows(t *testing.T, q store.Queryer, definition string) map[string]int {
 	t.Helper()
 	ctx := context.Background()
 	tables, err := q.Query(ctx, `
@@ -64,7 +64,7 @@ func definitionRows(t *testing.T, q Queryer, definition string) map[string]int {
 // read through q: its rows of each table whose name begins backlink_mark_ and that has both a
 // definition_id and a mark_id column, its queue of the raw marks it has not taken, each such table
 // found in the catalog.
-func definitionMarkRows(t *testing.T, q Queryer, definition string, mark int64) int {
+func definitionMarkRows(t *testing.T, q store.Queryer, definition string, mark int64) int {
 	t.Helper()
 	ctx := context.Background()
 	tables, err := q.Query(ctx, `

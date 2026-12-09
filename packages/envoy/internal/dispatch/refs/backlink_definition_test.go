@@ -50,7 +50,7 @@ func cloneBacklinkBuild(build *backlinkBuild) *backlinkBuild {
 }
 
 // backlinkDefinitionIn is build's definition over the catalog q reads.
-func backlinkDefinitionIn(t *testing.T, q Queryer, build *backlinkBuild) BacklinkDefinition {
+func backlinkDefinitionIn(t *testing.T, q store.Queryer, build *backlinkBuild) BacklinkDefinition {
 	t.Helper()
 	catalog, err := readBacklinkCatalog(context.Background(), q, build, "")
 	if err != nil {
@@ -66,7 +66,7 @@ func backlinkDefinitionIn(t *testing.T, q Queryer, build *backlinkBuild) Backlin
 // changedFunctionDefinition is signature's definition as pg_get_functiondef renders it through q,
 // with a comment line naming marker at the start of its body: the statement of a migration that
 // replaces the function with one that answers alike and whose definition differs.
-func changedFunctionDefinition(t *testing.T, q Queryer, signature, marker string) string {
+func changedFunctionDefinition(t *testing.T, q store.Queryer, signature, marker string) string {
 	t.Helper()
 	var definition string
 	if err := q.QueryRow(context.Background(), `select pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.' || $1))`, signature).Scan(&definition); err != nil {
@@ -81,7 +81,7 @@ func changedFunctionDefinition(t *testing.T, q Queryer, signature, marker string
 
 // installedDefinitionMD5 is the md5 of the installed definition of the function signature,
 // through q, as the catalog read compares it.
-func installedDefinitionMD5(t *testing.T, q Queryer, signature string) string {
+func installedDefinitionMD5(t *testing.T, q store.Queryer, signature string) string {
 	t.Helper()
 	var sum string
 	if err := q.QueryRow(context.Background(), `select pg_catalog.md5(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.' || $1)))`, signature).Scan(&sum); err != nil {
@@ -780,7 +780,7 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 
 // registeredCatalogRows reads the persisted G2 stamp and the definition row's version. The
 // version lets an unchanged tick prove that it writes no row.
-func registeredCatalogRows(t *testing.T, q Queryer, definition string) (stamp, version string) {
+func registeredCatalogRows(t *testing.T, q store.Queryer, definition string) (stamp, version string) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select catalog_rows, xmin::text from backlink_count_definitions where id = $1

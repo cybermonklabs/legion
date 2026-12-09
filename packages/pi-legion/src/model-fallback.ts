@@ -19,8 +19,9 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * Oh My Pi's router chooses the route each run of the session serves on, and keeps every cooldown
  * (LINUX-2309's member): when a model fails a turn, the turn goes on in the same session on the
  * next model of the chain that is not cooling, the failed model cools for a fixed time, and the
- * first run after that cooldown ends serves on the session's own model again
- * (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98). Oh My Pi does not classify
+ * first turn after that cooldown ends serves on the session's own model again: the run on the
+ * fallback ends before that turn's request, as one the host goes on from, and the task goes on in
+ * a new run on the session's own model (`#returnToRequestedModel`). Oh My Pi does not classify
  * one failure: a content filter that ends a reply after the model sent text. A reply that holds
  * shown text cannot be sent again, so Oh My Pi ends the turn there and cools nothing
  * (`#hasReplayUnsafeOutput`, `session/turn-recovery.ts`). A refusal Oh My Pi does read goes on in

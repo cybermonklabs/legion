@@ -495,7 +495,7 @@ func TestTheProjectCreateRouteNamesItsDefaultAssigneeFieldAndRefusal(t *testing.
 }
 
 // The Inbox route's description states the rule the person a question reaches is resolved by —
-// the person it was handed to, then the issue's assignee, then the project's default assignee —
+// the explicit recipient, then the issue's assignee, then the project's default assignee —
 // and that the read filters by no caller unless it asks for the caller's own (R10.1 of
 // dispatch://INFRA-2946/spec), at GET /api/v1/inbox and at GET /api/v2/asks alike; the /api/v1
 // descriptions of the default assignee's create, list and write state their side of the rule; and
@@ -510,9 +510,11 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 	}
 	for _, want := range []struct{ route, says string }{
 		// The steps, in the order the read resolves them.
+		{"GET /api/v1/inbox", "named at creation"},
 		{"GET /api/v1/inbox", "handed to"},
 		{"GET /api/v1/inbox", "the issue's assignee"},
 		{"GET /api/v1/inbox", "the project's default assignee"},
+		{"GET /api/v2/asks", "named at creation"},
 		{"GET /api/v2/asks", "handed to"},
 		{"GET /api/v2/asks", "the issue's assignee"},
 		{"GET /api/v2/asks", "the project's default assignee"},
@@ -540,10 +542,12 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 		{"PUT /api/v1/projects/{key}/default-assignee", "null to clear"},
 		// Every project names a default, so the list leaves none out.
 		{"GET /api/v1/settings/project-default-assignees", "that names a default assignee"},
-		// The create chain's last step always lands, so it carries no qualification.
+		// The default create chain's last step lands unless unassigned was requested.
 		{"POST /api/v1/issues", "still names a person who has signed in"},
 		// The inbox resolves steps and stops at none of them.
 		{"GET /api/v1/inbox", "until somebody hands it on"},
+		{"GET /api/v1/inbox", "the person it was handed to"},
+		{"GET /api/v2/asks", "the person it was handed to"},
 		// Neither read lists only the asks waiting on the caller unless it is asked to.
 		{"GET /api/v1/inbox", "waiting on the caller"},
 		{"GET /api/v2/asks", "waiting on the caller"},
@@ -855,10 +859,9 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
 // below names with its reason, names the `person` scope now, and no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. The one exception is
-// `PATCH /api/v1/comments/{id}`, which names no scope since INFRA-1523: an agent's comment has an
-// author of kind session, so a person scope would shut every author of one out of its own edit, and
-// the route holds the caller to that author instead (editComment).
+// declarations alone with nothing mounted. Comment edits are not restricted to a person scope:
+// an agent's comment has an author of kind session, so that scope would shut its own author out.
+// The legacy PATCH routes and PUT /api/v2/comments/{id}/body instead hold the caller to the author.
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
@@ -976,5 +979,25 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	}
 	if scoped != len(browserOnly) {
 		t.Errorf("%d routes declare OAuth scopes, want exactly the %d above", scoped, len(browserOnly))
+	}
+	wantUnscoped := map[string]bool{
+		"PUT /api/v2/comments/{id}/body": false,
+		"GET /api/v2/issues/{key}/map":   false,
+		"GET /api/v1/people":             false,
+	}
+	for _, route := range (&server{}).routes() {
+		name := route.Method + " " + route.Pattern
+		if _, wanted := wantUnscoped[name]; !wanted {
+			continue
+		}
+		wantUnscoped[name] = true
+		if route.Auth != authAny || len(route.OAuthScopes) != 0 {
+			t.Errorf("%s has auth %q and scopes %v, want authenticated callers without a person-only scope", name, route.Auth, route.OAuthScopes)
+		}
+	}
+	for name, found := range wantUnscoped {
+		if !found {
+			t.Errorf("%s is not mounted", name)
+		}
 	}
 }

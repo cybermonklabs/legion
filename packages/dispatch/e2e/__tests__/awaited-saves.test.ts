@@ -102,43 +102,53 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
     },
 
   // Asks: answer, decline, clarify, reply, hand on, followers
-  "features/ask-body/ask-writes.ts#answerAsk|api.answerAsk|POST /api/v1/asks/{id}/answer|<dynamic>":
+  "features/inbox/useAskAnswerForm.ts#useAskAnswerForm|api.answerAsk|POST /api/v1/asks/{id}/answer|<dynamic>":
     {
       countChanging: true,
       reason: "Answering an ask indexes citations in the answer into refs and ask_block_refs.",
       rowId: "answer-decline-clarify-ask",
     },
-  "features/ask-body/ask-writes.ts#declineAsk|api.declineAsk|POST /api/v1/asks/{id}/decline|<dynamic>":
+  "features/ask-body/DeclineControl.tsx#DeclineControl|request|POST /api/v1/asks/{id}/decline|<dynamic>":
     {
       countChanging: true,
       reason:
         "Declining an ask with a note indexes citations in the note into refs and ask blocks.",
       rowId: "answer-decline-clarify-ask",
     },
-  "features/ask-body/ask-writes.ts#createReply|api.createComment|POST /api/v1/issues/{key}/comments|<dynamic>":
+  "features/inbox/useAskAnswerForm.ts#useAskAnswerForm|request|POST /api/v1/asks/{id}/answer|<dynamic>":
     {
       countChanging: true,
-      reason: "Replying on an ask thread creates a comment that can cite an issue.",
-      rowId: "post-citing-item",
+      reason: "The answer request indexes citations in the answer into refs and ask_block_refs.",
+      rowId: "answer-decline-clarify-ask",
     },
-  "features/inbox/AskThread.tsx#createReply|api.createComment|POST /api/v1/issues/{key}/comments|<dynamic>":
-    {
-      countChanging: true,
-      reason: "Replying to an issue ask creates a comment whose body can cite an issue.",
-      rowId: "post-citing-item",
-    },
-  "features/inbox/ask-comment.ts#postAskComment|api.createArtifactComment|POST /api/v1/artifacts/{id}/comments|<dynamic>":
+  "features/inbox/AskThread.tsx#AskReplyComposer|request|builder:askCommentRequest|<dynamic>": {
+    countChanging: true,
+    reason: "Replying to an issue ask creates a comment whose body can cite an issue.",
+    rowId: "post-citing-item",
+  },
+  "features/inbox/ask-comment.ts#askCommentRequest|request|POST /api/v1/artifacts/{id}/comments|<dynamic>":
     {
       countChanging: true,
       reason:
         "Ask back on an open document ask and Reply on an answered one post a comment on the ask's document whose body can cite an issue.",
       rowId: "answer-decline-clarify-ask",
     },
-  "features/inbox/useAskHandOn.ts#handOnWrite|api.handAskTo|PUT /api/v1/asks/{id}/asked-of|<none>":
+  "features/inbox/ask-comment.ts#askCommentRequest|request|POST /api/v1/issues/{key}/comments|<dynamic>":
     {
-      countChanging: false,
-      reason: "Reassigning an ask's asked_of writes no relation read by the backlink count.",
+      countChanging: true,
+      reason: "Ask back and Reply on an issue ask post a comment whose body can cite an issue.",
+      rowId: "answer-decline-clarify-ask",
     },
+  "features/inbox/useAskAnswerForm.ts#useAskAnswerForm|request|builder:askCommentRequest|<dynamic>":
+    {
+      countChanging: true,
+      reason: "Clarifying an ask posts a comment whose body can cite an issue.",
+      rowId: "answer-decline-clarify-ask",
+    },
+  "features/inbox/useAskHandOn.ts#handOnWrite|request|PUT /api/v1/asks/{id}/asked-of|<none>": {
+    countChanging: false,
+    reason: "Reassigning an ask's asked_of writes no relation read by the backlink count.",
+  },
   "features/inbox/AskRecipients.tsx#removeAskFollower|api.removeAskFollower|DELETE /api/v1/asks/{id}/followers/{session_id}|<none>":
     {
       countChanging: false,
@@ -169,12 +179,6 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       countChanging: false,
       reason: "Delivering a message to a session writes deliveries, not any counted relation.",
     },
-  "features/conversation/ConversationTab.tsx#CommentTurn|api.editComment|PATCH /api/v1/comments/{id}|body,<dynamic>":
-    {
-      countChanging: true,
-      reason: "Editing a comment reindexes its citations in refs and comment_block_refs.",
-      rowId: "edit-comment-citation",
-    },
   "features/conversation/ConversationTab.tsx#CommentTurn|api.createCommentDelivery|POST /api/v1/comments/{id}/deliveries|<none>":
     {
       countChanging: false,
@@ -191,12 +195,23 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       reason:
         "Updating the viewer's read cursor writes user_issue_state, not any counted relation.",
     },
-  "features/conversation/send-request.ts#saveCommentEdit|api.editComment|PATCH /api/v1/comments/{id}|body,<dynamic>":
+  "features/conversation/send-request.ts#commentEditRequest|request|PUT /api/v2/comments/{id}/body|<dynamic>":
     {
       countChanging: true,
       reason: "Saving an edited comment reindexes its citations in refs and comment_block_refs.",
       rowId: "edit-comment-citation",
     },
+  "features/conversation/send-request.ts#sendAttempt|request|builder:commentEditRequest|<dynamic>":
+    {
+      countChanging: true,
+      reason: "An edited send builds the guarded comment-body request from its press.",
+      rowId: "edit-comment-citation",
+    },
+  "features/conversation/held-sends.ts#send|request|builder:commentEditRequest|<dynamic>": {
+    countChanging: true,
+    reason: "A held edited send builds the same guarded comment-body request from its saved draft.",
+    rowId: "edit-comment-citation",
+  },
   "features/conversation/send-request.ts#attempt|api.createAsk|POST /api/v1/issues/{key}/asks|<dynamic>":
     {
       countChanging: true,
@@ -249,7 +264,7 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       countChanging: false,
       reason: "Keep writes no relation of the backlink count (explicitly left out in section 6).",
     },
-  "features/decision-card/useDecisionWrites.ts#useDecisionWrites|api.createComment|POST /api/v1/issues/{key}/comments|<dynamic>":
+  "features/decision-card/change-anchor.ts#changeWrite|request|POST /api/v1/issues/{key}/comments|<dynamic>":
     {
       countChanging: true,
       reason: "Changing a decision by comment posts a comment that can cite an issue.",
@@ -260,13 +275,7 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       countChanging: false,
       reason: "Keep writes no relation of the backlink count (explicitly left out in section 6).",
     },
-  "features/issue-page/DecisionActions.tsx#ChangeComposer|api.createComment|POST /api/v1/issues/{key}/comments|<dynamic>":
-    {
-      countChanging: true,
-      reason: "Changing a decision on the new page posts a comment that can cite an issue.",
-      rowId: "change-decision-by-comment",
-    },
-  "features/doc/ApprovalChip.tsx#ApprovalChip|api.createArtifactReview|POST /api/v1/artifacts/{id}/reviews|<dynamic>":
+  "features/doc/ApprovalChip.tsx#ApprovalChip|request|POST /api/v1/artifacts/{id}/reviews|<dynamic>":
     {
       countChanging: true,
       reason:
@@ -450,12 +459,6 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       countChanging: false,
       reason: "Resolving a comment updates comment state only; writes no counted relation.",
     },
-  "features/margin/useMarginItems.ts#useMarginItems|api.editComment|PATCH /api/v1/comments/{id}|body,<dynamic>":
-    {
-      countChanging: true,
-      reason: "Editing a margin comment reindexes its citations in refs and comment_block_refs.",
-      rowId: "edit-comment-citation",
-    },
 
   // Architecture source settings (imported by architecture views reachable from issue pages)
   "features/settings/ArchitectureSourcesSection.tsx#ArchitectureSourcesSection|api.putArchitectureSource|PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}|branch":
@@ -475,6 +478,36 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
     },
 
   // Generic transport/queue wrappers (execute WriteRequest objects built at classified sites above)
+  "features/conversation/send-request.ts#editAttempt|api.saveCommentBody|<WriteRequest>|<none>": {
+    countChanging: false,
+    reason:
+      "Sends the guarded request already classified at commentEditRequest without changing it.",
+  },
+  "features/inbox/outstanding-answers.ts#outstandingAnswerWrite|request|builder:surfaceOf(press).request|<dynamic>":
+    {
+      countChanging: false,
+      reason:
+        "Forwards the press surface's request builder, classified at the answer, decline or reply.",
+    },
+  "features/inbox/outstanding-answers.ts#outstandingAnswerWrite|api.send|<WriteRequest>|<none>": {
+    countChanging: false,
+    reason: "Transports the press surface's already classified request without changing its body.",
+  },
+  "features/inbox/outstanding-answers.ts#outstandingAnswerWrite|request|builder:surface.request|<dynamic>":
+    {
+      countChanging: false,
+      reason:
+        "Builds the same surface request for transport; its payload builder is classified above.",
+    },
+  "features/inbox/outstanding-answers.ts#useOutstandingAnswerWrites|request|builder:made.get(entry.press)?.current.request|<dynamic>":
+    {
+      countChanging: false,
+      reason: "Reads a kept press's request method to draw its state; it sends no request.",
+    },
+  "features/writes/useKeyedWrite.ts#useSubjectWrites|request|builder:writes.requestOf|<dynamic>": {
+    countChanging: false,
+    reason: "Looks up a kept request to draw pending or refused state; it sends no request.",
+  },
   "features/conversation/held-sends.ts#<top-level>|api.send|<WriteRequest>|<none>": {
     countChanging: false,
     reason: "Transport wrapper that replays a WriteRequest already classified at its builder site.",
@@ -704,6 +737,38 @@ function analyzeClient(program: ts.Program): {
           });
         }
       }
+      if (ts.isReturnStatement(node) && node.expression !== undefined) {
+        const returned = unwrapExpr(node.expression);
+        if (ts.isObjectLiteralExpression(returned)) {
+          let method: string | undefined;
+          let path: string | undefined;
+          let bodyParamIndex: number | undefined;
+          for (const property of returned.properties) {
+            if (!ts.isPropertyAssignment(property) || !ts.isIdentifier(property.name)) continue;
+            if (property.name.text === "method") method = stringLiteralText(property.initializer);
+            if (property.name.text === "body") {
+              bodyParamIndex = paramIndexForIdentifier(stmt.parameters, property.initializer);
+            }
+            if (property.name.text === "path") {
+              const value = unwrapExpr(property.initializer);
+              path = stringLiteralText(value);
+              if (
+                ts.isCallExpression(value) &&
+                ts.isIdentifier(value.expression) &&
+                value.expression.text === "routeUrl"
+              ) {
+                path = routePatternText(checker, value.arguments[0]);
+              }
+            }
+          }
+          if (method !== undefined && path !== undefined) {
+            clientBuilders.set(fnName, {
+              bodyParamIndex,
+              route: `${method.toUpperCase()} ${path}`,
+            });
+          }
+        }
+      }
       ts.forEachChild(node, visitBuilder);
     };
     visitBuilder(stmt.body);
@@ -761,6 +826,11 @@ function analyzeClient(program: ts.Program): {
                   if (idx !== undefined) bodyParamIndex = idx;
                 }
               }
+            } else if (
+              firstArg !== undefined &&
+              isWriteRequestType(checker.getTypeAtLocation(firstArg))
+            ) {
+              routes.push("<WriteRequest>");
             }
           } else if (helper === "json" || helper === "exchange") {
             const pathArg = routePatternText(checker, node.arguments[0]);

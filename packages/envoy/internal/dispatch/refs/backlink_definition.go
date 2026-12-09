@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -281,7 +282,7 @@ var backlinkCatalogSQL = `
 
 // readBacklinkCatalog reads what the catalog says of build through q, and definition's stored
 // stamp if it is registered. It writes nothing.
-func readBacklinkCatalog(ctx context.Context, q Queryer, build *backlinkBuild, definition string) (backlinkCatalog, error) {
+func readBacklinkCatalog(ctx context.Context, q store.Queryer, build *backlinkBuild, definition string) (backlinkCatalog, error) {
 	var catalog backlinkCatalog
 	var views, functions []string
 	if err := q.QueryRow(ctx, backlinkCatalogSQL, build.relations, build.views, build.functions, definition).

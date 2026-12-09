@@ -31,7 +31,7 @@ import (
 
 // wantBacklinkParts is every part issue's stored count must hold now, read through q from the
 // oracle (refstest.WantBacklinkParts).
-func wantBacklinkParts(t *testing.T, q Queryer, issue string) map[string]int {
+func wantBacklinkParts(t *testing.T, q store.Queryer, issue string) map[string]int {
 	t.Helper()
 	return refstest.WantBacklinkParts(t, q, issue)
 }
@@ -98,23 +98,23 @@ func TestSweep(t *testing.T) {
 	for _, c := range []struct {
 		name, issue string
 		// part is the reader whose part differs, nobody for the first part.
-		part  func(t *testing.T, q Queryer) string
+		part  func(t *testing.T, q store.Queryer) string
 		write func(t *testing.T, seed markSeed) func(tx pgx.Tx)
 	}{
-		{"lost-public-mark", "ACME-4", func(*testing.T, Queryer) string { return "" }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
+		{"lost-public-mark", "ACME-4", func(*testing.T, store.Queryer) string { return "" }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
 			return func(tx pgx.Tx) {
 				execFixture(t, tx, "cite ACME-4 from the seed's comment", `
 					insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')
 				`, seed.comment)
 			}
 		}},
-		{"lost-author-mark", "ACME-2", func(t *testing.T, q Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
+		{"lost-author-mark", "ACME-2", func(t *testing.T, q store.Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
 			return aliceBlock(seed, "b2", "ACME-2")
 		}},
-		{"missing-part", "ACME-4", func(t *testing.T, q Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
+		{"missing-part", "ACME-4", func(t *testing.T, q store.Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
 			return aliceBlock(seed, "b2", "ACME-4")
 		}},
-		{"extra-part", "ACME-2", func(t *testing.T, q Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
+		{"extra-part", "ACME-2", func(t *testing.T, q store.Queryer) string { return backlinkPartOf(t, q, backlinkAlice) }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
 			return func(tx pgx.Tx) {
 				tables, err := ItemComment.tables()
 				if err != nil {
@@ -188,7 +188,7 @@ func (r backlinkSweepRecord) equal(other backlinkSweepRecord) bool {
 }
 
 // readBacklinkSweepRecord is definition's sweep record, read through q.
-func readBacklinkSweepRecord(t *testing.T, q Queryer, definition string) backlinkSweepRecord {
+func readBacklinkSweepRecord(t *testing.T, q store.Queryer, definition string) backlinkSweepRecord {
 	t.Helper()
 	var record backlinkSweepRecord
 	var firstStarted, firstEnded, lastStarted, lastEnded *time.Time
@@ -406,7 +406,7 @@ func startBacklinkSweep(t *testing.T, database *store.Store, identity *BacklinkI
 
 // backlinkSweepServedDays is the start of each day duty_passes holds the sweep's lease served, read
 // through q.
-func backlinkSweepServedDays(t *testing.T, q Queryer) []time.Time {
+func backlinkSweepServedDays(t *testing.T, q store.Queryer) []time.Time {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select boundary from duty_passes where lease = $1`,
 		fmt.Sprintf("%s/%d", BacklinkSweepLease, BacklinkSweepPeriod.Nanoseconds()))

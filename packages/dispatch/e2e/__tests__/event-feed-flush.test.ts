@@ -406,7 +406,7 @@ describe("resolveLastAnswerAtMs", () => {
   });
 
   test("returns max Node-side finish time among requests answering at or after flush", () => {
-    const write = fakeRequest("http://dispatch.test/api/v1/issues/A-1/comments", "POST");
+    const write = fakeRequest("http://dispatch.test/api/v2/comments/comment-1/body", "PUT");
     const read1 = fakeRequest("http://dispatch.test/api/v1/issues/A-1");
     const read2 = fakeRequest("http://dispatch.test/api/v1/issues/A-1/comments");
     const result = resolveLastAnswerAtMs({
@@ -459,7 +459,7 @@ describe("browser watcher init script", () => {
           flushTimer = h.setTimeout(() => {
             flushTimer = undefined;
             void h.fetch("/api/v1/issues/SHAPEA-1?referenced_by_count=stored_or_live");
-            void h.fetch("/api/v1/issues/SHAPEA-1/comments");
+            void h.fetch("/api/v2/comments/comment-1/body");
             void h.fetch("/assets/ignored.js");
           }, 100);
         }

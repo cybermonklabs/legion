@@ -136,7 +136,9 @@ func TestEveryWriterGroupKeepsQ(t *testing.T) {
 		comment := createThreadComment(t, rig.handler, rig.host, map[string]any{"body": "Waiting on dispatch://" + rig.other + "."}, "alice")
 		rig.settle(t)
 		before := rig.q(t, rig.hub, backlinkWriterNobody)
-		requireEdit(t, "edit the comment", editCommentAs(t, rig.handler, comment.ID, "Waiting on dispatch://"+rig.hub+".", nil, nil))
+		_, etag := commentBodyRead(t, rig.handler, comment.ID)
+		requireEdit(t, "edit the comment at its ETag", putCommentBody(t, rig.handler, comment.ID, []string{etag},
+			map[string]any{"body": "Waiting on dispatch://" + rig.hub + "."}))
 		rig.requireKept(t, rig.hub, backlinkWriterNobody, before)
 	})
 	t.Run("D3-edit-message", func(t *testing.T) {

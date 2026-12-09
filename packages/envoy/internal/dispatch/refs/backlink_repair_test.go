@@ -59,7 +59,7 @@ func commitWithTriggersOff(t *testing.T, database *store.Store, write func(tx pg
 
 // everyIssueAndStoredKey is every key of issues and every issue_key any definition stores a part
 // of, read through q, in byte order: what a mark of every issue names.
-func everyIssueAndStoredKey(t *testing.T, q Queryer) []string {
+func everyIssueAndStoredKey(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select key from issues union select issue_key from issue_backlink_counts`)
 	if err != nil {
@@ -75,7 +75,7 @@ func everyIssueAndStoredKey(t *testing.T, q Queryer) []string {
 
 // requireStoredOffQ fails t unless issue's stored parts under definition are not its count now: a
 // write left the count to repair.
-func requireStoredOffQ(t *testing.T, q Queryer, issue, definition, when string) {
+func requireStoredOffQ(t *testing.T, q store.Queryer, issue, definition, when string) {
 	t.Helper()
 	if stored, want := storedBacklinkParts(t, q, issue, definition), wantBacklinkParts(t, q, issue); maps.Equal(stored, want) {
 		t.Fatalf("%s %s's stored count is its count now, %v: the check would repair nothing", when, issue, stored)
@@ -208,7 +208,7 @@ func TestMarkEveryIssueMarksEveryIssue(t *testing.T) {
 // old relation with every view that reads it, renames the copy, makes those views and the old
 // relation's triggers again from the catalog's own text of them, and marks every issue as its
 // last statement.
-func replaceIssueLinks(t *testing.T, q Queryer, keep string) string {
+func replaceIssueLinks(t *testing.T, q store.Queryer, keep string) string {
 	t.Helper()
 	ctx := context.Background()
 	rows, err := q.Query(ctx, `
@@ -520,7 +520,7 @@ func openRestoredCopy(t *testing.T, restored restoredCopy) *store.Store {
 }
 
 // restoreMarks is every raw mark q holds whose op is restore.
-func restoreMarks(t *testing.T, q Queryer) []backlinkMark {
+func restoreMarks(t *testing.T, q store.Queryer) []backlinkMark {
 	t.Helper()
 	var marks []backlinkMark
 	for _, mark := range readMarks(t, q, 0) {

@@ -109,7 +109,7 @@ func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
 			removedDocument(t, handler, document.ID)
 			removed := artifactEvent(t, database, "artifact.removed", document.ID)
 			requireDocumentNode(t, database, document.RefKey, graphstore.StateGone, removed)
-			node, _, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, document.RefKey)
+			node, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, document.RefKey)
 			if err != nil {
 				t.Fatalf("read the node of %s: %v", document.RefKey, err)
 			}
@@ -142,7 +142,7 @@ func requireDocumentNode(t *testing.T, database *store.Store, refKey, state stri
 func requireNode(t *testing.T, database *store.Store, kind, id, state string, event int64) graphstore.Tuple {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, kind, id)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, kind, id)
 	if err != nil || !held {
 		t.Fatalf("the store holds no %s node of %s (held %t, %v)", kind, id, held, err)
 	}

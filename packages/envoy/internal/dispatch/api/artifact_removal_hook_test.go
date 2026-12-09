@@ -78,7 +78,7 @@ func requireBlockNodesGone(t *testing.T, database *store.Store, blocks []graphst
 			}
 			continue
 		}
-		node, held, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, block.ID)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, block.ID)
 		if err != nil || !held {
 			t.Fatalf("the store holds no node of block %s (held %t, %v)", block.ID, held, err)
 		}

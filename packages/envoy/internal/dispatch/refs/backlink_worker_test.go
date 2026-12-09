@@ -104,7 +104,7 @@ func newBacklinkWorker(t *testing.T, database *store.Store, name string) *Backli
 // write's marks are the ones above the newest before it, until a distribution moves them out. It
 // is no count of the marks written, since a distribution empties the inbox, so the newest left can
 // stand below the ids the table has handed out.
-func markIDsAbove(t *testing.T, q Queryer, after int64) []int64 {
+func markIDsAbove(t *testing.T, q store.Queryer, after int64) []int64 {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select id from backlink_marks where id > $1 order by id`, after)
 	if err != nil {
@@ -119,7 +119,7 @@ func markIDsAbove(t *testing.T, q Queryer, after int64) []int64 {
 
 // backlinkOwed is what definition still owes, read through q: the raw marks it has not taken, in
 // the inbox or in its own queue, and its issue marks (refstest.BacklinkOwed).
-func backlinkOwed(t *testing.T, q Queryer, definition string) (untaken, issueMarks int64) {
+func backlinkOwed(t *testing.T, q store.Queryer, definition string) (untaken, issueMarks int64) {
 	t.Helper()
 	return refstest.BacklinkOwed(t, q, definition)
 }
@@ -182,21 +182,21 @@ func takeBacklinks(t *testing.T, worker *BacklinkWorker) {
 
 // baseBacklinkCount is Q(credential) of issue key, read through q: the base's statement, bound
 // as the oracle binds it (refstest.BacklinkCount).
-func baseBacklinkCount(t *testing.T, q Queryer, key string, credential any) int {
+func baseBacklinkCount(t *testing.T, q store.Queryer, key string, credential any) int {
 	t.Helper()
 	return refstest.BacklinkCount(t, q, key, credential)
 }
 
 // storedBacklinkParts is every part definition stores of issue key, by part, read through q
 // (refstest.StoredBacklinkParts).
-func storedBacklinkParts(t *testing.T, q Queryer, key, definition string) map[string]int {
+func storedBacklinkParts(t *testing.T, q store.Queryer, key, definition string) map[string]int {
 	t.Helper()
 	return refstest.StoredBacklinkParts(t, q, key, definition)
 }
 
 // backlinkPartOf is the part key who's stored read reads, the bound side of the author rule over
 // who's credential.
-func backlinkPartOf(t *testing.T, q Queryer, who model.Actor) string {
+func backlinkPartOf(t *testing.T, q store.Queryer, who model.Actor) string {
 	t.Helper()
 	var part string
 	if err := q.QueryRow(context.Background(), `select (`+graphstore.BoundAuthorSQL("$1")+`)::text`, VisibilityArg(who)).Scan(&part); err != nil {
@@ -207,7 +207,7 @@ func backlinkPartOf(t *testing.T, q Queryer, who model.Actor) string {
 
 // backlinkReads is what refstest's checks read a reader's counts through over q: the credential
 // VisibilityArg binds and the stored read, ReadStoredBacklinkCount.
-func backlinkReads(q Queryer) refstest.BacklinkReads[model.Actor] {
+func backlinkReads(q store.Queryer) refstest.BacklinkReads[model.Actor] {
 	return refstest.BacklinkReads[model.Actor]{
 		Credential: VisibilityArg,
 		Stored: func(ctx context.Context, issue, definition string, who model.Actor) (int, bool, error) {
@@ -738,7 +738,7 @@ func exportedSnapshot(t *testing.T, database *store.Store) (string, pgx.Tx) {
 }
 
 // snapshotXmin is the xmin of q's snapshot.
-func snapshotXmin(t *testing.T, q Queryer) string {
+func snapshotXmin(t *testing.T, q store.Queryer) string {
 	t.Helper()
 	var xmin string
 	if err := q.QueryRow(context.Background(), `select pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&xmin); err != nil {
@@ -1058,7 +1058,7 @@ func untilBacklinkLoopWaits(t *testing.T, id uint64, what string) {
 }
 
 // backlinkIssuesOwing is each issue definition owes an issue mark of, by key, read through q.
-func backlinkIssuesOwing(t *testing.T, q Queryer, definition string) []string {
+func backlinkIssuesOwing(t *testing.T, q store.Queryer, definition string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select distinct issue_key collate "C" from backlink_issue_marks where definition_id = $1 order by 1

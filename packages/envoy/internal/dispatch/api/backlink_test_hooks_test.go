@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -79,7 +78,7 @@ func TestTheNodeVisibilityHookKeepsAConcurrentWritersStateAndAttributes(t *testi
 	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
-	node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindConstraint, rig.constraint)
+	node, held, err := graphstore.ReadNode[graphstore.ConstraintAttributes](ctx, rig.database.Pool, graphstore.KindConstraint, rig.constraint)
 	if err != nil || !held {
 		t.Fatalf("read the constraint's node before the concurrent write: held %t, %v", held, err)
 	}
@@ -89,8 +88,8 @@ func TestTheNodeVisibilityHookKeepsAConcurrentWritersStateAndAttributes(t *testi
 		visibility = graphstore.VisibilityProject
 	}
 	const state = "proposed"
-	attributes := map[string]any{"title": "The concurrent writer's title"}
-	if node.State == state || maps.Equal(node.Attributes, attributes) {
+	attributes := graphstore.ConstraintAttributes{Standard: "The concurrent writer's standard"}
+	if node.State == state || node.Attributes == attributes {
 		t.Fatal("the concurrent write must change both the node's state and its attributes")
 	}
 	node.State, node.Attributes, node.SourceEvent = state, attributes, graphstore.NoEvent
@@ -120,11 +119,11 @@ func TestTheNodeVisibilityHookKeepsAConcurrentWritersStateAndAttributes(t *testi
 		t.Fatalf("the visibility hook: %v", err)
 	}
 	testwait.Receive(t, "the visibility request to finish", finished)
-	after, held, err := graphstore.ReadNode(ctx, rig.database.Pool, node.Kind, node.ID)
+	after, held, err := graphstore.ReadNode[graphstore.ConstraintAttributes](ctx, rig.database.Pool, node.Kind, node.ID)
 	if err != nil || !held {
 		t.Fatalf("read the node after both writers committed: held %t, %v", held, err)
 	}
-	if after.State != state || !maps.Equal(after.Attributes, attributes) || after.Visibility != visibility {
+	if after.State != state || after.Attributes != attributes || after.Visibility != visibility {
 		t.Errorf("after both writers the node has state %q, attributes %v and visibility %q; want %q, %v and %q", after.State, after.Attributes, after.Visibility, state, attributes, visibility)
 	}
 	for _, attribute := range []struct{ kind, want string }{

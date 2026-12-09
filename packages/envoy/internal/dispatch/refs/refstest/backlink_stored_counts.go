@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,15 +24,9 @@ import (
 // credential and the stored read, each check hands in, since this package imports nothing of
 // refs.
 
-// storedQueryer adds the single-row reads used to check the stored count and its queue.
-type storedQueryer interface {
-	Queryer
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
 // BacklinkCount is Q(credential) of issue key, read through q: the base's statement, bound as the
 // oracle binds it, 0 for an issue it counts nothing of.
-func BacklinkCount(t testing.TB, q Queryer, key string, credential any) int {
+func BacklinkCount(t testing.TB, q store.Queryer, key string, credential any) int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), Base605c67fbBacklinkCountSQL(), key, BacklinkKinds(), credential)
 	if err != nil {
@@ -54,7 +49,7 @@ func BacklinkCount(t testing.TB, q Queryer, key string, credential any) int {
 // BacklinkOwed is what definition still owes, read through q: the raw marks it has not taken,
 // those no distribution has moved out of the shared inbox yet and those pending in its own queue,
 // and its issue marks.
-func BacklinkOwed(t testing.TB, q storedQueryer, definition string) (untaken, issueMarks int64) {
+func BacklinkOwed(t testing.TB, q store.Queryer, definition string) (untaken, issueMarks int64) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select (select count(*) from backlink_marks)
@@ -69,7 +64,7 @@ func BacklinkOwed(t testing.TB, q storedQueryer, definition string) (untaken, is
 // SettleBacklinks runs pass, one pass of each worker of definitions, until the workers settle:
 // none of definitions has a raw mark it has not taken or an issue mark, read through q, a
 // connection none of the passes holds, after a round of passes. A pass that fails fails t.
-func SettleBacklinks(t testing.TB, q storedQueryer, pass func(context.Context) error, definitions ...string) {
+func SettleBacklinks(t testing.TB, q store.Queryer, pass func(context.Context) error, definitions ...string) {
 	t.Helper()
 	var failure error
 	testwait.Eventually(t, "the backlink workers to settle", func() bool {
@@ -89,7 +84,7 @@ func SettleBacklinks(t testing.TB, q storedQueryer, pass func(context.Context) e
 }
 
 // StoredBacklinkParts is every part definition stores of issue key, by part, read through q.
-func StoredBacklinkParts(t testing.TB, q Queryer, key, definition string) map[string]int {
+func StoredBacklinkParts(t testing.TB, q store.Queryer, key, definition string) map[string]int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select part, count from issue_backlink_counts where issue_key = $1 and definition_id = $2
@@ -111,7 +106,7 @@ func StoredBacklinkParts(t testing.TB, q Queryer, key, definition string) map[st
 
 // backlinkAuthorKeys is the key of every author a node reserved for its author names, the stored
 // side of the rule (graphstore.AuthorSQL), read through q.
-func backlinkAuthorKeys(t testing.TB, q Queryer) []string {
+func backlinkAuthorKeys(t testing.TB, q store.Queryer) []string {
 	t.Helper()
 	author := graphstore.AuthorSQL("made_by")
 	rows, err := q.Query(context.Background(), `
@@ -129,14 +124,14 @@ func backlinkAuthorKeys(t testing.TB, q Queryer) []string {
 // WantBacklinkParts is every part issue's stored count must hold now, read through q from the
 // oracle: the first part Q(NULL), and for each author of a node reserved for its author,
 // Q(a) − Q(NULL) where that is not 0.
-func WantBacklinkParts(t testing.TB, q Queryer, issue string) map[string]int {
+func WantBacklinkParts(t testing.TB, q store.Queryer, issue string) map[string]int {
 	t.Helper()
 	return wantBacklinkParts(t, q, issue, backlinkAuthorKeys(t, q))
 }
 
 // wantBacklinkParts is WantBacklinkParts over authors, the keys backlinkAuthorKeys read, each
 // counted as its author reads it (graphstore.AuthorKeyCredential).
-func wantBacklinkParts(t testing.TB, q Queryer, issue string, authors []string) map[string]int {
+func wantBacklinkParts(t testing.TB, q store.Queryer, issue string, authors []string) map[string]int {
 	t.Helper()
 	public := BacklinkCount(t, q, issue, nil)
 	want := map[string]int{"": public}
@@ -165,7 +160,7 @@ type BacklinkReads[R any] struct {
 // other part; the stored read for each of readers is that reader's Q; an issue the store does not
 // hold has no part and no stored count. R, each reader's type, is the caller's actor type,
 // model.Actor at every caller.
-func RequireBacklinkCountsAreQ[R any](t testing.TB, q storedQueryer, reads BacklinkReads[R], definition string, readers []R, issues ...string) {
+func RequireBacklinkCountsAreQ[R any](t testing.TB, q store.Queryer, reads BacklinkReads[R], definition string, readers []R, issues ...string) {
 	t.Helper()
 	ctx := context.Background()
 	if len(issues) == 0 {

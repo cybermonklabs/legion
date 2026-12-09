@@ -305,7 +305,7 @@ const markTriggersQuery = `
 // triggers that mark relation: each of the four missing, each one whose timing, events, level,
 // transition tables, column list, when clause, arguments, function or mode differs, and each other
 // trigger named backlink_mark_. It is empty when they agree.
-func markTriggerDifferences(t *testing.T, q Queryer, table string, relation backlinkMarkedRelation) []string {
+func markTriggerDifferences(t *testing.T, q store.Queryer, table string, relation backlinkMarkedRelation) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), markTriggersQuery, table)
 	if err != nil {
@@ -380,7 +380,7 @@ func markTriggerDifferences(t *testing.T, q Queryer, table string, relation back
 
 // installedFunctionSource is the source of the function signature names, as pg_proc.prosrc holds
 // it, and false where there is none.
-func installedFunctionSource(t *testing.T, q Queryer, signature string) (string, bool) {
+func installedFunctionSource(t *testing.T, q store.Queryer, signature string) (string, bool) {
 	t.Helper()
 	var source *string
 	if err := q.QueryRow(context.Background(), `select (select p.prosrc from pg_catalog.pg_proc p where p.oid = pg_catalog.to_regprocedure($1))`, signature).Scan(&source); err != nil {
@@ -393,7 +393,7 @@ func installedFunctionSource(t *testing.T, q Queryer, signature string) (string,
 }
 
 // requireFunctionSource fails t where the installed source of signature is not source.
-func requireFunctionSource(t *testing.T, q Queryer, signature, source, renderer string) {
+func requireFunctionSource(t *testing.T, q store.Queryer, signature, source, renderer string) {
 	t.Helper()
 	installed, ok := installedFunctionSource(t, q, signature)
 	switch {
@@ -433,7 +433,7 @@ func markedRelation(t *testing.T, name string) backlinkMarkedRelation {
 }
 
 // backlinkFingerprint is backlink_count_fingerprint_of over the build's own lists, read through q.
-func backlinkFingerprint(t *testing.T, q Queryer) string {
+func backlinkFingerprint(t *testing.T, q store.Queryer) string {
 	t.Helper()
 	var fingerprint string
 	if err := q.QueryRow(context.Background(), `select public.backlink_count_fingerprint_of($1, $2, $3)`,
@@ -595,7 +595,7 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 		build := thisBacklinkBuild()
 		// Compare G2 itself using the stored read's SQL, not a copy. A stored read could answer
 		// through the fingerprint fallback even when its G2 stamp no longer matches.
-		guardMatches := func(q Queryer) bool {
+		guardMatches := func(q store.Queryer) bool {
 			t.Helper()
 			stamp, _ := registeredCatalogRows(t, q, definition.ID)
 			var matches bool
@@ -678,7 +678,7 @@ func (mark backlinkMark) String() string {
 }
 
 // readMarks is every raw mark above after, in id order.
-func readMarks(t *testing.T, q Queryer, after int64) []backlinkMark {
+func readMarks(t *testing.T, q store.Queryer, after int64) []backlinkMark {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select relation, op, issues, nodes from public.backlink_marks where id > $1 order by id`, after)
 	if err != nil {
@@ -696,7 +696,7 @@ func readMarks(t *testing.T, q Queryer, after int64) []backlinkMark {
 }
 
 // lastMark is the id of the newest raw mark q sees, 0 for none.
-func lastMark(t *testing.T, q Queryer) int64 {
+func lastMark(t *testing.T, q store.Queryer) int64 {
 	t.Helper()
 	var id int64
 	if err := q.QueryRow(context.Background(), `select coalesce(max(id), 0) from public.backlink_marks`).Scan(&id); err != nil {

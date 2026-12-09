@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // StoredBacklinkCount is an issue's stored backlink count for one reader under one definition:
@@ -61,7 +62,7 @@ func QueueStoredBacklinkCount(b *pgx.Batch, key, definition string, who model.Ac
 }
 
 // ReadStoredBacklinkCount sends the stored read alone.
-func ReadStoredBacklinkCount(ctx context.Context, q Queryer, key, definition string, who model.Actor) (StoredBacklinkCount, error) {
+func ReadStoredBacklinkCount(ctx context.Context, q store.Queryer, key, definition string, who model.Actor) (StoredBacklinkCount, error) {
 	statement, args := StoredBacklinkCountStatement(key, definition, who)
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {

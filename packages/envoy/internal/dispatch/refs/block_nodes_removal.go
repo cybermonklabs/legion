@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RemovedDocumentBlocks is what the removal of the document record names states of that
@@ -32,7 +33,7 @@ import (
 // links in block id order and in the read's order within a block, then the copied_from tuples in
 // block id order and in far-end order within a block. Every address the store holds is inside
 // MaxBlockNodeBytes, since a block past it is no node, so none is measured here.
-func RemovedDocumentBlocks(ctx context.Context, q Queryer, record IndexedVersion, at time.Time) ([]graphstore.Node, []graphstore.UncausedTuple, error) {
+func RemovedDocumentBlocks(ctx context.Context, q store.Queryer, record IndexedVersion, at time.Time) ([]graphstore.Node, []graphstore.UncausedTuple, error) {
 	held, err := heldDocumentBlocks(ctx, q, record.RefKey)
 	if err != nil || len(held) == 0 {
 		return nil, nil, err

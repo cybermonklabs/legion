@@ -543,7 +543,7 @@ func (r backlinkStoredRow) equal(other backlinkStoredRow) bool {
 }
 
 // storedBacklinkRows is every part definition stores of issue, by part, read through q.
-func storedBacklinkRows(t *testing.T, q Queryer, issue, definition string) map[string]backlinkStoredRow {
+func storedBacklinkRows(t *testing.T, q store.Queryer, issue, definition string) map[string]backlinkStoredRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select part, count, generation, counted_at, first_counted_at from issue_backlink_counts
