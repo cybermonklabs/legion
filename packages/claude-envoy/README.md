@@ -64,7 +64,9 @@ message from Dispatch's Agents page as that person's own turn.
   list read from the Dispatch URL envoy.json names now stands in, never one another Dispatch
   answered. On every `UserPromptSubmit`, `dist/session-title-hook.js` records the name a person
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
-  because Claude Code holds the prompt until it returns.
+  because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
+  `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
+  and continues the turn once when any is due (below, "Turn-end stale-ask check").
 - The session's messages come from a durable consumer the listener keeps for it on
   Envoy's notification stream and relays on `notifications.envoy.deliver.<session_id>`, which
   the server subscribes before it registers: the session's own subject, the stored copies of role
@@ -275,6 +277,37 @@ below on every call. `dispatch login` acts as no session and reads no envoy.json
 Dispatch asks remain on native Dispatch.
 An Envoy delivery is one-way ingress, not a remote
 human approval surface.
+
+## Turn-end stale-ask check
+
+At the end of a main-conversation turn (`Stop`), both Claude Code (`hooks/hooks.json`,
+`dist/session-hook.js stop-open-asks`, 20 s `timeout`) and Codex (`codex/hooks/hooks.json`,
+`dist/session-hook.js stop-open-asks --host codex`, 20 s `timeout`) read the open Dispatch asks the
+session authored (`GET /api/v1/asks/open?author_session=<session_id>`). When at least one open ask
+is at or past the age threshold and outside its per-ask cooldown, the hook prints one
+`{"decision":"block","reason":...}` JSON object, continuing the turn once with a reminder that
+lists the session's open asks with their ages and tells the agent to rewrite, hand back, close, or
+leave open each due ask (`@legion/envoy-client/stale-asks`).
+
+- **Threshold and cooldown:** 24 hours by default. `ENVOY_STALE_ASK_HOURS` (in hours) overrides
+  both the age threshold and the per-ask cooldown; `0` turns the check off before any config read,
+  `!` token command, or HTTP request. Each session's Dispatch state directory is
+  `<root>/sessions/<session_id>`, where `<root>` is `DISPATCH_STATE_DIR`, else
+  `${XDG_STATE_HOME:-~/.local/state}/dispatch`. Its cooldown stamps live there in `stale-asks.json`,
+  written atomically before the block is printed, so an ask left open is not named again until
+  another full span has passed.
+- **When the hook stays quiet:** it exits 0 with empty stdout and skips Dispatch resolution, `!`
+  token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops),
+  whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever the session's state directory holds the
+  `update-answered` marker that a Claude Code Legion pane writes after its `legion` tool's
+  `ready_for_update` answers (`src/update-answered-marker.ts`, cleared at the next
+  `UserPromptSubmit` before the claim gate). Dispatch outages and read timeouts (`3 s`) print one
+  `envoy:` line to stderr and exit 0 with empty stdout; a pending secrets-broker credential trade
+  with no device-login lock held is cut once output drains (`endOnceWritten`), so the hook never
+  stalls past its 20 s timeout.
+- **Codex wording:** Codex runs the same bundle with `--host codex`, so it reads Codex's
+  `envoy.json` (ignoring `CLAUDE_CONFIG_DIR`) and includes the `dispatch` MCP tool guidance
+  (`args: [...]`) rather than shell `dispatch` commands alone.
 
 ## Codex CLI
 
@@ -1046,10 +1079,11 @@ except on GitHub Actions, where `.github/actions/install-claude-code` installs t
 with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
 directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
 `(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
-set as the job sets it: that script is the
-command the `envoy-session-stall` job's step queues in that job's harness pool, with the one guard
-of that command, its `--timeout`, and the row-deadline preload, where a bare `bun test` of the file
-gets Bun's 5 s.
+set as the job sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
+one of the Bazel targets the `envoy-session-stall` job's step "Run the reached session-stall
+suites with Bazel" runs, with the one guard of that command, its `--timeout`, under the step's
+`--test_timeout=900`, and the row-deadline preload, where a bare `bun test` of the file gets
+Bun's 5 s.
 
 To run `tests/answers-claude.test.ts` locally:
 

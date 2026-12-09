@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "max_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "median_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "n": {
+      "type": "integer"
+    },
+    "p90_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    }
+  },
+  "required": [
+    "n",
+    "median_minutes",
+    "p90_minutes",
+    "max_minutes"
+  ],
+  "type": "object"
+}

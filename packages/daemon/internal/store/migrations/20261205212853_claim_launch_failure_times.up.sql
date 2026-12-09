@@ -70,8 +70,15 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the newer releases' ways back first,
--- whatever their stamps: 20261203182606_release_suspends_claims, then
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Run
+-- 20261208143936_step_commits first, where the rollback runs it.
+-- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
+-- where recorded and absent from the destination release.
+-- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
+-- and its key substituted for <PROJECT>, before pinning its earlier image.
+-- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
+-- Then run the newer releases' ways back, whatever their stamps:
+-- 20261203182606_release_suspends_claims, then
 -- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, where
 -- the rollback runs them, since their release reached main later, and then
 -- 20261207001429_production_check_of_each_merge; this one runs next, before
