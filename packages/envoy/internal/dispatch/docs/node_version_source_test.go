@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -227,7 +228,7 @@ var historyAuditedTables = []string{
 }
 
 // historyTableDigests is the md5 of each audited table's rows, read in one order.
-func historyTableDigests(t *testing.T, q Queryer) map[string]string {
+func historyTableDigests(t *testing.T, q store.Queryer) map[string]string {
 	t.Helper()
 	digests := make(map[string]string, len(historyAuditedTables))
 	for _, table := range historyAuditedTables {

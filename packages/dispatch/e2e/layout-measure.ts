@@ -15,12 +15,14 @@
  *    (`table`, `role=table`, `role=grid`), a board's lanes (a box marked
  *    `data-layout-scroll="board"`) or one picture (`img`, `picture`, `video`, `canvas`) the box
  *    scrolls no further than (with its own padding), or when the box is a code block scrolling its
- *    own lines, a data table's own box, the board box or a display formula's own box (the preview
+ *    own lines, a data table's own box, the board box, an issue map's own box (a box marked
+ *    `data-layout-scroll="map"`) or a display formula's own box (the preview
  *    `[data-math="block"] > [data-math-preview]` that `packages/proof-editor/src/math-katex.css`
- *    lets scroll). A display formula is exempt only as that box: a box around it that scrolls for
- *    it, and an inline formula's preview, are breaches. Anything else that overflows - a row of
- *    chips next to a table, a strip of pictures narrow or wide, a picture pushed past the box by
- *    what stands beside it, an icon's `svg`, the box's own text - makes it a breach.
+ *    lets scroll). The map's mark excuses that box alone: a box around a map is held to the rule,
+ *    as is a box inside one. A display formula is exempt only as that box: a box around it that
+ *    scrolls for it, and an inline formula's preview, are breaches. Anything else that overflows -
+ *    a row of chips next to a table, a strip of pictures narrow or wide, a picture pushed past the
+ *    box by what stands beside it, an icon's `svg`, the box's own text - makes it a breach.
  *  - `clipped`: something is cut off at a side with no sign of it, in one of four ways.
  *    - An element runs past the left or right edge of the ancestor that clips it (`overflow-x`
  *      `hidden` or `clip`): only the outermost such element is reported, since its children are
@@ -121,6 +123,7 @@ export function measureLayout(): LayoutReading {
   const INLINE_FORMULA_PIECE = "[data-math='inline'] > [data-math-preview] .base";
   /** The boxes that may scroll sideways inside their own box. */
   const SCROLLS_FOR = `${HOLDS_WIDE}, ${FORMULA_BOX}`;
+  const MAP_BOX = "[data-layout-scroll='map']";
   /** A line's or a box's horizontal extent. */
   type Span = { readonly left: number; readonly right: number };
   /** One pixel of slack on every edge: a box's edges are fractional, its scroll sizes whole. */
@@ -377,10 +380,12 @@ export function measureLayout(): LayoutReading {
         textRunsPast(inner)
     );
     const ownText = textRunsPast(el);
-    // Exempt only what a code block, a data table or a board's lanes inside this box hold: a
-    // strip in a table's cell or a board's card is no table and no board scrolling in its own box,
-    // and a display formula scrolls in its own box alone, so no box around it scrolls for it.
+    // Exempt only what a code block, a data table or a board's lanes inside this box hold: a strip
+    // in a table's cell or a board's card is no table and no board scrolling in its own box, and a
+    // display formula scrolls in its own box alone, so no box around it scrolls for it. An issue
+    // map's mark excuses the box that carries it and no box around it or inside it.
     const isExemptOverflowSource = (inner: Element): boolean => {
+      if (el.matches(MAP_BOX)) return true;
       const holder = inner.closest(HOLDS_WIDE);
       if (holder !== null && el.contains(holder)) return true;
       const picture = inner.closest(PICTURE);
