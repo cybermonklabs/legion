@@ -61,11 +61,11 @@ type countedJudgment struct {
 
 // countedBinary builds this package's test binary with coverage counters in countedPackages into
 // t's temporary directory and returns its path: `go test -c` with -covermode=atomic, the one mode
-// a GOFLAGS of -race, which reaches this build, allows. It explicitly selects testhooks.
-// It reads the environment but not this build's command-line flags. It reads the packages it counts from
-// files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage build
-// applies none to the packages it puts counters in), so a change of the code under test, such as a
-// planted walk, is made in the tree.
+// a GOFLAGS of -race, which reaches this build, allows. The outer build's command-line flags never
+// reach it, so it names testhooks itself; that -tags replaces any -tags GOFLAGS holds. It reads
+// the packages it counts from files on disk, through no -overlay (pmdoc's heavy_bodies_test.go
+// found that a coverage build applies none to the packages it puts counters in), so a change of
+// the code under test, such as a planted walk, is made in the tree.
 func countedBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "specform.test")

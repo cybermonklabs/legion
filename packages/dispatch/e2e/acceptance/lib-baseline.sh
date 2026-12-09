@@ -589,7 +589,6 @@ baseline_start() {
       baseline_fail "could not take the tree of $baseline_commit out of $baseline_workspace"
     # Stamped with its own commit, as the image build stamps it: unstamped, the server registers an
     # empty commit, which no fleet agrees on and no reader can tell from another unstamped build's.
-    # Its tags are the tree's own (baseline_dispatch_tags).
     local -a tags
     mapfile -t tags < <(baseline_dispatch_tags "$baseline_work/tree")
     go -C "$baseline_work/tree/packages/envoy" build "${tags[@]}" \
@@ -715,7 +714,6 @@ baseline_stop_server
 branch_commit="$(git -C "$baseline_workspace" rev-parse HEAD)" ||
   fail upgrade "read the commit this branch's server is stamped with" \
     "git rev-parse HEAD failed in $baseline_workspace"
-# Its tags are the working copy's own, by the baseline build's rule (baseline_dispatch_tags).
 mapfile -t branch_tags < <(baseline_dispatch_tags "$baseline_workspace")
 go -C "$baseline_workspace/packages/envoy" build "${branch_tags[@]}" \
   -ldflags "-X main.buildCommit=$branch_commit" \
