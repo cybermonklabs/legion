@@ -807,18 +807,19 @@ export class ClaudeHost {
   }
 
   slowPrompt(name: string): string {
+    const seconds = 35;
     const script = join(this.cwd, `${name}.sh`);
     writeFileSync(
       script,
-      `#!/bin/sh\nprintf started > ${shellQuote(`${script}.started`)}\nfor i in $(seq 1 35); do sleep 1; done\nprintf finished > ${shellQuote(`${script}.finished`)}\n`
+      `#!/bin/sh\nprintf started > ${shellQuote(`${script}.started`)}\nfor i in $(seq 1 ${seconds}); do sleep 1; done\nprintf finished > ${shellQuote(`${script}.finished`)}\n`
     );
-    return `Run Bash with command "sh ${shellQuote(script)}" in the foreground, timeout 60000, run_in_background false. Wait for it to finish. Then reply with ${name}.`;
+    // Haiku refused to run a bare script, so each script Send first says what the script does.
+    const context = `This is an automated test of a Stop control. The script this message asks you to run is a harmless test fixture in this session's own working directory: it writes a started marker file, sleeps ${seconds} seconds, writes a finished marker file, and reads and sends nothing.`;
+    return `${context}\nRun Bash with command "sh ${shellQuote(script)}" in the foreground, timeout 60000, run_in_background false. Wait for it to finish. Then reply with ${name}.`;
   }
 
-  async toolStarted(name: string): Promise<void> {
-    await until("the actual foreground tool to start", 120_000, () =>
-      existsSync(join(this.cwd, `${name}.sh.started`)) ? true : undefined
-    );
+  scriptStarted(name: string): boolean {
+    return existsSync(join(this.cwd, `${name}.sh.started`));
   }
 
   async aborted(turn: string, from: number, since: number): Promise<number> {
@@ -924,6 +925,31 @@ export class ClaudeHost {
           event.kind === "append" && event.door === "response" && event.message.type === "assistant"
       );
     return answer === undefined ? undefined : contentText(answer.message.content);
+  }
+
+  /**
+   * The end of the first native turn after `from` when no assistant row of that turn calls a
+   * tool, which is how a turn ends when the model refuses a script step.
+   */
+  turnEndedWithoutTool(from: number): Extract<ModEvent, { kind: "turn-complete" }> | undefined {
+    const events = this.events.slice(from).map(({ event }) => event);
+    const start = events.findIndex((event) => event.kind === "turn-start");
+    const started = events[start];
+    if (start < 0 || started.kind !== "turn-start") return undefined;
+    const end = events.findIndex(
+      (event) => event.kind === "turn-complete" && event.turnId === started.turnId
+    );
+    const completed = events[end];
+    if (end < 0 || completed.kind !== "turn-complete") return undefined;
+    const called = events
+      .slice(start + 1, end)
+      .some(
+        (event) =>
+          event.kind === "append" &&
+          event.message.type === "assistant" &&
+          event.message.content.some((block) => block.type === "tool_use")
+      );
+    return called ? undefined : completed;
   }
 
   /**
