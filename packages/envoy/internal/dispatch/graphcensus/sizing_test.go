@@ -875,6 +875,12 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
+		// The canonical writers, driven through the decisions a caller commits (workgraph's Intent,
+		// Commit, RecordRefusal and AcknowledgeOperation): a refused first selection; a selection
+		// that creates the composition and the task it registers, binds the task to ACME-2 and gives
+		// its manager the management reservation; the worker's execution reservation; and a
+		// selection that releases both reservations and cancels the task once both holders and the
+		// manager consent.
 		Name: "workgraph/write.go#writeCanonicalGraph", Sites: []string{"workgraph/write.go#writeCanonicalGraph"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -900,13 +906,14 @@ func seededDrives(database *store.Store) []StoreDrive {
 				}
 				return workgraph.Commit(ctx, tx, intent)
 			}
+			composition := workgraph.WorkRegistration{WorkID: uuid.NewString(), Kind: workgraph.KindWorkflow,
+				OriginProject: "ACME", OriginIssue: "ACME-3", SourceWriter: actor.Session}
+			task := workgraph.WorkRegistration{WorkID: uuid.NewString(), Kind: workgraph.KindTask,
+				OriginProject: "ACME", OriginIssue: "ACME-1", OriginBlock: "build", SourceWriter: actor.Session}
 			refusal := workgraph.SelectionInput{Operation: operation("first-refusal"), CompositionIssue: "ACME-3",
-				CompositionWorkID: uuid.NewString(), ExpectedCompositionRevision: 1, SelectedVersions: []workgraph.CanonicalSourceVersion{}}
+				CompositionWorkID: composition.WorkID, ExpectedCompositionRevision: 1, SelectedVersions: []workgraph.CanonicalSourceVersion{},
+				Registrations: []workgraph.WorkRegistration{composition}}
 			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				if _, err := workgraph.EnsureWork(ctx, tx, workgraph.EnsureWorkInput{WorkID: refusal.CompositionWorkID, Kind: workgraph.KindWorkflow,
-					OriginProject: "ACME", OriginIssue: "ACME-3", Actor: actor}); err != nil {
-					return err
-				}
 				_, err := commit(tx, refusal)
 				return err
 			})
@@ -924,39 +931,32 @@ func seededDrives(database *store.Store) []StoreDrive {
 				t.Fatal(err)
 			}
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				composition, err := workgraph.EnsureWork(ctx, tx, workgraph.EnsureWorkInput{Kind: workgraph.KindWorkflow,
-					OriginProject: "ACME", OriginIssue: "ACME-3", Actor: actor})
+				first, err := commit(tx, workgraph.SelectionInput{Operation: operation("first-selection"),
+					CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID, SelectedVersions: []workgraph.CanonicalSourceVersion{},
+					Registrations: []workgraph.WorkRegistration{composition, task},
+					Bindings: []workgraph.BindWorkInput{{WorkID: task.WorkID, ViewIssue: "ACME-2",
+						ManagerSession: "manager", ManagerClaim: "manager-claim", ManagerClaimIssue: "ACME-1", SourceWriter: actor.Session}},
+					Reservations: []workgraph.ReservationInput{{WorkID: task.WorkID, Kind: workgraph.ReservationManagement, Action: "acquire",
+						HolderSession: "manager", HolderClaim: "manager-claim", HolderClaimIssue: "ACME-1"}}})
 				if err != nil {
 					return err
 				}
-				work, err := workgraph.EnsureWork(ctx, tx, workgraph.EnsureWorkInput{Kind: workgraph.KindTask,
-					OriginProject: "ACME", OriginIssue: "ACME-1", OriginBlock: "build", Actor: actor})
-				if err != nil {
-					return err
+				if first.Status != workgraph.StatusCommitted {
+					return fmt.Errorf("first selection = %s, want %s", first.Status, workgraph.StatusCommitted)
 				}
-				if _, err := workgraph.BindWork(ctx, tx, workgraph.BindWorkInput{WorkID: work.WorkID, ViewIssue: "ACME-2",
-					ManagerSession: "manager", ManagerClaim: "manager-claim", ManagerClaimIssue: "ACME-1", SourceWriter: actor.Session, Actor: actor}); err != nil {
+				if _, err := commit(tx, workgraph.ReservationInput{Operation: operation("acquire-" + workgraph.ReservationExecution),
+					WorkID: task.WorkID, Kind: workgraph.ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1"}); err != nil {
 					return err
-				}
-				for _, kind := range []string{workgraph.ReservationManagement, workgraph.ReservationExecution} {
-					holder, claim := "manager", "manager-claim"
-					if kind == workgraph.ReservationExecution {
-						holder, claim = "worker", "worker-claim"
-					}
-					if _, err := commit(tx, workgraph.ReservationInput{Operation: operation("acquire-" + kind),
-						WorkID: work.WorkID, Kind: kind, Action: "acquire", HolderSession: holder, HolderClaim: claim, HolderClaimIssue: "ACME-1"}); err != nil {
-						return err
-					}
 				}
 				op := operation("cancel-selection")
 				selection := workgraph.SelectionInput{Operation: op,
-					CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
-					SelectedVersions: []workgraph.CanonicalSourceVersion{}, ExpectedManagementRevisions: map[string]int64{work.WorkID: 1},
+					CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID, ExpectedCompositionRevision: 1,
+					SelectedVersions: []workgraph.CanonicalSourceVersion{}, ExpectedManagementRevisions: map[string]int64{task.WorkID: 1},
 					Reservations: []workgraph.ReservationInput{
-						{WorkID: work.WorkID, Kind: workgraph.ReservationManagement, Action: "release", ExpectedRevision: 1},
-						{WorkID: work.WorkID, Kind: workgraph.ReservationExecution, Action: "release", ExpectedRevision: 1},
+						{WorkID: task.WorkID, Kind: workgraph.ReservationManagement, Action: "release", ExpectedRevision: 1},
+						{WorkID: task.WorkID, Kind: workgraph.ReservationExecution, Action: "release", ExpectedRevision: 1},
 					},
-					Dispositions: []model.WorkDispositionRecord{{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required"}}}
+					Dispositions: []model.WorkDispositionRecord{{WorkID: task.WorkID, Kind: "cancel", Reason: "No longer required"}}}
 				pending, err := commit(tx, selection)
 				if err != nil {
 					return err

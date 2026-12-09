@@ -93,7 +93,7 @@ const (
 	KindCanonicalWorkOperation = "canonical_work_operation"
 )
 
-// CanonicalWorkAttributes is what a canonical work's row carries (workgraph's EnsureWork): the
+// CanonicalWorkAttributes is what a canonical work's row carries (workgraph's ensureWork): the
 // kind and origin of the work and the definition document and version it was created with, as its
 // canonical_works row holds them. A workflow's origin block is the empty text. The generation and
 // the version are written as their decimal text, since every attribute a row carries is a string

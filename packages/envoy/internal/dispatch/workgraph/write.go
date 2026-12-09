@@ -17,9 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// EnsureWork finds an immutable origin or creates it with its graph node and facts.
-// Repeating an origin keeps its first id and definition provenance.
-func EnsureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (model.WorkRecord, error) {
+// ensureWork finds an immutable origin or creates it with its graph node and facts.
+// Repeating an origin keeps its first id and definition provenance. A selection's commit
+// calls it for each registered original, after every consent.
+func ensureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (model.WorkRecord, error) {
 	if err := CheckOrigin(in); err != nil {
 		return model.WorkRecord{}, err
 	}
@@ -83,12 +84,9 @@ func EnsureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (model.WorkR
 	return work, nil
 }
 
-// BindWork makes one active contextual binding. It never rewrites a held binding;
-// changing management or parentage requires a transition's revision check.
-func BindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput) (model.WorkBindingRecord, error) {
-	return bindWork(ctx, tx, in, nil)
-}
-
+// bindWork makes one active contextual binding, its fact held in facts or written at once
+// where facts is nil. It never rewrites a held binding; changing management or parentage
+// requires a transition's revision check.
 func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch) (model.WorkBindingRecord, error) {
 	if err := validateBinding(in); err != nil {
 		return model.WorkBindingRecord{}, err

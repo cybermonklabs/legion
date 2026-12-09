@@ -54,7 +54,7 @@ func makeWork(t *testing.T, database *store.Store, kind, block string) model.Wor
 	t.Helper()
 	var work model.WorkRecord
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
-		work, err = EnsureWork(t.Context(), tx, EnsureWorkInput{Kind: kind, OriginProject: "ACME",
+		work, err = ensureWork(t.Context(), tx, EnsureWorkInput{Kind: kind, OriginProject: "ACME",
 			OriginIssue: "ACME-1", OriginBlock: block, OriginGeneration: 1,
 			DefinitionDocument: "ACME-1/plan-md", DefinitionVersion: 1, Actor: sourceDaemon})
 		return err
@@ -66,7 +66,7 @@ func makeComposition(t *testing.T, database *store.Store, issue string) model.Wo
 	t.Helper()
 	var work model.WorkRecord
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
-		work, err = EnsureWork(t.Context(), tx, EnsureWorkInput{Kind: KindWorkflow, OriginProject: "ACME",
+		work, err = ensureWork(t.Context(), tx, EnsureWorkInput{Kind: KindWorkflow, OriginProject: "ACME",
 			OriginIssue: issue, OriginGeneration: 1, DefinitionDocument: issue + "/plan-md",
 			DefinitionVersion: 1, Actor: sourceDaemon})
 		return err
@@ -84,7 +84,7 @@ func bind(t *testing.T, database *store.Store, in BindWorkInput) model.WorkBindi
 	t.Helper()
 	var binding model.WorkBindingRecord
 	inTransaction(t, database, func(tx pgx.Tx) (err error) {
-		binding, err = BindWork(t.Context(), tx, in)
+		binding, err = bindWork(t.Context(), tx, in, nil)
 		return err
 	})
 	return binding
@@ -156,7 +156,7 @@ func TestOneCanonicalWorkHasOneBinding(t *testing.T) {
 	other := makeWork(t, database, KindTask, "test")
 	for _, refused := range []BindWorkInput{bindingFor(work, "ACME-3"), bindingFor(other, "ACME-2")} {
 		requireRefusal(t, database, ErrBindingConflict, func(tx pgx.Tx) error {
-			_, err := BindWork(t.Context(), tx, refused)
+			_, err := bindWork(t.Context(), tx, refused, nil)
 			return err
 		})
 	}
@@ -174,7 +174,7 @@ func TestEnsureWorkKeepsItsOriginalIdentityAndGraph(t *testing.T) {
 	database := newDatabase(t)
 	work := makeWork(t, database, KindWorkflow, "")
 	inTransaction(t, database, func(tx pgx.Tx) error {
-		replay, err := EnsureWork(t.Context(), tx, EnsureWorkInput{WorkID: uuid.NewString(), Kind: KindWorkflow,
+		replay, err := ensureWork(t.Context(), tx, EnsureWorkInput{WorkID: uuid.NewString(), Kind: KindWorkflow,
 			OriginProject: "ACME", OriginIssue: "ACME-1", OriginGeneration: 1,
 			DefinitionDocument: "ACME-3/plan-md", DefinitionVersion: 9, Actor: sourceDaemon})
 		if err == nil && !reflect.DeepEqual(replay, work) {
@@ -364,14 +364,14 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 		}
 		return err
 	})
-	held, err := LookupOperation(t.Context(), database.Pool, transition.Operation.ID, sourceDaemon.Login, committed.PayloadSHA256)
+	held, err := lookupOperation(t.Context(), database.Pool, transition.Operation.ID, sourceDaemon.Login, committed.PayloadSHA256)
 	if err != nil || !reflect.DeepEqual(held, committed) {
 		t.Fatalf("recovered receipt = %+v, error %v, want %+v", held, err, committed)
 	}
-	if _, err := LookupOperation(t.Context(), database.Pool, transition.Operation.ID, sourceDaemon.Login, strings.Repeat("0", 64)); !errors.Is(err, ErrOperationConflict) {
+	if _, err := lookupOperation(t.Context(), database.Pool, transition.Operation.ID, sourceDaemon.Login, strings.Repeat("0", 64)); !errors.Is(err, ErrOperationConflict) {
 		t.Fatalf("conflicting payload = %v, want operation conflict", err)
 	}
-	if _, err := LookupOperation(t.Context(), database.Pool, transition.Operation.ID, "bob@example.com", committed.PayloadSHA256); !errors.Is(err, ErrUnauthorized) {
+	if _, err := lookupOperation(t.Context(), database.Pool, transition.Operation.ID, "bob@example.com", committed.PayloadSHA256); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("other actor = %v, want unauthorized", err)
 	}
 	view := issueWork(t, database, "ACME-1")
@@ -400,7 +400,7 @@ func TestWorkOwnershipIsNotAnIssueAnnotation(t *testing.T) {
 	unbound := bindingFor(work, "ACME-2")
 	unbound.Actor = Actor{Login: sourceDaemon.Login, Session: "annotated-owner", Claims: []ClaimReference{{Issue: "ACME-1", Reference: "claimed-in-body"}}}
 	requireRefusal(t, database, ErrUnauthorized, func(tx pgx.Tx) error {
-		_, err := BindWork(t.Context(), tx, unbound)
+		_, err := bindWork(t.Context(), tx, unbound, nil)
 		return err
 	})
 	empty := bindingFor(work, "ACME-2")

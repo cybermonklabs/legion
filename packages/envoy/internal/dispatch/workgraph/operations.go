@@ -147,7 +147,7 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 		if !works[registration.WorkID].CreatedAt.IsZero() {
 			continue
 		}
-		work, err := EnsureWork(ctx, tx, EnsureWorkInput{WorkID: registration.WorkID, Kind: registration.Kind,
+		work, err := ensureWork(ctx, tx, EnsureWorkInput{WorkID: registration.WorkID, Kind: registration.Kind,
 			OriginProject: registration.OriginProject, OriginIssue: registration.OriginIssue,
 			OriginBlock: registration.OriginBlock, OriginGeneration: registration.OriginGeneration,
 			DefinitionDocument: registration.DefinitionDocument, DefinitionVersion: registration.DefinitionVersion,

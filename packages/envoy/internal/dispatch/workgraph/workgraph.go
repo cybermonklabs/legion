@@ -50,7 +50,7 @@ const (
 // The Go sets of the closed words each canonical table's CHECK constraint holds its column to
 // (migration 20261209063000).
 var (
-	// WorkKinds are the kinds of canonical work: canonical_works.kind, which EnsureWork checks.
+	// WorkKinds are the kinds of canonical work: canonical_works.kind, which ensureWork checks.
 	WorkKinds = []string{KindWorkflow, KindTask}
 	// ReservationKinds are the kinds of a reservation: canonical_work_reservations.kind, which
 	// validateReservation checks.

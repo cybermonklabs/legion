@@ -108,9 +108,9 @@ func GetOperation(ctx context.Context, q store.Queryer, operationID string) (mod
 	return readRecord[model.WorkOperationReceipt](ctx, q, `select to_jsonb(o) from canonical_work_operations o where operation_id = $1`, operationID)
 }
 
-// LookupOperation never lets another person reuse an operation key. An equal
+// lookupOperation never lets another person reuse an operation key. An equal
 // payload returns the original decision, including a refusal or pending receipt.
-func LookupOperation(ctx context.Context, q store.Queryer, operationID, actorLogin, payloadSHA256 string) (model.WorkOperationReceipt, error) {
+func lookupOperation(ctx context.Context, q store.Queryer, operationID, actorLogin, payloadSHA256 string) (model.WorkOperationReceipt, error) {
 	held, err := GetOperation(ctx, q, operationID)
 	if err != nil {
 		return model.WorkOperationReceipt{}, err

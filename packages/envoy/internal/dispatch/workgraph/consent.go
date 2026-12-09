@@ -196,7 +196,7 @@ func beginOperation(ctx context.Context, tx pgx.Tx, in *preparedOperation, kind 
 	if err := lockKeys(ctx, tx, "operation", []string{in.ID}); err != nil {
 		return nil, err
 	}
-	held, err := LookupOperation(ctx, tx, in.ID, in.Actor.Login, in.state.PayloadSHA256)
+	held, err := lookupOperation(ctx, tx, in.ID, in.Actor.Login, in.state.PayloadSHA256)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
@@ -468,7 +468,7 @@ func consentedActor(op preparedOperation, works map[string]model.WorkRecord) Act
 // LookupDecision checks a prepared immutable request before a caller revalidates
 // mutable source facts. Terminal retries need current access, not a second live claim.
 func LookupDecision(ctx context.Context, q store.Queryer, intent preparedOperation) (model.WorkOperationReceipt, error) {
-	held, err := LookupOperation(ctx, q, intent.ID, intent.Actor.Login, intent.state.PayloadSHA256)
+	held, err := lookupOperation(ctx, q, intent.ID, intent.Actor.Login, intent.state.PayloadSHA256)
 	if err != nil {
 		return model.WorkOperationReceipt{}, err
 	}
