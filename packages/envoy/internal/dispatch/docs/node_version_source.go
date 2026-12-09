@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -210,7 +211,7 @@ var legacyVersionStatement = `
 // build does not read is refused as newer content (documentSchemaError), and one that declares
 // none is left to its parse. It recovers no id from the version's records, and it writes nothing:
 // one statement, a read.
-func ReadLegacySourceView(ctx context.Context, q Queryer, artifactID string, number int) (LegacySourceView, error) {
+func ReadLegacySourceView(ctx context.Context, q store.Queryer, artifactID string, number int) (LegacySourceView, error) {
 	artifact, err := uuid.Parse(artifactID)
 	if err != nil {
 		return LegacySourceView{}, fmt.Errorf("a version's source view names its document by UUID, not %q: %w", artifactID, err)

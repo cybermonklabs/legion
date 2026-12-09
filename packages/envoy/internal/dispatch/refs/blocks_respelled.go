@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -66,7 +67,7 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 // version with no candidate reads nothing here. The candidates' changed versions are stored ones,
 // written before the transaction that indexes this version, so both reads see them as they stand.
 // It filters candidates in place.
-func respelledBlocks(ctx context.Context, q Queryer, form versions.Form, artifactID string, candidates []respellCandidate) ([]respellCandidate, error) {
+func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, candidates []respellCandidate) ([]respellCandidate, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
