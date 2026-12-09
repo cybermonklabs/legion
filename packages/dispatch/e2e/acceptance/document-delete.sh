@@ -11,7 +11,9 @@
 #           a token that does not cover a private project), what is refused (the issue's primary
 #           document and a role document, 409 ARTIFACT_NOT_DELETABLE), the answer of every route of
 #           the route table (410 ARTIFACT_DELETED naming who and when, or the route's live
-#           answer), the lists with and without include_deleted=true, the issue read, the keyword
+#           answer), among them a new lens on the document, a finding and a risk under the
+#           pre-mortem lens that stands on it, its pre-mortem conversion and the Rewrite of its
+#           block ask, the lists with and without include_deleted=true, the issue read, the keyword
 #           and the meaning search, a read at a past time, the reference targets, the events, an upload
 #           under the deleted name, a second delete and a second restore, and the restore by the
 #           API and by the command, which brings the document back whole.
@@ -684,7 +686,9 @@ route_gone() {
 }
 
 # live_answer LABEL: the live twin's answer reached the route (not "no route") and is not the
-# deleted answer, a server error or no answer.
+# deleted answer, a server error or no answer. The harness's server holds a Rewrite model (the
+# stand-in run-server.sh names with FAKE_MODEL_PORT), so the twin's Rewrite of an ask is answered
+# 202 like any other write that reaches its route.
 live_answer() {
   local code
   code="$(jq -r '.code? // ""' "$work/body" 2>/dev/null)"
@@ -786,15 +790,18 @@ walk() {
     "$(jq -cn --arg n "renamed-again-$name" '{name: $n}')"
 }
 
-# walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION: the routes that are
+# walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION LENS: the routes that are
 # keyed by something else and reach the document ID of issue KEY: a suggestion's accept and reject
-# (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword of its ask ASK
-# (of block BLOCK), the reader's own marks of it, and the reference reads of its text and blocks.
+# (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword and the Rewrite of
+# its ask ASK (of block BLOCK), the reader's own marks of it, the reference reads of its text and
+# blocks, a new lens on it, a finding and a risk under LENS (a pre-mortem lens on it, which
+# walk_fixture invoked), and its pre-mortem conversion.
 walk_reaching() {
-  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" w block_ref
+  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" w ref block_ref
   w="$(writer)"
+  ref="dispatch://$key/artifact/$slug"
   # A block id's `_` is written %5F in a reference (block-graph.sh's block_ref).
-  block_ref="dispatch://$key/artifact/$slug#b-${block//_/%5F}"
+  block_ref="$ref#b-${block//_/%5F}"
   route "POST /api/v1/comments/{id}/accept" person POST "/api/v1/comments/$suggestion/accept" '{}'
   route "POST /api/v1/comments/{id}/reject" person POST "/api/v1/comments/$suggestion/reject" '{}'
   route "PUT /api/v2/comments/{id}/state accepted" person PUT "/api/v2/comments/$suggestion/state" \
@@ -807,6 +814,9 @@ walk_reaching() {
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
     "$(jq -cn --argjson w "$w" '{question: "Which store keeps the walk'"'"'s records, reworded?", actor: $w}')"
+  # The Rewrite is a person's: the shared bearer proves none (actingPerson).
+  route "POST /api/v1/asks/{id}/rewrites of its block ask" person POST "/api/v1/asks/$ask/rewrites"
+  route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
   route "GET /api/v1/me/documents/{id}/read" person GET "/api/v1/me/documents/$id/read"
   route "PUT /api/v1/me/documents/{id}/read" person PUT "/api/v1/me/documents/$id/read" '{"version": 1}'
   route "GET /api/v2/me/marks/document/{id}" person GET "/api/v2/me/marks/document/$id"
@@ -818,6 +828,21 @@ walk_reaching() {
   route "GET /api/v1/references?to={block}@v2" agent GET "/api/v1/references?to=$(q "$block_ref@v2")"
   route "GET /api/v2/references?to={block}" agent GET "/api/v2/references?to=$(q "$block_ref")"
   route "GET /api/v2/references?to={block}@v2" agent GET "/api/v2/references?to=$(q "$block_ref@v2")"
+  route "POST /api/v1/issues/{key}/lenses on the document" agent POST "/api/v1/issues/$key/lenses" \
+    "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
+  # The lens's address is one percent-encoded path segment of the finding's route.
+  route "POST /api/v1/issues/{key}/nodes/{id}/findings under its lens" agent POST \
+    "/api/v1/issues/$key/nodes/$(q "$lens")/findings" \
+    "$(jq -cn --argjson w "$w" '{text: "A finding the walk adds.", actor: $w}')"
+  route "POST /api/v1/issues/{key}/risks under its lens" agent POST "/api/v1/issues/$key/risks" \
+    "$(jq -cn --arg l "$lens" --argjson w "$w" \
+      '{lens: $l, heading: "The walk stalls.", early_warning: "Rows stop.", prevention: "Batch it.", actor: $w}')"
+  # A dry run, which writes nothing should the conversion take the document; neither the twin nor
+  # design.md is a pre-mortem document, and the deleted document's refusal comes before its text
+  # is read.
+  route "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert, a dry run" agent POST \
+    "/api/v1/issues/$key/artifacts/$slug/premortem-convert" \
+    "$(jq -cn --argjson w "$w" '{prevented_by: [], dry_run: true, actor: $w}')"
 }
 
 # suggest KEY SLUG: a suggestion comment on the words "second version" of issue KEY's document SLUG;
@@ -829,6 +854,16 @@ suggest() {
   want_status 201 "$row" "suggest a change to $2"
   suggestion="$(jq -er '.id' "$work/body")" || fail "$row" "suggest a change to $2" "no id: $(body)"
   pass "$row" "suggested a change to $2 ($suggestion)"
+}
+
+# premortem KEY SLUG: the writer invokes a lens of kind pre-mortem on issue KEY's document SLUG;
+# sets $lens to its address, which the walk's finding and risk are written under.
+premortem() {
+  send POST "/api/v1/issues/$1/lenses" "$(jq -cn --arg o "dispatch://$1/artifact/$2" --argjson w "$(writer)" \
+    '{on: $o, kind: "pre-mortem", actor: $w}')"
+  want_status 201 "$row" "invoke a pre-mortem on $2"
+  lens="$(jq -er '.address' "$work/body")" || fail "$row" "invoke a pre-mortem on $2" "no address: $(body)"
+  pass "$row" "invoked a pre-mortem on $2 ($lens)"
 }
 
 # The live reads: they answer for the deleted document as they answered before the
@@ -937,13 +972,16 @@ marks_leave_out() {
 }
 
 # walk_fixture: the documents a whole walk reads: the issue's document (`document`), a live twin of
-# it with a suggestion of its own, and a project document with its own twin, each with what the
-# Live rows read. Sets doc_* and pdoc_* of the documents walked, and the twins' ids.
+# it with a suggestion and a pre-mortem lens of its own, and a project document with its own twin,
+# each with what the Live rows read; design.md holds a suggestion and a pre-mortem lens too. Sets
+# doc_* and pdoc_* of the documents walked, and the twins' ids.
 walk_fixture() {
   document "issue:$key" twin.md twin_ask
   twin_id="$doc_id" twin_slug="$doc_slug" twin_ask_id="$doc_ask"
   suggest "$key" "$twin_slug"
   twin_suggestion="$suggestion"
+  premortem "$key" "$twin_slug"
+  twin_lens="$lens"
   document "project:$project" project-twin.md project_twin_ask
   ptwin_id="$doc_id" ptwin_slug="$doc_slug"
   document "project:$project" project-design.md project_ask
@@ -951,6 +989,8 @@ walk_fixture() {
   document "issue:$key" design.md design_ask
   suggest "$key" "$doc_slug"
   doc_suggestion="$suggestion" doc_link_ref="$link_ref"
+  premortem "$key" "$doc_slug"
+  doc_lens="$lens"
   # alice's mark of the document, which the marks list then lists and must leave out once deleted.
   request person PATCH "/api/v2/me/marks/document/$doc_id" '{"read_version": 1}'
   want_status 200 "$row" "mark $doc_name read for $person"
@@ -961,7 +1001,7 @@ walk_fixture() {
   pass "$row" "$person's marks of documents list $doc_name"
   walking=live
   walk "$twin_id" "$twin_slug" twin.md "issue:$key" twin_ask
-  walk_reaching "$key" "$twin_id" "$twin_slug" twin_ask "$twin_ask_id" "$twin_suggestion"
+  walk_reaching "$key" "$twin_id" "$twin_slug" twin_ask "$twin_ask_id" "$twin_suggestion" "$twin_lens"
   walk "$ptwin_id" "$ptwin_slug" project-twin.md "project:$project" project_twin_ask
   live_reads snapshot "$doc_id" "issue:$key" "$key"
   live_reads snapshot "$pdoc_id" "project:$project" "$key"
@@ -974,7 +1014,7 @@ walk_fixture() {
 walk_deleted() {
   walking=deleted
   walk "$doc_id" "$doc_slug" design.md "issue:$key" design_ask
-  walk_reaching "$key" "$doc_id" "$doc_slug" design_ask "$doc_ask" "$doc_suggestion"
+  walk_reaching "$key" "$doc_id" "$doc_slug" design_ask "$doc_ask" "$doc_suggestion" "$doc_lens"
   walk "$pdoc_id" "$pdoc_slug" project-design.md "project:$project" project_ask
   live_reads compare "$doc_id" "issue:$key" "$key"
   live_reads compare "$pdoc_id" "project:$project" "$key"
