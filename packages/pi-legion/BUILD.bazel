@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _PACKAGE = glob(
@@ -102,6 +102,10 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
 # test-timings.json; timeouts and preloads from bunfig.toml).
+# scripts/skill-scenarios/controller-p0.test.ts reads both Dispatch OpenAPI documents
+# (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
+# from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
+# both).
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -109,7 +113,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["scripts/skill-scenarios/score.test.ts"],
     ),
-    before = _LANES_BEFORE,
+    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     data = _LANE_DATA,
     git_index = True,
     script = "test:main",
