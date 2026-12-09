@@ -77,6 +77,7 @@ go_library(
         "run_spellings.go",
         "schema.go",
         "schema_generated.go",
+        "search_origins.go",
         "source_lines.go",
         "splice.go",
         "table.go",
@@ -215,6 +216,7 @@ go_test(
         "scattered_replace_bench_test.go",
         "schema_order_test.go",
         "schema_test.go",
+        "search_origins_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "table_test.go",
@@ -249,7 +251,9 @@ go_test(
         "-test.skip",
         anchored(WEB_FIXTURE),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
+    ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

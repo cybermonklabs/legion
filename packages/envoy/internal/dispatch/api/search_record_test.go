@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -804,11 +805,24 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit}
 	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet.
 	answered := model.SearchResponse{Results: make([]model.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
+	taskLine, taskTail, held := strings.Cut(string(searchTaskOriginRead(t, "short-unchecked-heading.md")), "\n")
+	if !held {
+		t.Fatal("the named task source has no marker line")
+	}
+	denseSource := strings.Repeat(taskLine+"\n", 200) + strings.Replace(taskTail, "zqorigin", "quokkaledger", 1)
+	denseCut := pmdoc.SearchSnippet(strings.Replace(denseSource, "quokkaledger", markStart+"quokkaledger"+markEnd, 1),
+		denseSource, markStart, markEnd, pmdoc.DisplayLatest)
+	denseTree, denseOrdinals, err := pmdoc.DisplaySearchSnippetJSON(denseCut, denseSource, markStart, markEnd,
+		pmdoc.DisplayLatest, pmdoc.SearchSource{Text: denseSource, WindowStart: 1})
+	if err != nil || len(denseOrdinals) != 200 {
+		t.Fatalf("dense snippet has %d eligible comments, want 200: %v", len(denseOrdinals), err)
+	}
 	for index := range answered.Results {
 		answered.Results[index] = model.SearchResult{Kind: "document", ID: uuid.NewString(),
 			Owner: model.SearchOwner{Kind: "document",
 				Title: fmt.Sprintf("The harbour lighthouse logbook %02d%s", index, strings.Repeat(" kept by the night keeper through every storm of the long winter", 12))},
-			Snippet: fmt.Sprintf("quokkaledger%d %s", index, strings.Repeat("the tide turned at the harbour wall ", 20))}
+			Snippet: markSnippet(denseCut.Markdown, markStart, markEnd),
+			SnippetTree: model.DisplayTree(denseTree), SnippetTreeTaskComments: denseOrdinals}
 	}
 	trace := newSearchTrace()
 	trace.take(origin, parameters)
@@ -852,6 +866,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*), t::text from search_records t where t.id = $1::uuid`, exactRecord.ID).Scan(&size, &row); err != nil {
 		t.Fatalf("measure the exact worst row: %v", err)
+	}
+	if strings.Contains(row, "snippet_tree_task_comments") || strings.Contains(row, "<!--") {
+		t.Errorf("the exact worst row retained snippet origin metadata or comments: %s", row)
 	}
 	for _, result := range answered.Results {
 		for what, text := range map[string]string{"title": result.Owner.Title, "snippet": result.Snippet} {

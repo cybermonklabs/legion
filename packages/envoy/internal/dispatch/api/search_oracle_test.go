@@ -67,9 +67,15 @@ import (
 // is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
 // holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
 // wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
+// The final three columns match the source-context scanner shape. These oracle reads request
+// no trees, so the full source and authored pieces are null; the start is the frozen window's
+// own PostgreSQL expression, not a current-state lookup.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
-       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null`
+       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
+       case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+            then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
+       null::text, null::text[]`
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the

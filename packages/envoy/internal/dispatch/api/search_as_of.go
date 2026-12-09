@@ -1432,6 +1432,7 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchR
 			leaveOut(ctx, place+"/snippet")
 			if trees {
 				leaveOut(ctx, place+"/snippet_tree")
+				leaveOut(ctx, place+"/snippet_tree_task_comments")
 			}
 		}
 	}

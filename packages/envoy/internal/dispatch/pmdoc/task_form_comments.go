@@ -114,15 +114,8 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 // other content, text, a break, a second atom or a footnote's call among them, makes another node
 // or refuses, and the paragraph is no task's empty one.
 func taskFormParagraph(html *ast.RawHTML, source []byte) (ast.Node, bool) {
-	paragraph := ast.Node(html)
-	for paragraph != nil && paragraph.Type() == ast.TypeInline {
-		paragraph = paragraph.Parent()
-	}
-	if paragraph == nil || paragraph.Kind() != ast.KindParagraph && paragraph.Kind() != ast.KindTextBlock {
-		return nil, false
-	}
-	item, ok := paragraph.Parent().(*ast.ListItem)
-	if !ok || item.FirstChild() != paragraph || taskCheckbox(item) == nil {
+	paragraph := taskFormFirstParagraph(html)
+	if paragraph == nil {
 		return nil, false
 	}
 	content, err := parseInline(paragraph, source, nil, nil)
@@ -130,6 +123,23 @@ func taskFormParagraph(html *ast.RawHTML, source []byte) (ast.Node, bool) {
 		return nil, false
 	}
 	return paragraph, attrsOf[HTMLAttrs](content[0].Attrs.Core).Value.Value() == TaskFormComment
+}
+
+// taskFormFirstParagraph is the original AST ownership half of taskFormParagraph. The search
+// side collector uses it without converting or modifying a paragraph before the display read.
+func taskFormFirstParagraph(html *ast.RawHTML) ast.Node {
+	paragraph := ast.Node(html)
+	for paragraph != nil && paragraph.Type() == ast.TypeInline {
+		paragraph = paragraph.Parent()
+	}
+	if paragraph == nil || paragraph.Kind() != ast.KindParagraph && paragraph.Kind() != ast.KindTextBlock {
+		return nil
+	}
+	item, ok := paragraph.Parent().(*ast.ListItem)
+	if !ok || item.FirstChild() != paragraph || taskCheckbox(item) == nil {
+		return nil
+	}
+	return paragraph
 }
 
 // closedWithin says whether a whole line, its line feed included, stands in source after the last

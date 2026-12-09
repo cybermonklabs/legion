@@ -131,7 +131,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	tx, err := directServer(deps).beginMeaningScan(ctx)
+	tx, err := directServer(deps).beginMeaningScan(ctx, false)
 	if err != nil {
 		t.Fatalf("begin the meaning scan: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginKeywordScan(ctx, searchStatementBound)
+	tx, err := directServer(deps).beginKeywordScan(ctx, searchStatementBound, false)
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	t.Cleanup(func() { searchMeaningScan = healthy })
 
 	before := database.Pool.Stat().AcquiredConns()
-	tx, err := directServer(deps).beginMeaningScan(ctx)
+	tx, err := directServer(deps).beginMeaningScan(ctx, false)
 	if err == nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("begin the meaning scan over a setting the server refuses = no error, want the failure reported")
@@ -902,9 +902,11 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		meaning bool
 	}{
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginKeywordScan(ctx, searchStatementBound)
+			return served.beginKeywordScan(ctx, searchStatementBound, false)
 		}, "15s", false},
-		{"meaning", served.beginMeaningScan, "9s", true},
+		{"meaning", func(ctx context.Context) (pgx.Tx, error) {
+			return served.beginMeaningScan(ctx, false)
+		}, "9s", true},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			tx, err := scan.begin(atCut)

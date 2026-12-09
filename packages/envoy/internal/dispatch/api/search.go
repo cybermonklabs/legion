@@ -516,7 +516,8 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 const (
 	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel, sel.is_free`
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free,
+       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces`
 	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
   left join lateral (
     select p.start_sel, p.stop_sel,
@@ -564,10 +565,15 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   -- scan has the very text ts_headline read and can set the headline back into it
   -- (pmdoc.SearchSnippet).
   left join lateral (
-    select search_text(case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
-             then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
-             else left(txt.text, 4000) end) as text
+    select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
+             else 1 end as window_start
+  ) source_start on true
+  left join lateral (
+    select search_text(substr(txt.text, source_start.window_start, 4000)) as text,
+           source_start.window_start
   ) src on true
+%[8]s
 %[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
@@ -597,7 +603,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL)
+`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateralSQL)
 }
 
 // searchQuery scores every kind of content on one list, so a page holds the query's best matches
@@ -1140,14 +1146,14 @@ func searchFailed(ctx context.Context, err error) error {
 // other settings than the other, and neither can outlive the bound. At a cut the bound is the
 // meaning statement's share of it (searchBounds), which leaves the keyword fallback its
 // time; only a search runs at a cut, since the related-item check's routes hold no history.
-func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
+func (s *server) beginMeaningScan(ctx context.Context, trees bool) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchScan(ctx, searchMeaningScan, bound)
+	return s.beginSnippetScan(ctx, searchMeaningScan, bound, trees)
 }
 
 // beginKeywordScan opens a transaction with the bound for this keyword read.
-func (s *server) beginKeywordScan(ctx context.Context, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, searchKeywordScan, bound)
+func (s *server) beginKeywordScan(ctx context.Context, bound time.Duration, trees bool) (pgx.Tx, error) {
+	return s.beginSnippetScan(ctx, searchKeywordScan, bound, trees)
 }
 
 // searchScanSettings puts the timeout before the other transaction settings.
@@ -2561,7 +2567,7 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // Rollback releases the connection even when the caller has left.
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (model.SearchResponse, error) {
 	started := time.Now()
-	tx, err := s.beginKeywordScan(ctx, bound)
+	tx, err := s.beginKeywordScan(ctx, bound, parameters.trees)
 	if err != nil {
 		return model.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2615,7 +2621,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningScan(ctx)
+	tx, err := s.beginMeaningScan(ctx, parameters.trees)
 	if err != nil {
 		return model.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2850,10 +2856,9 @@ const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 // (store.FillEmbeddingProjectKeys).
 const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
 
-// scanSearchRows reads searchQuery's and searchQueryMeaning's shared column shape - every column
-// through the headline, the text it was cut from and the row's sentinel pair - into a
-// SearchResponse. q is the original query text, for each result's href (searchHref's own
-// query-string echo).
+// scanSearchRows reads the shared keyword/meaning/related/as-of column shape into a response:
+// identity and score, headline/window/sentinels, then PostgreSQL's window start and optional
+// statement-owned full source and authored pieces. q is the original query text for searchHref.
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (model.SearchResponse, error) {
 	response := model.SearchResponse{Results: []model.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
@@ -2861,6 +2866,9 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		var kind, ownerKind, id, headline, source *string
 		var start, stop string
 		var pairFree bool
+		var windowStart int
+		var originText *string
+		var originPieces []string
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -2890,6 +2898,9 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 			&start,
 			&stop,
 			&pairFree,
+			&windowStart,
+			&originText,
+			&originPieces,
 		); err != nil {
 			return model.SearchResponse{}, err
 		}
@@ -2943,13 +2954,22 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 			setBackInto = ""
 		}
 		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
-		result.Snippet = markSnippet(snippet, start, stop)
+		result.Snippet = markSnippet(snippet.Markdown, start, stop)
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone
 		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
 		// headline is the empty snippet here too, for the reason above: the tree of no text.
 		if trees {
-			result.SnippetTree = model.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, start, stop, mode))
+			if result.Kind == "ask" && originText != nil && originPieces == nil {
+				return model.SearchResponse{}, fmt.Errorf("search snippet origin: ask source has no authored pieces")
+			}
+			tree, eligible, err := pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
+				pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
+			if err != nil {
+				return model.SearchResponse{}, err
+			}
+			result.SnippetTree = model.DisplayTree(tree)
+			result.SnippetTreeTaskComments = eligible
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)

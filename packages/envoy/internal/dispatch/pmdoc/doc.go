@@ -21,6 +21,11 @@
 //     Canonical Markdown carries a typed block's id and its Markdown attributes, and no other
 //     block's id; the exchange carries every block's, and a paragraph's or a heading's text as
 //     the canonical inline projection that Markdown writes.
+//   - SearchSnippet returns SearchCut: unchanged marked Markdown plus transient byte provenance
+//     into the normalized SQL window. DisplaySearchSnippetJSON uses the statement's original
+//     source and independent authored fields to return the same snippet tree and eligible
+//     task-form-comment ordinals. PostgreSQL supplies the window's character start; the reader
+//     aligns normalization's inserted spaces without reimplementing SQL casing or its regex.
 //
 // Core node and mark attributes have typed fields. Each field distinguishes a
 // missing value from an explicit null so a document can be sent back as read.

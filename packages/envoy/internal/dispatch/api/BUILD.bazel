@@ -669,6 +669,7 @@ go_library(
         "search_coverage.go",
         "search_items.go",
         "search_opened_hits.go",
+        "search_origins.go",
         "search_pipeline.go",
         "search_record.go",
         "search_records_read.go",
@@ -1608,6 +1609,8 @@ go_test(
         "search_snippet_tags_test.go",
         "search_split_production_test.go",
         "search_split_test.go",
+        "search_task_comments_test.go",
+        "search_task_origins_test.go",
         "search_test.go",
         "search_text_versions_oracle_test.go",
         "search_text_versions_r2_test.go",
@@ -2128,6 +2131,14 @@ filegroup(
     name = "reads_envoy_client",
     srcs = glob(["testdata/**"]),
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# Search's pinned PostgreSQL sources and records are shared by the pmdoc origin invariant.
+# keep
+filegroup(
+    name = "search_origin_baselines",
+    srcs = glob(["testdata/search_task_origins/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
 # The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,

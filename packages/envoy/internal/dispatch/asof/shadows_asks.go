@@ -74,16 +74,21 @@ func AskEventsAtCut(ids, cut string) string {
 // does not read a shadow in their place (Bind). The partial index events_ask_state serves each
 // read of an ask's events (askEvents), and asks_pkey the read of its row. An id that is no uuid
 // names no row.
-var AsksWordingUnknownStatement = `select a.id
-	from unnest($1::text[]) as a(id)
+var AsksWordingUnknownStatement = AsksWordingUnknownSQL("$1::text[]", "$2::timestamptz")
+
+// AsksWordingUnknownSQL embeds the existing unknown-wording read in another statement.
+// ids and cut are trusted SQL expressions supplied by the reader, never request text.
+func AsksWordingUnknownSQL(ids, cut string) string {
+	return `select a.id
+	from unnest(` + ids + `) as a(id)
 	left join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at <= $2::timestamptz
+		where ev.created_at <= ` + cut + `
 		order by ev.id desc limit 1
 	) s on true
 	left join lateral (
 		select ev.type, ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at > $2::timestamptz
+		where ev.created_at > ` + cut + `
 		order by ev.id limit 1
 	) n on true
 	left join public.asks r on n.type is null and s.payload is not null
@@ -94,6 +99,7 @@ var AsksWordingUnknownStatement = `select a.id
 		when n.type = 'ask.edited' and n.payload->'previous' ? 'question' then ` + askWordingDiffers(askWordingAt, askWordingBeforeTheEdit) + `
 		else ` + askWordingDiffers(askWordingAt, askWordingOf(`n.payload`)) + `
 	end`
+}
 
 // askWording is the wording of an ask as four SQL expressions: its question, its options (a JSON
 // array), whether it takes several options, and its urgency.
