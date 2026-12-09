@@ -633,6 +633,9 @@ func (c *comparisonReader) learn(ctx context.Context, checks []model.CheckBlock)
 		return
 	}
 	reads := c.prefetchCommitPulls(ctx, checks)
+	if c.server.resultsPrefetched != nil {
+		c.server.resultsPrefetched()
+	}
 	if len(reads) > 0 {
 		// Planning read every check's bases before any application. The serial read computes a
 		// comparison only when its walk reaches it, after the applications before it, so the head
@@ -707,7 +710,8 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []mod
 			if c.server.commitPulls.Refuses(repo, result.CommitSHA, c.server.resultsNow()) {
 				continue
 			}
-			stored, err := delivery.HeadStoredAt(ctx, c.server.deps.Store.Pool, repo, result.CommitSHA, c.answers)
+			stored, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
+				c.server.deps.Store.Pool, repo, result.CommitSHA, c.answers)
 			if err == nil && !stored {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA})
 			}
@@ -1073,7 +1077,7 @@ func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha string) b
 	if stored, memoized := c.storedHeads[memo]; memoized {
 		return stored
 	}
-	stored, err := delivery.HeadStoredAt(ctx, c.server.deps.Store.Pool, repo, sha, c.answers)
+	stored, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the stored pull request heads of a commit",
 			"repo", repo, "commit", sha, "error", err)

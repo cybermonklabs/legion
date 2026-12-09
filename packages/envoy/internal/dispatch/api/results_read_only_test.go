@@ -980,9 +980,10 @@ func (c *parityClock) set(at time.Time) {
 // compare read's HTTP status and status field, or for a status other than 200 the body GitHub sends
 // with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
 // refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
-// (listsRuns), and parityLinkedRepo, which the stand-in holds only once the test gives it one
-// (linksTo). A row changes it through parityScript, which makes each change on the script of every
-// stack.
+// (listsRuns), parityLinkedRepo, which the stand-in holds only once the test gives it one
+// (linksTo), and a test's own intercept, which answers a request in the script's place where it
+// takes one (intercepts). A row changes the script through parityScript, which makes each change
+// on the script of every stack.
 type parityGitHub struct {
 	mu         sync.Mutex
 	unreadable bool
@@ -992,6 +993,7 @@ type parityGitHub struct {
 	runs       map[string][]map[string]any
 	details    map[int]string
 	linked     *parityLinked
+	intercept  func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
 // parityLinked is parityLinkedRepo as the script answers it, as linkedGitHub answers each of its
@@ -1061,6 +1063,17 @@ func (g *parityGitHub) loseRepository() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.unreadable = true
+}
+
+// intercepts makes intercept see each request this stand-in serves from now on, with the route
+// the request is served under (parityPulls and its kin), before the script answers it: where
+// intercept returns true it has answered the request itself, a fault, a hold or an answer of a
+// test's own, and the script answers nothing. Every test that sets none is answered by the
+// script alone.
+func (g *parityGitHub) intercepts(intercept func(w http.ResponseWriter, r *http.Request, route string) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.intercept = intercept
 }
 
 // linksTo makes the stand-in hold parityLinkedRepo as linked says, from now on.
@@ -1167,6 +1180,12 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 				calls.add(parityLinkedCall(pattern))
 			} else {
 				calls.add(pattern)
+			}
+			script.mu.Lock()
+			intercept := script.intercept
+			script.mu.Unlock()
+			if intercept != nil && intercept(w, r, pattern) {
+				return
 			}
 			serve(w, r)
 		})
@@ -1405,6 +1424,17 @@ type parityStep struct {
 // is appKey (stack).
 func newParityPair(t *testing.T, appKey string) *parityPair {
 	t.Helper()
+	pair := newParityIdentity(t, appKey)
+	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
+	pair.readOnly = pair.stack(t, "the read-only read", parityReadOnlyToken)
+	return pair
+}
+
+// newParityIdentity is a pair with no stack yet: its clock, its caller, and what every stack's
+// stub broker says of parityWriterToken and of parityReadOnlyToken. A test that reads one stack
+// with both tokens builds that one stack alone from it (stack).
+func newParityIdentity(t *testing.T, appKey string) *parityPair {
+	t.Helper()
 	pair := &parityPair{
 		clock:  &parityClock{at: time.Now().UTC().Truncate(time.Second)},
 		caller: newBrokerCaller(t),
@@ -1414,8 +1444,6 @@ func newParityPair(t *testing.T, appKey string) *parityPair {
 	pair.narrowed = ciphertokentest.NarrowedAnswers(t, pair.caller.jkt, parityTestSession, time.Now().Add(pastTheRun).Unix())["machine-login"]
 	pair.writing = pair.narrowed
 	pair.writing.ProjectScope, pair.writing.Scope = ciphertoken.ProjectScopePerson, ""
-	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
-	pair.readOnly = pair.stack(t, "the read-only read", parityReadOnlyToken)
 	return pair
 }
 

@@ -1,0 +1,1179 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// results_failed_discovery_test.go holds what a results read answers where it could not learn
+// which pull requests carry a result's commit, and what it keeps of what it did learn. GitHub
+// failing the read of the commit's pull requests, GitHub failing the read of a pull request's
+// commit messages, so that its head is stored without its attribution, and Dispatch's own read of
+// the heads it stores at the commit failing each leave open whether that commit heads a pull
+// request of the issue. So the result is not known, and neither is the answer of each
+// `before_merge` check whose heads that read could have added to, while each head the check
+// already names keeps the state its own results give it. A read whose GitHub answer came back and
+// whose store of it failed answers from that answer, and a read cancelled while it held a commit's
+// claim lets the claim go, so the next read asks GitHub at once.
+
+// The commits of the results whose pull requests a row's reads ask GitHub for: two of parityRepo
+// and one of parityLinkedRepo, each the head of no pull request Dispatch stores when it is
+// recorded.
+const (
+	unheadedCommit       = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+	secondUnheadedCommit = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+	linkedUnheadedCommit = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+)
+
+// standInInstallation is the installation the parity stand-in answers for every repository it
+// holds, whose scope the GitHub client holds a rate limit under (githubapp.InstallationScope).
+const standInInstallation = 77
+
+// The names a row gives the results it records (discoveryRig.record), which its failures name.
+const (
+	passAtHead     = "k1's pass at the head"
+	failAtHead     = "k3's fail at the head"
+	passAtUnheaded = "k1's pass at a commit no head names"
+	passAtSecond   = "k1's pass at a second commit no head names"
+	passAtLinked   = "k1's pass at a commit of the linked repository no head names"
+)
+
+// notKnownResult and notKnownPass are the answers a read that could not learn a commit's pull
+// requests gives, in standsText's and passText's words: a result not known for read_failed, and a
+// check whose pass is not known for read_failed.
+var (
+	notKnownResult = model.CommitUnknown + " (" + model.ReasonReadFailed + ")"
+	notKnownPass   = model.PassStandsUnknown + " (" + model.PassStandsReasonReadFailed + ")"
+)
+
+// TestAFailedDiscoveryLeavesTheCheckNotKnown reads, for each way the discovery of a result's
+// commit can fail, an issue whose pull request 41 is open at headCommit, where k1 holds a pass and
+// k3 a fail, and whose k1 holds passes at commits no head names. Each row runs on a Dispatch of its
+// own, for a writer and for a read-only caller, and asserts what the HTTP answer and the stand-in's
+// requests show: the result at a commit whose discovery failed, and every other result of its check
+// at a commit no basis names, reads unknown for read_failed, never other_commit; each result at a
+// head stands there; and each `before_merge` check whose heads the discovery could add to reads
+// unknown for read_failed, from yes and from no alike, each subject keeping its own state. The rows
+// named controls hold the answers no failed discovery changes.
+func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
+	// Not parallel: its row of checks CI proves writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process; that row runs alone, and the others run beside each other after it.
+	appKey := fixtureAppPEM(t)
+
+	t.Run("a check CI proves whose heads the failed discovery could add to reads unknown for read_failed, its subject keeping its runs' answer, and a check whose ci_repo names another repository keeps its answer", func(t *testing.T) {
+		// Not parallel: it writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+		for _, caller := range discoveryCallers {
+			t.Run(caller.who, func(t *testing.T) {
+				rig := newDiscoveryRig(t, appKey, "FDC")
+				restore := useTheNextReleasesManifest(t)
+				rig.upload(t, ciCheckBlock("c1", ciCheckKept)+"\n"+
+					ciCheckBlock("c2", ciCheckOrdinary+` ci_check="go-vet" ci_repo="`+parityRepo+`"`)+"\n"+parityBeforeMergeCheck)
+				restore()
+				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+				head := fmt.Sprintf("pull request 41 at %.7s", headCommit)
+				rig.stack.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"), completedRun(12, "go-vet", "success"))
+				rig.linksTools(t)
+				rig.recordLinked(t)
+				rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryServerError)
+
+				read, asked := rig.read(t, caller, "the read whose discovery of the linked commit fails")
+				wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 1)
+				rig.wantStands(t, read, "k1", passAtLinked, notKnownResult+" of "+parityLinkedRepo)
+				wantPass(t, read, "k1", notKnownPass, head+": no (no_result)")
+				wantPass(t, read, "c1", notKnownPass, head+": yes")
+				wantPass(t, read, "c2", model.PassStandsYes, head+": yes")
+			})
+		}
+	})
+
+	t.Run("commit-pulls answers 502 until its retries are spent, so its result and every result no basis names read unknown for read_failed, and so does each check whose heads it could add to", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+			read, asked := rig.read(t, caller, "the read whose discovery GitHub answers 502")
+			// One fetch: the first try and the two more githubPageAttempts allows a 502.
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 3)
+			wantAsked(t, asked, pullsKey(parityRepo, secondUnheadedCommit), 1)
+			notKnown(t, rig, read, head)
+		})
+	})
+
+	t.Run("commit-pulls of a linked repository's commit answers 502 until its retries are spent, so its result reads unknown for read_failed and names that repository", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.linksTools(t)
+			rig.recordUnheaded(t)
+			rig.recordLinked(t)
+			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+			read, asked := rig.read(t, caller, "the read whose discovery of the linked commit GitHub answers 502")
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 3)
+			rig.wantStands(t, read, "k1", passAtLinked, notKnownResult+" of "+parityLinkedRepo)
+			notKnown(t, rig, read, head)
+		})
+	})
+
+	t.Run("commit-pulls answers 500, which is not asked again, so the read answers as at a 502 after one request", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryServerError)
+			read, asked := rig.read(t, caller, "the read whose discovery GitHub answers 500")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			notKnown(t, rig, read, head)
+		})
+	})
+
+	t.Run("commit-pulls answers a rate limit, so every later discovery under the installation is held with no request and reads unknown for read_failed, and so does each check whose heads they could add to", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			// One more commit than a read fetches at once, so at least one discovery starts after
+			// the first ones have all reached GitHub.
+			commits := make([]string, resultsReadConcurrency+1)
+			for index := range commits {
+				commits[index] = fmt.Sprintf("%040x", 0xc100+index)
+				rig.record(t, historicalPass(index), "k1", "pass", commits[index])
+			}
+			gate := newPullsGate()
+			rig.github.holds(gate.hold)
+			before := rig.github.snapshot()
+			response := rig.start(t, t.Context(), caller)
+			started := make([]string, 0, resultsReadConcurrency)
+			for range resultsReadConcurrency {
+				started = append(started, testwait.Receive(t, "the read's first discoveries to reach GitHub", gate.arrived))
+			}
+			limited := started[0]
+			gate.answer(limited, &discoveryRateLimited)
+			ledger := ratelimit.New(rig.stack.rig.database.Pool)
+			testwait.Eventually(t, "the GitHub client to record the installation's rate limit", func() bool {
+				wait, _, err := ledger.Wait(t.Context(), githubapp.InstallationScope(standInInstallation))
+				return err == nil && wait > 0
+			})
+			// Every discovery held here was sent before the limit was recorded; each answers as the
+			// script does, and every discovery after it is the client's to hold.
+			gate.release()
+			read := rig.finish(t, testwait.Receive(t, "the read to answer", response), caller, "the read whose discovery GitHub answers a rate limit")
+			asked := rig.github.since(before)
+			t.Logf("the discoveries sent before the limit was recorded: %v; the one answered with the limit: %s", started, limited)
+			for _, sha := range commits {
+				if slices.Contains(started, sha) {
+					wantAsked(t, asked, pullsKey(parityRepo, sha), 1)
+					continue
+				}
+				wantAsked(t, asked, pullsKey(parityRepo, sha), 0)
+			}
+			for index := range commits {
+				rig.wantStands(t, read, "k1", historicalPass(index), notKnownResult)
+			}
+			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+			rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+			wantPass(t, read, "k1", notKnownPass, head+": yes")
+			wantPass(t, read, "k3", notKnownPass, head+": no (fail)")
+		})
+	})
+
+	t.Run("commit-pulls answers 403 with no rate limit in a repository whose other reads answer, so its result reads unknown for read_failed and not other_commit", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryRefused)
+			read, asked := rig.read(t, caller, "the read whose discovery GitHub refuses")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			wantAsked(t, asked, pullsKey(parityRepo, secondUnheadedCommit), 1)
+			notKnown(t, rig, read, head)
+		})
+	})
+
+	t.Run("a writer's read fails the discovery, and a writer's and a read-only read inside its claim read unknown for read_failed from it with no request", func(t *testing.T) {
+		t.Parallel()
+		rig, head := newDiscoveryIssue(t, appKey, false)
+		rig.recordUnheaded(t)
+		rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+		read, asked := rig.read(t, discoveryWriter, "the writer's read whose discovery GitHub answers 502")
+		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 3)
+		notKnown(t, rig, read, head)
+		rig.clock.advance(time.Minute)
+		for _, caller := range discoveryCallers {
+			read, asked := rig.read(t, caller, "a read inside the failed discovery's claim")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			notKnown(t, rig, read, head)
+		}
+	})
+
+	t.Run("a read-only read alone fails the discovery: it reads unknown for read_failed, stores nothing and takes no claim, so the next read asks GitHub again", func(t *testing.T) {
+		t.Parallel()
+		rig, head := newDiscoveryIssue(t, appKey, false)
+		rig.recordUnheaded(t)
+		rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+		stored := parityStored(t, rig.stack.rig.database)
+		read, asked := rig.read(t, discoveryReadOnly, "the read-only read whose discovery GitHub answers 502")
+		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 3)
+		notKnown(t, rig, read, head)
+		if got := parityStored(t, rig.stack.rig.database); got != stored {
+			t.Errorf("the read-only read changed the stored rows; it found\n%s\nand left\n%s", stored, got)
+		}
+		if rig.served.commitPulls.Refuses(parityRepo, unheadedCommit, rig.clock.now()) {
+			t.Errorf("the read-only read left a claim on %s, want none", unheadedCommit)
+		}
+		rig.clock.advance(time.Minute)
+		read, asked = rig.read(t, discoveryWriter, "the writer's read after it")
+		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 3)
+		notKnown(t, rig, read, head)
+	})
+
+	t.Run("the read of the heads Dispatch stores at the commit fails, so its result reads unknown for read_failed and never as a commit no head names", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.served.storedHeadsReadContext = func(ctx context.Context, _, sha string) context.Context {
+				if sha != unheadedCommit {
+					return ctx
+				}
+				failing, cancel := context.WithCancel(ctx)
+				cancel()
+				return failing
+			}
+			read, _ := rig.read(t, caller, "the read whose read of the stored heads fails")
+			notKnown(t, rig, read, head)
+		})
+	})
+
+	t.Run("a pull request at the commit whose commit messages GitHub fails to list is stored without its attribution, so the check reads unknown for read_failed", func(t *testing.T) {
+		t.Parallel()
+		t.Run("a writer's read stores the row, and writers' and read-only reads before the reconcile reads it and past the claim's span read it", func(t *testing.T) {
+			t.Parallel()
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.namesUnattributedPull()
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+			read, asked := rig.read(t, discoveryWriter, "the writer's read that stores the row without its attribution")
+			wantAsked(t, asked, messagesKey(parityRepo, 62), 1)
+			notKnown(t, rig, read, head)
+			for _, caller := range []discoveryCaller{discoveryWriter, discoveryReadOnly, discoveryWriter, discoveryReadOnly} {
+				read, asked := rig.read(t, caller, "a read before the reconcile reads the row")
+				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+				notKnown(t, rig, read, head)
+			}
+			rig.clock.advance(delivery.CommitPullReadStaleAfter)
+			for _, caller := range discoveryCallers {
+				read, _ := rig.read(t, caller, "a read past the claim's span")
+				notKnown(t, rig, read, head)
+			}
+		})
+		t.Run("a read-only read alone reads it from its own answer", func(t *testing.T) {
+			t.Parallel()
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.namesUnattributedPull()
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+			read, asked := rig.read(t, discoveryReadOnly, "the read-only read whose commit-message read fails")
+			wantAsked(t, asked, messagesKey(parityRepo, 62), 1)
+			notKnown(t, rig, read, head)
+		})
+	})
+
+	t.Run("the row without its attribution stored when the result was recorded, so a later read reads unknown for read_failed", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.namesUnattributedPull()
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+			rig.recordUnheaded(t)
+			row := fmt.Sprintf("pull request head %s#62 at %s, base main, open, issue none", parityRepo, unheadedCommit)
+			if rows := parityRows(t, rig.stack.rig.database); !rows[row] {
+				t.Fatalf("the record stored the rows %v, want %s among them", slices.Sorted(maps.Keys(rows)), row)
+			}
+			read, _ := rig.read(t, caller, "the read after the record stored the row")
+			notKnown(t, rig, read, head)
+		})
+	})
+
+	t.Run("past the claim's span, with the commit messages answering, the read reads the commit through past the row and its head is a subject", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.namesUnattributedPull()
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+			rig.read(t, discoveryWriter, "the writer's read that stores the row without its attribution")
+			rig.clock.advance(delivery.CommitPullReadStaleAfter)
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryAnswered(fmt.Sprintf(`[{"sha":%q,"commit":{"message":%q}}]`, unheadedCommit, rig.issue+": the work")))
+			stored := parityStored(t, rig.stack.rig.database)
+			read, _ := rig.read(t, caller, "the read past the claim's span")
+			headIsASubject(t, rig, read, head)
+			if caller == discoveryReadOnly {
+				if got := parityStored(t, rig.stack.rig.database); got != stored {
+					t.Errorf("the read-only read changed the stored rows; it found\n%s\nand left\n%s", stored, got)
+				}
+				return
+			}
+			row := fmt.Sprintf("pull request head %s#62 at %s, base main, open, issue %s", parityRepo, unheadedCommit, rig.issue)
+			if rows := parityRows(t, rig.stack.rig.database); !rows[row] {
+				t.Errorf("the writer's read left the rows %v, want %s among them", slices.Sorted(maps.Keys(rows)), row)
+			}
+		})
+	})
+
+	t.Run("control: a complete write of the row from another writer makes its head a subject", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.namesUnattributedPull()
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+			rig.read(t, discoveryWriter, "the writer's read that stores the row without its attribution")
+			rig.storeHead(t, parityRepo, 62, rig.issue, true)
+			read, _ := rig.read(t, caller, "the read after the complete write")
+			headIsASubject(t, rig, read, head)
+		})
+	})
+
+	t.Run("control: a row at the result's commit", func(t *testing.T) {
+		t.Parallel()
+		atRow := fmt.Sprintf("pull request 62 at %.7s", unheadedCommit)
+		for _, row := range []struct {
+			name  string
+			place func(t *testing.T, rig *discoveryRig)
+			// basis is the head the result at unheadedCommit stands at, "" where it stands at none.
+			basis string
+		}{
+			{"complete and attributed to another issue keeps the check's answer", func(t *testing.T, rig *discoveryRig) {
+				response := dispatchRequest(t, rig.stack.rig.handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": "FDQ", "title": "Another issue's work", "spec": "A spec\n"}, "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("create the other issue: status=%d body=%s", response.Code, response.Body.String())
+				}
+				storeParityHead(t, rig.stack.rig.database, 71, unheadedCommit, decodeBody[model.Issue](t, response).Key, rig.clock.now().Add(-time.Hour))
+			}, ""},
+			{"complete and attributed to this issue keeps the check's answer", func(t *testing.T, rig *discoveryRig) {
+				storeParityHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+			}, atRow},
+			{"attributed to this issue by an earlier write and written since from a read missing a source is a basis and keeps the check's answer", func(t *testing.T, rig *discoveryRig) {
+				storeParityHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+				rig.storeHead(t, parityRepo, 62, "", false)
+			}, atRow},
+			{"written from a read missing a source in a repository the check does not read changes nothing", func(t *testing.T, rig *discoveryRig) {
+				rig.storeHead(t, "acme/gadgets", 63, "", false)
+			}, ""},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig, head := newDiscoveryIssue(t, appKey, false)
+					rig.recordUnheaded(t)
+					row.place(t, rig)
+					read, _ := rig.read(t, caller, "the read of the commit's row")
+					rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+					rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+					rig.wantStands(t, read, "k1", passAtSecond, model.CommitOtherCommit)
+					if row.basis == "" {
+						rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
+						wantPass(t, read, "k1", model.PassStandsYes, head+": yes")
+						wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)")
+						return
+					}
+					rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+row.basis)
+					wantPass(t, read, "k1", model.PassStandsYes, head+": yes", row.basis+": yes")
+					wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)", row.basis+": no (no_result)")
+				})
+			})
+		}
+	})
+
+	t.Run("an issue with no open pull request that passes at its last merge's final head", func(t *testing.T) {
+		t.Parallel()
+		t.Run("commit-pulls answers 500 for a result whose discovery could add an open head, so the check reads unknown for read_failed, its merged basis and subject kept", func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig, head := newDiscoveryIssue(t, appKey, true)
+				rig.recordUnheaded(t)
+				rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryServerError)
+				read, asked := rig.read(t, caller, "the read whose discovery GitHub answers 500")
+				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+				notKnown(t, rig, read, head)
+			})
+		})
+		t.Run("control: the discovery answers, naming no pull request, and the check keeps its answer", func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig, head := newDiscoveryIssue(t, appKey, true)
+				rig.recordUnheaded(t)
+				read, asked := rig.read(t, caller, "the read whose discovery answers")
+				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+				keptAnswer(t, rig, read, head)
+			})
+		})
+	})
+
+	t.Run("control: a read with no failed discovery, whose discoveries name no pull request, keeps other_commit", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			read, asked := rig.read(t, caller, "the read whose discoveries answer")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			wantAsked(t, asked, pullsKey(parityRepo, secondUnheadedCommit), 1)
+			keptAnswer(t, rig, read, head)
+		})
+	})
+
+	t.Run("control: a result at a stored head keeps at_basis while another commit's discovery fails", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryServerError)
+			read, _ := rig.read(t, caller, "the read whose discovery GitHub answers 500")
+			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+			rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+		})
+	})
+
+	t.Run("control: a repository the App cannot read keeps repository_unreadable", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.stack.github.loseRepository()
+			read, asked := rig.read(t, caller, "the read of a repository the App lost")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			unreadable := model.CommitUnknown + " (" + model.ReasonRepositoryUnreadable + ")"
+			rig.wantStands(t, read, "k1", passAtUnheaded, unreadable)
+			rig.wantStands(t, read, "k1", passAtSecond, unreadable)
+			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+		})
+	})
+
+	t.Run("control: inside the claim of a read whose discovery answered, the stored rows answer", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.read(t, discoveryWriter, "the writer's read that claims the commits")
+			// GitHub now names an open pull request of the issue headed at the commit, and no
+			// event tells Dispatch of it.
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+			rig.clock.advance(time.Minute)
+			read, asked := rig.read(t, caller, "the read inside the claim")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			keptAnswer(t, rig, read, head)
+		})
+	})
+}
+
+// TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails reads, through the real route, a result's
+// commit GitHub names an open pull request of the issue for, headed at that commit, while the
+// test's own database refuses the write of that pull request's row: once with no row of the answer
+// written before it, and once after an earlier row of the same answer is written. The read whose
+// store failed answers from what GitHub answered it, as the read whose store succeeds answers, and
+// lets the commit go with no claim, failed mark or settle, so the next read, a writer's or a
+// read-only caller's, asks GitHub at once and answers the same; the row written before the failure
+// stays stored. Each failure's control is a Dispatch of its own whose store succeeds.
+func TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, failure := range []struct {
+		name string
+		// pulls is GitHub's answer for unheadedCommit, given the issue's key.
+		pulls func(issue string) string
+		// written is the row the store writes before the refused one, "" where it writes none.
+		written string
+	}{
+		{
+			name: "the store fails before it writes a head",
+			pulls: func(issue string) string {
+				return "[" + parityOpenPullTitled(61, unheadedCommit, issue+" the work") + "]"
+			},
+		},
+		{
+			name: "the store fails after it wrote an earlier head of the same answer",
+			pulls: func(issue string) string {
+				return "[" + parityOpenPullTitled(60, secondUnheadedCommit, issue+" the first half") + "," +
+					parityOpenPullTitled(61, unheadedCommit, issue+" the work") + "]"
+			},
+			written: fmt.Sprintf("pull request head %s#60 at %s, base main, open, issue ", parityRepo, secondUnheadedCommit),
+		},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			t.Parallel()
+			healthy := newStoreFailureRig(t, appKey, failure.pulls)
+			control, _ := healthy.read(t, discoveryWriter, "the writer's read whose store succeeds")
+			healthy.wantStands(t, control, "k1", passAtUnheaded, fmt.Sprintf("%s pull request 61 at %.7s", model.CommitAtBasis, unheadedCommit))
+			oracle := healthy.summary(control)
+			for _, next := range discoveryCallers {
+				t.Run("then "+next.who+"'s read", func(t *testing.T) {
+					t.Parallel()
+					rig := newStoreFailureRig(t, appKey, failure.pulls)
+					refuseHeadWrites(t, rig.stack.rig.database, 61)
+					read, asked := rig.read(t, discoveryWriter, "the writer's read whose store fails")
+					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+					if got := rig.summary(read); got != oracle {
+						t.Errorf("the read whose store failed answered\n%s\nwant the answer of the read whose store succeeds\n%s", got, oracle)
+					}
+					if rig.served.commitPulls.Refuses(parityRepo, unheadedCommit, rig.clock.now()) {
+						t.Errorf("the read whose store failed left a claim, a failed mark or a settle on %s, want none", unheadedCommit)
+					}
+					allowHeadWrites(t, rig.stack.rig.database)
+					rows := parityRows(t, rig.stack.rig.database)
+					if failure.written != "" && !rows[failure.written+rig.issue] {
+						t.Errorf("the stored rows are %v, want %s among them", slices.Sorted(maps.Keys(rows)), failure.written+rig.issue)
+					}
+					read, asked = rig.read(t, next, "the read after the failed store")
+					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+					if got := rig.summary(read); got != oracle {
+						t.Errorf("the read after the failed store answered\n%s\nwant the answer of the read whose store succeeds\n%s", got, oracle)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestCancelledClaimedDiscoveryReleasesTheClaimImmediately cancels a writer's results read while
+// the read holds a commit's claim and waits on GitHub for that commit's pull requests, on the path
+// where the read claims the commit after its speculative reads: a claim another read holds makes
+// those reads pass the commit over, and the results clock moves past that claim's span while the
+// read waits between the two (server.resultsPrefetched), so the read's own claim is granted and it
+// asks GitHub itself. Once the cancelled read has returned, no claim, failed mark or settle holds
+// the commit, and the next read asks GitHub at once and stands its result at the head GitHub names.
+// TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers holds the speculative reads' own path.
+func TestCancelledClaimedDiscoveryReleasesTheClaimImmediately(t *testing.T) {
+	t.Parallel()
+	rig := newDiscoveryRig(t, fixtureAppPEM(t), "FDX")
+	rig.upload(t, parityBeforeMergeCheck)
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	if !rig.served.commitPulls.Claim(parityRepo, unheadedCommit, rig.clock.now()) {
+		t.Fatalf("the test's own claim on %s was refused", unheadedCommit)
+	}
+	key := pullsKey(parityRepo, unheadedCommit)
+	asked := make(chan struct{}, 1)
+	var holding sync.Once
+	rig.github.holds(func(_ http.ResponseWriter, r *http.Request, at string) bool {
+		held := false
+		if at == key {
+			holding.Do(func() { held = true })
+		}
+		if !held {
+			return false
+		}
+		asked <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+		return true
+	})
+	prefetched, resume := make(chan struct{}), make(chan struct{})
+	var pausing sync.Once
+	rig.served.resultsPrefetched = func() {
+		pausing.Do(func() {
+			prefetched <- struct{}{}
+			select {
+			case <-resume:
+			case <-t.Context().Done():
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	before := rig.github.snapshot()
+	response := rig.start(t, ctx, discoveryWriter)
+	testwait.Receive(t, "the read to finish its speculative reads", prefetched)
+	rig.clock.advance(delivery.CommitPullReadStaleAfter)
+	close(resume)
+	testwait.Receive(t, "the read to ask GitHub for the commit under its own claim", asked)
+	if !rig.served.commitPulls.Refuses(parityRepo, unheadedCommit, rig.clock.now()) {
+		t.Fatalf("no claim holds %s while the read asks GitHub about it, want the read's own", unheadedCommit)
+	}
+	cancel()
+	testwait.Receive(t, "the cancelled read to return", response)
+	if made := rig.github.since(before); made[key] != 1 {
+		t.Errorf("the cancelled read asked GitHub for %s %d times, want once", key, made[key])
+	}
+	if rig.served.commitPulls.Refuses(parityRepo, unheadedCommit, rig.clock.now()) {
+		t.Errorf("the cancelled read left a claim, a failed mark or a settle on %s, want none, so the next read asks GitHub at once", unheadedCommit)
+	}
+	rig.github.answer(key, discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+	read, made := rig.read(t, discoveryWriter, "the read after the cancelled one")
+	wantAsked(t, made, key, 1)
+	rig.wantStands(t, read, "k1", passAtUnheaded, fmt.Sprintf("%s pull request 61 at %.7s", model.CommitAtBasis, unheadedCommit))
+}
+
+// discoveryCaller is who makes a read of a row: a writer, presenting the identity's token that is
+// not narrowed, or a read-only caller, presenting the same identity's token narrowed to reading
+// (parityWriterToken, parityReadOnlyToken).
+type discoveryCaller struct {
+	who, token string
+}
+
+var (
+	discoveryWriter   = discoveryCaller{who: "a writer", token: parityWriterToken}
+	discoveryReadOnly = discoveryCaller{who: "a read-only caller", token: parityReadOnlyToken}
+	discoveryCallers  = []discoveryCaller{discoveryWriter, discoveryReadOnly}
+)
+
+// forEachCaller runs row for a writer and for a read-only caller, beside each other, each making
+// its reads as that caller on a Dispatch of its own.
+func forEachCaller(t *testing.T, row func(t *testing.T, caller discoveryCaller)) {
+	t.Helper()
+	for _, caller := range discoveryCallers {
+		t.Run(caller.who, func(t *testing.T) {
+			t.Parallel()
+			row(t, caller)
+		})
+	}
+}
+
+// discoveryAnswer is what a row's GitHub answers one request with in the script's place: a status,
+// the headers sent with it and a body.
+type discoveryAnswer struct {
+	status int
+	header map[string]string
+	body   string
+}
+
+func (a discoveryAnswer) write(w http.ResponseWriter) {
+	for name, value := range a.header {
+		w.Header().Set(name, value)
+	}
+	w.WriteHeader(a.status)
+	fmt.Fprint(w, a.body)
+}
+
+// The faults a row's GitHub answers a read with: a 502, GitHub giving up on a query, which a page
+// read asks again for (delivery's retryGitHubPage); a 500, which it does not; a 403 that is no rate
+// limit, the App refused that read; and a 403 that is one, the installation's budget spent.
+var (
+	discoveryBadGateway  = discoveryAnswer{status: http.StatusBadGateway, body: `{"message":"Bad Gateway"}`}
+	discoveryServerError = discoveryAnswer{status: http.StatusInternalServerError, body: `{"message":"Internal Server Error"}`}
+	discoveryRefused     = discoveryAnswer{status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`}
+	discoveryRateLimited = discoveryAnswer{
+		status: http.StatusForbidden,
+		header: map[string]string{"X-RateLimit-Remaining": "0", "Retry-After": "60"},
+		body:   fmt.Sprintf(`{"message":"API rate limit exceeded for installation ID %d."}`, standInInstallation),
+	}
+)
+
+// discoveryAnswered is GitHub answering body.
+func discoveryAnswered(body string) discoveryAnswer {
+	return discoveryAnswer{status: http.StatusOK, body: body}
+}
+
+// discoveryGitHub is what a row puts before its stand-in's script (parityGitHub.intercepts): the
+// requests the stand-in served, by the key each is read by (discoveryKey), the answers the row
+// gives in the script's place, by key, and the row's hold, where it sets one, which sees each
+// request first and answers it itself where it returns true.
+type discoveryGitHub struct {
+	mu      sync.Mutex
+	asked   map[string]int
+	answers map[string]discoveryAnswer
+	hold    func(w http.ResponseWriter, r *http.Request, key string) bool
+}
+
+// pullsKey is the key of a read of the pull requests GitHub names for sha in repo.
+func pullsKey(repo, sha string) string {
+	return "the pull requests of " + repo + " at " + sha
+}
+
+// messagesKey is the key of a read of the commit messages of repo's pull request number.
+func messagesKey(repo string, number int) string {
+	return fmt.Sprintf("the commit messages of %s#%d", repo, number)
+}
+
+// discoveryKey is the key of request r, served under route: a commit's pull requests by repository
+// and commit, as the results read keys its discoveries, a pull request's commit messages by
+// repository and number, and every other request by its route and repository.
+func discoveryKey(r *http.Request, route string) string {
+	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+	switch route {
+	case parityPulls:
+		return pullsKey(repo, r.PathValue("sha"))
+	case parityPullCommits:
+		number, _ := strconv.Atoi(r.PathValue("number"))
+		return messagesKey(repo, number)
+	}
+	return route + " of " + repo
+}
+
+func (g *discoveryGitHub) intercept(w http.ResponseWriter, r *http.Request, route string) bool {
+	key := discoveryKey(r, route)
+	g.mu.Lock()
+	g.asked[key]++
+	hold := g.hold
+	g.mu.Unlock()
+	if hold != nil && hold(w, r, key) {
+		return true
+	}
+	g.mu.Lock()
+	answer, given := g.answers[key]
+	g.mu.Unlock()
+	if !given {
+		return false
+	}
+	answer.write(w)
+	return true
+}
+
+// answer makes GitHub answer every request of key with answer from now on.
+func (g *discoveryGitHub) answer(key string, answer discoveryAnswer) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.answers[key] = answer
+}
+
+// holds makes hold see each request from now on before any answer the row gave.
+func (g *discoveryGitHub) holds(hold func(w http.ResponseWriter, r *http.Request, key string) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hold = hold
+}
+
+func (g *discoveryGitHub) snapshot() map[string]int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return maps.Clone(g.asked)
+}
+
+// since is the requests served after before was taken, by key, each key asked at least once.
+func (g *discoveryGitHub) since(before map[string]int) map[string]int {
+	made := map[string]int{}
+	for key, count := range g.snapshot() {
+		if count > before[key] {
+			made[key] = count - before[key]
+		}
+	}
+	return made
+}
+
+// pullsGate holds each read of a commit's pull requests of parityRepo as it reaches the stand-in,
+// until the test answers it (answer) or lets every held and later one through to the script
+// (release).
+type pullsGate struct {
+	mu sync.Mutex
+	// arrived is the commit of each read held, in the order the reads arrived.
+	arrived chan string
+	waiting map[string]chan *discoveryAnswer
+	open    bool
+}
+
+func newPullsGate() *pullsGate {
+	return &pullsGate{arrived: make(chan string, 64), waiting: map[string]chan *discoveryAnswer{}}
+}
+
+func (g *pullsGate) hold(w http.ResponseWriter, r *http.Request, key string) bool {
+	sha := r.PathValue("sha")
+	if key != pullsKey(parityRepo, sha) {
+		return false
+	}
+	answer := make(chan *discoveryAnswer, 1)
+	g.mu.Lock()
+	if g.open {
+		g.mu.Unlock()
+		return false
+	}
+	g.waiting[sha] = answer
+	g.mu.Unlock()
+	g.arrived <- sha
+	select {
+	case given := <-answer:
+		if given == nil {
+			return false
+		}
+		given.write(w)
+		return true
+	case <-r.Context().Done():
+		return true
+	}
+}
+
+// answer answers the held read of sha's pull requests with given.
+func (g *pullsGate) answer(sha string, given *discoveryAnswer) {
+	g.mu.Lock()
+	waiting := g.waiting[sha]
+	delete(g.waiting, sha)
+	g.mu.Unlock()
+	waiting <- given
+}
+
+// release lets every read held, and every read from now on, through to the script.
+func (g *pullsGate) release() {
+	g.mu.Lock()
+	g.open = true
+	waiting := g.waiting
+	g.waiting = map[string]chan *discoveryAnswer{}
+	g.mu.Unlock()
+	for _, held := range waiting {
+		held <- nil
+	}
+}
+
+// discoveryRig is one Dispatch of a row: the package's server with the stub broker, which knows the
+// writer's and the read-only token of one identity (newParityIdentity), the parity stand-in GitHub
+// with the row's own answers and holds before its script (discoveryGitHub), the results clock,
+// which stands still until the row moves it, and an issue of parityRepo. ids and names are each
+// recorded result's id by the name the row gave it, and the other way round.
+type discoveryRig struct {
+	stack  *parityStack
+	served *server
+	caller *brokerCaller
+	clock  *parityClock
+	github *discoveryGitHub
+	issue  string
+	ids    map[string]string
+	names  map[string]string
+}
+
+func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
+	t.Helper()
+	identity := newParityIdentity(t, appKey)
+	stack := identity.stack(t, "the row's Dispatch", parityWriterToken)
+	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]discoveryAnswer{}}
+	stack.github.intercepts(github.intercept)
+	issue := issueInRepository(t, stack.rig.handler, project, parityRepo, "Work whose commits GitHub is asked about")
+	return &discoveryRig{
+		stack: stack, served: stack.rig.served, caller: identity.caller, clock: identity.clock,
+		github: github, issue: issue.Key, ids: map[string]string{}, names: map[string]string{},
+	}
+}
+
+// newDiscoveryIssue is a rig whose issue's Verification document holds k1 and k3, and which holds
+// one pull request headed at headCommit, where k1 holds a pass and k3 a fail: open, pull request
+// 41, or, where merged, pull request 51, merged into main with no pull request open. It answers the
+// rig and the name of that head's basis (parityBasisName).
+func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
+	t.Helper()
+	rig := newDiscoveryRig(t, appKey, "FDQ")
+	rig.upload(t, siblingChecks)
+	head := fmt.Sprintf("pull request 41 at %.7s", headCommit)
+	if merged {
+		writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
+		head = fmt.Sprintf("pull request 51 at %.7s", headCommit)
+	} else {
+		storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+	}
+	rig.record(t, passAtHead, "k1", "pass", headCommit)
+	rig.record(t, failAtHead, "k3", "fail", headCommit)
+	return rig, head
+}
+
+// newStoreFailureRig is a rig whose issue's Verification document holds k1 and whose k1 holds a
+// pass at unheadedCommit, for which GitHub answers pulls from then on.
+func newStoreFailureRig(t *testing.T, appKey string, pulls func(issue string) string) *discoveryRig {
+	t.Helper()
+	rig := newDiscoveryRig(t, appKey, "FDS")
+	rig.upload(t, parityBeforeMergeCheck)
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(pulls(rig.issue)))
+	return rig
+}
+
+func (r *discoveryRig) upload(t *testing.T, verification string) {
+	t.Helper()
+	uploadDocument(t, r.stack.rig.handler, "/api/v1/issues/"+r.issue, "verification.md", verification)
+}
+
+// record records verdict of check at commit, as a person does, as the result named name.
+func (r *discoveryRig) record(t *testing.T, name, check, verdict, commit string) {
+	t.Helper()
+	var fields map[string]any
+	if verdict == "fail" {
+		fields = map[string]any{"failed": 1}
+	}
+	response := recordResult(t, r.stack.rig.handler, r.issue, resultBody(check, verdict, commit, fields))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record %s: status=%d body=%s", name, response.Code, response.Body.String())
+	}
+	id := decodeBody[recordedResult](t, response).Result.ID
+	r.ids[name], r.names[id] = id, name
+}
+
+// recordUnheaded records k1's passes at unheadedCommit and secondUnheadedCommit.
+func (r *discoveryRig) recordUnheaded(t *testing.T) {
+	t.Helper()
+	r.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	r.record(t, passAtSecond, "k1", "pass", secondUnheadedCommit)
+}
+
+// linksTools makes the stand-in hold parityLinkedRepo, holding linkedUnheadedCommit and an open
+// pull request 7 Dispatch stores no row of, and links that pull request to the rig's issue, so a
+// result at that commit is recorded as of that repository.
+func (r *discoveryRig) linksTools(t *testing.T) {
+	t.Helper()
+	r.stack.github.linksTo(parityLinked{held: []string{linkedUnheadedCommit}, states: map[int]string{7: "open"}})
+	linkPullRequests(t, r.stack.rig.handler, r.issue, "https://github.com/"+parityLinkedRepo+"/pull/7")
+}
+
+// recordLinked records k1's pass at linkedUnheadedCommit, which the record stores as of
+// parityLinkedRepo.
+func (r *discoveryRig) recordLinked(t *testing.T) {
+	t.Helper()
+	r.record(t, passAtLinked, "k1", "pass", linkedUnheadedCommit)
+	if repo := storedCommitRepo(t, r.stack.rig.database, model.CheckResult{ID: r.ids[passAtLinked]}); repo == nil || *repo != parityLinkedRepo {
+		t.Fatalf("%s is stored as of %v, want %s", passAtLinked, repo, parityLinkedRepo)
+	}
+}
+
+// namesUnattributedPull makes GitHub name, for unheadedCommit, pull request 62 of parityRepo, open
+// and headed there, whose title, body and branch name no issue, so its attribution reads its
+// commit messages (delivery's attributeHead).
+func (r *discoveryRig) namesUnattributedPull() {
+	r.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+parityOpenPullTitled(62, unheadedCommit, "Tidy the build")+"]"))
+}
+
+// read is one read of the rig's issue's results by caller, at the clock's moment, and the requests
+// it made of the stand-in, by key.
+func (r *discoveryRig) read(t *testing.T, caller discoveryCaller, what string) (issueResults, map[string]int) {
+	t.Helper()
+	before := r.github.snapshot()
+	response := testwait.Receive(t, what, r.start(t, t.Context(), caller))
+	read := r.finish(t, response, caller, what)
+	asked := r.github.since(before)
+	t.Logf("%s, by %s, asked GitHub %v", what, caller.who, asked)
+	return read, asked
+}
+
+// start begins one read of the rig's issue's results by caller, at the clock's moment, on a
+// goroutine of its own under ctx, once every settlement and background write of the rig has
+// landed, and answers where its response arrives.
+func (r *discoveryRig) start(t *testing.T, ctx context.Context, caller discoveryCaller) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	settleAndQuiesce(t, r.stack.rig, r.stack.documentClock)
+	request := r.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+r.issue+"/results", caller.token, nil).WithContext(ctx)
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer := httptest.NewRecorder()
+		r.stack.rig.handler.ServeHTTP(answer, request)
+		response <- answer
+	}()
+	return response
+}
+
+// finish is the answer of a read start began.
+func (r *discoveryRig) finish(t *testing.T, response *httptest.ResponseRecorder, caller discoveryCaller, what string) issueResults {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s, by %s: status=%d body=%s", what, caller.who, response.Code, response.Body.String())
+	}
+	read := decodeBody[issueResults](t, response)
+	t.Logf("%s, by %s, answered %s", what, caller.who, r.summary(read))
+	return read
+}
+
+// summary is read in short, for a failure and for comparing two reads: for each check, its bases in
+// order of their names, the answer of its pass and each subject's state (passText, subjectTexts),
+// and where each result stands (standsText), each named as the row named it.
+func (r *discoveryRig) summary(read issueResults) string {
+	var checks []string
+	for _, check := range read.Checks {
+		bases := parityBases(check)
+		slices.Sort(bases)
+		results := make([]string, 0, len(check.Results))
+		for _, result := range check.Results {
+			name := r.names[result.ID]
+			if name == "" {
+				name = "a result Dispatch derived"
+			}
+			results = append(results, name+" "+standsText(result.CommitStands))
+		}
+		compared := fmt.Sprint(bases)
+		if check.ComparedNothing != "" {
+			compared = "nothing (" + check.ComparedNothing + ")"
+		}
+		checks = append(checks, fmt.Sprintf("%s compared with %s, pass_stands %s at %v: %s",
+			check.BlockID, compared, passText(check.PassStands), subjectTexts(check.PassStands), strings.Join(results, "; ")))
+	}
+	return strings.Join(checks, " | ")
+}
+
+// wantStands asserts that the result the row named result, of check, stands as want says, in
+// standsText's words.
+func (r *discoveryRig) wantStands(t *testing.T, read issueResults, check, result, want string) {
+	t.Helper()
+	if got := standsText(resultRead(t, read, check, r.ids[result]).CommitStands); got != want {
+		t.Errorf("%s stands %q, want %q", result, got, want)
+	}
+}
+
+// wantPass asserts what check answers the gate's question with, in passText's words, and the
+// subjects it names, each with its state in subjectTexts' words, in any order.
+func wantPass(t *testing.T, read issueResults, check, want string, subjects ...string) {
+	t.Helper()
+	stands := checkOf(t, read, check).PassStands
+	if got := passText(stands); got != want {
+		t.Errorf("%s answers pass_stands %q, want %q", check, got, want)
+	}
+	slices.Sort(subjects)
+	if got := subjectTexts(stands); !slices.Equal(got, subjects) {
+		t.Errorf("%s names the subjects %q, want %q", check, got, subjects)
+	}
+}
+
+// wantAsked asserts that a read asked GitHub count times for key.
+func wantAsked(t *testing.T, asked map[string]int, key string, count int) {
+	t.Helper()
+	if asked[key] != count {
+		t.Errorf("the read asked GitHub for %s %d times, want %d (all it asked: %v)", key, asked[key], count, asked)
+	}
+}
+
+// standsText is where one result stands in short: its answer, the basis it stands at, the reason
+// it is not known and the linked repository the answer is about, where each is given.
+func standsText(stands *model.ResultCommitStands) string {
+	if stands == nil {
+		return "no answer"
+	}
+	text := stands.Answer
+	if stands.Basis != nil {
+		text += " " + parityBasisName(stands.Basis)
+	}
+	if stands.Reason != "" {
+		text += " (" + stands.Reason + ")"
+	}
+	if stands.Repo != "" {
+		text += " of " + stands.Repo
+	}
+	return text
+}
+
+// passText is a check's answer to the gate's question in short: the answer, and its reason where
+// it gives one.
+func passText(stands model.CheckPassStands) string {
+	if stands.Reason == "" {
+		return stands.Answer
+	}
+	return stands.Answer + " (" + stands.Reason + ")"
+}
+
+// subjectTexts is each subject of a check's answer in short, in order: its basis (parityBasisName),
+// its state and the state's reason where it gives one.
+func subjectTexts(stands model.CheckPassStands) []string {
+	each := make([]string, 0, len(stands.Subjects))
+	for _, subject := range stands.Subjects {
+		text := parityBasisName(&subject.Basis) + ": " + subject.Answer
+		if subject.Reason != "" {
+			text += " (" + subject.Reason + ")"
+		}
+		each = append(each, text)
+	}
+	slices.Sort(each)
+	return each
+}
+
+// notKnown asserts the answer a failed discovery leaves on newDiscoveryIssue's issue, whose head's
+// basis is head: k1's results at the commits no head names not known for read_failed, the result at
+// each head standing there, and both checks not known for read_failed, k1 from the yes its pass at
+// the head gives and k3 from the no its fail there gives, each subject keeping that state.
+func notKnown(t *testing.T, rig *discoveryRig, read issueResults, head string) {
+	t.Helper()
+	rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+	rig.wantStands(t, read, "k1", passAtSecond, notKnownResult)
+	rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+	rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+	wantPass(t, read, "k1", notKnownPass, head+": yes")
+	wantPass(t, read, "k3", notKnownPass, head+": no (fail)")
+}
+
+// keptAnswer asserts the answer newDiscoveryIssue's issue gives where every discovery answered and
+// named no pull request: k1's results at the commits no head names at another commit, the result
+// at each head standing there, k1 yes and k3 no.
+func keptAnswer(t *testing.T, rig *discoveryRig, read issueResults, head string) {
+	t.Helper()
+	rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
+	rig.wantStands(t, read, "k1", passAtSecond, model.CommitOtherCommit)
+	rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+	rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+	wantPass(t, read, "k1", model.PassStandsYes, head+": yes")
+	wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)")
+}
+
+// headIsASubject asserts the answer newDiscoveryIssue's issue gives once pull request 62, open at
+// unheadedCommit, is attributed to it: a head of both checks, k1's pass there standing at it, k1
+// yes with a pass at each head, and k3 no.
+func headIsASubject(t *testing.T, rig *discoveryRig, read issueResults, head string) {
+	t.Helper()
+	learned := fmt.Sprintf("pull request 62 at %.7s", unheadedCommit)
+	rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+learned)
+	rig.wantStands(t, read, "k1", passAtSecond, model.CommitOtherCommit)
+	rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+	wantPass(t, read, "k1", model.PassStandsYes, head+": yes", learned+": yes")
+	wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)", learned+": no (no_result)")
+}
+
+// historicalPass is the name of k1's pass at the index-th of the rate-limit row's commits.
+func historicalPass(index int) string {
+	return fmt.Sprintf("k1's pass at historical commit %d", index)
+}
+
+// storeHead writes pull request number of repo, open at unheadedCommit, through the writer every
+// writer of pull_request_heads writes through (delivery.UpsertPullRequestHead), as a read at the
+// clock's moment, newer than any answer the row holds, leaves it: attributed to issue where
+// complete, from a read of every source of its attribution, and else from a read missing one,
+// which keeps the attribution the row holds.
+func (r *discoveryRig) storeHead(t *testing.T, repo string, number int, issue string, complete bool) {
+	t.Helper()
+	eventAt := r.clock.now()
+	head := delivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: unheadedCommit, HeadRef: "legion/x", BaseRef: "main",
+		State: "open", AttributionSource: "none", AttributionComplete: complete, Title: "Tidy the build",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), EventAt: &eventAt,
+	}
+	if issue != "" {
+		head.IssueKey, head.AttributionSource = &issue, "commit_message"
+	}
+	if err := delivery.UpsertPullRequestHead(context.Background(), r.stack.rig.database.Pool, nil, head); err != nil {
+		t.Fatalf("write the head of %s#%d: %v", repo, number, err)
+	}
+}
+
+// refuseHeadWrites makes the test's own database refuse every write of a pull_request_heads row of
+// pull request number, as a database refuses a write it cannot make, until allowHeadWrites drops
+// the refusal.
+func refuseHeadWrites(t *testing.T, database *store.Store, number int) {
+	t.Helper()
+	for _, statement := range []string{
+		`create function refuse_head_write() returns trigger language plpgsql as $$
+		begin
+			raise exception 'this test refuses the write of pull request %', new.number;
+		end $$`,
+		fmt.Sprintf(`create trigger refuse_head_write before insert or update on pull_request_heads
+			for each row when (new.number = %d) execute function refuse_head_write()`, number),
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("refuse the writes of pull request %d: %v", number, err)
+		}
+	}
+}
+
+// allowHeadWrites drops refuseHeadWrites' refusal.
+func allowHeadWrites(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`drop trigger refuse_head_write on pull_request_heads`,
+		`drop function refuse_head_write()`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("allow the writes of pull request heads again: %v", err)
+		}
+	}
+}

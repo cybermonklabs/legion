@@ -12,7 +12,7 @@ import (
 
 // serverResultsState holds what the check and results routes keep across requests: their
 // process-scoped GitHub caches, the counter of result writes that named a role, and the clock and
-// live-window overrides a test sets.
+// live-window overrides and the hooks a test sets.
 type serverResultsState struct {
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
@@ -34,6 +34,18 @@ type serverResultsState struct {
 	// an answer is believed for is the test's choice rather than a wait of that span on the wall
 	// clock.
 	resultsClock func() time.Time
+	// resultsPrefetched is called by each results read once its speculative reads of commits' pull
+	// requests have all returned and before its serial walk applies any of them
+	// (comparisonReader.learn); nil, which every server the deployment builds leaves it, calls
+	// nothing. Only a test sets it, to hold a read between the two while it moves resultsClock.
+	resultsPrefetched func()
+	// storedHeadsReadContext is the context a results read reads the stored pull request heads of
+	// one repository at one commit on, before it asks GitHub about that commit
+	// (storedHeadsReadOn: comparisonReader.headStoredAt and prefetchCommitPulls), given the read's
+	// own; nil, which every server the deployment builds leaves it, reads each on the read's own.
+	// Only a test sets it, to make the read of one commit fail as a database read that does not
+	// answer fails, while every other read of the results goes on.
+	storedHeadsReadContext func(ctx context.Context, repo, sha string) context.Context
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
 	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about
@@ -83,4 +95,14 @@ func (s *server) takeResultsRead(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// storedHeadsReadOn is the context the stored pull request heads of repo at sha are read on for a
+// results read whose context is ctx: ctx itself, or what storedHeadsReadContext gives where a test
+// set one.
+func (s *server) storedHeadsReadOn(ctx context.Context, repo, sha string) context.Context {
+	if s.storedHeadsReadContext == nil {
+		return ctx
+	}
+	return s.storedHeadsReadContext(ctx, repo, sha)
 }
