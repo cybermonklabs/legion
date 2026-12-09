@@ -78,7 +78,7 @@ var templateForm = strings.Join(append(append([]string{testdb.WithoutJIT("<templ
 func searchIndexStatements() []string {
 	var statements []string
 	for _, index := range append(store.SearchIndexes(), store.MeaningIndexes()...) {
-		statements = append(statements, index.Statement)
+		statements = append(statements, index.Statement())
 	}
 	return statements
 }

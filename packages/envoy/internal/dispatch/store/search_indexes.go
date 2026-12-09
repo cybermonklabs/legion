@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,26 +31,26 @@ import (
 // are valid (SearchIndexesReady, api's searchIndexesReady). The same build builds the two binary
 // meaning graphs of embeddings after them (meaningIndexes), which no search waits for.
 
-// SearchIndex is one index BuildSearchIndexes builds: its name, and the statement that builds it
-// concurrently, whose IF NOT EXISTS skips an index already built. Each of searchIndexes is on
-// search_items and each of meaningIndexes on embeddings (searchIndexGroup).
+// SearchIndex is one index BuildSearchIndexes builds: its name, and its definition, what follows
+// the name in its CREATE INDEX (its table, method, key, options and predicate), from which both
+// its statements are made (Statement, InTransaction). Each of searchIndexes is on search_items and
+// each of meaningIndexes on embeddings (searchIndexGroup).
 type SearchIndex struct {
-	Name      string
-	Statement string
+	Name       string
+	definition string
 }
 
-// concurrentCreate is how the statement of every SearchIndex begins.
-const concurrentCreate = "create index concurrently if not exists "
+// Statement is the statement that builds the index concurrently, whose IF NOT EXISTS skips an
+// index already built.
+func (index SearchIndex) Statement() string {
+	return "create index concurrently if not exists " + index.Name + "\n    " + index.definition + ";"
+}
 
 // InTransaction is the index's statement as a transaction can run it: CREATE INDEX with neither
 // CONCURRENTLY, which Postgres refuses inside a transaction block, nor IF NOT EXISTS, for a caller
 // that has dropped the index and builds it again in one (dispatch-seed's writeEmbeddings).
 func (index SearchIndex) InTransaction() string {
-	body, ok := strings.CutPrefix(index.Statement, concurrentCreate)
-	if !ok {
-		panic("store: the statement of the index " + index.Name + " does not begin with " + concurrentCreate)
-	}
-	return "create index " + strings.TrimSuffix(body, ";")
+	return "create index " + index.Name + "\n    " + index.definition
 }
 
 // searchIndexGroup is the indexes BuildSearchIndexes builds on one table, which the catalog reads
@@ -139,45 +138,34 @@ var (
 // worker, the settings the migration runner gives a concurrent build, since BuildSearchIndexes
 // builds through the runner's own ExecNonTransactional.
 var searchIndexes = []SearchIndex{
-	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
-    on search_items using bm25 (text)
+	{"search_items_bm25_issue", `on search_items using bm25 (text)
     with (text_config = 'english')
-    where kind = 'issue';`},
-	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
-    on search_items using bm25 (text)
+    where kind = 'issue'`},
+	{"search_items_bm25_document", `on search_items using bm25 (text)
     with (text_config = 'english')
-    where kind = 'document';`},
-	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
-    on search_items using bm25 (text)
+    where kind = 'document'`},
+	{"search_items_bm25_comment", `on search_items using bm25 (text)
     with (text_config = 'english')
-    where kind = 'comment';`},
-	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
-    on search_items using bm25 (text)
+    where kind = 'comment'`},
+	{"search_items_bm25_ask", `on search_items using bm25 (text)
     with (text_config = 'english')
-    where kind = 'ask';`},
-	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
-    on search_items using bm25 (text)
+    where kind = 'ask'`},
+	{"search_items_bm25_message", `on search_items using bm25 (text)
     with (text_config = 'english')
-    where kind = 'message';`},
-	{"search_items_name_bm25_issue", `create index concurrently if not exists search_items_name_bm25_issue
-    on search_items using bm25 (name)
+    where kind = 'message'`},
+	{"search_items_name_bm25_issue", `on search_items using bm25 (name)
     with (text_config = 'english')
-    where kind = 'issue' and name <> '';`},
-	{"search_items_name_bm25_document", `create index concurrently if not exists search_items_name_bm25_document
-    on search_items using bm25 (name)
+    where kind = 'issue' and name <> ''`},
+	{"search_items_name_bm25_document", `on search_items using bm25 (name)
     with (text_config = 'english')
-    where kind = 'document' and name <> '';`},
-	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
-    on search_items using bm25 ((text || ''))
-    with (text_config = 'english');`},
-	{"search_items_name_bm25", `create index concurrently if not exists search_items_name_bm25
-    on search_items using bm25 ((name || ''))
+    where kind = 'document' and name <> ''`},
+	{"search_items_bm25", `on search_items using bm25 ((text || ''))
+    with (text_config = 'english')`},
+	{"search_items_name_bm25", `on search_items using bm25 ((name || ''))
     with (text_config = 'english')
-    where name <> '';`},
-	{"search_items_search", `create index concurrently if not exists search_items_search
-    on search_items using gin (search) with (fastupdate = off);`},
-	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
-    on search_items (kind, written_at desc, id);`},
+    where name <> ''`},
+	{"search_items_search", `on search_items using gin (search) with (fastupdate = off)`},
+	{"search_items_kind_written_at", `on search_items (kind, written_at desc, id)`},
 }
 
 // SearchIndexes is every index BuildSearchIndexes builds on search_items, the indexes a search of
@@ -283,7 +271,7 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err err
 					return built, fmt.Errorf("set the maintenance_work_mem of the search index %s: %w", index.Name, err)
 				}
 			}
-			build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
+			build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement(), NonTransactional: true}
 			if err := locking.ExecNonTransactional(ctx, conn, build, nil); err != nil {
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, err)
 			}

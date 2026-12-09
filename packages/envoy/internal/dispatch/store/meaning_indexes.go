@@ -28,7 +28,7 @@ import (
 // meaningGraphKey is the value each binary graph indexes for embedding, an expression of a
 // vector(1536) (embeddings.embedding, migration 0072): the sign bit of each of its dimensions.
 // meaningGraphKey, meaningGraphOps and MeaningGraphOrder are the one definition of the graphs'
-// key and distance, which both the indexes (meaningIndexDefinition) and every walk of them (api's
+// key and distance, which both the indexes (meaningIndex) and every walk of them (api's
 // searchMeaningBinaryCandidates) are made from, so a change of the graphs' type is an edit here.
 func meaningGraphKey(embedding string) string {
 	return "binary_quantize(" + embedding + ")::bit(1536)"
@@ -72,17 +72,12 @@ var meaningIndexes = []SearchIndex{
 
 // meaningIndex is the binary graph of kind's vectors, embeddings_hamming_<kind>, partial on kind
 // and on a vector being there, the predicate each walk of it repeats as literals so a generic plan
-// proves it too. Its build is CREATE INDEX CONCURRENTLY, as every one of searchIndexes is, with
+// proves it too. Its definition is its table, its method, its key and operator class, and that
+// predicate. Its build is CREATE INDEX CONCURRENTLY, as every one of searchIndexes is, with
 // pgvector's HNSW defaults (m 16, ef_construction 64).
 func meaningIndex(kind string) SearchIndex {
-	name := "embeddings_hamming_" + kind
-	return SearchIndex{Name: name, Statement: concurrentCreate + name + "\n    " + meaningIndexDefinition(kind) + ";"}
-}
-
-// meaningIndexDefinition is what follows a binary graph's name in its CREATE INDEX: its table, its
-// method, its key and operator class, and its partial predicate.
-func meaningIndexDefinition(kind string) string {
-	return "on embeddings using hnsw ((" + meaningGraphKey("embedding") + ") " + meaningGraphOps + ")\n    where kind = '" + kind + "' and embedding is not null"
+	return SearchIndex{Name: "embeddings_hamming_" + kind,
+		definition: "on embeddings using hnsw ((" + meaningGraphKey("embedding") + ") " + meaningGraphOps + ")\n    where kind = '" + kind + "' and embedding is not null"}
 }
 
 // MeaningIndexes is every binary graph BuildSearchIndexes builds, in the order it builds them, for

@@ -619,7 +619,7 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		statement := ""
 		for _, graph := range store.MeaningIndexes() {
 			if graph.Name == index {
-				statement = graph.Statement
+				statement = graph.Statement()
 			}
 		}
 		if statement == "" {
