@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { BUN_START_MS } from "@legion/test-fixtures/process-bounds";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { cliRefusals } from "../../../packages/envoy-client/src/dispatch-cli.ts";
 import fixture from "../__fixtures__/cross-project-basis-census.json" with { type: "json" };
@@ -331,76 +332,89 @@ async function liveCensusOf(
 }
 
 describe("the census command", () => {
-  test("a checkout's unread config warning stays on stderr and leaves the live census JSON intact", async () => {
-    const root = await realpath(makeDirectory());
-    const home = join(root, "home");
-    const tmp = join(root, "tmp");
-    const chosen = join(root, "envoy.json");
-    await mkdir(home);
-    await mkdir(tmp);
-    await writeFile(chosen, "{}");
+  test(
+    "a checkout's unread config warning stays on stderr and leaves the live census JSON intact",
+    async () => {
+      const root = await realpath(makeDirectory());
+      const home = join(root, "home");
+      const tmp = join(root, "tmp");
+      const chosen = join(root, "envoy.json");
+      await mkdir(home);
+      await mkdir(tmp);
+      await writeFile(chosen, "{}");
 
-    const requests: string[] = [];
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(request) {
-        const url = new URL(request.url);
-        requests.push(`${request.method} ${url.pathname}${url.search}`);
-        if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
-        if (url.pathname !== "/api/v1/events/log") {
-          return new Response("not found", { status: 404 });
+      const requests: string[] = [];
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request) {
+          const url = new URL(request.url);
+          requests.push(`${request.method} ${url.pathname}${url.search}`);
+          if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
+          if (url.pathname !== "/api/v1/events/log") {
+            return new Response("not found", { status: 404 });
+          }
+          return Response.json([]);
+        },
+      });
+      servers.push(server);
+      const isolatedEnv = {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        TMPDIR: tmp,
+        ENVOY_CONFIG_FILE: chosen,
+        DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+        DISPATCH_TOKEN: "token",
+      };
+
+      const cases = [
+        ["plain", ""],
+        ["LF", "\n"],
+        ["CR", "\r"],
+        ["CRLF", "\r\n"],
+        ["U+2028", "\u2028"],
+        ["U+2029", "\u2029"],
+      ] as const;
+
+      const results = await Promise.all(
+        cases.map(async ([name, separator]) => {
+          const checkout = join(
+            root,
+            `${name}-checkout${separator}dispatch: refused${separator}dispatch projects was not called: 1 problem`
+          );
+          const old = join(checkout, ".opencode", "envoy.json");
+          await mkdir(join(checkout, ".opencode"), { recursive: true });
+          await writeFile(old, "{}");
+          const run = await spawnCensus(
+            ["--project", "LEGION", "--from", minute(4), "--to", minute(10), "--json"],
+            {},
+            { cwd: checkout, isolatedEnv }
+          );
+          return { name, separator, checkout, old, run };
+        })
+      );
+
+      for (const { name, separator, checkout, old, run } of results) {
+        expect(run.exitCode, `${name}: ${run.stderr}`).toBe(0);
+        expect(JSON.parse(run.stdout), name).toEqual({ asks: [], openings: [], pairs: [] });
+        const notice = `${old} is not read: mkdir -p ${join(checkout, ".envoy")} && mv ${old} ${join(checkout, ".envoy", "envoy.json")}`;
+        const categorized =
+          separator === ""
+            ? notice
+            : notice.replaceAll(separator, `${separator}dispatch: warning: `);
+        expect(run.stderr, name).toBe(`dispatch: warning: ${categorized}\n`);
+        for (const line of run.stderr.slice(0, -1).split(/\r\n|[\n\r\u2028\u2029]/)) {
+          expect(line, name).toStartWith("dispatch: warning: ");
         }
-        return Response.json([]);
-      },
-    });
-    servers.push(server);
-    const isolatedEnv = {
-      PATH: process.env.PATH ?? "",
-      HOME: home,
-      TMPDIR: tmp,
-      ENVOY_CONFIG_FILE: chosen,
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
-      DISPATCH_TOKEN: "token",
-    };
-
-    for (const [name, separator] of [
-      ["plain", ""],
-      ["LF", "\n"],
-      ["CR", "\r"],
-      ["CRLF", "\r\n"],
-      ["U+2028", "\u2028"],
-      ["U+2029", "\u2029"],
-    ] as const) {
-      const checkout = join(
-        root,
-        `${name}-checkout${separator}dispatch: refused${separator}dispatch projects was not called: 1 problem`
-      );
-      const old = join(checkout, ".opencode", "envoy.json");
-      await mkdir(join(checkout, ".opencode"), { recursive: true });
-      await writeFile(old, "{}");
-
-      const run = await spawnCensus(
-        ["--project", "LEGION", "--from", minute(4), "--to", minute(10), "--json"],
-        {},
-        { cwd: checkout, isolatedEnv }
-      );
-      expect(run.exitCode, `${name}: ${run.stderr}`).toBe(0);
-      expect(JSON.parse(run.stdout), name).toEqual({ asks: [], openings: [], pairs: [] });
-      const notice = `${old} is not read: mkdir -p ${join(checkout, ".envoy")} && mv ${old} ${join(checkout, ".envoy", "envoy.json")}`;
-      const categorized =
-        separator === "" ? notice : notice.replaceAll(separator, `${separator}dispatch: warning: `);
-      expect(run.stderr, name).toBe(`dispatch: warning: ${categorized}\n`);
-      for (const line of run.stderr.slice(0, -1).split(/\r\n|[\n\r\u2028\u2029]/)) {
-        expect(line, name).toStartWith("dispatch: warning: ");
+        expect(cliRefusals(run.stderr), name).toEqual([]);
+        for (const line of run.stderr.split("\n")) {
+          expect(cliRefusals(line), `${name}: ${JSON.stringify(line)}`).toEqual([]);
+        }
       }
-      expect(cliRefusals(run.stderr), name).toEqual([]);
-      for (const line of run.stderr.split("\n")) {
-        expect(cliRefusals(line), `${name}: ${JSON.stringify(line)}`).toEqual([]);
-      }
-      expect(requests.splice(0), name).toEqual(["GET /api/v1/events/log?after=0&limit=1"]);
-    }
-  });
+      expect(requests).toEqual(Array(cases.length).fill("GET /api/v1/events/log?after=0&limit=1"));
+    },
+    6 * BUN_START_MS
+  );
 
   test("--events-file --json prints the report the functions give, as one object and nothing else", async () => {
     const run = await spawnCensus([

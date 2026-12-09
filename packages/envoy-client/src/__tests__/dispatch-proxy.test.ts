@@ -86,7 +86,7 @@ const DEAD = {
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
 /**
- * Every refusal the proxy makes of its own (R5): 405 for a method or path R2 does not send, 400
+ * Every refusal the proxy makes of its own: 405 for a method or path the proxy does not send, 400
  * for a target that names another host, and 502 for a trade the broker refused and for a
  * Dispatch that does not answer. The proxy never answers 403 or 404 itself, since a tool reads
  * those as Dispatch's, and no code Dispatch answers starts with `PROXY_`.
@@ -107,7 +107,7 @@ const DEAD_FIRST = "/api/v1/dead-first";
 /** 1 MiB and 7 bytes, so a body cut at a power of two fails the length. */
 const BLOB_BYTES = 1024 * 1024 + 7;
 
-/** The proxy's exit line, in its fixed form (R4). */
+/** The proxy's exit line, in its fixed form. */
 function exitLine(requests: number, trades: number, renewed: number): string {
   return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
 }
@@ -2211,7 +2211,7 @@ interface RefusedRequest {
   readonly bodiless?: boolean;
 }
 
-/** The methods and paths R2 does not send, each one of the 405 table's rows. */
+/** The methods and paths the proxy does not send, each one of the 405 table's rows. */
 function refusedRequests(): readonly RefusedRequest[] {
   const json = { "Content-Type": "application/json" };
   const body = JSON.stringify({ body: "Shipped." });
@@ -2508,7 +2508,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   nameArtifactVersion: "api",
 };
 
-/** The methods whose request is the one write that the proxy sends with its key (R2), a comment
+/** The methods whose request is the one write that the proxy sends with its key, a comment
  *  POST on an issue: the walk sends their request with no key, which the proxy refuses. */
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 

@@ -673,9 +673,9 @@ const ANSWER_KINDS: readonly AnswerKind[] = [
 // One table of the answers the command can be given, each run with a host, with none and under
 // Claude Code (whose long-output handling must not cut or move an answer written as bytes).
 // Dispatch's JSON is printed indented; every other 2xx body goes to standard output as the bytes
-// that came, alone, with nothing added (review 6059716082, finding 1), stored content (an
-// attachment) never parsed whatever its type (test handoff v9); each exits 0. A refusal exits 1
-// and is the one thing printed, and a 2xx that echoes the credential the command presented is one.
+// that came, alone, with nothing added, and stored content (an attachment) is never parsed
+// whatever its type; each exits 0. A refusal exits 1 and is the one thing printed, and a 2xx that
+// echoes the credential the command presented is one.
 describe("each kind of answer", () => {
   test.each(
     ANSWER_KINDS.flatMap((answer) =>
