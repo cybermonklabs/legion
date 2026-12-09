@@ -502,6 +502,7 @@ const TINT_CONSUMERS: readonly (readonly [
     classes.selectionBarShadow,
   ],
   ["features/issue-page/IssueHeader.tsx", "header-shadow", "var(--color-header-shadow)"],
+  ["features/issue-page/threads/ThreadList.tsx", "header-shadow", "var(--color-header-shadow)"],
   ["features/margin/Margin.tsx", "margin-shadow", "var(--color-margin-shadow)"],
   ["features/issue-page/IssueActionsMenu.tsx", "menu-shadow", "var(--color-menu-shadow)"],
   ["features/issue-page/contents-frame.tsx", "contents-shadow", "var(--color-contents-shadow)"],
@@ -1816,7 +1817,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(14);
+    expect(TINT_CONSUMERS).toHaveLength(15);
     const problems: string[] = [];
     for (const [consumer, token, mark, exportClasses] of TINT_CONSUMERS) {
       const text =
