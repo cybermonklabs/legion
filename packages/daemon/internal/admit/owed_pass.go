@@ -1,0 +1,233 @@
+package admit
+
+import (
+	"context"
+	"reflect"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// PassReport is one committed admission pass: the pass a fact's Apply ran, the owed pass's or a
+// fact's own (Apply's pass rule).
+type PassReport struct {
+	// Fact is the type name of the fact whose Apply ran the pass, such as "intake.OwedPass".
+	Fact string
+	// Owed says the pass ran for intake.OwedPass.
+	Owed bool
+	// Began is when Apply began the pass, inside the fact's transaction and so under the fact lock.
+	Began time.Time
+	// Ended is when the pass's transaction committed.
+	Ended time.Time
+	// Paid is the owed count the pass read when it began, which it paid; 0 where none was owed.
+	Paid uint64
+}
+
+// OwedPassTimer is the daemon's one timer for the owed pass (internal/daemon's
+// wakeForOwedPasses), as admission tells it what the pass rule owes and which passes ran
+// (UseOwedPassTimer). It is told outside any transaction and never while admission's mutex is
+// held: Owe once a fact or a catch-up release that owes a pass has taken effect, with the owed
+// count after it, and Passed once any pass has committed. A fact's commit tells it before the next
+// fact can take its turn (intake.OnCommitBeforeNextFact), which holds the turn while it runs, so
+// neither may wait on anything.
+type OwedPassTimer interface {
+	Owe(owed uint64)
+	Passed(report PassReport)
+}
+
+// UseOwedPassTimer registers timer, which admission tells of every owe and every committed pass.
+// It is a setter for the reason UseExperiments is: an admission a test builds with none registered
+// tells nothing.
+func (a *Admission) UseOwedPassTimer(timer OwedPassTimer) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.owedTimer = timer
+}
+
+// OwedPasses reads the owed count, the count paid, and the last committed pass (the zero report
+// before the first), for the timer's start and for a caller outside the package that settles an
+// owed pass: a pass is owed while owed is above paid.
+func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.owed, a.paid, a.lastPass
+}
+
+// owedTodoWake is the controller's todo wake an unlabelled todo event owes with its pass (applyFact):
+// the event's issue and the moment it made the wake due, todoWakeDelay after itself. The pass that
+// pays it queues it where it finds a slot free (wakeForOwedTodo).
+type owedTodoWake struct {
+	issue string
+	due   time.Time
+}
+
+// factRun is what Apply records of the fact it runs: its type name and when Apply began it, the
+// reads of the project's live records it made (liveIssues), whether it owes a pass (endFact) and
+// the todo wake it owes with it, and the pass it runs (beginPass), nil for none.
+type factRun struct {
+	name     string
+	owedPass bool
+	began    time.Time
+	reads    int
+	owes     bool
+	todo     *owedTodoWake
+	pass     *passRun
+}
+
+// startFact is the run of fact as Apply begins it at now.
+func startFact(fact intake.Fact, now time.Time) factRun {
+	_, owedPass := fact.(intake.OwedPass)
+	return factRun{name: reflect.TypeOf(fact).String(), owedPass: owedPass, began: now}
+}
+
+// passRun is a pass Apply runs (beginPass): its report as it stands once its transaction commits
+// (passed), the owed todo wake it found standing when it began, which it pays, and what its line
+// says of it besides.
+type passRun struct {
+	report   PassReport
+	todo     *owedTodoWake
+	reads    int
+	paused   bool
+	admitted int
+	released int
+}
+
+// liveIssues is the project's live records (record.Store.LiveIssues), counted among the reads of
+// the fact Apply runs, which its pass's line names.
+func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+	a.fact.reads++
+	return a.store.LiveIssues(ctx, tx, a.project)
+}
+
+// beginPass begins the pass of the fact Apply runs, once for the fact, and answers it: the pass
+// began when Apply did, under the fact lock, and it pays the owed count and the owed todo wake
+// it reads now, which every owe committed before the fact took the lock has raised
+// (intake.OnCommitBeforeNextFact). A pass no fact runs (Reconcile's) begins none and answers nil.
+func (a *Admission) beginPass() *passRun {
+	if a.fact.name == "" || a.fact.pass != nil {
+		return a.fact.pass
+	}
+	a.mu.Lock()
+	seen, todo := a.owed, a.owedTodo
+	a.mu.Unlock()
+	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen}, todo: todo}
+	return a.fact.pass
+}
+
+// applyOwedPass is the owed pass (intake.OwedPass): promote, with the block judged (Apply's block
+// rule), the owed todo wake and the free-slot wake of its end (endPass), the waits log and the
+// linger deadline's report, as a fact that wrote records ran its pass before the pass rule owed
+// it. It runs where a pass is owed, as the count stood when it began, and no pass committed after
+// the one the timer measured its rest from began (fact.Since): a pass that took the fact lock
+// between the timer's firing and this fact, a rank read's or a tick's, makes the rest the timer
+// waited a rest from a stale pass, so this runs no pass, pays nothing and judges nothing, and the
+// timer waits its rest from that pass instead. It reports the slots its pass released.
+func (a *Admission) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
+	a.mu.Lock()
+	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
+	a.mu.Unlock()
+	if stale || !owes {
+		return nil, nil
+	}
+	_, released, err := a.promote(ctx, tx)
+	return released, err
+}
+
+// wakeForOwedTodo queues the controller's todo wake the fact's pass pays, where the pass's final
+// judgement (final, endPass) finds a slot free after the pass's own promotion and releases
+// (slotFree): on the issue of the first unlabelled todo event that owed it since the last pass that
+// paid one, due when that event made it due, under the rules of every slot wake
+// (wakeController). The pass pays the wake whether it queues it or not (passed), as the event's own
+// judgement did before its pass was owed.
+func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
+	run := a.fact.pass
+	if run == nil || run.todo == nil {
+		return nil
+	}
+	judged, err := final()
+	if err != nil || !a.slotFree(judged) {
+		return err
+	}
+	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, run.todo.issue, run.todo.due)
+	return err
+}
+
+// endFact registers what the fact's commit records before the next fact can take its turn
+// (afterCommitBeforeNextFact): the pass it owes, which raises the owed count (owe), and the pass it
+// ran, which pays what it read (passed). The pass's line is written once the fact commits, after
+// the turn is handed on, since a hook that holds the turn writes nothing (logPass). A fact whose
+// transaction rolls back records nothing and writes no line.
+func (a *Admission) endFact(ctx context.Context) {
+	if a.fact.owes {
+		todo := a.fact.todo
+		afterCommitBeforeNextFact(ctx, func() { a.owe(todo) })
+	}
+	if run := a.fact.pass; run != nil {
+		run.reads = a.fact.reads
+		afterCommitBeforeNextFact(ctx, func() { a.passed(run) })
+		afterCommit(ctx, func() { a.logPass(run) })
+	}
+}
+
+// owe records one more owed pass, and todo, where the fact owed the controller's todo wake with
+// its pass, as the owed wake where none is owed yet, and tells the timer the owed count.
+func (a *Admission) owe(todo *owedTodoWake) {
+	a.mu.Lock()
+	a.owed++
+	if a.owedTodo == nil {
+		a.owedTodo = todo
+	}
+	owed, timer := a.owed, a.owedTimer
+	a.mu.Unlock()
+	if timer != nil {
+		timer.Owe(owed)
+	}
+}
+
+// passed records that run committed, at its end: the count it paid, which only grows, so an owe
+// whose hook ran after the pass began stays owed; the owed todo wake it paid, where no other has
+// taken its place; and the last pass, which an older pass's hook running late never replaces. It
+// tells the timer.
+func (a *Admission) passed(run *passRun) {
+	run.report.Ended = a.now()
+	report := run.report
+	a.mu.Lock()
+	a.paid = max(a.paid, report.Paid)
+	if a.owedTodo == run.todo {
+		a.owedTodo = nil
+	}
+	if !report.Began.Before(a.lastPass.Began) {
+		a.lastPass = report
+	}
+	timer := a.owedTimer
+	a.mu.Unlock()
+	if timer != nil {
+		timer.Passed(report)
+	}
+}
+
+// logPass writes run's line once its transaction has committed and passed has recorded its end:
+// the fact that ran it, whether it was the owed pass, when it began and how long it took to its
+// commit, the owed count it paid, the reads of the project's live records its fact made, whether
+// the pause stopped it, and how many issues it admitted and slots it released.
+func (a *Admission) logPass(run *passRun) {
+	report := run.report
+	a.log.Info("admission: pass", "fact", report.Fact, "owed", report.Owed, "began", report.Began,
+		"duration", report.Ended.Sub(report.Began), "paid", report.Paid, "reads", run.reads, "paused", run.paused,
+		"admitted", run.admitted, "released", run.released)
+}
+
+// afterCommitBeforeNextFact runs fn once ctx's transaction commits and before the next fact can
+// take its turn (intake.OnCommitBeforeNextFact), and at once for a pass outside a commit scope, as
+// afterCommit does.
+func afterCommitBeforeNextFact(ctx context.Context, fn func()) {
+	if store.CommitScoped(ctx) {
+		intake.OnCommitBeforeNextFact(ctx, fn)
+	} else {
+		fn()
+	}
+}

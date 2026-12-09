@@ -20,11 +20,14 @@ import (
 
 const rankFirst, rankSecond = "LEGION-1", "LEGION-2"
 
+// rankFact applies f through a and settles the pass it owes (settleOwedPasses), so its pass's ask
+// stands as the fact's own pass left it; the ask itself is the test's to take (rankAsk).
 func rankFact(t *testing.T, pool *pgxpool.Pool, a *Admission, id string, f intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
 	if result, err := intake.ApplyFact(t.Context(), pool, "rank-test", id, f, append(handlers, a)...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s: %+v, %v", id, result, err)
 	}
+	settleOwedPasses(t, pool, a)
 }
 
 func rankAsk(t *testing.T, a *Admission) intake.RankAsk {

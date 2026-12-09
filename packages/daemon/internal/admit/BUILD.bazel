@@ -8,6 +8,7 @@ go_library(
         "architect_stall.go",
         "handlers.go",
         "judgement.go",
+        "owed_pass.go",
         "pass_record.go",
         "rank.go",
         "signal_gate.go",
@@ -110,6 +111,7 @@ go_test(
         "next_change_start_test.go",
         "next_change_write_test.go",
         "operator_tree_test.go",
+        "owed_pass_test.go",
         "owed_start_test.go",
         "owner_status_write_test.go",
         "p0_bound_test.go",
@@ -182,6 +184,7 @@ go_test(
     ],
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
+        "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/record:all_files",  # keep

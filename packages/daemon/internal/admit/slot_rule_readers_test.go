@@ -755,7 +755,8 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 }
 
 // applyThrough seeds the decision for the current line, then runs one pass through the daemon's
-// mirror, workflow and admission handlers. No separate rank-reader pass runs.
+// mirror, workflow and admission handlers: the fact's own, or the one it owes
+// (settleOwedPasses). No separate rank-reader pass runs.
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
@@ -764,6 +765,7 @@ func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
 	}
+	settleOwedPasses(t, pool, admission)
 }
 
 // tickThrough is one controller tick through the daemon's own chain of handlers, which is one

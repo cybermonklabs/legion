@@ -27,8 +27,9 @@ type adoption struct {
 // adoptChildren applies an architect's release of children recorded outside its tree: each root
 // that queued in admission before a person made it a child of fact.Tree joins that tree with every
 // record of its own (workflow's Engine.Adopt), under the Dispatch parent the release read, and the
-// line is promoted by the pass rule (Apply), as after any other fact; it reports the slots that
-// promotion's roots returned.
+// release owes the pass that promotes the line by the pass rule (Apply), as any other fact that
+// wrote records does, so a released child takes its slot and starts its first phase in the owed
+// pass. It reports no slot, since it releases none itself.
 // A child already recorded in fact.Tree needs nothing, and a member of another child's queued tree
 // joins with that child.
 //
@@ -125,8 +126,8 @@ func (a *Admission) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 			return nil, nil, fmt.Errorf("adopt %s into the tree of %s: %w", child.issue.Key, fact.Tree, err)
 		}
 	}
-	_, returned, err := a.promoteWritten(ctx, tx)
-	return returned, nil, err
+	a.oweWritten(ctx)
+	return nil, nil, nil
 }
 
 // adoptQueuedRoots moves every todo root of this project, waiting in admission's queue or not yet
@@ -156,12 +157,15 @@ func (a *Admission) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 // each, rather than passing through the queued tree between; candidates whose parents form a
 // cycle are each other's targets and stay roots of their own.
 //
-// It reads the project's live records (record.Store.LiveIssues). A candidate's parent may be a
-// finished child of a live tree, which that read leaves out, so the parents it does not hold are
-// read by key (record.Store.IssuesOf); a target is a live tree's root, which it always holds.
+// It reads the project's live records (record.Store.LiveIssues), or takes the pass's last read
+// where it still stands (standingRead): the rank read's check of its answer judged the records
+// in this transaction just before its pass (applyRankRead), so that pass reads them no second
+// time. A candidate's parent may be a finished child of a live tree, which that read leaves out,
+// so the parents it does not hold are read by key (record.Store.IssuesOf); a target is a live
+// tree's root, which it always holds.
 func (a *Admission) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
 	for {
-		read, err := a.readPass(ctx, tx)
+		read, err := a.standingRead(ctx, tx)
 		if err != nil {
 			return passRead{}, err
 		}

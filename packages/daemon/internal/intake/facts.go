@@ -981,6 +981,23 @@ type LingerDeadline struct{}
 
 func (LingerDeadline) namedIssue() (string, bool) { return "", false }
 
+// OwedPass is the timer's synthetic fact that runs the owed admission pass: a fact the pass rule
+// (admit's Admission.Apply) gives a pass for only because it wrote records, or because a catch-up
+// release owes one, owes that pass and its block judgement in place of running them, and the
+// daemon's one timer for them (internal/daemon's wakeForOwedPasses) applies this fact once a pass
+// is owed and the rest since the last pass of any kind has passed. It is never decoded from an
+// event. Admission is the only handler that acts on it, and runs the pass, the block judged, as a
+// fact that wrote records ran it before; the workflow engine and the blockers mirror do nothing
+// for it.
+type OwedPass struct {
+	// Since is when the last committed admission pass the timer measured its rest from began;
+	// the zero time where the timer knows of none. Admission runs no pass where a pass began
+	// after it, since the rest the timer measured is then from a stale pass.
+	Since time.Time
+}
+
+func (OwedPass) namedIssue() (string, bool) { return "", false }
+
 // ProjectResumed is the resume of the daemon's project's pause, applied as a synthetic fact once
 // the resume has committed and never decoded from an event (internal/daemon's
 // projectPause.Resumed, decision 22 of dispatch://INFRA-3759). It is the resume's one admission
@@ -3270,7 +3287,9 @@ func LookIDLine(id string) string {
 // own, so a burst of facts leaves the rest of the pool to every other read. A fact whose ctx ends
 // while it waits for the turn leaves the line holding nothing. A fact applied inside a transaction
 // already open on ctx joins that transaction (store.TransactWith) and needs no connection, so it
-// takes no turn: taking one there could wait on the very fact whose transaction it joins.
+// takes no turn: taking one there could wait on the very fact whose transaction it joins. The hooks
+// a handler asks to run before the next fact (OnCommitBeforeNextFact) run within that release,
+// before the turn is handed on.
 //
 // Before anything else, source, eventID and every string fact carries are given through the
 // store's own rule (storetext.Text, storetext.Strings), so MarkProcessed, settleObserved and every
@@ -3308,8 +3327,10 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
-		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it.
-		store.OnCommit(ctx, timing.release(turn))
+		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
+		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.
+		ctx, handOn := beforeNextFact(ctx, joins, turn)
+		store.OnCommit(ctx, timing.release(handOn))
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
@@ -3364,6 +3385,47 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// beforeNextFactKey is the context key of the hooks that a fact ApplyFact runs in its own
+// transaction runs at its commit, before it hands its turn on (OnCommitBeforeNextFact).
+type beforeNextFactKey struct{}
+
+// nextFactHooks is those hooks, in the order they were registered.
+type nextFactHooks struct{ hooks []func() }
+
+// beforeNextFact is ctx carrying the hooks of the fact ApplyFact runs in its own transaction, and
+// turn's release with those hooks run first. A fact that joins a transaction already open on ctx
+// hands on no turn of its own and keeps no hooks of its own: its ctx carries none, which also hides
+// the hooks of the fact whose transaction it joins, so its hooks are that transaction's commit
+// hooks (store.OnCommit), and a savepoint its join rolls back cuts them (store.TransactWith).
+func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Context, func()) {
+	if joins {
+		return context.WithValue(ctx, beforeNextFactKey{}, (*nextFactHooks)(nil)), turn
+	}
+	next := &nextFactHooks{}
+	return context.WithValue(ctx, beforeNextFactKey{}, next), func() {
+		for _, hook := range next.hooks {
+			hook()
+		}
+		turn()
+	}
+}
+
+// OnCommitBeforeNextFact runs fn once ctx's fact has committed and before the next fact of the
+// process can take its turn: ApplyFact runs it within the release of the fact's turn, its first
+// commit hook, while every hook of store.OnCommit runs after that release, when the next fact may
+// already hold the turn and the fact lock. So what fn records in memory is there for the next fact
+// to read under the lock. A fact that joins a transaction already open on ctx, and a transaction
+// no ApplyFact opened, run fn as a hook of store.OnCommit. A commit whose outcome was unknown runs
+// it late, with the rest of its hooks (store.OnCommit), so fn must be safe to run late as every
+// commit hook must. It holds the turn while it runs, so it does no I/O and waits on nothing.
+func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
+	if next, _ := ctx.Value(beforeNextFactKey{}).(*nextFactHooks); next != nil {
+		next.hooks = append(next.hooks, fn)
+		return
+	}
+	store.OnCommit(ctx, fn)
 }
 
 // ApplyHandlers runs handlers on fact in order, inside the caller's transaction, and combines what

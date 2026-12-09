@@ -50,6 +50,9 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 		if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", "a document version", fact, handlers...); err != nil {
 			t.Fatalf("apply a fact with %d trees holding a child: %v", trees, err)
 		}
+		// The fact owes its pass (Apply's pass rule), which runs on the same counted pool, so the
+		// count is the fact's and its owed pass's.
+		settleOwedPasses(t, counted, admission)
 		sent := counter.sent.Load()
 		if sent == 0 {
 			t.Fatalf("apply a fact with %d trees holding a child: the counting pool saw no statement", trees)
