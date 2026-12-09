@@ -2272,10 +2272,10 @@ group_job() {
   planned_job "$1" mg-job changes "$2"
 }
 
-# first_step <root> <job> <name> <if or ''> <BASE or ''>: a step that echoes $BASE, made the first of
-# <job>'s steps.
+# first_step <root> <job> <name> <if or ''> <BASE or ''> [<workflow file>]: a step that echoes $BASE,
+# made the first of <job>'s steps in that file of the fixture's workflows, ci.yaml where none is given.
 first_step() {
-  python3 - "$1/.github/workflows/ci.yaml" "$2" "$3" "$4" "$5" <<'PY'
+  python3 - "$1/.github/workflows/${6:-ci.yaml}" "$2" "$3" "$4" "$5" <<'PY'
 import sys
 
 path, job, name, condition, base = sys.argv[1:]
@@ -2319,13 +2319,17 @@ runs:
 YAML
 }
 
-# group_refused <case> <job> <step or ''>: the check over the last root refuses, naming the job, the
-# step and the marker's output.
+# group_refused <case> <job> <step, called job or ''> [<term>]: the check over the last root fails,
+# rule 30 refuses something of the job, and those refusals name the step or the called job and the
+# place's term, merge_group_base where none is given. Each is read off rule 30's own lines: rule 16
+# refuses some of the same if:s of a judged job, and names the job and merge_group_base as well.
 group_refused() {
+  local own
+  own=$(grep -F -- "rule 30" <<<"$out" | grep -F -- "job $2" || true)
   check "$1: fails" "$(is "$status" 1)"
-  check "  names job $2" "$(has "$out" "job $2")"
-  [ -z "$3" ] || check "  names its step" "$(has "$out" "$3")"
-  check "  names the marker's output" "$(has "$out" "merge_group_base")"
+  check "  rule 30 names job $2" "$([ -n "$own" ] && echo true || echo false)"
+  [ -z "$3" ] || check "  and $3" "$(has "$own" "$3")"
+  check "  and ${4:-merge_group_base}" "$(has "$own" "${4:-merge_group_base}")"
 }
 
 echo "case: the merge-group term rule accepts the marker term on a judged job"
@@ -2402,6 +2406,158 @@ root=$(group_fixture group-term-name-only-names)
 first_step "$root" image "Check the tree's names" "github.event_name == 'merge_group'" "$bare_base"
 run_check "$root"
 group_refused "private-names' step's name on a step of image" image "Check the tree's names"
+
+# The places of rule 30's other two spellings of the recorded base (GROUP_TERMS): a step of changes
+# reads the request step's output, and a workflow a judged job calls reads the input its caller
+# hands it. group_call <root>: calls_workflow's suite job, which ci-ok judges, handing suite.yaml
+# the recorded base as its input merge-group-base.
+group_call() {
+  calls_workflow "$1"
+  replace "$1/.github/workflows/ci.yaml" "      ci-ok-changes: \${{ toJSON(needs.changes) }}" \
+    $'      ci-ok-changes: ${{ toJSON(needs.changes) }}\n      merge-group-base: ${{ needs.changes.outputs.merge_group_base }}'
+  replace "$1/.github/workflows/suite.yaml" $'      ci-ok-changes:\n        type: string' \
+    $'      merge-group-base:\n        type: string\n        default: ""\n      ci-ok-changes:\n        type: string'
+}
+
+# called_job <root> <if or ''> <BASE or ''>: suite.yaml's job rows given that if: and an env BASE.
+called_job() {
+  python3 - "$1/.github/workflows/suite.yaml" "$2" "$3" <<'PY'
+import sys
+
+path, condition, base = sys.argv[1:]
+lines = open(path, encoding="utf-8").read().split("\n")
+at = lines.index("  rows:") + 1
+held = [f"    if: {condition}"] if condition else []
+if base:
+    held += ["    env:", f"      BASE: {base}"]
+lines[at:at] = held
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
+}
+
+# group_place <name> <place> <if or ''> <BASE or ''>: group_fixture <name> with one holder in
+# <place> that carries that if: and BASE: job, mg-job, which carries the if: alone; step, a step of
+# app; changes, a step of changes; called-job, the job rows of the workflow suite calls
+# (group_call), with BASE in its env; called-step, a step of rows. Echoes the root.
+group_place() {
+  local root
+  root=$(group_fixture "$1")
+  case $2 in
+    job) group_job "$root" "$3" ;;
+    step) first_step "$root" app "$group_step" "$3" "$4" ;;
+    changes) first_step "$root" changes "$group_step" "$3" "$4" ;;
+    called-job)
+      group_call "$root"
+      called_job "$root" "$3" "$4"
+      ;;
+    called-step)
+      group_call "$root"
+      first_step "$root" rows "$group_step" "$3" "$4" suite.yaml
+      ;;
+    *)
+      echo "  FAIL: group_place has no place $2" >&2
+      return 1
+      ;;
+  esac
+  echo "$root"
+}
+
+# group_at <place>: sets at_term, the place's spelling of the recorded base, and at_job and
+# at_named, the job a refusal in the place names and the step or the called job it names besides.
+group_at() {
+  case $1 in
+    job) at_term=needs.changes.outputs.merge_group_base at_job=mg-job at_named="" ;;
+    step) at_term=needs.changes.outputs.merge_group_base at_job=app at_named=$group_step ;;
+    changes) at_term=steps.request.outputs.base_sha at_job=changes at_named=$group_step ;;
+    called-job) at_term=inputs.merge-group-base at_job=suite at_named="job rows" ;;
+    called-step) at_term=inputs.merge-group-base at_job=suite at_named=$group_step ;;
+    *)
+      echo "  FAIL: group_at has no place $1" >&2
+      return 1
+      ;;
+  esac
+}
+
+# group_if <place> <form>: the if: a holder in <place> carries around <form>: mg-job's beside the
+# re-run term rule 13 asks of a job that runs on a merge group, the step of rows' between two
+# conjuncts, and any other's the form alone.
+group_if() {
+  case $1 in
+    job) printf '%s\n' "\${{ ($2) && github.run_attempt == '1' }}" ;;
+    called-step) printf '%s\n' "\${{ !cancelled() && ($2) && github.run_attempt == '1' }}" ;;
+    *) printf '%s\n' "$2" ;;
+  esac
+}
+
+echo "case: the merge-group term rule accepts the marker term and the fallback in a step of changes, a called job and a step of it"
+# Each holds the marker term in its place's spelling beside the merge group's own test, and reads the
+# group's base with that term as its fallback; the step of rows holds the disjunction between two
+# conjuncts, which stay. Negative control: the two cases below, each of which holds one of the two
+# in a form that does nothing on the replacement, in one of these places, mg-job or a step of app.
+for place in changes called-job called-step; do
+  group_at "$place"
+  root=$(group_place "group-term-accepted-$place" "$place" \
+    "$(group_if "$place" "github.event_name == 'merge_group' || $at_term != ''")" \
+    "\${{ github.event.merge_group.base_sha || $at_term }}")
+  run_check "$root"
+  check "$place: exits 0" "$(is "$status" 0)"
+done
+
+# A marker term that runs nothing on the replacement, a workflow_dispatch on which the term holds the
+# recorded base, with @T@ for the place's term: behind `false &&`; before `&& false`, which binds the
+# term before `||` reads it; under a negation; as the text of a quoted string that github.head_ref,
+# empty on a dispatch, is compared with; and beside another event's test, in a disjunction the merge
+# group's test is no part of.
+ineffective_markers=(
+  "behind false &&@@github.event_name == 'merge_group' || (false && @T@ != '')"
+  "before && false@@github.event_name == 'merge_group' || @T@ != '' && false"
+  "under a negation@@github.event_name == 'merge_group' || !(@T@ != '')"
+  "as a quoted string's text@@github.event_name == 'merge_group' || github.head_ref == '@T@'"
+  "beside another event's test@@github.event_name == 'merge_group' && (github.event_name == 'schedule' || @T@ != '')"
+)
+echo "case: the merge-group term rule refuses a marker term that runs nothing on a replacement"
+# Each form in mg-job's if:, a step of changes, the called job rows and a step of rows, none of which
+# reads the group's base, so each refusal is of the condition. A rule that finds the term anywhere in
+# the condition's text passes each. Negative control: the accepting cases above.
+for place in job changes called-job called-step; do
+  group_at "$place"
+  n=0
+  for form in "${ineffective_markers[@]}"; do
+    n=$((n + 1))
+    label=${form%%@@*} given=${form#*@@}
+    given="${given//@T@/"$at_term"}"
+    root=$(group_place "group-term-marker-$place-$n" "$place" "$(group_if "$place" "$given")" "")
+    run_check "$root"
+    group_refused "$place, the term $label" "$at_job" "$at_named" "$at_term"
+  done
+done
+
+# A read of the group's base whose fallback is not the recorded base, with @T@ for the place's term:
+# behind `false &&`; before `&& false`; under a negation; as the text of a quoted string; and after
+# another fallback, github.sha, which is never empty, so the term is never read.
+ineffective_fallbacks=(
+  "behind false &&@@github.event.merge_group.base_sha || (false && @T@)"
+  "before && false@@github.event.merge_group.base_sha || @T@ && false"
+  "under a negation@@github.event.merge_group.base_sha || !@T@"
+  "as a quoted string's text@@github.event.merge_group.base_sha || '@T@'"
+  "after another fallback@@github.event.merge_group.base_sha || github.sha || @T@"
+)
+echo "case: the merge-group term rule refuses a read of the group's base whose fallback is not the recorded base"
+# Each form as the env BASE of a step of app, a step of changes, the called job rows and a step of
+# rows, none of which has an if:, so each refusal is of the read. A rule that finds the term anywhere
+# in the expression passes each. Negative control: the accepting cases above.
+for place in step changes called-job called-step; do
+  group_at "$place"
+  n=0
+  for form in "${ineffective_fallbacks[@]}"; do
+    n=$((n + 1))
+    label=${form%%@@*} given=${form#*@@}
+    given="${given//@T@/"$at_term"}"
+    root=$(group_place "group-term-fallback-$place-$n" "$place" "" "\${{ $given }}")
+    run_check "$root"
+    group_refused "$place, the fallback $label" "$at_job" "$at_named" "$at_term"
+  done
+done
 
 # ---------------------------------------------------------------------------------------------------
 # The three forms together (plan #same-head, "derived-gate, skip and replacement combination
