@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // spoolBuffer is the buffer a spool is written and read back through, so a row of a few bytes
@@ -36,7 +38,7 @@ type updateSpool struct {
 // buffer (pgtype.DriverBytes) to the file, through no copy of its own. A spool whose read or write
 // fails, ctx's end included, is removed before spoolUpdates returns. logger is the store's (logTo),
 // for a spool that cannot be removed.
-func spoolUpdates(ctx context.Context, q Queryer, room string, version persistence.Version, dir string, logger *slog.Logger) (*updateSpool, error) {
+func spoolUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version, dir string, logger *slog.Logger) (*updateSpool, error) {
 	file, err := os.CreateTemp(dir, "dispatch-fold-*")
 	if err != nil {
 		return nil, fmt.Errorf("make the spool of document updates: %w", err)

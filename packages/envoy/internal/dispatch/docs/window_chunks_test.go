@@ -155,7 +155,7 @@ type windowResult struct {
 	owed  bool
 }
 
-func readWindowResult(t *testing.T, q refs.Queryer, kind, owner, stateTable, stateKey, id string) windowResult {
+func readWindowResult(t *testing.T, q store.Queryer, kind, owner, stateTable, stateKey, id string) windowResult {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select (to_jsonb(e) - array['pending_since', 'next_attempt_at', 'created_at'])::text from embeddings e

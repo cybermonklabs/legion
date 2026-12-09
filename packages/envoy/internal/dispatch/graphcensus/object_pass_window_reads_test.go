@@ -126,7 +126,7 @@ func TestTheObjectPassReadExaminesOneWindowOfKeysPerStatement(t *testing.T) {
 	if err != nil || pass.Rows != 1 || pass.More || pass.Moved != nil {
 		t.Fatalf("a pass of one batch answered %+v (%v), want the owed document's row written and no More", pass, err)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, owed); err != nil || !held ||
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, owed); err != nil || !held ||
 		node.Project != "ORPH" || node.State != graphstore.StateLive {
 		t.Errorf("after the pass the node of %s is %+v (held %t, %v), want it live in ORPH", owed, node, held, err)
 	}

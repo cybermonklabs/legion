@@ -679,7 +679,7 @@ type documentWindowSource struct {
 	title, indexed, latest, blocksRow, versionRow string
 }
 
-func readDocumentWindowSource(ctx context.Context, q refs.Queryer, artifactID string, markdown bool) (documentWindowSource, string, error) {
+func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID string, markdown bool) (documentWindowSource, string, error) {
 	text := "''::text"
 	if markdown {
 		text = "v.markdown"

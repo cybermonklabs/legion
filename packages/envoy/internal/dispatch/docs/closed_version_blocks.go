@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // indexedBlock is a block row of a document's index: its id, type and text's sha256 (hex).
@@ -25,7 +26,7 @@ type indexedBlock struct {
 // window write reads them before any transaction, and the state it re-checks under the
 // document's owner lock before each of its writes says whether these rows still stand
 // (windowDocument, documentWindowSource).
-func indexedBlocks(ctx context.Context, q refs.Queryer, artifactID string) ([]indexedBlock, error) {
+func indexedBlocks(ctx context.Context, q store.Queryer, artifactID string) ([]indexedBlock, error) {
 	rows, err := q.Query(ctx, `
 		select block_id, type, text_sha256 from document_blocks where artifact_id = $1 order by block_id
 	`, artifactID)
@@ -56,7 +57,7 @@ func indexedBlocks(ctx context.Context, q refs.Queryer, artifactID string) ([]in
 func heldVersionBlocks(
 	ctx context.Context,
 	logger *slog.Logger,
-	q refs.Queryer,
+	q store.Queryer,
 	artifactID, stored, live string,
 	liveBlocks []model.ArtifactBlock,
 	warning string,
