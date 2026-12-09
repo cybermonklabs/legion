@@ -58,11 +58,13 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // (intake.StatusChange.DaemonActor), which the fact carries whatever its WriteID, so the engine
 // takes the listed status as it takes that change's own event: a phase status the daemon wrote
 // before a close the record holds committed keeps the close (workflow's echoUnderClose), and a
-// person's change carries no daemon author and applies. Only the newest change at or below the
-// listing's sequence gives the fact its author, never the newest event of another kind or a
-// change after the listing; with no change there, the fact has none. A change committed after the
-// listing is never taken: the listing does not show it, and its own event comes to the consumer
-// in its turn.
+// person's change carries no daemon author and applies. A person's change also gives the fact its
+// Seq as StatusMoveSeq, the proof of a move the engine takes only while the record has not applied
+// that change when the fact applies (workflow's statusMoved), since the consumer can apply it while
+// this reads the log. Only the newest change at or below the listing's sequence gives the fact its
+// author, never the newest event of another kind or a change after the listing; with no change
+// there, the fact has none. A change committed after the listing is never taken: the listing does
+// not show it, and its own event comes to the consumer in its turn.
 //
 // It reads the log only for a listing the engine acts on (admit's applyListed): one newer than the
 // record that shows another status than the record's, and only where the issue holds an identity

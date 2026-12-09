@@ -2488,7 +2488,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			fact.PreparedAgainst = prepared.PreparedAgainst
 			// The listing carries no write id and no author, so a recorded issue's fact takes them
 			// from the status change it shows, where listedWrite reads one. A person's proven move
-			// also bypasses the edit test when it returns to the last observed Dispatch status.
+			// carries that change's sequence (intake.DispatchIssue.StatusMoveSeq), so it bypasses the
+			// edit test when it returns to the last observed Dispatch status only while the record
+			// has not applied that change when the fact applies (workflow's statusMoved).
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the retry after the boot;
 			// every other failed read fails the listing (listedWriteLeftOut says which is which).
@@ -2503,7 +2505,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				}
 				if change != nil {
 					fact.DaemonActor = change.DaemonActor
-					fact.StatusMove = change.Actor.Person()
+					if change.Actor.Person() {
+						fact.StatusMoveSeq = change.Seq
+					}
 					if change.WriteID != "" {
 						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
 					}

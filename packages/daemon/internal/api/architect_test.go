@@ -1368,7 +1368,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 		t.Fatalf("Dispatch writes after refusals = %#v, want only the rerun", statuses.writes)
 	}
 	wantFacts := []intake.Fact{intake.DispatchIssue{Key: want.issue, Seq: 5, Type: "issue.updated", Status: want.status, DaemonActor: true,
-		Requester: claim.RoleArchitect, StatusMove: true, ClaimKnown: true}}
+		Requester: claim.RoleArchitect, StatusMoveSeq: 5, ClaimKnown: true}}
 	if got := facts.recorded(); !reflect.DeepEqual(got, wantFacts) {
 		t.Fatalf("facts = %#v, want the route's own write, as its event, and nothing for a refused write: %#v", got, wantFacts)
 	}

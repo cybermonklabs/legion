@@ -131,7 +131,10 @@ It passes when the driver prints `--- PASS: TestACaughtUpRestartListingOfAPerson
 
 Only an actual changed-status event strictly after the record's applied sequence and at or below the listing's sequence can supply this history proof.
 `listedWrite` reads `EventsAfter(record.LastDispatchSeq)` and selects `intake.NewestStatusChange(events, listed.Seq)`.
-The listing sets the existing `StatusMove` only when the selected change's `dispatch.Actor.Person()` is true (`Kind == "user"`), preserving `DaemonActor` and marked-write identity independently.
+The listing sets `StatusMoveSeq` to the selected change's sequence only when that change's `dispatch.Actor.Person()` is true (`Kind == "user"`), preserving `DaemonActor` and marked-write identity independently.
+The engine takes that proof as a move only while `0 < StatusMoveSeq <= Seq` (workflow's `statusMoved`).
+The deciding transaction also reads the current record, and `statusMoved` refuses the proof once that record has applied the event at `StatusMoveSeq` (`Outdates(EventSeq, StatusMoveSeq)`).
+So a retry prepared from an older record replays no move that the consumer applied while the retry read the log, however new the listing.
 A comment, message, ordinary edit, same-status write or future move supplies no authority; another session's round trip keeps its existing behavior.
 Decoded ordinary events, route-confirmed own writes and requester/person attribution are unchanged.
 
@@ -160,12 +163,32 @@ Dropping that expression's `recorded.DispatchStatus == DoneStatus` term fails th
 Making the workflow's `echoUnderClose` (`internal/workflow/engine.go`) answer false fails the `late-testing-echo` run: the applied `testing` echo replaces C's committed done, so the parent loses its work.
 Moving that `ChildOpen` branch above the rule for a child that is a tree of its own fails the `closed-root-child` run before the move's event.
 Removing the line of `reconcileListing` (`internal/daemon/workflow.go`) that copies the status change's `DaemonActor` onto the listed fact fails the `restart-caught-up-listing` run right after the restart: the caught-up listing's `testing` replaces C's committed done.
-Removing the adjacent `fact.StatusMove = change.Actor.Person()` assignment fails the `restart-person-roundtrip` run at `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive`'s immediate post-boot assertion: `the caught-up listing treated the person's testing round trip … as an edit of the committed close`.
+Removing the adjacent `fact.StatusMoveSeq = change.Seq` assignment fails the `restart-person-roundtrip` run at `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive`'s immediate post-boot assertion: `the caught-up listing treated the person's testing round trip … as an edit of the committed close`.
 The child incorrectly keeps status `done` instead of taking the person's `testing` at 4.
-Forcing `DaemonActor = true` is not a control for this rule: a history-proven person's `StatusMove` still identifies the move.
+Forcing `DaemonActor = true` is not a control for this rule: a history-proven person's `StatusMoveSeq` still identifies the move.
 An admission that takes every listing as caught up is no control: the boot's listing of a closed C reads who made the status it shows from Dispatch's event log, so the `restart-late-testing-echo` run keeps the close whether admission holds its summary or not.
 The record unit test `TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent` holds the rule that a newer backlog or triage parks a recorded child, and no run of this script does.
 The daemon unit test `TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange` holds 16 consumer-state cases, including same-status person round trips, a different-status person move, daemon echoes, comments, ordinary edits, same-status writes, future changes and a non-daemon session round trip.
 `TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange` drives the boot through the HTTP listing and event-history routes: an old person status change at the applied sequence must not give a newer title edit authority to replace the committed close.
 `TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError` retains the listing read's failure and retry coverage.
 Each failed control must exit nonzero at its named assertion, not at setup.
+
+`TestARetryListingEditDoesNotReplayAPersonsAppliedMove`, in `internal/daemon/boot_listing_write_test.go`, holds the apply-time source-sequence fence.
+No run of `parent-waits.sh` holds that retry race.
+
+In that test, a server error on the boot's read of the child's event log leaves the child to the retry after the boot.
+The retry prepares an edit at observation sequence 5 from the child's record at 2.
+While the retry reads the log, live events apply the person's round trip, `in_progress` at 3 and `testing` at 4, and then the child's close commits.
+The retry's `StatusMoveSeq` names the person's change at 4, which the current record has already applied.
+The retry must advance the child's observed Dispatch data to `testing` at 5 and keep phase `done` with status `done`.
+
+A separate negative control runs that regression alone, not `parent-waits.sh`.
+It changes the assignment in `reconcileListing` from `fact.StatusMoveSeq = change.Seq` to `fact.StatusMoveSeq = fact.Seq`.
+With the mutant, `StatusMoveSeq` names the edit at 5, which the current record has not applied, so the engine takes the edit as a move.
+Run that one test on the mutant with the native PostgreSQL and NATS server that its unchanged run uses (`LEGION_TEST_PG_DSN`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`).
+It must exit nonzero at its final assertion, whose message starts `the retry's title edit at 5 replayed the already-applied person round trip at 4 over a newer close`.
+A failure in setup or compilation is not the catch.
+
+The same file's `TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary` holds the listing's read of the child's event log past one page of 200 events.
+In its first case, 200 title edits fill the first page, and the daemon's change to `testing` at 202 must keep the committed `done`.
+In its second case, 200 title edits come before the person's changes to `in_progress` at 203 and back to `testing` at 204, and the child must take `testing`.

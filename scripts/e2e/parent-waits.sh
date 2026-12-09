@@ -83,7 +83,7 @@
 # the line of reconcileListing (packages/daemon/internal/daemon/workflow.go) that copies the
 # status change's DaemonActor onto the listed fact removed, the restart-caught-up-listing run
 # fails, because the caught-up listing's testing replaces the committed done. With the adjacent
-# StatusMove assignment removed, the restart-person-roundtrip run fails: the person's testing
+# StatusMoveSeq assignment removed, the restart-person-roundtrip run fails: the person's testing
 # is mistaken for an edit because it equals the last observed Dispatch status, and done hides it.
 # The record unit test TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent,
 # not this script, holds the rule that a newer backlog or triage parks a recorded child.

@@ -185,16 +185,22 @@ type DispatchIssue struct {
 	// event a route's own status write made (api's recordOwnStatusWrite); nil for a view prepared in
 	// place of no event (release_children's view of a child Dispatch already showed todo).
 	Delivered *DispatchIssue
-	// StatusMove identifies either a status Dispatch confirmed the daemon wrote, applied by an
-	// API route for its own write (OwnStatusWrite) at the sequence Dispatch answered it with, or a
-	// person's actual status change recovered by a listing's preparation (the daemon's
-	// listedWrite), strictly after the record's applied Dispatch sequence and at or below the
-	// listing's sequence. The workflow takes either as a move even when the record already shows
-	// Dispatch at that status: undelivered intervening moves may return to the same status.
-	// History grants this authority only to dispatch.Actor.Person(), never to another session or
-	// a historical daemon echo. Comments, edits and same-status writes prove no move.
-	// Never set by a decoded event.
-	StatusMove bool
+	// StatusMoveSeq is the sequence of the actual status change that proves the fact a move of the
+	// issue's status, 0 for none. A route's own write (OwnStatusWrite) is its own status event, so
+	// it carries its Seq, the sequence Dispatch answered the write with. A listing's preparation
+	// (the daemon's listedWrite) sets the sequence of a person's actual status change it read from
+	// the issue's event log, strictly after the record's applied Dispatch sequence and at or below
+	// the listing's sequence (Seq), which a later comment or edit moves past it. The workflow takes
+	// such a fact as a move even when the record already shows Dispatch at that status, since
+	// undelivered intervening moves may return to the same status, but only while the proof is
+	// no later than the observation (0 < StatusMoveSeq <= Seq) and the record, read in the
+	// transaction that decides, has not applied the event at StatusMoveSeq (workflow's
+	// statusMoved): the consumer can apply that change while a preparation reads the log, and a
+	// proof at or below the record's sequence is spent however new the observation that carries
+	// it. History grants this proof only to a change dispatch.Actor.Person() made, never to
+	// another session or a historical daemon echo, and comments, edits and same-status writes
+	// prove no move. Never set by a decoded event.
+	StatusMoveSeq int64
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose
@@ -306,7 +312,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 // daemon's, so only the route can say who asked.
 func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
-	event.Observed, event.DaemonActor, event.StatusMove, event.Type = false, true, true, "issue.updated"
+	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
 	event.Requester, event.PersonActor = requester, personActor
 	if written.Status == "done" {
 		event.Type = "issue.closed"
@@ -317,8 +323,8 @@ func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor st
 // ListedIssue is issue as Dispatch's issue listing shows it, as a fact at the issue's sequence, with
 // no event's type or actor: what a boot's reconcile records or prepares from. A recorded issue's
 // preparation gives the fact the write and the author of the status change it shows, read from
-// the issue's event log, where it reads one (the daemon's listedWrite), and sets StatusMove only
-// for a person's actual status change within that read's bounds.
+// the issue's event log, where it reads one (the daemon's listedWrite), and sets StatusMoveSeq
+// only to the sequence of a person's actual status change within that read's bounds.
 func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {

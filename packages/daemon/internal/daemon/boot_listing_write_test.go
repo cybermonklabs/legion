@@ -70,9 +70,10 @@ func editEvent(seq int64, by, status string) json.RawMessage {
 // changed (none where empty), and carries writeID where it is set.
 func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
-	if by == "daemon" {
+	switch by {
+	case "daemon":
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeChild)}
-	} else if by == "session" {
+	case "session":
 		actor = map[string]string{"kind": "session", "id": "ses_worker"}
 	}
 	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild}
@@ -811,4 +812,58 @@ func TestARetryListingEditDoesNotReplayAPersonsAppliedMove(t *testing.T) {
 	if got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "testing" || got.LastDispatchSeq != 5 {
 		t.Fatalf("the retry's title edit at 5 replayed the already-applied person round trip at 4 over a newer close: got %+v; want committed done with Dispatch's testing at 5", got)
 	}
+}
+
+func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("daemon testing on page 2 keeps committed done", func(t *testing.T) {
+		w, _, _ := writeBoard(t, noIdentity, "", "testing", 203, nil, nil)
+		putOutboxIssue(t, w.pool, w.records, closedWriteChild())
+		board := newLiveDispatch(t, "CAPTURE")
+		board.show(writeRoot, "in_progress")
+		board.place(writeChild, "in_progress", writeRoot, false)
+		board.show(writeTodo, "todo")
+		for seq := int64(2); seq <= 201; seq++ {
+			board.retainIssueUpdate(writeChild, seq, "retro", writeRoot, false, "title")
+		}
+		board.retainStatusChange(writeChild, 202, "testing", writeRoot, true)
+		board.retainIssueUpdate(writeChild, 203, "testing", writeRoot, false, "title")
+		board.listing()
+		w.dispatch = dispatch.New(board.url, nil)
+
+		if err := w.reconcile(t.Context()); err != nil {
+			t.Fatalf("reconcile across page boundary: %v", err)
+		}
+		got := readIssue(t, w.pool, writeChild)
+		if got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "testing" || got.LastDispatchSeq != 203 {
+			t.Fatalf("page-2 daemon testing replaced committed done: got %+v", got)
+		}
+	})
+
+	t.Run("person round trip across page boundary applies testing", func(t *testing.T) {
+		w, _, _ := writeBoard(t, noIdentity, "", "testing", 204, nil, nil)
+		closed := closedWriteChild()
+		closed.DispatchStatus, closed.LastDispatchSeq = "testing", 2
+		putOutboxIssue(t, w.pool, w.records, closed)
+		board := newLiveDispatch(t, "CAPTURE")
+		board.show(writeRoot, "in_progress")
+		board.place(writeChild, "in_progress", writeRoot, false)
+		board.show(writeTodo, "todo")
+		for seq := int64(3); seq <= 202; seq++ {
+			board.retainIssueUpdate(writeChild, seq, "testing", writeRoot, false, "title")
+		}
+		board.retainStatusChange(writeChild, 203, "in_progress", writeRoot, false)
+		board.retainStatusChange(writeChild, 204, "testing", writeRoot, false)
+		board.listing()
+		w.dispatch = dispatch.New(board.url, nil)
+
+		if err := w.reconcile(t.Context()); err != nil {
+			t.Fatalf("reconcile person round trip across page boundary: %v", err)
+		}
+		got := readIssue(t, w.pool, writeChild)
+		if got == nil || got.Phase != phase.Done || got.Status != "testing" || got.DispatchStatus != "testing" || got.LastDispatchSeq != 204 {
+			t.Fatalf("page-2 person round trip did not apply testing: got %+v", got)
+		}
+	})
 }

@@ -36,7 +36,10 @@ func TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone(t *testing.T) {
 			seedIssue(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
 				Parent: record.ParentOf("LEGION-1"), Title: "Child", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1})
 			fact := intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "Child",
-				Parent: "LEGION-1", Rank: "V", DaemonActor: tc.daemon, StatusMove: tc.move}
+				Parent: "LEGION-1", Rank: "V", DaemonActor: tc.daemon}
+			if tc.move {
+				fact.StatusMoveSeq = fact.Seq
+			}
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "echo", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the event: %v", err)
 			}

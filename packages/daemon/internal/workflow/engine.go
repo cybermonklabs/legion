@@ -640,12 +640,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// An event carries the whole issue, so it writes a status only when its status differs from the
 	// one Dispatch showed at the event before it. One that does not is an edit — a rank, title or
 	// label change — made while a status the daemon queued has not reached Dispatch, whoever made it.
-	// StatusMove also covers a route's confirmed own write, applied ahead of undelivered events,
-	// and a listing's bounded history proof of a person's actual status change. Either can follow
-	// intervening moves back to the status the record last saw Dispatch show, so equality alone
-	// does not make it an edit. A listing's ordinary edit or historical daemon echo has no such
-	// authority (intake.DispatchIssue.StatusMove).
-	if fact.Status == issue.DispatchStatus && !fact.StatusMove {
+	// A status move (statusMoved) is no edit, though: a route's confirmed own write, applied ahead
+	// of undelivered events, or a listing's bounded history proof of a person's actual status
+	// change, each carrying the sequence of the change that proves it
+	// (intake.DispatchIssue.StatusMoveSeq). Either can follow intervening moves back to the status
+	// the record last saw Dispatch show, so equality alone does not make it an edit. A listing's
+	// ordinary edit or historical daemon echo carries no such proof, and a proof the record has
+	// already applied, which a listing prepared from an older record can carry, is spent however
+	// new the listing: replayed, it would land over what the record committed since.
+	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The event of a close_root's own done write, which reaches Dispatch before the close's fact,
@@ -1001,15 +1004,30 @@ func (e *Engine) keepStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.WriteIssue(ctx, tx, observed)
 }
 
+// statusMoved says whether fact is a status move of recorded, which dispatchIssue takes even where
+// fact shows the status the record last saw Dispatch at: fact carries the sequence of the actual
+// status change that proves the move (intake.DispatchIssue.StatusMoveSeq), that change is no later
+// than the observation itself, and the record, read in this transaction, has not applied it
+// (record.Issue.Outdates, as of an event). A route's own write proves itself at its own sequence,
+// which the sequence fence has already found newer than the record. A listing's preparation reads
+// the event log after the record's sequence as it stood before the read (the daemon's
+// listedWrite), and the consumer can apply that change, and the record move on from it, before the
+// listed fact applies here: however new the listing, a change the record has applied proves no
+// move any more.
+func statusMoved(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	return fact.StatusMoveSeq > 0 && fact.StatusMoveSeq <= fact.Seq && !recorded.Outdates(record.EventSeq, fact.StatusMoveSeq)
+}
+
 // echoUnderClose says whether fact is the echo of a phase status the daemon wrote before a close
-// that the record holds committed: the daemon wrote it (intake.DispatchIssue.DaemonActor), no
-// route confirmed it as a move of its own (intake.DispatchIssue.StatusMove), its status is one a
-// phase writes (PhaseStatus), and the record stands at done with the done status. Every write the
-// daemon queues once an issue is done is that done, and an issue the daemon reopens leaves done
-// in the transaction that queues its status. So such a status was queued before the close, and
-// Dispatch shows the close's done after it.
+// that the record holds committed: the daemon wrote it (intake.DispatchIssue.DaemonActor), it
+// carries no proof of a move (intake.DispatchIssue.StatusMoveSeq), which of the daemon's facts only
+// a route's confirmed own write carries, its status is one a phase writes (PhaseStatus), and the
+// record stands at done with the done status. Every write the daemon queues once an issue is done
+// is that done, and an issue the daemon reopens leaves done in the transaction that queues its
+// status. So such a status was queued before the close, and Dispatch shows the close's done after
+// it.
 func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
-	if !fact.DaemonActor || fact.StatusMove || recorded == nil || recorded.Phase != phase.Done || recorded.Status != record.DoneStatus || fact.Status == record.DoneStatus {
+	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || recorded == nil || recorded.Phase != phase.Done || recorded.Status != record.DoneStatus || fact.Status == record.DoneStatus {
 		return false
 	}
 	for _, status := range phaseStatus {
