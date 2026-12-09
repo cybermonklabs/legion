@@ -29,7 +29,7 @@ const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
 const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
 // The merge base on `main` of this change's branch: the Codex host whose frames carry no order
 // (c-codex-old-plugin) and that answers no history page (c-codex-history's control).
-const codexBaseRevision = "dff85414b22a2d8dafb1d824efe10bcab13b8fde";
+const codexBaseRevision = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
 // The head before the sender and Send order changes, which reads a row's sender from its words and
 // keeps a Send in press order until a reload: the control of c-sender-origin and c-send-order.
 const orderBaseRevision = "b34dd355564e06eb7cf59bc4b79bf778af1ff645";
@@ -47,6 +47,7 @@ async function drive(): Promise<number> {
       help: { short: "h", type: "boolean" },
       "history-page": { type: "boolean" },
       "native-attachments": { type: "string" },
+      "native-codex": { type: "string" },
       "older-dispatch": { type: "boolean" },
       "plugins-from": { type: "string" },
       "send-order": { type: "boolean" },
@@ -57,7 +58,7 @@ async function drive(): Promise<number> {
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
                                        [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page
-                                        | --sender-origin --send-order --codex-history
+                                        | --sender-origin [--native-codex PATH] --send-order --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
                                        [--older-dispatch]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
@@ -74,12 +75,17 @@ ${historyMainRevision}; a baseline of --history-page with either names --plugins
 steps. --sender-origin's and --send-order's --baseline defaults to ${orderBaseRevision},
 --codex-history's to ${codexBaseRevision}; a baseline of --codex-history with either names
 --plugins-from.
+--sender-origin uses unmodified native Codex 0.154.0, the installed plugin and a local scripted
+Responses/realtime backend. --native-codex PATH (or SESSION_DELIVERY_NATIVE_CODEX,
+LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps' stand-in.
 --codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host of ${codexBaseRevision}
 unless --plugins-from names another, with the web app --web-dist names. With --older-dispatch it
 records the rows the merge base's own Dispatch and web draw; with --codex-reference FILE, that
 run's report, it requires each of those rows.
---older-dispatch: the Dispatch and web under test predate event rows (c-old-clients step 2), so the
-exposure guard judges a person's row drawn from an event frame as that event.
+--older-dispatch: explicitly names a web that predates event rows (c-old-clients step 2 or
+the original-main omission control). Expect its legacy person style while retaining every
+sender, word, identity and order check. Omit it for the head web, even with old plugins.
+The exposure guard still judges a legacy person's row of an event frame as that event.
 Exit 0: head passed, or a reference recorded. Exit 1: baseline omissions, misattribution and
 ordering defects proved. Exit 2: invalid proof.`);
     return 0;
@@ -347,7 +353,13 @@ ordering defects proved. Exit 2: invalid proof.`);
           // The Claude Code pane restarts at the end of the sender proof and in the Send order's
           // last case; the Codex history fills the Codex session last.
           if (codexSteps.includes("sender-origin")) {
-            reports.push(...(await senderOriginScenario(view, checkedRig, baseline)));
+            reports.push(
+              ...(await senderOriginScenario(view, checkedRig, baseline, {
+                scratch: temp,
+                evidence: join(evidence, "native-sender-origin"),
+                cli: values["native-codex"],
+              }))
+            );
           }
           if (codexSteps.includes("send-order")) {
             reports.push(...(await sendOrderScenario(view, checkedRig, baseline)));

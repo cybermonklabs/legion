@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
-import type { Row } from "./live-conversation-browser";
-import { assess, type Check, literalTagsExposed, problems } from "./live-conversation-check";
+import type { Row, Wire } from "./live-conversation-browser";
+import {
+  assess,
+  type Check,
+  drawnBelowReplay,
+  drawnLines,
+  journalOrderInversions,
+  literalTagsExposed,
+  misplacedAmongRows,
+  problems,
+  replayedRowIds,
+} from "./live-conversation-check";
 import { type Fields, fields } from "./live-conversation-runtime";
 
 function frame(id: string, body: string, dispatchMessageId?: string): Fields {
@@ -56,7 +66,8 @@ function inspect(
   rows: Row[],
   selected: Fields & { line: number } = { line: 1, type: "event_msg" },
   expected: "shown" | "missing" = "shown",
-  baseline = false
+  baseline = false,
+  olderWeb = false
 ) {
   return assess(
     check,
@@ -68,7 +79,8 @@ function inspect(
     },
     expected,
     new Set(),
-    baseline
+    baseline,
+    olderWeb
   );
 }
 
@@ -263,4 +275,449 @@ test("A baseline still detects an expected-missing event drawn under its legacy 
   expect(problems(result, "missing")).toEqual([
     "the baseline was expected to omit this native event",
   ]);
+});
+
+test("A stored Send's restored dispatch:<id> row keeps only its own literal words and refuses another Send's identity", () => {
+  const body = "<local-command-stdout>pasted\n  command words</local-command-stdout>";
+  const inputs = [
+    { body, nativeId: "native-a", dispatchMessageId: "send-a" },
+    { body: "Send b's own words.", dispatchMessageId: "send-b" },
+  ];
+  // A reload draws a stored Send under its message's key, with no `data-dispatch-turn`.
+  const restored = { id: "dispatch:send-a", value: body.replaceAll("\n", " "), dom: true };
+  expect(literalTagsExposed(inputs, restored)).toBe(false);
+  // The same words drawn as another Send's row, or as a stored message no case declared.
+  expect(literalTagsExposed(inputs, { ...restored, id: "dispatch:send-b" })).toBe(true);
+  expect(literalTagsExposed(inputs, { ...restored, id: "dispatch:send-c" })).toBe(true);
+  // A row's `data-dispatch-turn` names its message, whatever its own key.
+  expect(literalTagsExposed(inputs, { ...restored, dispatchMessageId: "send-b" })).toBe(true);
+  expect(
+    literalTagsExposed(inputs, { ...restored, id: "send:local-key", dispatchMessageId: "send-a" })
+  ).toBe(false);
+  // Its own row still refuses a tag the Send did not hold.
+  expect(
+    literalTagsExposed(inputs, {
+      ...restored,
+      value: `${restored.value}<local-command-stderr>not sent</local-command-stderr>`,
+    })
+  ).toBe(true);
+  // A frame's own id never names a stored message: the view draws such a raw id under another key.
+  const claimed = frame("dispatch:send-a", body);
+  expect(
+    literalTagsExposed(inputs, {
+      id: "dispatch:send-a",
+      value: JSON.stringify(fields(claimed.message)),
+      body,
+    })
+  ).toBe(true);
+  // The Send's own native id under another stored message is that message's row, as a frame and
+  // as a drawn row: the stored message decides, not the native id.
+  const elsewhere = frame("native-a", body, "send-b");
+  expect(
+    literalTagsExposed(inputs, {
+      id: "native-a",
+      value: JSON.stringify(fields(elsewhere.message)),
+      dispatchMessageId: "send-b",
+      body,
+    })
+  ).toBe(true);
+  expect(
+    literalTagsExposed(inputs, { ...restored, id: "native-a", dispatchMessageId: "send-b" })
+  ).toBe(true);
+  // Under its own stored message the frame keeps its exact words once, and no undeclared tag.
+  const taken = frame("native-a", body, "send-a");
+  expect(
+    literalTagsExposed(inputs, {
+      id: "native-a",
+      value: JSON.stringify(fields(taken.message)),
+      dispatchMessageId: "send-a",
+      body,
+    })
+  ).toBe(false);
+  const extra = `${body}<local-command-stderr>not sent</local-command-stderr>`;
+  expect(
+    literalTagsExposed(inputs, {
+      id: "native-a",
+      value: JSON.stringify(fields(frame("native-a", extra, "send-a").message)),
+      dispatchMessageId: "send-a",
+      body: extra,
+    })
+  ).toBe(true);
+
+  // The assessor joins the restored row to its own Send alone.
+  const send: Check = {
+    baseline: "missing",
+    dispatch: { id: "send-a", body },
+    id: "native-a",
+    kind: "Dispatch pasted command-output block",
+    operation: "restored Dispatch Send",
+    role: "user",
+    testId: "agent-message-user",
+  };
+  expect(problems(inspect(send, [taken], [row("dispatch:send-a", body)]), "shown")).toEqual([]);
+  expect(problems(inspect(send, [taken], [row("dispatch:send-b", body)]), "shown")).toContain(
+    "0 matching rendered rows, expected one"
+  );
+});
+
+// One observation of an earlier-turns phase as the native matrix draws it: a person's row, then
+// Sends a and b, which the journal wrote before the replay window, a reply after each, then the
+// replay, which holds Send c. Dispatch draws its own copy of each stored Send under the message's
+// key, and the opening draws those of Sends a and b above the replay's rows.
+const olderWords = "CONVERSATION-OLDER-PERSON-ROW: typed before either Send.";
+const wordsA = "Dispatch Send a: the person's first pasted words.";
+const wordsB = "Dispatch Send b: the person's next pasted words.";
+const wordsC = "Dispatch Send c: new enough for the replay.";
+
+/** The row the thread draws of the session's reply `id`. */
+function reply(id: string): Row {
+  return { ...row(id, `The session's reply ${id}.`), testId: "agent-message-assistant" };
+}
+
+/** The session's reply `id` as its stream carries it. */
+function said(id: string): Fields {
+  const sent = frame(id, `The session's reply ${id}.`);
+  return { ...sent, message: { ...fields(sent.message), role: "assistant" } };
+}
+
+const older = row("native-older", olderWords);
+const sendA = row("dispatch:send-a", wordsA);
+const sendB = row("dispatch:send-b", wordsB);
+const sendC = row("dispatch:send-c", wordsC);
+const [p1, p2, p3, r1, r2] = ["p1", "p2", "p3", "r1", "r2"].map(reply);
+// The replay the view opened on, and the rows it drew before any press of Load earlier turns.
+const replayWires = [said("r1"), frame("native-c", wordsC, "send-c"), said("r2")].map(
+  (value): Wire => ({ frame: value, mode: "replay" })
+);
+const opening = [sendA, sendB, r1, sendC, r2];
+// The frames of the history pages the presses read, then those of the replay.
+const historyFrames = [
+  frame("native-older", olderWords),
+  said("p1"),
+  frame("native-a", wordsA, "send-a"),
+  said("p2"),
+  frame("native-b", wordsB, "send-b"),
+  said("p3"),
+  ...replayWires.map((wire) => wire.frame),
+];
+const historyMessages: ReadonlyMap<string, Fields> = new Map(
+  historyFrames.map((value) => [String(fields(value.message).id), value])
+);
+// The journal line of each native row, by the id of the frame that carries it, as a runtime's
+// `journalLine` answers it: the replies too, which no case checks.
+const nativeLines: Record<string, number> = {
+  "native-older": 10,
+  p1: 15,
+  "native-a": 20,
+  p2: 25,
+  "native-b": 30,
+  p3: 35,
+  r1: 40,
+  "native-c": 45,
+  r2: 50,
+};
+const sendCase: Check = {
+  baseline: "missing",
+  dispatch: { id: "send-a", body: wordsA },
+  id: "native-a",
+  kind: "Dispatch Send a",
+  operation: "Load earlier turns",
+  role: "user",
+  testId: "agent-message-user",
+};
+// Each case, with the journal line of its native row.
+const historyCases: { check: Check; line: number }[] = [
+  {
+    check: {
+      baseline: "missing",
+      id: "native-older",
+      kind: "older person row",
+      marker: olderWords,
+      operation: "Load earlier turns",
+      personText: olderWords,
+      role: "user",
+      testId: "agent-message-user",
+    },
+    line: 10,
+  },
+  { check: sendCase, line: 20 },
+  {
+    check: {
+      ...sendCase,
+      dispatch: { id: "send-b", body: wordsB },
+      id: "native-b",
+      kind: "Dispatch Send b",
+    },
+    line: 30,
+  },
+];
+
+/**
+ * What the checker judges of the thread once the pages are in, drawn top to bottom as `settled`:
+ * each case's problems, the cases below the first row the opening replay drew, each pair of cases
+ * drawn out of journal order, by kind, and each Send out of its place among all the rows, by its
+ * kind and the row it stands on the wrong side of.
+ */
+function judgeHistory(settled: Row[]) {
+  const results = historyCases.map(({ check, line }) =>
+    inspect(check, historyFrames, settled, { line, type: "event_msg" })
+  );
+  const inversions = journalOrderInversions(
+    historyCases.map(({ line }) => ({ row: { line } })),
+    results
+  );
+  const below = drawnBelowReplay(
+    replayedRowIds(opening, replayWires),
+    settled.map(({ id }) => id),
+    results.map(({ index }) => index)
+  );
+  const lines = drawnLines(settled, historyMessages, (id) => nativeLines[id]);
+  const sends = historyCases.flatMap(({ check, line }, index) => {
+    const shown = results[index]?.index ?? -1;
+    return check.dispatch !== undefined && shown >= 0 ? [{ line, index, shown }] : [];
+  });
+  const misplaced = misplacedAmongRows(
+    sends,
+    settled.map(({ id }) => id),
+    lines
+  );
+  return {
+    failures: results.map((result) => problems(result, "shown")),
+    below: [...below],
+    reversed: inversions.map(({ previous, current }) => [
+      historyCases[previous.index]?.check.kind,
+      historyCases[current.index]?.check.kind,
+    ]),
+    misplaced: misplaced.map(({ index, against }) => [historyCases[index]?.check.kind, against]),
+  };
+}
+
+test("Load earlier turns bounds the pages by the replay's own rows and refuses a reordered history row", () => {
+  // The replay drew its replies and Send c; Sends a and b are Dispatch's copies alone.
+  expect(replayedRowIds(opening, replayWires)).toEqual(["r1", "dispatch:send-c", "r2"]);
+  // Once the pages are in, each row stands at its place in the journal, above the replay.
+  expect(judgeHistory([older, p1, sendA, p2, sendB, p3, r1, sendC, r2])).toEqual({
+    failures: [[], [], []],
+    below: [],
+    reversed: [],
+    misplaced: [],
+  });
+
+  // The person's row drawn after a Send the journal wrote later.
+  const swapped = judgeHistory([p1, sendA, older, p2, sendB, p3, r1, sendC, r2]);
+  expect(swapped.below).toEqual([]);
+  expect(swapped.reversed).toEqual([["older person row", "Dispatch Send a"]]);
+  expect(swapped.misplaced).toEqual([["Dispatch Send a", "native-older"]]);
+  // The person's row drawn among the replay's rows.
+  const replayed = judgeHistory([p1, sendA, p2, sendB, p3, r1, older, sendC, r2]);
+  expect(replayed.below).toEqual([0]);
+  expect(replayed.reversed).toEqual([["older person row", "Dispatch Send a"]]);
+  expect(replayed.misplaced).toEqual([
+    ["Dispatch Send a", "native-older"],
+    ["Dispatch Send b", "native-older"],
+  ]);
+});
+
+test("Load earlier turns refuses a stored Send left above paged rows older than it", () => {
+  // Send a's copy stayed where the opening drew it, above the rows the journal wrote before it.
+  // It stands above every replayed row, so its place in the journal is what refuses it.
+  const stayed = judgeHistory([sendA, older, p1, p2, sendB, p3, r1, sendC, r2]);
+  expect(stayed.failures).toEqual([[], [], []]);
+  expect(stayed.below).toEqual([]);
+  expect(stayed.reversed).toEqual([["older person row", "Dispatch Send a"]]);
+  expect(stayed.misplaced).toEqual([["Dispatch Send a", "native-older"]]);
+  // Both copies left where the opening drew them.
+  const both = judgeHistory([sendA, sendB, older, p1, p2, p3, r1, sendC, r2]);
+  expect(both.reversed).toEqual([["older person row", "Dispatch Send a"]]);
+  expect(both.misplaced).toEqual([
+    ["Dispatch Send a", "native-older"],
+    ["Dispatch Send b", "native-older"],
+  ]);
+  // Send a above a reply the journal wrote before it, which no case checks, while every case
+  // stands in journal order and above the replay.
+  const aboveReply = judgeHistory([older, sendA, p1, p2, sendB, p3, r1, sendC, r2]);
+  expect(aboveReply.failures).toEqual([[], [], []]);
+  expect(aboveReply.below).toEqual([]);
+  expect(aboveReply.reversed).toEqual([]);
+  expect(aboveReply.misplaced).toEqual([["Dispatch Send a", "p1"]]);
+  // A Send's row that no frame of its native row draws has no place to stand at.
+  const untaken = drawnLines([sendA], new Map(), (id) => nativeLines[id]);
+  expect(untaken).toEqual([undefined]);
+  expect(misplacedAmongRows([{ line: 20, index: 1, shown: 0 }], [sendA.id], untaken)).toEqual([
+    { index: 1 },
+  ]);
+});
+
+/**
+ * The problems of `check` drawn as `drawn` from the frame `sent`, which the head's plugin sent or,
+ * with `baseline`, an old one, on the web under test, older than event rows with `olderWeb`.
+ */
+function styleProblems(
+  check: Check,
+  body: string[],
+  sent: Fields,
+  drawn: Row,
+  { baseline, olderWeb }: { baseline: boolean; olderWeb: boolean }
+) {
+  const messages = new Map([[String(fields(sent.message).id), sent]]);
+  const result = assess(
+    check,
+    { row: { line: 65, type: "custom_message" }, body },
+    [drawn],
+    { messages, results: new Map() },
+    "shown",
+    new Set(),
+    baseline,
+    olderWeb
+  );
+  return problems(result, "shown");
+}
+const wrongShape = "wrong frame shape, source or rendered content";
+
+test("A legacy Oh My Pi Envoy card takes the style of the web under test, not of its plugin", () => {
+  const source = "Envoy message from conversation-driver";
+  const words = "Reply CONVERSATION-PI-ENVOY-ACK. Do not call tools.";
+  const id = "c1796811670648:5d2c2db5-aa48-43f9-8e3a-a20ec2cdd43d";
+  const card: Check = {
+    baseline: "shown",
+    eventBody: () => [words],
+    id,
+    kind: "visible Envoy card",
+    marker: "CONVERSATION-PI-ENVOY",
+    operation: "Envoy direct send to Pi",
+    piCard: true,
+    role: "user",
+    source,
+    testId: "agent-message-user",
+  };
+  // A Pi Envoy card's one part: its sender's heading, a blank line, then its words.
+  const sent = frame(id, `${source}:\n\n${words}`);
+  const asEvent: Row = {
+    ...row(id, words),
+    event: { source: `${source}:`, body: words, expanded: null },
+    testId: "agent-message-event",
+  };
+  const asPerson = row(id, `${source}:\n\n${words}`);
+  const judge = (drawn: Row, olderWeb: boolean) =>
+    styleProblems(card, [words], sent, drawn, { baseline: true, olderWeb });
+  // The head's web draws the old plugin's card as an event naming its sender, never as the
+  // person's row, and not under another sender.
+  const otherSender: Row = { ...asEvent, event: { ...asEvent.event, source: "Envoy message:" } };
+  expect(judge(asEvent, false)).toEqual([]);
+  expect(judge(asPerson, false)).toContain(wrongShape);
+  expect(judge(otherSender, false)).toContain(wrongShape);
+  // The older web's own style is the person's row, and an event row there is no baseline of it.
+  expect(judge(asPerson, true)).toEqual([]);
+  expect(judge(asEvent, true)).toContain(wrongShape);
+});
+
+test("A head plugin's event on an older web is the person's row of its exact frame, every word of it", () => {
+  const source = "Oh My Pi file mention";
+  const body = ["@./conversation-mention.txt", "CONVERSATION-CTX-FILE"];
+  const id = "e:omp:2c616117";
+  const mention: Check = {
+    baseline: "missing",
+    eventBody: () => body,
+    id,
+    kind: "file mention",
+    operation: "Pi /conversation-context and @file input",
+    source,
+    testId: "agent-message-user",
+  };
+  // The head's event frame: its source heading, then each part of its body.
+  const heading = frame(id, `${source}:`);
+  const parts = [`${source}:`, ...body].map((part) => ({ type: "text", text: part }));
+  const sent = { ...heading, message: { ...fields(heading.message), parts } };
+  const legacy = row(id, [`${source}:`, ...body].join("\n"));
+  const asEvent: Row = {
+    ...row(id, ""),
+    event: { source: `${source}:`, body: body.join("\n"), expanded: null },
+    testId: "agent-message-event",
+  };
+  const judge = (drawn: Row, olderWeb: boolean, frameSent: Fields = sent) =>
+    styleProblems(mention, body, frameSent, drawn, { baseline: false, olderWeb });
+  // The older web draws it as the person's row, its source heading first, then all its words.
+  expect(judge(legacy, true)).toEqual([]);
+  expect(judge(row(id, `${source}:\n${body[0]}`), true)).toContain(wrongShape);
+  expect(judge(row(id, body.join("\n")), true)).toContain(wrongShape);
+  expect(judge(asEvent, true)).toContain(wrongShape);
+  // The frame itself must still be the head's exact one, its source heading among its parts.
+  const unsourced = { ...sent, message: { ...fields(sent.message), parts: parts.slice(1) } };
+  expect(judge(row(id, body.join("\n")), true, unsourced)).toContain(wrongShape);
+  // The head's web draws it as an event naming its source, never as the person's row.
+  expect(judge(asEvent, false)).toEqual([]);
+  expect(judge(legacy, false)).toContain(wrongShape);
+});
+
+test("An older web's complete event-word comparison reads 1,000,000 characters within 1,000 ms", () => {
+  const id = "e:large-legacy-event";
+  const source = "Runtime event";
+  const words = `${"x".repeat(999_999)}Z`;
+  const check: Check = {
+    baseline: "missing",
+    eventBody: () => [words],
+    id,
+    kind: "large runtime event",
+    operation: "older web",
+    source,
+    testId: "agent-message-user",
+  };
+  const sent = frame(id, `${source}:`);
+  const event = {
+    ...sent,
+    message: {
+      ...fields(sent.message),
+      parts: [
+        { type: "text", text: `${source}:` },
+        { type: "text", text: words },
+      ],
+    },
+  };
+  const start = performance.now();
+  expect(
+    styleProblems(check, [words], event, row(id, `${source}:\n${words}`), {
+      baseline: false,
+      olderWeb: true,
+    })
+  ).toEqual([]);
+  expect(
+    styleProblems(check, [words], event, row(id, `${source}:\n${words.slice(0, -1)}`), {
+      baseline: false,
+      olderWeb: true,
+    })
+  ).toContain(wrongShape);
+  expect(performance.now() - start).toBeLessThan(1000);
+});
+
+test("A person's input quoted by a separate event, which an older web draws as a person's row, is drawn once", () => {
+  const marker = "@./conversation-mention.txt";
+  const input: Check = {
+    baseline: "shown",
+    kind: "user input",
+    marker,
+    operation: "Pi /conversation-context and @file input",
+    role: "user",
+    testId: "agent-message-user",
+  };
+  const words = `Read ${marker} as context. Reply CONVERSATION-PI-REPLY only.`;
+  const quoting = `Oh My Pi file mention:\n${marker}`;
+  const frames = [frame("u1796812881680", words), frame("e:omp:2c616117", quoting)];
+  const own = row("u1796812881680", words);
+  const quote = row("e:omp:2c616117", quoting);
+  const onOlderWeb = (sent: Fields[], drawn: Row[]) =>
+    inspect(input, sent, drawn, undefined, "shown", false, true);
+  const once = onOlderWeb(frames, [own, quote]);
+  expect(problems(once, "shown")).toEqual([]);
+  expect(once.count).toBe(1);
+  expect(once.wireKeys).toEqual(["u1796812881680"]);
+  // The input's own row drawn twice is two rows of it still.
+  const twice = onOlderWeb(frames, [own, quote, own]);
+  expect(problems(twice, "shown")).toContain("2 matching rendered rows, expected one");
+  // So is a second native person row of its words: another identity, not a quote.
+  const doubled = onOlderWeb(
+    [...frames, frame("u-copy", words)],
+    [own, quote, row("u-copy", words)]
+  );
+  expect(problems(doubled, "shown")).toContain("2 matching rendered rows, expected one");
+  expect(problems(doubled, "shown")).toContain("duplicate wire identities");
 });

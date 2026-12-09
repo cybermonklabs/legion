@@ -135,6 +135,11 @@ type Observation = {
   capturedFrames: number;
   /** The ids of the rows the last read found drawn, top to bottom. */
   ids: string[];
+  /** Those of `ids` that a frame of this document's replay drew (`replayedRowIds`). */
+  replayed: string[];
+  /** The journal line of the native row each of `ids` draws, where `checkPhase`'s `journalLine`
+   *  knows it (`drawnLines`); empty without one. */
+  lines: (number | undefined)[];
 };
 /** One observation's presses of the thread's "Load earlier turns" (`checkPhase`'s `pages`). */
 type EarlierTurns = {
@@ -195,7 +200,11 @@ export type LiteralInput = {
 /**
  * Remove only the declared literal body of its own identified input, once. All other text,
  * including another row with identical tags, remains subject to the fixture exposure guard.
- * Frames require byte-exact words; only DOM whitespace is normalized.
+ * Frames require byte-exact words; only DOM whitespace is normalized. A stored Dispatch message the
+ * observation names decides which input it is, whatever its native id: a frame or a drawn row
+ * names one in `dispatchMessageId` (a row's `data-dispatch-turn`), and a row without one names it
+ * where its own id is that message's key, `dispatch:<id>`, as a stored Send's row is after a
+ * reload. A frame's own id never names one: the view draws a raw id of that form under another key.
  */
 export function literalTagsExposed(
   inputs: readonly LiteralInput[],
@@ -207,13 +216,17 @@ export function literalTagsExposed(
     dom?: boolean;
   }
 ): boolean {
-  const { id, value, dispatchMessageId, body, dom } = observation;
+  const { id, value, body, dom } = observation;
+  const dispatchMessageId =
+    observation.dispatchMessageId ??
+    (dom && id.startsWith("dispatch:") ? id.slice("dispatch:".length) : undefined);
   let remaining = value;
   for (const input of inputs) {
     const own =
-      (input.nativeId !== undefined && input.nativeId === id) ||
-      (input.uuid !== undefined && (input.uuid === id || id.endsWith(`:${input.uuid}`))) ||
-      (input.dispatchMessageId !== undefined && input.dispatchMessageId === dispatchMessageId);
+      dispatchMessageId === undefined
+        ? (input.nativeId !== undefined && input.nativeId === id) ||
+          (input.uuid !== undefined && (input.uuid === id || id.endsWith(`:${input.uuid}`)))
+        : input.dispatchMessageId === dispatchMessageId;
     if (!own) continue;
     if (dom) {
       if (normalize(value) === normalize(input.body)) remaining = "";
@@ -227,6 +240,117 @@ export function literalTagsExposed(
 // A Send made from this view keeps its local key and names its Dispatch message in
 // `data-dispatch-turn`.
 const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
+
+/**
+ * The ids of the rows of `rows` that a frame of the replay in `wires` drew: a row keyed by the
+ * frame's message, or by the stored Dispatch message that message takes over (`dispatch:<id>`).
+ * Dispatch draws its own copy of each stored Send whether or not the replay holds the session's
+ * row of it, so a copy no replayed frame takes over is no row of the replay; the pages place it.
+ */
+export function replayedRowIds(rows: readonly Row[], wires: readonly Wire[]): string[] {
+  const replayed = new Set<string>();
+  for (const { frame, mode } of wires) {
+    if (mode !== "replay" || frame.kind !== "message") continue;
+    const message = fields(frame.message);
+    const id = text(message.id);
+    const stored = text(message.dispatchMessageId);
+    if (id !== "") replayed.add(id);
+    if (stored !== "") replayed.add(`dispatch:${stored}`);
+  }
+  return rows.flatMap((row) =>
+    replayed.has(row.id) || replayed.has(dispatchKey(row)) ? [row.id] : []
+  );
+}
+
+/**
+ * The cases a settled observation drew below the first row the opening replay drew, by each case's
+ * place in it (`shown`, -1 where it drew none): `settled` holds that observation's row ids and
+ * `replayed` the opening's replayed rows (`replayedRowIds`). A row a history page drew is older
+ * than every row of the replay, so it stands above all of them.
+ */
+export function drawnBelowReplay(
+  replayed: readonly string[],
+  settled: readonly string[],
+  shown: readonly number[]
+): Set<number> {
+  const opening = new Set(replayed);
+  const top = settled.findIndex((id) => opening.has(id));
+  return new Set(
+    shown.flatMap((place, index) => (place >= 0 && top >= 0 && place > top ? [index] : []))
+  );
+}
+
+/** A case's native journal line, and where an observation drew the case (`Result.index`). */
+type Placed = { line: number; index: number; shown: number };
+
+/**
+ * Transcript order: each case an observation drew at or above the case whose native row the
+ * journal wrote just before its own (`current`, against `previous`). Tool results are nested in
+ * the earlier call's card, not placed at the later journal line, and a Pi mode's `message_end`
+ * row can be written before its host predecessor (`Check.nativeOrder`), so neither takes a place.
+ */
+export function journalOrderInversions(
+  selected: readonly Pick<Selected, "row" | "hook" | "tool">[],
+  observed: readonly Result[]
+): { previous: Placed; current: Placed }[] {
+  const inOrder = selected
+    .flatMap(({ row, hook, tool }, index): Placed[] => {
+      const shown = observed[index]?.index ?? -1;
+      return row && hook?.kind !== "native message_end" && tool?.kind !== "result" && shown >= 0
+        ? [{ line: row.line, index, shown }]
+        : [];
+    })
+    .sort((a, b) => a.line - b.line);
+  return inOrder.flatMap((current, index) => {
+    const previous = inOrder[index - 1];
+    return previous && previous.line < current.line && previous.shown >= current.shown
+      ? [{ previous, current }]
+      : [];
+  });
+}
+
+/**
+ * The journal line of the native row each of `rows` draws, where `lineOf` knows it: its own
+ * message frame's, or, for a row keyed by a stored Dispatch message (`dispatch:<id>`), that of the
+ * frame that takes the message over. A tool result is drawn in its call's card, so that card's row
+ * stands at the call's line, not the result's.
+ */
+export function drawnLines(
+  rows: readonly Row[],
+  messages: ReadonlyMap<string, Fields>,
+  lineOf: (frameId: string) => number | undefined
+): (number | undefined)[] {
+  const takers = new Map<string, string>();
+  for (const [id, frame] of messages) {
+    const stored = text(fields(frame.message).dispatchMessageId);
+    if (stored !== "" && !takers.has(`dispatch:${stored}`)) takers.set(`dispatch:${stored}`, id);
+  }
+  return rows.map((row) => {
+    const id = messages.has(row.id) ? row.id : takers.get(dispatchKey(row));
+    return id === undefined ? undefined : lineOf(id);
+  });
+}
+
+/**
+ * Each case of `placed` an observation drew out of its place among all of its rows, `ids` top to
+ * bottom, `lines` the journal line of each one's native row (`drawnLines`): above a row the
+ * journal wrote before the case's own, or below one it wrote after, named by `against`. A case
+ * whose own drawn row the journal does not place at the case's line has no `against`.
+ */
+export function misplacedAmongRows(
+  placed: readonly Placed[],
+  ids: readonly string[],
+  lines: readonly (number | undefined)[]
+): { index: number; against?: string }[] {
+  return placed.flatMap(({ line, index, shown }): { index: number; against?: string }[] => {
+    if (lines[shown] !== line) return [{ index }];
+    const wrong = lines.findIndex(
+      (other, place) =>
+        other !== undefined && other !== line && (other < line ? place > shown : place < shown)
+    );
+    return wrong < 0 ? [] : [{ index, against: ids[wrong] }];
+  });
+}
 
 function currentFrames(wires: Wire[], mode: "frame" | "replay"): Captured {
   // Keep final snapshots, including malformed ones: newer output cannot be excused by an
@@ -260,6 +384,16 @@ function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
   );
 }
 
+/**
+ * Whether the web under test draws a case with a source as an event row naming that source. A web
+ * with event rows draws so every event a head plugin sends and, of an old plugin's rows, only an
+ * Oh My Pi Envoy card, whose id names it a card whatever plugin sent it. A web older than event
+ * rows (`olderWeb`, `--older-dispatch`) draws each as the person's row, its source heading first.
+ */
+function drawnAsEvent(check: Check, baseline: boolean, olderWeb: boolean): boolean {
+  return check.source !== undefined && !olderWeb && (!baseline || check.piCard === true);
+}
+
 export function assess(
   check: Check,
   selected: Selected,
@@ -267,7 +401,8 @@ export function assess(
   frames: Captured,
   expected: Baseline,
   modeIds: ReadonlySet<string>,
-  baseline: boolean
+  baseline: boolean,
+  olderWeb: boolean
 ): Result {
   const { row, hook, tool, body } = selected;
   if (!row && !hook) {
@@ -276,7 +411,10 @@ export function assess(
   const nativeId = typeof check.id === "string" ? check.id : row && check.id?.(row);
   const baselinePersonId = expected === "wrong source" ? check.baselinePersonId : undefined;
   const event = check.source !== undefined;
-  const styledEvent = event && !baseline;
+  const styledEvent = drawnAsEvent(check, baseline, olderWeb);
+  // A head plugin's event on a web older than event rows: the person's row, drawn from the exact
+  // frame, its words those of that frame. An old plugin's event stays its baseline's row.
+  const legacyEvent = event && olderWeb && !baseline;
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
   const typed = typedTerminal(check, row);
@@ -398,9 +536,12 @@ export function assess(
     ) {
       return [index];
     }
+    // A separate runtime event can quote the input, as for its frame above; an older web draws
+    // that event as a person's row too, under its own `e:` id.
+    const separateEvent = !event && isAgentStreamEventId(shown.id);
     if (
       (marker !== undefined &&
-        ((shown.testId === check.testId && shown.text.some(matchesMarker)) ||
+        ((shown.testId === check.testId && !separateEvent && shown.text.some(matchesMarker)) ||
           (event && shown.event.body?.includes(marker)))) ||
       (dispatch !== undefined && expected === "missing" && shown.event.body === dispatch.body)
     ) {
@@ -423,6 +564,19 @@ export function assess(
     preview.length < displayBody.length &&
     displayBody.startsWith(preview.slice(0, -1)) &&
     !preview.includes(piLongTail);
+  // An event's exact frame: its source heading, then its body, or a Pi Envoy card's single part.
+  const wanted =
+    label === undefined || body === undefined
+      ? undefined
+      : check.piCard
+        ? [`${label}\n\n${displayBody ?? ""}`]
+        : [label, ...body];
+  const eventFrame =
+    message.role === "user" &&
+    message.id === nativeId &&
+    wanted !== undefined &&
+    parts.length === wanted.length &&
+    parts.every((part, index) => part.type === "text" && part.text === wanted[index]);
   let source = false;
   if (
     dom &&
@@ -453,19 +607,9 @@ export function assess(
             normalize(text(result.output)) === normalize(tool.output) &&
             normalize(card.output) === normalize(tool.output)));
     } else if (styledEvent) {
-      const wanted =
-        label === undefined || body === undefined
-          ? undefined
-          : check.piCard
-            ? [`${label}\n\n${displayBody ?? ""}`]
-            : [label, ...body];
       source =
-        message.role === "user" &&
+        eventFrame &&
         ids.has(dom.id) &&
-        message.id === nativeId &&
-        wanted !== undefined &&
-        parts.length === wanted.length &&
-        parts.every((part, index) => part.type === "text" && part.text === wanted[index]) &&
         dom.event.source === label &&
         dom.event.body === displayBody &&
         (check.foldInitially !== true || openedFromFolded) &&
@@ -474,6 +618,13 @@ export function assess(
             displayBody.length > 16000 &&
             displayBody.endsWith(piLongTail) &&
             openedFromFolded));
+    } else if (legacyEvent) {
+      // That web has no disclosure to fold the body under: the row holds all of its words.
+      source =
+        eventFrame &&
+        ids.has(dom.id) &&
+        wanted !== undefined &&
+        normalize(dom.text.join(" ")) === normalize(wanted.join(" "));
     } else if (baselinePersonId && row) {
       source =
         message.role === "user" &&
@@ -782,6 +933,7 @@ export async function checkPhase({
   globalPrivateValues,
   pages,
   historyOffered = true,
+  journalLine,
 }: {
   view: ConversationPage;
   journal: Journal;
@@ -803,17 +955,26 @@ export async function checkPhase({
    * then read none, and the `earlier turns` report witnesses that omission.
    */
   historyOffered?: boolean;
+  /**
+   * Where the phase's journal (`rows`) wrote the native row a frame names, by the frame's message
+   * id, or undefined where it wrote none. With it, each Dispatch Send must stand, in each settled
+   * observation, below every drawn row whose native row the journal wrote before the Send's own
+   * and above every one it wrote after: its place among all the rows, not only among the cases.
+   */
+  journalLine?: (rows: TranscriptRow[]) => (frameId: string) => number | undefined;
 }): Promise<Report[]> {
   const expected = cases.map((check) =>
     baseline || check.baseline === "withheld" ? check.baseline : "shown"
   );
   let selected: Selected[] = [];
   let excludedIds = new Set<string>();
+  let journalRows: TranscriptRow[] = [];
   try {
     await waitFor(
       "this phase's native witnesses",
       async () => {
         const rows = scope(await journal.read());
+        journalRows = rows;
         excludedIds = new Set(
           rows.flatMap((row) => {
             const id = text(row.uuid) || text(row.id);
@@ -926,25 +1087,27 @@ export async function checkPhase({
       value.includes(LEGACY_TASK) &&
       taskBookkeeping.some((marker) => value.includes(marker)));
   const expandTools = cases.some((check) => check.tool !== undefined);
+  const olderWeb = view.olderDispatch;
+  // The browser opens each case's event row where this web draws one (`drawnAsEvent`); the mode
+  // cases' own rows are the head's alone.
   const eventIds = new Set<string>();
   const modeIds = new Set<string>();
-  if (!baseline) {
-    for (const [index, check] of cases.entries()) {
-      const row = selected[index]?.row;
-      if (!check.source || !row) continue;
-      const id = typeof check.id === "string" ? check.id : check.id?.(row);
-      if (id === undefined) continue;
-      eventIds.add(id);
-      if (selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
-    }
+  for (const [index, check] of cases.entries()) {
+    const row = selected[index]?.row;
+    if (!check.source || !row) continue;
+    const id = typeof check.id === "string" ? check.id : check.id?.(row);
+    if (id === undefined) continue;
+    if (drawnAsEvent(check, baseline, olderWeb)) eventIds.add(id);
+    if (!baseline && selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
   }
+  const lineOf = journalLine?.(journalRows);
   const inspect = async (
     transport: "frame" | "replay",
     wanted: readonly Baseline[] = expected
   ): Promise<Observation> => {
     const observesAbsence = wanted.includes("missing") || wanted.includes("withheld");
     let results: Result[] = [];
-    let ids: string[] = [];
+    let drawn: Row[] = [];
     let exposed = false;
     let settled = false;
     let previous = "";
@@ -956,7 +1119,7 @@ export async function checkPhase({
           const frames = currentFrames(view.frames, transport);
           // Event IDs come from native rows, so the browser opens only disclosures under test.
           const rows = await view.rows(budget, expandTools, eventIds);
-          ids = rows.map(({ id }) => id);
+          drawn = rows;
           if (globalGuards.length > 0) {
             const dom = await view.page
               .locator("html")
@@ -985,7 +1148,8 @@ export async function checkPhase({
               frames,
               wanted[index] ?? "shown",
               modeIds,
-              baseline
+              baseline,
+              olderWeb
             )
           );
           // The section notice must be absent everywhere. The other input guards still
@@ -1068,7 +1232,18 @@ export async function checkPhase({
     } catch (error) {
       if (!(error instanceof WaitTimeout)) throw error;
     }
-    return { exposed, ids, results, settled, capturedFrames: view.frames.length };
+    return {
+      exposed,
+      ids: drawn.map(({ id }) => id),
+      replayed: replayedRowIds(drawn, view.frames),
+      lines:
+        lineOf === undefined
+          ? []
+          : drawnLines(drawn, currentFrames(view.frames, transport).messages, lineOf),
+      results,
+      settled,
+      capturedFrames: view.frames.length,
+    };
   };
   // Absent from what the view opened on: no frame of the row's own identity and no row of it or
   // of its words (`withheld`). Its heading alone does not count, as a newer row can share it.
@@ -1101,10 +1276,10 @@ export async function checkPhase({
         );
         const undrawn = cases.some((check, index) => {
           const found = selected[index] ?? {};
+          const wants = expected[index] ?? "shown";
           return (
             (found.row !== undefined || found.hook !== undefined) &&
-            assess(check, found, rows, frames, expected[index] ?? "shown", modeIds, baseline)
-              .count === 0
+            assess(check, found, rows, frames, wants, modeIds, baseline, olderWeb).count === 0
           );
         });
         if (!undrawn) break;
@@ -1136,8 +1311,8 @@ export async function checkPhase({
     if (!(error instanceof WaitTimeout)) throw error;
   }
   view.clearCapture();
-  // Each observation with presses, and where its settled thread drew the first row the opening
-  // replay drew: a row a history page drew is older than all of those, so it comes above it.
+  // Each observation with presses, and the cases its settled thread drew below the first row the
+  // opening replay drew (`drawnBelowReplay`). A stored Send that replay had no row of is no bound.
   const paged = (
     [
       ["opening replay", liveEarlier, live],
@@ -1145,9 +1320,12 @@ export async function checkPhase({
     ] as const
   ).flatMap(([when, earlier, settledView]) => {
     if (earlier === undefined) return [];
-    const replayed = new Set(earlier.opening.ids);
-    const top = settledView?.ids.findIndex((id) => replayed.has(id)) ?? -1;
-    return [{ when, earlier, settledView, top }];
+    const below = drawnBelowReplay(
+      earlier.opening.replayed,
+      settledView?.ids ?? [],
+      settledView?.results.map(({ index }) => index) ?? []
+    );
+    return [{ when, earlier, below }];
   });
 
   const reports = cases.map((check, index): Report => {
@@ -1225,15 +1403,12 @@ export async function checkPhase({
           for (const problem of problems(observed, wants)) failures.push(`${when}: ${problem}`);
         }
       }
-      for (const { when, earlier, settledView, top } of paged) {
+      for (const { when, earlier, below } of paged) {
         const opening = earlier.opening.results[index];
         if (opening && (opening.count > 0 || opening.transport)) {
           failures.push(`${when}: drawn or sent before Load earlier turns`);
         }
-        const shown = settledView?.results[index]?.index ?? -1;
-        if (shown >= 0 && top >= 0 && shown > top) {
-          failures.push(`${when}: drawn below a row the replay drew`);
-        }
+        if (below.has(index)) failures.push(`${when}: drawn below a row the replay drew`);
       }
       if (
         before &&
@@ -1290,32 +1465,20 @@ export async function checkPhase({
     ["before reload", "beforeReload", live.results],
     ["after reload", "afterReload", replay?.results ?? []],
   ] as const) {
-    // Tool results are nested in the earlier call's card, not placed at the later journal line.
-    const inOrder = selected
-      .flatMap(({ row, hook, tool }, index) => {
-        const shown = observed[index]?.index ?? -1;
-        return row && hook?.kind !== "native message_end" && tool?.kind !== "result" && shown >= 0
-          ? [{ line: row.line, index, shown }]
-          : [];
-      })
-      .sort((a, b) => a.line - b.line);
-    for (const [index, current] of inOrder.entries()) {
-      const previous = inOrder[index - 1];
-      if (previous && previous.line < current.line && previous.shown >= current.shown) {
-        const report = reports[current.index];
-        const against = cases[previous.index]?.kind;
-        // The baseline's known ordering defect is this case's witness; the head still fails it.
-        if (report?.orderInversions) {
-          report.orderInversions[key].push({
-            against,
-            againstLine: previous.line,
-            againstShown: previous.shown,
-            line: current.line,
-            shown: current.shown,
-          });
-        } else {
-          report?.failures.push(`${label}: transcript order reversed against ${against}`);
-        }
+    for (const { previous, current } of journalOrderInversions(selected, observed)) {
+      const report = reports[current.index];
+      const against = cases[previous.index]?.kind;
+      // The baseline's known ordering defect is this case's witness; the head still fails it.
+      if (report?.orderInversions) {
+        report.orderInversions[key].push({
+          against,
+          againstLine: previous.line,
+          againstShown: previous.shown,
+          line: current.line,
+          shown: current.shown,
+        });
+      } else {
+        report?.failures.push(`${label}: transcript order reversed against ${against}`);
       }
     }
     for (const report of reports) {
@@ -1337,6 +1500,29 @@ export async function checkPhase({
       if (previous && previous.shown >= current.shown) {
         reports[current.index]?.failures.push(
           `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
+        );
+      }
+    }
+  }
+  // Each Send at its native place among every drawn row whose native row the journal holds, the
+  // rows of no case among them (`journalLine`).
+  if (lineOf !== undefined) {
+    for (const [label, observation] of [
+      ["before reload", live],
+      ["after reload", replay],
+    ] as const) {
+      if (observation === undefined) continue;
+      const sends = cases.flatMap((check, index): Placed[] => {
+        const row = selected[index]?.row;
+        const shown = observation.results[index]?.index ?? -1;
+        return check.dispatch && row && shown >= 0 ? [{ line: row.line, index, shown }] : [];
+      });
+      const misplaced = misplacedAmongRows(sends, observation.ids, observation.lines);
+      for (const { index, against } of misplaced) {
+        reports[index]?.failures.push(
+          against === undefined
+            ? `${label}: the Send's row is not drawn from its native journal row`
+            : `${label}: drawn out of transcript order against ${against}`
         );
       }
     }
@@ -1370,7 +1556,12 @@ export async function checkPhase({
       const { failure, opening, presses, start } = earlier;
       earlierTurns[key] = { presses, start, openingRows: opening.ids.length };
       if (failure !== undefined) failures.push(`${when}: ${failure}`);
-      if (opening.ids.length === 0) failures.push(`${when}: the thread drew no rows`);
+      if (opening.ids.length === 0) {
+        failures.push(`${when}: the thread drew no rows`);
+      } else if (historyOffered && opening.replayed.length === 0) {
+        // The replay's own rows bound the pages' rows; a stored Send Dispatch drew alone is none.
+        failures.push(`${when}: the thread drew no row of the session's replay`);
+      }
       if (!historyOffered) {
         if (presses > 0) failures.push(`${when}: a press of Load earlier turns read a page`);
       } else if (presses === 0) {

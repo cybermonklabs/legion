@@ -27,8 +27,8 @@ bunx tsc --noEmit -p scripts/e2e/lib
 Reuse the same caches and run the two commands in sequence, not at the same time:
 
 ```sh
-bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline  # expect exit 1
-bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM"             # expect exit 0
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline --older-dispatch  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM"                              # expect exit 0
 ```
 
 The baseline builds both plugins and the web app from [the pinned main revision](https://github.com/cybermonklabs/legion/commit/ea1a15a6dd7ff40fe98228008d979e5071fe235e).
@@ -38,12 +38,15 @@ It uses the same driver, fixtures, and loopback services as the head run.
 For the baseline, build that dashboard from the same revision as the plugins.
 Neither command switches branches or replaces the checkout's `web/dist`.
 
-`--older-dispatch` marks a run whose Dispatch server and web app predate event rows, such as step 2 of `c-old-clients`: this checkout's plugins against `main`'s Dispatch.
-Give it a dashboard built from that older revision with `--web-dist`, and an `envoy-dispatch` built from the same revision as `SESSION_DELIVERY_DISPATCH_BIN`, which the driver passes on to the stack with its environment.
+`--older-dispatch` marks a run whose web app predates event rows: the baseline's, whose default web app comes from `main`, and step 2 of `c-old-clients`, this checkout's plugins against `main`'s Dispatch.
+The flag alone names the web's age; neither `--baseline` nor `--plugins-from` implies it, so a baseline drawn by the head's web app (`--web-dist` of it) omits it.
+For step 2, give it a dashboard built from that older revision with `--web-dist`, and an `envoy-dispatch` built from the same revision as `SESSION_DELIVERY_DISPATCH_BIN`, which the driver passes on to the stack with its environment.
 An older web app draws an event frame, or an Oh My Pi Envoy card, as a person's row with the source heading as its first line.
+So the style each case expects follows the web: on an older web, a head plugin's event must be the person's row of its exact frame, sender and every word, and an old plugin's Oh My Pi Envoy card keeps the baseline's person's row; on a web with event rows, that card must be an event row naming its sender, and a head plugin's event too.
+An old plugin's other rows keep their baseline expectations on either web.
 The exposure guard then judges that row, whose DOM id is the frame's `e:` or `c<time>:` id, as the event it came from, so the event's own words do not count as exposure.
-Every other row and every frame keep every guard.
-The run's head expectations still fail where the older web app draws rows its own way, so step 2 reads the report's browser errors, the relay refusals in `dispatch.log` and the guarded-content cases.
+Every other row and every frame keep every guard, and a separate event that quotes a person's input is never a second row of that input.
+Step 2 keeps every other check of the head run, the pending Send row's among them.
 
 One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
 The driver opens no second subscription.
@@ -342,6 +345,7 @@ Each target must be absent from the opening replay, with no row and no frame of 
 The driver then presses the thread's own "Load earlier turns", at most eight times, until the thread draws each target or a page names no older one.
 It captures each history page the thread reads (`/stream/history?before=`, not the probe), so each target is checked against the page frame that drew it.
 Each target must be drawn once, under its sender with its exact words, above every row the opening replay drew, and in journal order with the other targets.
+A row the opening replay drew is one a frame of that replay drew, under the frame's id or the stored Dispatch message it takes over (`dispatch:<id>`): Dispatch's own copy of a stored Send whose turn the replay does not hold is no such row, and the pages place it.
 The driver then reloads, presses again, and checks the same.
 The head must show every target under its sender, the card under `Envoy message from conversation-driver` as it shows live.
 The baseline builds the plugins and the web app from [main `5f38fc74`](https://github.com/cybermonklabs/legion/commit/5f38fc74b966fd82f7a4f125c4661574a24e112e), the first `main` whose sessions answer "Load earlier turns" with history pages.
@@ -353,17 +357,113 @@ On one stack with them the step runs after the Stop and before the commands, who
 
 ## A row's sender from its delivery
 
-`--sender-origin` runs c-sender-origin on a stack with a Codex session ([`envoy-session-delivery.sh --codex`](./envoy-session-delivery.md#envoy-session-deliverysh)) and the regular proof's model settings, alone or with the other steps of such a stack:
+`--sender-origin` runs the native Codex **0.154.0** producer, the stack's installed Codex plugin, the real listener/NATS/Dispatch path, and one Chromium view.
+It owns separate terminal and app-server installations; it does not use `Rig.codex` as producer evidence.
+The stack still prepares its Codex marketplace and stand-in for the other scenarios, whose interfaces are unchanged.
+The regular stack's Oh My Pi and Claude Code startup still needs its normal model settings.
+The native Codex cases use local scripted Responses and realtime peers, with no model credential and no realtime model.
+Codex's realtime auth prerequisite gets only a fixed synthetic local `experimental_bearer_token` in its isolated provider config; the helper reads no model key.
+
+Select the unmodified native binary, or its npm launcher, explicitly:
 
 ```sh
-bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --sender-origin --baseline  # expect exit 1
-bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --sender-origin             # expect exit 0
+export SESSION_DELIVERY_NATIVE_CODEX="/absolute/path/to/codex-0.154.0"
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WEB" --sender-origin             # expect exit 0
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WEB" --sender-origin --baseline  # expect exit 1
 ```
 
-[`lib/live-conversation-sender-origin.ts`](./lib/live-conversation-sender-origin.md#liblive-conversation-sender-origints) says what each case sends and requires.
-The Codex session's rows come from Envoy cards and a person's messages the plugin takes by `codex queue` and by its `PostToolUse` hook; the Claude Code pane's from a card its inbox claims and the person's messages, checked again after the pane restarts under the same id.
-The baseline builds the plugins and the web app from [`b34dd355`](https://github.com/cybermonklabs/legion/commit/b34dd355564e06eb7cf59bc4b79bf778af1ff645), which reads a row's sender from its words, and runs only the control: the person's message of a card's whole text, which it must draw as an Envoy card, live and after a reload (`misattribution witnessed`).
-Each run writes `<head|baseline>-sender-origin-report.json` and `<head|baseline>-sender-origin-trace.zip`, and each report carries each delivery's record: the listener's event or the Dispatch message, the rollout line, the client id of a queued one and the plugin's own record of it.
+`--native-codex PATH` overrides `SESSION_DELIVERY_NATIVE_CODEX`; otherwise the driver tries `LEGION_TEST_CODEX`, then `codex` on `PATH`.
+It resolves an npm launcher to the actual Linux executable and refuses any version other than `codex-cli 0.154.0`.
+Keep the existing loopback `LEGION_TEST_PG_DSN`, `TMPDIR`, `SESSION_DELIVERY_OMP`, stack model settings and optional five `SESSION_DELIVERY_*_BIN` inputs described above.
+`--web-dist` uses the supplied dashboard without rebuilding it.
+For a different plugin build, use `--plugins-from REV`; the default full head check has no case filter or assertion switch.
+
+[`live-conversation-sender-origin.ts`](../lib/live-conversation-sender-origin.ts) selects the native scenario and the Claude Code pane cases.
+[`live-conversation-native-codex.ts`](../lib/live-conversation-native-codex.ts) installs the already packed `<dirname(rig.manifest)>/codex-market` with native marketplace/plugin commands.
+It passes only the private config file path `<rig.cc.home>/config/envoy.json` as `ENVOY_CONFIG_FILE`, without reading or reporting its credentials.
+Each installation has its own `HOME`, `CODEX_HOME` and sibling process `TMPDIR` beneath the caller's scratch volume.
+Native `hooks/list` must return all five plugin hooks, and native `config/batchWrite` trusts each hook's `currentHash`; no hook-trust bypass is used.
+The first native prompt must produce the real SessionStart record and exactly one listener and Dispatch registration before the browser opens that native thread id.
+
+[`live-conversation-native-sender.ts`](../lib/live-conversation-native-sender.ts) drives these cases:
+
+- The real terminal takes two Envoy inbox cards and Dispatch Sends through native `codex queue`, including two equal-text Sends with different stored Dispatch ids.
+  Two held ordinary model responses request two real native `exec_command` calls in one turn.
+  The first PostToolUse hook takes the Envoy card; after the plugin records that delivery, the second hook takes the person's typed Dispatch-header message.
+  Each assertion joins the native `hooks.additional_context` item to its exact plugin context record.
+
+- A person sends through Dispatch and pastes into the native terminal the whole delivered Envoy card, a whole realtime delegation block, Claude Code command-output and Bash-output blocks, and a message containing a typed Dispatch item header.
+  Every person row keeps its complete words and native identity, and each Dispatch row keeps its own stored id.
+  The terminal's v4 client id is read from Codex's actual UserMessage, never supplied by the driver.
+
+- Native no-client-id app-server inputs cover `turn/start` without overrides, with overrides, after independent `thread/settings/update`, and both `turn/steer` and `turn/start` during a held active turn.
+  Both active calls must retain the existing native turn id.
+  A separate native `exec` creates a thread, which the native app-server resumes for a later whole delegation block.
+
+- Native realtime covers an ordinary handoff, a handoff into a held running turn with the same native turn id, and an explicit stop after a completed input transcription with no handoff.
+  Codex itself must submit the last case's complete `transcript_tail_flush` delegation.
+  All unmatched whole delegation inputs without a client id or delivery signal require exactly `sender not recorded: a realtime delegation or an app-server input`.
+  Session source, settings sequence, active realtime state and the words alone are never accepted as a separating signal.
+
+- The real Claude Code pane takes an Envoy card and the pasted Dispatch blocks, then restarts under the same id.
+  Its native `/effort` commands supply history padding without model calls.
+
+Every target is checked live and after reload, then again after it leaves the opening replay and the person presses the existing "Load earlier turns".
+Codex padding comes from a native turn whose local Responses peer returns 205 distinct assistant messages.
+The driver counts the actual native assistant rows and requires all their drawable message identities on the real plugin stream before reopening the thread.
+It never appends a rollout row or publishes a history frame.
+The shared `checkPhase` assertions require opening-replay absence, exact words and sender, one row and one wire identity, native order, and stable identity after reload and history.
+In each earlier-turns phase each Dispatch Send must also stand at its rollout place among every drawn row that the driver finds in the rollout by its frame's id (`journalLines` in `lib/live-conversation-native-sender.ts`), replies, tool-call cards and events that no case checks among them; a tool result counts at its call's card.
+
+The baseline installs the plugin from [`b34dd355`](https://github.com/cybermonklabs/legion/commit/b34dd355564e06eb7cf59bc4b79bf778af1ff645), which reads a pasted card by its words.
+It uses the same native terminal, real delivered card, real Dispatch Send and browser assertions, but requires the old plugin to misattribute the person's pasted card as an Envoy event, live and after reload (`misattribution witnessed`).
+It is not a stand-in-only control.
+The old plugin predates the inbox `sent` records, so that control records their absence rather than requiring a record the old release never wrote.
+The head still requires every queued delivery's actual plugin record.
+
+Each run keeps `<head|baseline>-sender-origin-report.json`, `<head|baseline>-sender-origin-trace.zip`, and `native-sender-origin/`.
+The latter holds exact backend server frames, native app-server replies/notifications and sent commands, native executable version/digest, hook trust results, SessionStart/registration facts, original Codex rollouts, inbox delivery facts and observed browser labels.
+Before stopping the native plugin, the owner also records its inbox file names, delivery identities and content lengths, without copying message bodies into that diagnostic.
+The evidence explicitly states that the realtime peer is local and scripted and no realtime model ran.
+The original gateway handshake failures for `gpt-realtime-1.5` and `openai/gpt-live-1.1` are retained in the issue's `native-realtime-surface-evidence-tar-gz` artifact; do not repeat those credentialed probes.
+No environment dump, Envoy config, authorization header or credential is copied into the reports.
+On exit, the owner awaits native process-group termination and reaping, copies the native rollouts, closes the terminal, stops the ordinary model peer, removes only its own private scratch directory, and always awaits realtime backend `close()`.
+The normal stack owner still stops its services and drops its database.
+
+The caller runs the source-mutant controls in isolated scratch checkouts, building the selected real plugin/server/web there and using the same full head command and real stack inputs.
+Each of these first four controls must exit 2; the fifth is the baseline above and must exit 1 with browser misattribution evidence:
+
+1. In `packages/claude-envoy/src/codex/codex-transcript.ts`, `queuedEvent`, change a Dispatch-delivered whole delegation input from `kind: "user"` to the unknown-sender event.
+   The signal-tied Dispatch delegation case must fail.
+
+2. In that file's `item_completed` branch, replace the no-client-id delegation event with a definite `kind: "user"` result, or gate it on a settings/session/realtime correlation.
+   The ordinary app-server, active-turn, exec-created and realtime cases must fail wherever that correlation guesses a sender.
+
+3. Change that file's `NO_RECORDED_SENDER` literal to a label naming any different sender pair.
+   Every ambiguous case must fail the literal sender assertion.
+
+4. In `CodexRollout.#rows` in `packages/claude-envoy/src/codex/codex-history.ts`, drop/refuse or change the identity/order of an unknown-sender `event` while reconstructing a history row.
+   The earlier-turn assertions must fail even though live delivery succeeded.
+
+5. Run the native `--baseline` command with the pinned old plugin.
+   A missing card, native producer failure, absent browser witness or different attribution is an invalid proof (exit 2), not a successful control.
+
+The checker regressions run separately from the browser:
+
+```sh
+bun test scripts/e2e/lib/live-conversation-sender-check.test.ts
+```
+
+`Dispatch identity keeps equal words distinct and rejects duplicate message rows` feeds the actual assessor equal words with different Dispatch ids, duplicated ids and duplicated DOM rows.
+`Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms` feeds the actual literal guard another row with the same tags and an intended row with an undeclared tag.
+It also checks multiline DOM whitespace against exact raw frame words, and bounds the forward text reader and assessor on at least 1,000,000 characters.
+`A stored Send's restored dispatch:<id> row keeps only its own literal words and refuses another Send's identity` feeds the literal guard and the assessor a reloaded Send's row, keyed by its stored message, and the same words under another Send's key or `data-dispatch-turn`, under an undeclared key, beside an undeclared tag, in a frame claiming that key, and under the Send's own native id naming another stored message.
+`Load earlier turns bounds the pages by the replay's own rows and refuses a reordered history row` draws the native layout, the opening's stored Send copies above the replay's rows, and requires every paged case at its place, then refuses a case out of journal order and one drawn among the replay's rows.
+`Load earlier turns refuses a stored Send left above paged rows older than it` leaves a Send's copy, and then both, where the opening drew them, above the older paged case, then draws a Send above an older reply that no case checks, and requires each refusal, and one for a Send's row that no frame of its native row draws.
+`A legacy Oh My Pi Envoy card takes the style of the web under test, not of its plugin` requires an old plugin's card as an event row naming its sender on the head's web and as the person's row on an older one, and refuses each other style and another sender.
+`A head plugin's event on an older web is the person's row of its exact frame, every word of it` refuses that event's row with words missing, without its source heading, from a frame without that heading, and in the other web's style.
+`A person's input quoted by a separate event, which an older web draws as a person's row, is drawn once` counts the input's own row once beside that event, and still counts its own row drawn twice and a second native row of its words.
+These cases expose no assertion switch and leave the private-path, attachment, whole-DOM and all-frame guards in place.
 
 ### Local realtime backend
 
@@ -427,13 +527,13 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-history     
 
 [`lib/live-conversation-codex.ts`](./lib/live-conversation-codex.md#liblive-conversation-codexts) says what the rollout holds and how its deliveries are made.
 Each target must be absent from the opening replay, then drawn once from the pages "Load earlier turns" reads, under its sender with its exact words, above every row the replay drew, live and after a reload.
-The baseline builds the plugins and the web app from the merge base, [`dff85414`](https://github.com/cybermonklabs/legion/commit/dff85414b22a2d8dafb1d824efe10bcab13b8fde), whose Codex host answers no history page: no press reads one, and every target is an omission (`omission witnessed`).
+The baseline builds the plugins and the web app from the merge base, [`f6e96953`](https://github.com/cybermonklabs/legion/commit/f6e969538d9747d457ad3cf40e39593b7e7e07c6), whose Codex host answers no history page: no press reads one, and every target is an omission (`omission witnessed`).
 A baseline of `--codex-history` with `--sender-origin` or `--send-order` names `--plugins-from`, since their baselines differ; on one head stack the three run in the order `--sender-origin`, `--send-order`, `--codex-history`, and write `head-sender-origin-send-order-codex-history-report.json` and its trace.
 Each run writes `<head|baseline>-codex-history-report.json` and `<head|baseline>-codex-history-trace.zip`.
 
 ## An older Codex host
 
-`--codex-old-plugin` runs c-codex-old-plugin alone, on the Codex host of the merge base (`dff85414`, or the revision `--plugins-from` names), with the web app `--web-dist` names, in two runs.
+`--codex-old-plugin` runs c-codex-old-plugin alone, on the Codex host of the merge base (`f6e96953`, or the revision `--plugins-from` names), with the web app `--web-dist` names, in two runs.
 The first, `--older-dispatch`, runs against the merge base's own Dispatch, `SESSION_DELIVERY_DISPATCH_BIN` built from it, and its web app, and records each row that view draws.
 The second runs against the head's and requires each of those rows, by its id and its words, live and after a reload.
 Before the second command, set `REFERENCE` to the directory the first run prints after `Evidence:`:

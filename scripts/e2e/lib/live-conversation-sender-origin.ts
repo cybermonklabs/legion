@@ -1,25 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { ConversationPage, StoredSend, Wire } from "./live-conversation-browser";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report, unreportedFailures } from "./live-conversation-check";
+import { type NativeSenderOptions, nativeSenderOrigin } from "./live-conversation-native-sender";
 import {
-  type CodexDelivery,
-  type CodexStep,
-  cardCase,
-  codexOf,
-  hookTurn,
-  personCase,
-  queuedCard,
-  queuedPerson,
-} from "./live-conversation-codex";
-import {
-  blocks,
-  fields,
   Journal,
   type Rig,
   restartSession,
   type TranscriptRow,
   text,
-  WaitTimeout,
   waitFor,
   idle as waitIdle,
 } from "./live-conversation-runtime";
@@ -27,19 +16,20 @@ import {
   claudeEnvoyBody,
   claudeSource,
   deliverEnvoy,
+  earlierPresses,
   envoySource,
   exactUserText,
   holdsCard,
   messageBody,
   only,
+  promptWhenIdle,
   recordFailure,
   roleOf,
   scopedSeen,
   user,
 } from "./live-conversation-scenarios";
 
-/** The blocks a person pastes whole into a message of their own: a runtime writes a row of its
- *  own in such words, and none of them is the runtime's row when a person sent it. */
+/** Whole runtime-shaped blocks, sent as a person's own words through both native input paths. */
 function pastedBlocks(tag: string): { kind: string; body: string }[] {
   return [
     {
@@ -69,100 +59,13 @@ function pastedBlocks(tag: string): { kind: string; body: string }[] {
   ];
 }
 
-/** Sends `body` from the live view's composer and ends the Send watch: this proof judges the row
- *  the session draws of the message, not the pending Send. */
 async function sendFromView(view: ConversationPage, body: string): Promise<StoredSend> {
   const stored = await view.send(body);
   await view.endSendWatch();
   return stored;
 }
 
-/**
- * Who the session's own frame of the queued user message `itemId` says sent it, in one
- * observation: `person` where it is the user message tagged with the person's Dispatch message
- * and holding their words whole, the sender's heading where it is an event row, or what else it
- * is.
- */
-function pastedSender(wires: readonly Wire[], itemId: string, stored: StoredSend): string {
-  let sender = "no frame";
-  for (const { frame } of wires) {
-    if (frame.kind !== "message") continue;
-    const message = fields(frame.message);
-    const id = text(message.id);
-    if (id !== itemId && !id.endsWith(`:${itemId}`)) continue;
-    const parts = blocks(message.parts);
-    const heading = text(parts[0]?.text);
-    if (
-      message.role === "user" &&
-      message.dispatchMessageId === stored.id &&
-      parts.length === 1 &&
-      heading === stored.body
-    ) {
-      sender = "person";
-    } else if (heading.startsWith("Envoy message")) {
-      sender = heading.endsWith(":") ? heading.slice(0, -1) : heading;
-    } else {
-      sender = `another row (${id})`;
-    }
-  }
-  return sender;
-}
-
-/**
- * The baseline control of c-sender-origin: a person's message whose words are, whole, the text of
- * an Envoy card the session took just before, which `codex queue` hands the session as it handed
- * the card. A head that reads a row's sender from its words draws it as an Envoy card, live and
- * after a reload, and the head itself draws the person's row (`personCase`).
- */
-async function pastedCardControl(
-  view: ConversationPage,
-  card: CodexDelivery,
-  pasted: CodexDelivery,
-  stored: StoredSend,
-  phase: string,
-  operation: string
-): Promise<Report> {
-  const itemId = pasted.itemId ?? "";
-  const observed: Record<string, string> = {};
-  for (const [when, mode] of [
-    ["live", "frame"],
-    ["reload", "replay"],
-  ] as const) {
-    if (when === "reload") await view.reload();
-    observed[when] = await waitFor(
-      `the session's frame of the pasted card (${when})`,
-      async () => {
-        const sender = pastedSender(
-          view.frames.filter((wire) => wire.mode === mode),
-          itemId,
-          stored
-        );
-        return sender === "no frame" ? undefined : sender;
-      },
-      60000,
-      view.signal
-    ).catch((error: unknown) => {
-      if (!(error instanceof WaitTimeout)) throw error;
-      return "no frame";
-    });
-  }
-  const failures = Object.entries(observed).flatMap(([when, sender]) =>
-    sender.startsWith("Envoy message")
-      ? []
-      : [`${when}: the pasted card was drawn as ${sender}, not as an Envoy card`]
-  );
-  return {
-    baseline: "wrong source",
-    evidence: { card, pasted, observed },
-    failures,
-    kind: "pasted Envoy card after the card it copies",
-    operation,
-    phase,
-    ...(failures.length === 0 && { verdict: "misattribution witnessed" as const }),
-  };
-}
-
-/** Each report of an operation that failed says so, and loses its verdict. */
+/** Each failed native operation invalidates every report that depends on it. */
 function judged(reports: Report[], failed: (report: Report) => string | undefined): Report[] {
   for (const report of reports) {
     const failure = failed(report);
@@ -173,134 +76,7 @@ function judged(reports: Report[], failed: (report: Report) => string | undefine
   return reports;
 }
 
-/**
- * c-sender-origin on the Codex session: rows whose sender the plugin knows from its delivery, an
- * Envoy card and a person's message by `codex queue` and both again by the `PostToolUse` hook
- * inside a running turn, each drawn under that sender, live and after a reload. Two Envoy cards
- * the session takes one right after the other stay two rows, and so do two messages of one person
- * in the same words. A person's message whose whole words are the card the session took just
- * before, a realtime delegation block, a Claude Code command-output or Bash-output block, or a
- * typed Dispatch item header is the person's own row, in its exact words, tagged with its own
- * Dispatch message alone, and in one piece. The baseline runs only the pasted card's control.
- */
-async function codexOrigin(
-  view: ConversationPage,
-  rig: Rig,
-  baseline: boolean,
-  tag: string
-): Promise<Report[]> {
-  const codex = codexOf(rig);
-  const { signal } = view;
-  const phase = "Codex senders from the delivery";
-  const failures = new Map<string, string>();
-  const attempt = async (operation: string, action: () => Promise<unknown>) => {
-    signal.throwIfAborted();
-    try {
-      await action();
-    } catch (error) {
-      recordFailure(failures, phase, operation, error, signal);
-    }
-  };
-  const journal = new Journal(codex.transcript);
-  const step: CodexStep = { rig, codex, journal, signal };
-  await view.open(codex.id);
-  const floor = (await journal.read()).length;
-  const cases: Check[] = [];
-  const deliveries: CodexDelivery[] = [];
-  const controls: Report[] = [];
-  const cardsOperation = "Envoy cards one right after the other, by codex queue";
-  let firstCard: CodexDelivery | undefined;
-  await attempt(cardsOperation, async () => {
-    // Both are in flight at once, so the plugin runs `codex queue` for one right after the other.
-    const cards = await Promise.all(
-      (baseline ? [1] : [1, 2]).map((index) =>
-        queuedCard(step, `CONVERSATION-ORIGIN-CARD-${index}-${tag}: Envoy card ${index} in a row.`)
-      )
-    );
-    deliveries.push(...cards);
-    firstCard = cards[0];
-    for (const [index, card] of cards.entries()) {
-      cases.push(
-        cardCase(`queued Envoy card ${index + 1}`, cardsOperation, `e:${card.itemId}`, card)
-      );
-    }
-  });
-  const pastedOperation = "person's message of the first card's whole text, by codex queue";
-  await attempt(pastedOperation, async () => {
-    const card = firstCard;
-    const got = card?.got;
-    if (card === undefined || got === undefined) throw new Error("No card to paste");
-    const { delivery, stored } = await queuedPerson(step, () => sendFromView(view, got));
-    deliveries.push(delivery);
-    if (baseline) {
-      controls.push(await pastedCardControl(view, card, delivery, stored, phase, pastedOperation));
-    } else {
-      cases.push(personCase("pasted Envoy card", pastedOperation, stored, delivery.line));
-    }
-  });
-  if (baseline) {
-    const reports = judged(controls, (report) => failures.get(report.operation));
-    return [...reports, ...unreportedFailures(failures, reports, phase)];
-  }
-  for (const pasted of pastedBlocks(tag)) {
-    const operation = `person's ${pasted.kind}, by codex queue`;
-    await attempt(operation, async () => {
-      const { delivery, stored } = await queuedPerson(step, () => sendFromView(view, pasted.body));
-      deliveries.push(delivery);
-      cases.push(personCase(pasted.kind, operation, stored, delivery.line));
-    });
-  }
-  const twiceOperation = "two messages of one person in the same words, by codex queue";
-  await attempt(twiceOperation, async () => {
-    const body = `CONVERSATION-ORIGIN-TWICE-${tag}: the same words twice.`;
-    for (const index of [1, 2]) {
-      const { delivery, stored } = await queuedPerson(step, () => sendFromView(view, body));
-      deliveries.push(delivery);
-      cases.push(
-        personCase(`person's same words, message ${index}`, twiceOperation, stored, delivery.line)
-      );
-    }
-  });
-  const hookOperation = "Envoy card and a person's typed header taken by the PostToolUse hook";
-  await attempt(hookOperation, async () => {
-    const typed = pastedBlocks(tag).find(({ kind }) => kind.startsWith("typed"))?.body ?? "";
-    const taken = await hookTurn(step, `CONVERSATION-ORIGIN-HOOK-CARD-${tag}`, () =>
-      sendFromView(view, `${typed}\nThe hook took this one.`)
-    );
-    deliveries.push(...taken.queued, taken.card, taken.person);
-    for (const card of taken.queued) {
-      cases.push(
-        cardCase("card queued before the hook's turn", hookOperation, `e:${card.itemId}`, card)
-      );
-    }
-    cases.push(
-      cardCase("hook's Envoy card", hookOperation, `e:${taken.payloadId}:0`, taken.card),
-      personCase("hook's typed header, one row", hookOperation, taken.stored, taken.person.line)
-    );
-  });
-  const reports = judged(
-    await checkPhase({
-      baseline: false,
-      cases,
-      journal,
-      mode: "frame",
-      phase,
-      scope: (rows) => rows.filter((row) => row.line > floor),
-      view,
-    }),
-    (report) => failures.get(report.operation)
-  );
-  const first = reports[0];
-  if (first !== undefined) first.evidence = { deliveries };
-  return [...reports, ...unreportedFailures(failures, reports, phase)];
-}
-
-/**
- * c-sender-origin on the Claude Code pane: a card the listener delivers, which the pane's inbox
- * claims, drawn under its sender; and a person's message of that card's whole text, and of each
- * pasted block, drawn as the person's own row with its Dispatch tag and exact words. Both are
- * checked live and after a reload, and again once Claude Code restarts under the same id.
- */
+/** The real Claude Code pane's delivered card and pasted Sends, including restart and history. */
 async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Promise<Report[]> {
   const { signal } = view;
   const runtime = rig.cc;
@@ -398,27 +174,82 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
       view,
     }))
   );
+  const paddingOperation = "native Claude Code commands after the sender targets";
+  const padFloor = (await journal.read()).length;
+  let padding: Report["padding"];
+  await attempt(paddingOperation, async () => {
+    const count = AGENT_STREAM_LIMITS.historyMessages + 1;
+    for (let index = 1; index <= count; index++) {
+      await promptWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
+    }
+    const rows = await waitFor(
+      "the native Claude Code padding command echoes",
+      async () => {
+        const written = scope(await journal.read()).filter((row) => row.line > padFloor);
+        return written.filter((row) =>
+          messageBody(row).join("\n").includes("<command-name>/effort</command-name>")
+        ).length >= count
+          ? written
+          : undefined;
+      },
+      60000,
+      signal
+    );
+    const echoes = rows.filter((row) =>
+      messageBody(row).join("\n").includes("<command-name>/effort</command-name>")
+    );
+    const ids = new Set(echoes.map((row) => text(row.uuid)));
+    const drawable = rows.filter((row) => ids.has(text(row.uuid)) || ids.has(text(row.parentUuid)));
+    padding = {
+      rows: drawable.length,
+      characters: drawable.reduce((sum, row) => sum + messageBody(row).join("\n").length, 0),
+      modelCalls: rows.filter((row) => roleOf(row) === "assistant").length,
+    };
+    if (padding.rows <= AGENT_STREAM_LIMITS.historyMessages || padding.modelCalls !== 0) {
+      throw new Error(
+        "Claude Code commands did not produce enough drawable padding without model calls"
+      );
+    }
+  });
+  await view.open(runtime.id);
+  const historyReports = await checkPhase({
+    baseline: false,
+    cases,
+    journal,
+    mode: "replay",
+    pages: earlierPresses,
+    phase: `${phase}, Load earlier turns`,
+    scope,
+    view,
+  });
+  for (const report of historyReports)
+    if (report.kind === "earlier turns") report.padding = padding;
+  reports.push(...historyReports);
   judged(
     reports,
     (report) =>
       failures.get(report.operation) ??
-      (report.phase === restartPhase ? failures.get(restartOperation) : undefined)
+      (report.phase === restartPhase ? failures.get(restartOperation) : undefined) ??
+      (report.phase.endsWith("Load earlier turns") ? failures.get(paddingOperation) : undefined)
   );
+  for (const report of reports)
+    report.evidence = {
+      listenerEventId: cardEvent,
+      paneCardText: cardText,
+      transcript: runtime.transcript,
+    };
   return [...reports, ...unreportedFailures(failures, reports, phase)];
 }
 
-/**
- * c-sender-origin: the Codex session's rows, then the Claude Code pane's. A baseline runs only the
- * Codex control, the pasted card, which a head that reads a row's sender from its words draws as
- * an Envoy card.
- */
+/** Native Codex owns sender-origin only; the other Codex scenarios retain their stand-in rig. */
 export async function senderOriginScenario(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean
+  baseline: boolean,
+  options: NativeSenderOptions
 ): Promise<Report[]> {
   const tag = randomUUID().slice(0, 8);
-  const reports = await codexOrigin(view, rig, baseline, tag);
+  const reports = await nativeSenderOrigin(view, rig, baseline, tag, pastedBlocks(tag), options);
   if (!baseline) reports.push(...(await claudeOrigin(view, rig, tag)));
   return reports;
 }
