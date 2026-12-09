@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { standsFailed } from "../../../api/read-failure";
 import {
@@ -44,7 +45,6 @@ import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
   askThreadsQuery,
   commentThreadsQuery,
-  isOlderBuild,
   messageThreadsQuery,
   THREADS_PAGE,
   threadEventsQuery,
@@ -124,7 +124,7 @@ export interface ChoiceView {
   /** The reads that failed, in the order the choice gives its reads. */
   readonly failed: readonly FailedRead[];
   /** Whether a build from before the thread pages answered a route's bare list
-   *  (`isOlderBuild`), which is not read again. */
+   *  (`isNotOfferedYet`), which is not read again. */
   readonly olderBuild: boolean;
 }
 
@@ -195,7 +195,7 @@ function useRouteRead<P extends ThreadPage>(
  *  after a write (R14), asks the route again from its start, a failed next page asks that page
  *  again, and an older build's answer draws no such line. */
 function failedRoute(route: RouteRead): FailedRead[] {
-  if (route.error === null || isOlderBuild(route.error)) return [];
+  if (route.error === null || isNotOfferedYet(route.error)) return [];
   if (route.pages === undefined || route.refetchFailed) {
     return [{ failure: route.failure, id: route.id, retry: route.retry, retrying: route.retrying }];
   }
@@ -243,7 +243,7 @@ function useMergedChoice({
     busy: merged.refill.length > 0,
     failed: on ? routes.flatMap(failedRoute) : [],
     left: drawn ? merged.left : 0,
-    olderBuild: on && routes.some((route) => isOlderBuild(route.error)),
+    olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
     rows: drawn ? merged.rows : undefined,
   };
 }

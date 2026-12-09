@@ -5,8 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
 import { api } from "../../__tests__/shared-api";
-
 import { ApiError } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
@@ -244,7 +244,7 @@ test("K1: a question leaves the list and the count once its answer lands and the
 test("K2 and K3: a question stays while its answer is out, and stays with the refusal's words", async () => {
   const store = questions(1);
   const answer = Promise.withResolvers<never>();
-  spies.push(spyOn(api, "answerAsk").mockImplementation(() => answer.promise));
+  const answerAsk = answerAskAnswers().mockImplementation(() => answer.promise);
   const { view } = draw(store);
   try {
     await expectCount(1);
@@ -254,7 +254,7 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
     if (field === null) throw new Error("the question draws no answer box");
     await user.type(field, "Newest first.");
     await user.click(within(item).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(api.answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await expectCount(1);
     expect(screen.getByTestId("dashboard-item-question-q-0")).toBeTruthy();
     await act(async () => {
@@ -356,7 +356,7 @@ test("K6: a stale approval leaves once the issue read says approved, and holds u
     (artifact) => artifact.approval?.state === "stale"
   );
   if (stale === undefined) throw new Error("the issue fixture holds no stale approval");
-  spies.push(spyOn(api, "createArtifactReview").mockImplementation(async () => ({}) as never));
+  spies.push(answerArtifactReviews().mockImplementation(async () => ({}) as never));
   const { client, view } = draw(store);
   try {
     await expectCount(1);

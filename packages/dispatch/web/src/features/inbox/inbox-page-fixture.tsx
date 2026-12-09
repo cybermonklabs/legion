@@ -4,7 +4,7 @@
  * a window width the test can move while it is mounted.
  */
 import { spyOn } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -113,18 +113,24 @@ function DrawerHostedInbox(): ReactNode {
  *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
  *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. `main` draws the Inbox inside the app's own
- *  `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a pointer press on a spot of
- *  the page that takes no focus focuses, for a test whose press lands where it lands in the page;
- *  every other test draws no `main`. */
+ *  rows that drive a card in its row drive that list. `client` is the client the page draws
+ *  over, for a row whose store already holds a write (`reloadWith`), and `beside` what the shell
+ *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). `main` draws the
+ *  Inbox inside the app's own `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a
+ *  pointer press on a spot of the page that takes no focus focuses, for a test whose press lands
+ *  where it lands in the page; every other test draws no `main`. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
+    beside,
+    client,
     commits,
     main = false,
     pane = true,
     runtime,
   }: {
+    beside?: ReactNode;
+    client?: QueryClient;
     commits?: Commits<null>;
     main?: boolean;
     pane?: boolean;
@@ -132,9 +138,11 @@ export function renderInbox(
   } = {}
 ) {
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
-  const queryClient = new DispatchQueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
+  const queryClient =
+    client ??
+    new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
   const page = pane ? <Inbox /> : <DrawerHostedInbox />;
   const list = main ? (
     <main id="main-content" tabIndex={-1}>
@@ -146,6 +154,7 @@ export function renderInbox(
   const inbox = (
     <KeymapProvider>
       <RouteProbe />
+      {beside}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
     </KeymapProvider>
   );
@@ -179,6 +188,22 @@ export function rowIds(): string[] {
 /** An hour from now, as the server stores it: inside any snooze window the reader can pick. */
 export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+}
+
+/** happy-dom answers `matchMedia` from the dimensions of its window. */
+export function setInboxViewport(size: { width: number; height?: number }): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number; height?: number }): void };
+    innerWidth: number;
+  };
+  const was = { height: window.innerHeight, width: window_.innerWidth };
+  window_.happyDOM.setViewport(size);
+  return () => window_.happyDOM.setViewport(was);
+}
+
+/** The reading column is drawn from 1280 px. */
+export function widenToReadingPane(): () => void {
+  return setInboxViewport({ width: 1440 });
 }
 
 /** A width the test can move while the Inbox is mounted, which `widenToReadingPane` cannot:
@@ -221,6 +246,12 @@ export function movableReadingPaneWidth(width: number): {
       for (const listener of changeListeners) listener(new Event("change"));
     },
   };
+}
+
+/** Every element of the render with role alert that says `words`. */
+export function alertsSaying(words: string): HTMLElement[] {
+  const alerts = screen.queryAllByRole("alert");
+  return alerts.filter((alert) => alert.textContent?.includes(words) === true);
 }
 
 /** One row by its ask id: a short row holds no card, so there is no `ask-<id>` to find it by. */

@@ -13,7 +13,13 @@ import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/c
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { askArtifactId } from "../inbox/ask-comment";
 import { askWaitingOnPerson } from "../inbox/list-row";
-import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
+import {
+  type AskHandOnWrite,
+  type AskHandOnWrites,
+  AskHandOnWritesContext,
+  useAskHandOn,
+  useInboxAskHandOn,
+} from "../inbox/useAskHandOn";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -24,6 +30,7 @@ import {
   badgeSelectWrapper,
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
+import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
@@ -89,13 +96,11 @@ export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolea
  * row whose hand-on is out or refused. The card itself hands its ask on from its menu
  * (`useAskCardMenu`'s Hand this question to…, which opens `PeoplePicker`).
  *
- * The badge shows the server's `waiting_on_person`: the hand-on target, issue assignee, or project default.
+ * The badge shows the server's `waiting_on_person`: the explicit recipient, issue assignee, or project default.
  * `MultiSelect` opens its people list, and typing narrows it.
  * Picking somebody else hands the ask on in one step.
- * Picking the marked person writes nothing when the sources are unchanged since opening and
- * no ask read was out, and no refresh of one was owed unfetched, at opening or at the pick.
- * An unanswered read, an owed refresh not yet fetched, or a source answer or replacement during
- * the opening permits an explicit same-person hand-on, even before the card renders the answer.
+ * Picking the marked person writes nothing when the sources are unchanged since opening and no ask read was out, and no refresh of one was owed unfetched, at opening or at the pick.
+ * An unanswered read, an owed refresh not yet fetched, or a source answer or replacement during the opening permits an explicit same-person hand-on, even before the card renders the answer.
  * Closing ends that opening's uncertainty; the next opening judges the sources afresh.
  * `usersQuery` reads everyone who has signed in when the reader first reaches for the control and keeps them for the session.
  * The Inbox row's `issue.assignee` is offered first, since handing the ask back empties its stored target and lets it follow the issue.
@@ -107,7 +112,9 @@ export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolea
  *
  * Under it, where somebody has already handed the ask on, who did it and when
  * (`asked_of_by`, `asked_of_at`). A refusal shows the server's reason with Retry where the
- * reader pressed it, as `AssignToMe` does.
+ * reader pressed it, as `AssignToMe` does; a hand-on of this ask a reload ended without
+ * Dispatch's verdict shows there too while the control is drawn, beside its row in Pending
+ * changes (`AskHandOnWrite.kept`), with Retry and Discard.
  *
  * Inside an Inbox the write is not the card's: the Inbox holds every card's hand-on, by ask
  * (`useAskHandOnWrites`), reached through the context it provides (`AskHandOnWritesContext`)
@@ -143,7 +150,7 @@ export function AskHandOn({
   return writes === undefined ? (
     <OwnAskHandOn ask={ask} assignee={assignee} marks={marks} />
   ) : (
-    <HandOnControl ask={ask} assignee={assignee} marks={marks} write={writes.of(ask)} />
+    <InboxAskHandOn ask={ask} assignee={assignee} marks={marks} writes={writes} />
   );
 }
 
@@ -158,6 +165,29 @@ function OwnAskHandOn({
   marks: TextMarks | undefined;
 }): ReactNode {
   return <HandOnControl ask={ask} assignee={assignee} marks={marks} write={useAskHandOn(ask)} />;
+}
+
+/** The hand-on of a card drawn inside an Inbox, as the Inbox's write of the ask
+ *  (`useInboxAskHandOn`). */
+function InboxAskHandOn({
+  ask,
+  assignee,
+  marks,
+  writes,
+}: {
+  ask: Ask;
+  assignee: string | null;
+  marks: TextMarks | undefined;
+  writes: AskHandOnWrites;
+}): ReactNode {
+  return (
+    <HandOnControl
+      ask={ask}
+      assignee={assignee}
+      marks={marks}
+      write={useInboxAskHandOn(writes, ask)}
+    />
+  );
 }
 
 /** The badge, the list it opens and the refusal under them, drawn from `write`: the Inbox's
@@ -294,15 +324,37 @@ function HandOnControl({
           {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
         </span>
       )}
+      <HandOnOutcome className="basis-full" marks={marks} write={write} />
+    </div>
+  );
+}
+
+/**
+ * What a hand-on's write ended in, under the control or the turn line that hosts it: a refusal
+ * says why, with its Retry, and a hand-on a reload ended without Dispatch's verdict says so, with
+ * Retry and Discard (`AskHandOnWrite.kept`). `className` places each line in its host.
+ */
+export function HandOnOutcome({
+  className,
+  marks,
+  write,
+}: {
+  className: string;
+  marks?: TextMarks;
+  write: AskHandOnWrite;
+}): ReactNode {
+  return (
+    <>
       {write.failed ? (
-        <span className="basis-full" {...marks?.authorText}>
+        <div className={className} {...marks?.authorText}>
           <QueryError
             message={write.error ?? ASK_HAND_ON_WORDS.failed}
             onRetry={write.retry}
             retrying={write.pending}
           />
-        </span>
+        </div>
       ) : null}
-    </div>
+      {write.kept === undefined ? null : <KeptNoteNotice className={className} kept={write.kept} />}
+    </>
   );
 }

@@ -9,3 +9,14 @@ import { type DispatchApiClient, api as page } from "../api/client";
  * directly is still refused before it is sent (`MissingReadContextError`), as the page's is.
  */
 export const api = page as DispatchApiClient;
+
+/** Connects the page's shared client to a real test client's transports and configuration.
+ *  Methods stay on their original implementation, including `reading` and admission; restoring
+ *  the instance's own properties gives the next row its original transports back. */
+export function installSharedApiClient(client: DispatchApiClient): () => void {
+  const before = Object.getOwnPropertyDescriptors(page);
+  Object.defineProperties(page, Object.getOwnPropertyDescriptors(client));
+  return () => {
+    Object.defineProperties(page, before);
+  };
+}

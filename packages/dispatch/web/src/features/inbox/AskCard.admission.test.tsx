@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, test } from "bun:test";
 import { type Sleep, sleep } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { onlineManager, queryOptions, useQuery } from "@tanstack/react-query";
@@ -7,7 +7,7 @@ import { IDBFactory } from "fake-indexeddb";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
-import { api } from "../../__tests__/shared-api";
+import { answerAskHandOns } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ADMISSION_DATABASE,
@@ -16,7 +16,7 @@ import {
   type AdmissionRecord,
   BackgroundAdmission,
 } from "../../api/background-admission";
-import { createApiClient, type ReadAdmission } from "../../api/client";
+import { askHandOnRequest, createApiClient, type ReadAdmission } from "../../api/client";
 import { inboxQuery, issueCoverageQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import {
@@ -163,12 +163,7 @@ type PickTiming =
   | "before-answer"
   | "before-render"
   | "later-before-render";
-type PickEdge =
-  | "pending-same"
-  | "pending-different"
-  | "repeat-open"
-  | "unrelated-inbox"
-  | "live-read";
+type PickEdge = "pending-same" | "repeat-open" | "unrelated-inbox" | "live-read";
 type PickOpener = "menu" | "badge" | "shortcut";
 
 async function checkPick(
@@ -250,8 +245,8 @@ async function checkPick(
       login: "alice",
     });
     queryClient.setQueryData(usersQuery().queryKey, [{ login: "alice" }, { login: "bob" }]);
-    const handAskTo = spyOn(api, "handAskTo").mockImplementation((...args) =>
-      transport.handAskTo(...args)
+    const handAskTo = answerAskHandOns().mockImplementation((id, input, bounds) =>
+      transport.send(askHandOnRequest(id, input.asked_of), bounds)
     );
     function OwnerCard() {
       const asks = useQuery({
@@ -488,21 +483,17 @@ async function checkPick(
         });
         expect(queryClient.getQueryState(ownerKey)?.fetchStatus).toBe("fetching");
       }
-      if (edge === "pending-same" || edge === "pending-different") {
-        // The owner read and the first hand-on are still unanswered when the picker opens again.
+      if (edge === "pending-same") {
+        // The owner read and the first hand-on are still unanswered when the reader opens the menu
+        // again. The card refuses a second hand-on while one is out (`useAskCardMenu`), so the
+        // item says why and a press of it opens no picker.
         await user.click(more);
-        await user.click(page.getByRole("menuitem", { name: /^Hand this question to/ }));
-        const again = page.getByRole("dialog", { name: "Hand this question to" });
-        expect(
-          within(within(again).getByRole("button", { name: /^bob/ })).getByRole("img", {
-            name: "Asked of now",
-          })
-        ).toBeInTheDocument();
-        await user.click(
-          within(again).getByRole("button", {
-            name: edge === "pending-same" ? /^bob/ : /^alice/,
-          })
-        );
+        const item = page.getByRole("menuitem", { name: /^Hand this question to/ });
+        expect(item).toHaveAttribute("aria-disabled", "true");
+        expect(item).toHaveAttribute("title", "The question is being handed on");
+        await user.click(item);
+        expect(page.queryByRole("dialog", { name: "Hand this question to" })).toBeNull();
+        await user.keyboard("{Escape}");
       }
       await act(async () => {
         refreshed = true;
@@ -512,7 +503,7 @@ async function checkPick(
         await turn();
       });
       await tick(0);
-      if (edge === "pending-same" || edge === "pending-different") {
+      if (edge === "pending-same") {
         await onRealTurns(() => queryClient.isMutating() === 0, "every hand-on settled");
         expect(sent.filter(({ method }) => method === "PUT")).toEqual([
           {
@@ -521,16 +512,6 @@ async function checkPick(
             path: "/api/v1/asks/ask-1/asked-of",
             read: "write",
           },
-          ...(edge === "pending-different"
-            ? [
-                {
-                  body: { asked_of: "alice" },
-                  method: "PUT",
-                  path: "/api/v1/asks/ask-1/asked-of",
-                  read: "write",
-                },
-              ]
-            : []),
         ]);
       }
       if (edge === "repeat-open") {
@@ -596,7 +577,6 @@ test("an ask-card opening promotes its owner read and preserves picks before the
   await checkPick("before-answer");
   await checkPick("before-render");
   await checkPick("before-answer", "pending-same");
-  await checkPick("before-answer", "pending-different");
   await checkPick("before-render", "repeat-open");
   await checkPick("before-answer", undefined, "badge");
   await checkPick("before-answer", undefined, "shortcut");
@@ -880,8 +860,8 @@ for (const owed of ["present as the picker opens", "arriving after the picker op
         kind: "user",
         login: "alice",
       });
-      const handAskTo = spyOn(api, "handAskTo").mockImplementation((...args) =>
-        transport.handAskTo(...args)
+      const handAskTo = answerAskHandOns().mockImplementation((id, input, bounds) =>
+        transport.send(askHandOnRequest(id, input.asked_of), bounds)
       );
       const ownerRead = queryOptions({
         queryKey: ownerKey,
