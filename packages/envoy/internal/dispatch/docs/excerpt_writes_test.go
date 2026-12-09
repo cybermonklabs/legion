@@ -996,6 +996,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 		debt          int
 		byRow         bool
 		updates       int
+		cutChanges    bool // each update also changes excerpt_block_id or excerpt_text
 		preserved     bool
 		wantFresh     int
 		wantDebt      int
@@ -1020,13 +1021,13 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 		{name: "M6 current unchanged survivor", found: []text.Ref{citation}, excerpts: known,
 			seed: []seedRow{{target: first, stamp: number(2), cut: &cut}}, preserved: true, wantFresh: 2},
 		{name: "M7 changed block and text", found: []text.Ref{citation}, excerpts: known,
-			seed: []seedRow{{target: first, stamp: number(1), cut: &changed}}, updates: 1, wantFresh: 2},
+			seed: []seedRow{{target: first, stamp: number(1), cut: &changed}}, updates: 1, cutChanges: true, wantFresh: 2},
 		{name: "M7 changed block alone", found: []text.Ref{citation}, excerpts: known,
-			seed: []seedRow{{target: first, stamp: number(1), cut: &model.GraphExcerpt{BlockID: "old-block", Text: cut.Text}}}, updates: 1, wantFresh: 2},
+			seed: []seedRow{{target: first, stamp: number(1), cut: &model.GraphExcerpt{BlockID: "old-block", Text: cut.Text}}}, updates: 1, cutChanges: true, wantFresh: 2},
 		{name: "M7 changed text alone", found: []text.Ref{citation}, excerpts: known,
-			seed: []seedRow{{target: first, stamp: number(1), cut: &model.GraphExcerpt{BlockID: cut.BlockID, Text: "Old text."}}}, updates: 1, wantFresh: 2},
+			seed: []seedRow{{target: first, stamp: number(1), cut: &model.GraphExcerpt{BlockID: cut.BlockID, Text: "Old text."}}}, updates: 1, cutChanges: true, wantFresh: 2},
 		{name: "M8 owed survivor", found: []text.Ref{citation}, excerpts: known,
-			seed: []seedRow{{target: first}}, updates: 1, wantFresh: 2},
+			seed: []seedRow{{target: first}}, updates: 1, cutChanges: true, wantFresh: 2},
 		{name: "M8 owed known absence", found: []text.Ref{citation}, excerpts: map[refs.Target]model.GraphExcerpt{},
 			seed: []seedRow{{target: first}}, updates: 1, wantFresh: 2},
 		{name: "M9 current replay keeps stored cut", found: []text.Ref{citation}, excerpts: known,
@@ -1122,7 +1123,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 					if update.FromKind != "artifact" || update.FromID != candidate || update.ToKind != first.Kind || update.ToID != first.ID {
 						t.Fatalf("unexpected survivor update: %+v", update)
 					}
-					assertOnlyExcerptColumnsChanged(t, test.name, update.ChangedColumns, test.excerpts != nil && (test.seed[0].cut != nil || len(test.excerpts) > 0))
+					assertOnlyExcerptColumnsChanged(t, test.name, update.ChangedColumns, test.cutChanges)
 				}
 			}
 			after := readComputedMentionState(t, database, candidate)
