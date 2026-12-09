@@ -573,7 +573,12 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 				}
 			case "load":
 				// A direct trusted load is made before installing the check on its replacement room.
-				if e := s.srv.CloseRoom(room, true); e != nil {
+				// The room closes through Evict, which stops the document's armed settlement first. A
+				// bare close leaves it armed, and the pages' departure runs it, which ygo can do after
+				// the close has returned: finding no room, that settlement loads one of its own from
+				// the store, without u if it does so before the append, and the warm below then
+				// finds that room rather than loading u.
+				if e := s.Evict(context.Background(), room); e != nil {
 					t.Fatal(e)
 				}
 				appendUpdates(t, s.persistence.pgVersioned(), room, u)

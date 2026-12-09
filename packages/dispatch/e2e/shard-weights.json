@@ -2768,7 +2768,7 @@
       },
       "offline-edits.e2e.ts": {
         "a reopened issue's page names no unsent edit before typing, and an edit typed after its reconnect survives a reload": 6.7,
-        "an edit applied before its acknowledgement clears its row on reload": 4.38,
+        "an edit applied before its acknowledgement keeps its row across a reload until the server answers the row's bytes": 4.38,
         "an edit typed while the document transport is down survives a reload @webkit @firefox": 4.44,
         "read-only admission preserves edits until a later read-write reload @pr": 6.51,
         "two disconnected tabs restore each browser-held edit once @webkit @firefox @pr": 6.62,
@@ -4805,7 +4805,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes",
+    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes; the offline-edits.e2e.ts row that keeps its row across a reload until the server answers the row's bytes carries the weight main's reports measured under its old title, an edit applied before its acknowledgement clears its row on reload",
     "read": "2026-12-08T15:26:50.907Z",
     "runs": [
       {

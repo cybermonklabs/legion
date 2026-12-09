@@ -1,9 +1,9 @@
-/** What `e2e/update-refused.multiprocess.e2e.ts` and `e2e/ordinary-edits-checked.multiprocess.e2e.ts`
- *  share: pages pinned to one Dispatch process with their document sockets routed
- *  (`documentTransport`) and their mounted editors exposed, Yjs edits built in Node the way a page
- *  makes them, the reading of the server's answers to a page's frames and of the stored text, and
- *  the record of a row: the serving commits, the frames and the log lines of the page-update
- *  check. */
+/** What `e2e/update-refused.multiprocess.e2e.ts`, `e2e/ordinary-edits-checked.multiprocess.e2e.ts`
+ *  and `e2e/offline-edits.e2e.ts` share: pages pinned to one Dispatch process with their document
+ *  sockets routed (`documentTransport`) and their mounted editors exposed, Yjs edits built in Node
+ *  the way a page makes them, the reading of the server's answers to a page's frames and of the
+ *  stored text, and the record of a row: the serving commits, the frames and the log lines of the
+ *  page-update check. */
 import {
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
