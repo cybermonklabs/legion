@@ -18,15 +18,15 @@ import {
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { blockedByControlName } from "../issue-page/details-names";
-import { HELP_LINES } from "../issue-page/page-structure";
-import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "../issue-page/page-words";
 import { firstUsable } from "../issue-page/usable-control";
 import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
+import { BLOCKED_BY_REFUSAL_WORDS } from "./blocked-by-words";
 import { closesOnEscape } from "./closes-on-escape";
 import { EmptyValue } from "./IssueSidebar";
+import { SHARED_ANSWER_LINES, SHARED_CONTROL_LABELS, SHARED_HELP_LINES } from "./shared-page-words";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
 
 /** The issues `value` names, in the order they were typed, with every repeat and blank dropped:
@@ -157,8 +157,8 @@ export function IssueKeyLine({
  *
  * The editor is here, where the value is, as the parent's and the route's are. It stays open
  * until Dispatch answers and says there what it refused - a key it has no issue for, or the issue
- * itself - in the page's own sentence with the key in it (`BLOCKED_BY_REFUSALS`), with the keys
- * the reader typed still in the box, so a refused list is mended rather than retyped
+ * itself - in the page's own sentence with the key in it (`BLOCKED_BY_REFUSAL_WORDS`), with the
+ * keys the reader typed still in the box, so a refused list is mended rather than retyped
  * (`useIssueBlockedBy.ts`).
  *
  * While that save is out nothing closes the editor: Cancel is held, and drawn so, and Escape is
@@ -252,7 +252,7 @@ export function BlockedByControl({
             ref={control}
             type="button"
           >
-            {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
+            {blockers.length === 0 ? SHARED_CONTROL_LABELS.add : SHARED_CONTROL_LABELS.edit}
           </button>
         )}
       </div>
@@ -275,25 +275,25 @@ export function BlockedByControl({
           />
           <span className="inline-flex shrink-0 items-center gap-2">
             <RefusableButton
-              busy={write.pending ? ANSWER_LINES.saving_field : undefined}
+              busy={write.pending ? SHARED_ANSWER_LINES.saving_field : undefined}
               look="secondary"
               refusal={null}
               type="submit"
             >
-              {CONTROL_LABELS.save_blocked_by}
+              {SHARED_CONTROL_LABELS.save_blocked_by}
             </RefusableButton>
             <RefusableButton
               look="secondary-compact"
               onPress={close}
-              refusal={write.pending ? ANSWER_LINES.saving_field : null}
+              refusal={write.pending ? SHARED_ANSWER_LINES.saving_field : null}
             >
-              {CONTROL_LABELS.cancel}
+              {SHARED_CONTROL_LABELS.cancel}
             </RefusableButton>
           </span>
           {/* What the box takes, drawn rather than left to a placeholder a reader on the keyboard
               never hears. */}
           <span className="sr-only" id="issue-blocked-by-help" {...page?.pageChrome}>
-            {HELP_LINES.blocked_by}
+            {SHARED_HELP_LINES.blocked_by}
           </span>
           {/* What Dispatch refused, where the reader is typing: the page's sentence, with the key
               it is about as the reader's own text; a refusal the page has no sentence for is
@@ -310,11 +310,11 @@ export function BlockedByControl({
             </span>
           ) : (
             <span className={`basis-full text-sm ${dangerText}`} role="alert" {...page?.pageChrome}>
-              {BLOCKED_BY_REFUSALS[write.error.words].before}
+              {BLOCKED_BY_REFUSAL_WORDS[write.error.words].before}
               {write.error.key === undefined ? null : (
                 <span {...page?.authorText}>{write.error.key}</span>
               )}
-              {BLOCKED_BY_REFUSALS[write.error.words].after}
+              {BLOCKED_BY_REFUSAL_WORDS[write.error.words].after}
             </span>
           )}
         </form>

@@ -2260,7 +2260,7 @@ const FEATURES = "packages/dispatch/web/src/features";
  * (`every entry of the list of fields that hold no stored text is still a draw the walk finds`),
  * so the list cannot outlive the code it speaks for.
  */
-// Includes the page's class strings for a question's later paragraphs and Define's prose
+// Includes the page's class string for Define's prose
 // (`ON_PAGE.prose`), Dispatch's own reason a rewrite failed, Define's name of the block a
 // citation names, and the two pieces Quote reply's Markdown of a selection is joined from
 // (`selectionMarkdown`), which a box takes as its value.
@@ -2343,11 +2343,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/ask-body/AskBody.tsx`,
     holds: "the page's own word for an answer or saving a changed answer",
     written: "answerLabel",
-  },
-  {
-    file: `${FEATURES}/ask-body/AskHandOn.tsx`,
-    holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
-    written: "tone.text",
   },
   {
     file: `${FEATURES}/inbox/ComposeDialog.tsx`,
@@ -2479,11 +2474,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the page's words for the server's reason it cannot say where a result's commit stands, a word of its model the page words, or shows as given when it is new",
     written: "reasonWords(stands.reason, stands.repo)",
-  },
-  {
-    file: `${FEATURES}/ask-body/AskBody.tsx`,
-    holds: "the new page's class string for a question's later paragraphs, never a text",
-    written: "ON_PAGE.prose",
   },
   {
     file: `${FEATURES}/inbox/DefinePopover.tsx`,

@@ -3,8 +3,8 @@ import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../../api/types";
 import { pageMutedText } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { documentItemPath, issueArtifactItemPath } from "../../refs/routes";
-import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { RowText } from "../RowText";
 import { ROW_LINK } from "../row-references";

@@ -16,6 +16,7 @@ import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/she
 import { AskAvatar } from "../../ask-body/ask-agent";
 import { useAgents } from "../../conversation/useAgents";
 import { formatAskAge } from "../../inbox/ask-age";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import {
   citedReferences,
@@ -36,7 +37,6 @@ import { AgentNameText } from "../../refs/SessionName";
 import { useRelativeTimeTick } from "../../refs/Timestamp";
 import { readTextReferences, textSourceOf } from "../../refs/text-references";
 import type { OneLineBox } from "../one-line";
-import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { recordRecipient } from "./message-recipient";
 import type { ThreadRecord } from "./thread-records";

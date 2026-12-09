@@ -26,7 +26,7 @@ import { useDrawerPage } from "./drawer-page";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
-import { FootSlot } from "./slots/foot";
+import { FootSlot, OutlineEndSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
 import { SidebarSlot } from "./slots/sidebar";
@@ -139,13 +139,19 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The slots, each given the same props: the header and the view row across the page; then the
   // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
-  // that holds the stage and the foot, 10 px under the row and inset 32 px each side (16 px
-  // below 768 px), at least the screen's height so the foot stands at the screen's foot however
-  // short the stage is, except while Threads draws its own list or record and no outline foot;
-  // and the sidebar, which holds every property (`slots/sidebar.tsx`).
-  // At 1440 px, beside the rail of 56 px, the page is 1384 px wide.
-  // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
-  // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
+  // that holds the stage, the outline's end and the foot, 10 px under the row and inset 32 px each
+  // side (16 px below 768 px), at least the screen's height so the foot stands at the screen's
+  // foot however short the stage is, except while Threads draws its own list or record and no
+  // outline foot; and the sidebar, which holds every property (`slots/sidebar.tsx`). At 1440 px,
+  // beside the rail of 56 px, the page is 1384 px wide.
+  // The column carries `data-document-scroll`, so the foot's end room for the floats over the
+  // outline goes here, above the box (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why). At 760
+  // px and below the sidebar and the page's own foot stand after the column, in the row that
+  // holds it, so the row carries the attribute too: the hook's walk up from the outline stops at
+  // the column, and its walk up from the sidebar or the page's foot stops at the row, which takes
+  // its room as padding at the document's end. The row never carries it where the Contents pane
+  // stands in it, from 1024 px up: the pane is stuck in the row, and room at the row's end would
+  // carry it off its place at the end of the scroll.
   //
   // Where the sidebar stands (the design's Part 2, 11.2): beside the body from 1280 px up, in a
   // column of its own; from 761 to 1279 px under the header, folded to one line of its group
@@ -179,7 +185,10 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           the Conversation between the two widths (step 9's review, fix 1). The sidebar's own
           column still begins at 1280 (`xl:` on the `aside` below), where it is no longer
           folded. */}
-      <div className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start">
+      <div
+        className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start"
+        {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: afterTheBody ? "" : undefined }}
+      >
         <IssueContentsPane {...props} />
         {/* The column carries no `data-issue-body`: that is the body's own mark, which tells it
             from a view drawn in its place (`slots/body.tsx`, `StageSlot`), and on the column it
@@ -192,6 +201,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >
           <StageSlot {...props} />
+          <OutlineEndSlot {...props} />
           {/* What references the issue, at the foot of the page (the design's 11.3), under the
               body and over the box the reader writes in, which sticks to the screen's foot. The
               outline's last row already carries 12 px under it (`IssueTree.tsx`'s `mb-3`), so

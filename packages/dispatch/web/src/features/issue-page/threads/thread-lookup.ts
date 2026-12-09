@@ -20,9 +20,9 @@ import {
 import { useEffect, useMemo, useRef } from "react";
 
 import { isRefusal } from "../../../api/client";
+import { issueMessagesQuery } from "../../../api/queries";
 import { queryRetry } from "../../../api/query-client";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { issueMessagesQuery } from "../useIssueTree";
 import { messageRecordPage } from "./message-record-page";
 import { askPageQuery, commentPageQuery, messagePageQuery, type RecordPage } from "./record-reads";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";

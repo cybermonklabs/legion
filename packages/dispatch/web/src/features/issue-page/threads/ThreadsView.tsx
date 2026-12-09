@@ -29,11 +29,11 @@ import {
   PaneDivider,
   type PaneSplit,
 } from "../../inbox/PaneDivider";
+import { pageChrome } from "../../issue/text-marks";
 import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { PANEL_ATTRIBUTE, takesText, useKeymap } from "../../shell/keymap";
 import { useUserPreference } from "../../shell/userPreference";
-import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";

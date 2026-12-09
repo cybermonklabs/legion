@@ -18,12 +18,7 @@ import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
-import {
-  type ChangeComment,
-  decisionChangeComments,
-  decisionChanges,
-  inReviewList,
-} from "./decision-review";
+import { decisionChangeComments } from "./decision-review";
 import { artifactsBySlug } from "./issue-artifacts";
 import type {
   IssueTreeReads,
@@ -45,6 +40,7 @@ import {
   type NodeState,
   type NodeType,
 } from "./page-words";
+import { type ChangeComment, decisionChanges, inReviewList } from "./review-rules";
 import { blockNodeId, checkStanding, coverageStatements } from "./statement-rules";
 import { ACTOR, documentReading, type TreeContext } from "./target-naming";
 
@@ -171,13 +167,7 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
     reads.issue,
     reads.documents
   );
-  const changes = decisionChanges(
-    reads.decisions,
-    reads.comments,
-    reads.issue,
-    reads.documents,
-    placed
-  );
+  const changes = decisionChanges(reads.decisions, reads.comments, reads.issue, placed);
   addTurns(drafts, reads, context, asks, placed);
   orderConversation(drafts);
   addDecisions(drafts, reads, context, asks, changes);
@@ -762,7 +752,7 @@ function addDecisions(
     // the way every other state is (R21).
     draft.state = decisionState(decision, changes.has(decision.ref));
     // The tie to a statement decides whether it waits on the reader, and a decision the reader
-    // asked to change waits on its agent, not on the reader (`decision-review.ts`). Nothing
+    // asked to change waits on its agent, not on the reader (`review-rules.ts`). Nothing
     // waits on a reader whose login has not resolved, as `dashboard/useWaitingItems.ts`'s
     // `waitingItems` counts it.
     draft.waiting =
@@ -845,7 +835,7 @@ function addReadingParents(
  * How an agent's decision stands with the reader, in the states the page draws
  * (`NODE_STATE_WORDS.decision`, R2): replaced by a later one first, since nothing waits on it
  * any longer; then a change the reader asked for, which waits on its agent and not on the
- * reader (`decision-review.ts`); then waiting for review; then kept, by the person whose name the
+ * reader (`review-rules.ts`); then waiting for review; then kept, by the person whose name the
  * row draws after it (`TreeNode.keptBy`). A person's own decision is the answered ask, which
  * draws the ask's own state (`addDecisions`).
  */

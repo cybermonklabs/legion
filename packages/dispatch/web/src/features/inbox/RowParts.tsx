@@ -174,6 +174,7 @@ export function ThreadWriterLine({ thread }: { thread: MyReplyRow }): ReactNode 
           actor={thread.reply.author}
           className="min-w-0 truncate"
           kind="static"
+          omitKeyWhenTight
           oneLine
           oneLineTitle
           unnamedAs={

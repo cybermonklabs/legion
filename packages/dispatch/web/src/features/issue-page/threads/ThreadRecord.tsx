@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 
-import { whoAmIQuery } from "../../../api/queries";
+import { issueMessagesQuery, whoAmIQuery } from "../../../api/queries";
 import type { Actor, CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { ChevronDownIcon } from "../../../components/design-controls";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
@@ -23,6 +23,7 @@ import { useAgents } from "../../conversation/useAgents";
 import { moveTheBox, nearestScroll, placeInView, placingPort } from "../../doc/readers-place";
 import { AskCard } from "../../inbox/AskCard";
 import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { isViewer } from "../../refs/actor";
 import { useAgentRegistry } from "../../refs/agent-registry";
@@ -39,10 +40,8 @@ import { ThreadHead } from "../../threads/ThreadHead";
 import { threadLayout } from "../../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../../threads/thread-order";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
-import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { scrollingAncestor } from "../scroll-box";
-import { issueMessagesQuery } from "../useIssueTree";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
 import {

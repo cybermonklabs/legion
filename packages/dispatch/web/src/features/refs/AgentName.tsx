@@ -70,6 +70,9 @@ type AgentNameProps = AgentSubject &
      *  already draws the agent's avatar beside the name passes it, so agent names and person
      *  names start on the same column (`SessionName.tsx`; step 9's review, visual issue a #7). */
     markAfterName?: boolean;
+    /** A compact writer keeps the start of its name and omits the complete key suffix when the
+     *  full name cannot fit. Other one-line hosts keep their whole-key behaviour. */
+    omitKeyWhenTight?: boolean;
     /** Whether the host draws the name on one line and cuts what does not fit (`SessionName`'s
      *  `oneLine`): the name then keeps the issue key its title ends in whole, and gives way in
      *  its role's words. */
@@ -174,6 +177,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       className={props.className}
       inline={props.inline}
       markAfterName={props.markAfterName}
+      omitKeyWhenTight={props.omitKeyWhenTight}
       oneLine={props.oneLine}
       oneLineTitle={props.oneLineTitle}
       stateWords={props.stateWords}

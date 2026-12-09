@@ -28,6 +28,7 @@ import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
+import { expectPressSquare } from "./press-square";
 import { refPicker } from "./ref-picker";
 import { insertExternalLink } from "./seed";
 import { navigateInApp, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
@@ -473,9 +474,9 @@ test("inline @ autocomplete has touch-sized controls and no overflow on iPhone @
     // The planner option above shows the live list has drawn, and a new issue has no
     // collaborators to add a Not running option, so one read lists every control.
     for (const control of await composer.locator("button:visible, textarea:visible").all()) {
-      const box = await control.boundingBox();
-      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await expectPressSquare(control);
     }
+    expect((await option.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await option.click();
     await composer.getByRole("button", { name: "Send" }).click();
     expect(
@@ -497,6 +498,8 @@ test("inline @ autocomplete has touch-sized controls and no overflow on iPhone @
 // to its newest turn lands well after a link first has a box, and the row measures what it
 // placed rather than trusting the page's own placement, since a turn left under the fixed comment
 // composer would have a hit test read the composer and not the link.
+// SLOW(>=2s): it waits for the Conversation's jump to settle, then makes two trial clicks, a tap
+// and two card measurements.
 test("an inline link keeps its line and grows its hit box without covering its neighbours @phone @phone-only", async ({
   browser,
 }) => {
@@ -565,16 +568,41 @@ test("an inline link keeps its line and grows its hit box without covering its n
       if (view === undefined) {
         throw new Error("the activity is missing its seeded view link");
       }
-      const range = document.createRange();
-      range.selectNodeContents(view.parentElement ?? view);
-      // One rect per line box the description occupies: an inline-flex control box would be in
-      // the line box, a padded inline link is not.
-      const lines = [...range.getClientRects()].map((rect) => rect.height);
-      if (lines.length === 0) {
-        throw new Error("the activity line the view link sits in has no line box");
+      const parent = view.parentElement ?? view;
+      const textRects: DOMRect[] = [];
+      const walker = document.createTreeWalker(parent, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if ((node.textContent ?? "").trim() === "") continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (rect.width > 0 && rect.height > 0) textRects.push(rect);
+        }
       }
+      if (textRects.length === 0) {
+        throw new Error("the activity line the view link sits in has no text line box");
+      }
+      // Group text glyph rects into visual lines so the link's vertical padding (`padding-block:
+      // 8px`) is measured separately from the text line pitch it sits in.
+      textRects.sort((a, b) => a.top - b.top);
+      const lineTops: number[] = [];
+      for (const rect of textRects) {
+        const last = lineTops.at(-1);
+        if (last === undefined || rect.top - last > 6) {
+          lineTops.push(rect.top);
+        }
+      }
+      const adjacentPitches = lineTops.slice(1).map((top, index) => top - (lineTops[index] ?? top));
+      const parentLinePitch = parent.getBoundingClientRect().height / lineTops.length;
+      const computedLineHeight = Number.parseFloat(getComputedStyle(parent).lineHeight);
+      const linePitch = Math.max(
+        parentLinePitch,
+        ...adjacentPitches,
+        Number.isFinite(computedLineHeight) ? computedLineHeight : 0
+      );
       return {
-        lineHeight: Math.max(...lines),
+        display: getComputedStyle(view).display,
+        lineHeight: linePitch,
         viewHeight: view.getBoundingClientRect().height,
       };
     });
@@ -764,6 +792,7 @@ test("an inline link keeps its line and grows its hit box without covering its n
     // The probe, the two trial clicks and the tap are asserted above, each beside what it
     // measures. What is left:
     // 1. The line the inline link sits in is a line of text: it was 44px as a control box.
+    expect(inline.display).toBe("inline");
     expect(inline.lineHeight).toBeLessThanOrEqual(28);
     // 2. Its own hit box clears the 24px WCAG 2.5.8 target.
     expect(inline.viewHeight).toBeGreaterThanOrEqual(24);
@@ -774,12 +803,13 @@ test("an inline link keeps its line and grows its hit box without covering its n
     //    second.
     expect(measured.onFirstLowerEdge).toBe("First choice");
     expect(measured.firstBottom).toBeLessThanOrEqual(measured.secondTop);
-    // 5. Two choices a hard break puts on consecutive lines of a paragraph after the question's
-    //    first, which the card sets at 14px on 24px lines (`askQuestionProse`'s `text-sm
-    //    leading-6`): the lower one's padded box starts at or below the upper one's own text.
+    // 5. Two choices a hard break puts on consecutive lines of the question's last paragraph.
+    //    The card sets the whole question at 14px on 20px lines (AskBody's question class,
+    //    `text-sm leading-5`): the lower one's padded box starts at or below the upper one's own
+    //    text.
     await expectConsecutiveLinksClear(card, "Upper choice", "Lower choice", {
       fontSize: 14,
-      lineHeight: 24,
+      lineHeight: 20,
     });
   } finally {
     await context.close();
@@ -959,18 +989,28 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await navigateInApp(page, "/?assignee=everyone");
     const inboxOwner = inboxList(page).locator("[data-inbox-owner]", { hasText: longName });
     await expectEllipsis(inboxOwner);
-    // The row already opens a RefPreview hover card (referenceTriggerProps); a native title
-    // would draw its own tooltip over that card, so this row carries none.
-    await expect.soft(inboxOwner.locator("[title]")).toHaveCount(0);
-    // The ask's author chip is a flex button that opens the session's handles.
-    const authorChip = (await askCard(page, documentAsk.id)).getByRole("button", {
-      exact: true,
-      name: longTitle,
-    });
-    await expectEllipsis(authorChip);
+    // The truncated document name carries the full name as its title (the design's Part 5,
+    // 21.2 rule 4; `RowParts.tsx`).
+    await expect.soft(inboxOwner.locator("[title]")).toHaveAttribute("title", longName);
+    // On a framed card the asker's byline is a live link (not AskAsker's collapsed button): it
+    // truncates with an ellipsis while keeping its full name and destination, and the card's More
+    // menu keeps the session's handles (`AskBody.tsx`, `AskFrameHead.tsx`).
+    const card = await askCard(page, documentAsk.id);
+    const authorLink = card.getByRole("link", { exact: true, name: longTitle });
+    await expectEllipsis(authorLink);
+    await expect.soft(authorLink).toHaveAttribute("href", "/agents/e2e-long-title/live");
+    const more = card.getByRole("button", { name: /^More for / });
+    await more.click();
     await expect
-      .soft(authorChip.getByText(longTitle, { exact: true }))
-      .toHaveAttribute("title", `${longTitle} · e2e-long-title`);
+      .soft(card.getByRole("button", { exact: true, name: "Copy session ID e2e-long-title" }))
+      .toBeVisible();
+    await expect
+      .soft(card.getByRole("button", { exact: true, name: `Copy session title ${longTitle}` }))
+      .toBeVisible();
+    await expect
+      .soft(card.getByRole("button", { exact: true, name: "Copy tmux target legion:1.2" }))
+      .toBeVisible();
+    await more.click();
 
     await navigateInApp(page, `/issues/${issue.key}`);
     // The issue's links and its message route are rows of the header's Details, which the reader

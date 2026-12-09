@@ -13,8 +13,8 @@ import { type RenderResult, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { api, type ReplyPageQuery } from "../../../api/client";
+import { issueMessagesQuery } from "../../../api/queries";
 import type { Actor, CommentWithTrees, MessageWithTrees } from "../../../api/types";
-import { issueMessagesQuery } from "../useIssueTree";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";

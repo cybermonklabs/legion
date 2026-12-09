@@ -2,6 +2,7 @@
  *  it decided */
 import { setLiveSessions } from "./agents";
 import { claimIssue, createIssue, createProject, getIssue, mintAgentToken } from "./api";
+import { openIssueDetails } from "./issue-details";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -53,8 +54,8 @@ test("a long holder name never widens the issue page @pr", async ({ browser }, t
   }
 });
 
-// Release sits beside the claim chip in the header's Attention group, at every width, and a
-// press of it frees the issue on the server and takes the chip and the control off the page.
+// Release sits beside the claim chip in the sidebar's People group ("Claimed by"), at every width,
+// and a press of it frees the issue on the server and takes the chip and the control off the page.
 test("Release beside the claim on today's issue header frees the issue", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Claimed, then released" });
@@ -71,9 +72,12 @@ test("Release beside the claim on today's issue header frees the issue", async (
   try {
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
-    const attention = page.getByTestId("issue-attention");
-    const chip = attention.getByTestId("issue-claim");
-    const release = attention.getByRole("button", { name: `Release the claim on ${issue.key}` });
+    const sidebar = await openIssueDetails(page);
+    const claimedBy = sidebar
+      .locator('[data-sidebar-group="People"]')
+      .locator('[data-sidebar-row="Claimed by"]');
+    const chip = claimedBy.getByTestId("issue-claim");
+    const release = claimedBy.getByRole("button", { name: `Release the claim on ${issue.key}` });
     await expect(chip).toBeVisible();
     await expect(release).toBeVisible();
     // The chip and its Release share a line.

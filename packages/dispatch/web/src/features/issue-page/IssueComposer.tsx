@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { pageComposer } from "../../theme/classes";
 import {
@@ -17,6 +18,7 @@ import {
   type OutlineNames,
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -30,15 +32,8 @@ import {
 } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import {
-  conversationItem,
-  type Landing,
-  type OutlineWriter,
-  replyItemOf,
-  statementTargetOf,
-  useOutlineWriter,
-} from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { conversationItem, replyItemOf, statementTargetOf } from "./outline-writer";
+import { type Landing, type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   BOX_PICKER_LINES,
@@ -50,7 +45,6 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** The kinds the line writes, as its chips before Send, in this order: a comment, which is on at
  *  first, and a question, which is an ask of the issue with no options (R2). A later part adds a

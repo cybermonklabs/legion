@@ -66,7 +66,7 @@ const test = stubbed(seedSurfaces);
 /** The width the Inbox's list opens at beside its reading pane, `DEFAULT_LIST_WIDTH` in
  *  `web/src/features/inbox/PaneDivider.tsx`, which this file does not import: the component
  *  pulls in React and the theme, which Playwright's Node does not load for a test. */
-const LIST_WIDTH = 440;
+const LIST_WIDTH = 520;
 
 /** One part of a header line as the row reads it: what it is, and its box. */
 interface HeaderLinePart {
@@ -667,10 +667,9 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
       paneWidth: node.getBoundingClientRect().width,
     };
   });
-  // The columns open at the list's own width, 440 px, and the pane takes the rest, the wider of
-  // the two (`DEFAULT_LIST_WIDTH` in `inbox/PaneDivider.tsx`, as `inbox-view.stub.e2e.ts`'s
-  // divider row reads it): `main` opened the pane at a 0.6 share of the two instead, which this
-  // part's Inbox layout replaced.
+  // The columns open at the list's own width, 520 px, and the pane takes the rest, the wider of
+  // the two (`DEFAULT_LIST_WIDTH` in `inbox/PaneDivider.tsx`, as the divider row in
+  // `inbox-view.stub.e2e.ts` reads it).
   expect(
     Math.round(widths.listWidth),
     `the reading pane takes ${widths.paneWidth}px beside a ${widths.listWidth}px list, not the ${LIST_WIDTH}px list the columns open at`

@@ -282,7 +282,7 @@ test("a band folds and stays folded, and a thread the reader has read stays in t
   await expect(listed).toHaveCount(rows.length);
 });
 
-test("the divider resizes the two columns, the width survives a reload, and the list opens 440 px wide @pr", async ({
+test("the divider resizes the two columns, the width survives a reload, and the list opens 520 px wide @pr", async ({
   page,
   scene,
 }) => {
@@ -308,7 +308,7 @@ test("the divider resizes the two columns, the width survives a reload, and the 
     return { list: listBox.width + reach, pane: paneBox.width };
   };
   const opened = await widths();
-  expect(Math.round(opened.list)).toBe(440);
+  expect(Math.round(opened.list)).toBe(520);
   expect(opened.pane).toBeGreaterThan(480);
 
   // Dragging the line left widens the pane and narrows the list.

@@ -5,7 +5,8 @@
  * empty-state line and an attribute's own `when` value all come from here, so a word a reader
  * sees is a word somebody chose rather than a schema token, a slug or an enumeration case.
  *
- * The page divides its own words from the author's with two attributes:
+ * The page divides its own words from the author's with two attributes, which
+ * `../issue/text-marks.ts` declares:
  *
  * - every element whose visible text is the page's own vocabulary carries
  *   `PAGE_CHROME_ATTRIBUTE`;
@@ -26,11 +27,11 @@
  *
  * - from its sibling `page-structure.ts`, the property and section names and help lines
  *   `DECLARED_WORDS` is derived from as well, and `freeze`, which its tables are made with;
- * - from `@legion/contracts/dispatch-api-constants`, the most issues one issue may wait on and
- *   the most priorities it may advance, and from `@legion/contracts` the types of how a result's
- *   commit stands, of when a check runs and of how a delivery stands. The two values come from
- *   the subpath, because a value import of the package index carries every module of that
- *   package into the chunk that imports it; the types leave nothing in the build;
+ * - from `@legion/contracts/dispatch-api-constants`, the most priorities one issue may advance,
+ *   and from `@legion/contracts` the types of how a result's commit stands, of when a check runs
+ *   and of how a delivery stands. The value comes from the subpath, because a value import of the
+ *   package index carries every module of that package into the chunk that imports it; the types
+ *   leave nothing in the build;
  * - from `../../api/types`, the type of an actor;
  * - from `../project/board-model`, the issue statuses and `statusLabel` and `statusText`, the
  *   board's word for a status, which `ISSUE_STATUS_WORDS` and `issueStatusWord` say;
@@ -39,9 +40,15 @@
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
  *   post's mark say on every surface;
  * - from `../issue/due-date-words`, `DUE_DATE_REFUSAL_WORDS`, the sentences a refused due date
- *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in.
+ *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in;
+ * - from `../issue/blocked-by-words`, `BLOCKED_BY_REFUSAL_WORDS`, the sentences a refused list of
+ *   the issues one waits on says on both issue pages, which `BLOCKED_BY_REFUSALS` takes in;
+ * - from `../issue/shared-page-words`, the keys of `ANSWER_LINES`, `CONTROL_LABELS` and
+ *   `PROGRESS_NOUNS` that today's pages say too. Each stays in its declaration position so the
+ *   join preserves the order of phrases. The part files take their shared keys from there too,
+ *   including those of `EMPTY_STATE_LINES`, `STATE_LINES` and the pull request's state words.
  *
- * The last four are the module's links to files today's pages use.
+ * The last six are the module's links to files today's pages use.
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
  * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
@@ -50,7 +57,16 @@
  * `PART_ANSWER_SOURCES` are data of the same module. This module exports each part's own tables
  * again, and `UNASKED_SOURCES` and `ANSWER_SOURCES` hold them too. A word goes in one place:
  *
- * - Change a word in the file that holds it. Do not move it to another file.
+ * - Change a word in the file that holds it. Do not move it to another file, unless a module of
+ *   today's pages comes to read it, as the next rule says.
+ * - Put a word that a module of today's pages reads in `../issue/shared-page-words.ts`, in the
+ *   table named for the table that takes it in, of this module, of `page-structure.ts` or of a
+ *   part's file (`SHARED_CONTROL_LABELS` for `CONTROL_LABELS`), and move a key there once such a
+ *   module comes to read it. The refusals of the due date and of the blocked-by list have data
+ *   files of their own there, `../issue/due-date-words.ts` and `../issue/blocked-by-words.ts`,
+ *   which `DUE_DATE_REFUSALS` and `BLOCKED_BY_REFUSALS` take in whole. A chunk of today's pages
+ *   may hold those files, and holds nothing of this list (`web/scripts/today-chunks.ts`,
+ *   rule 1). Import none of this list there, not even a type.
  * - Put a part's own tables, and its new keys for a table of this module, in the part's file.
  * - Put every new key for `PRESET_NAMES`, `CHECK_WHEN_WORDS`, `RESULT_STANDS_WORDS`,
  *   `DELIVERY_STATE_WORDS` and `AUTHOR_KIND_WORDS` in this module. A closed type fixes their keys.
@@ -64,7 +80,7 @@
  */
 
 import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
-import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
+import { MAX_ISSUE_ADVANCES } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
 import {
@@ -80,7 +96,13 @@ import {
   ASK_SNOOZE_WORDS,
   ASK_THREAD_WORDS,
 } from "../ask-body/ask-body-words";
+import { BLOCKED_BY_REFUSAL_WORDS } from "../issue/blocked-by-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
+import {
+  SHARED_ANSWER_LINES,
+  SHARED_CONTROL_LABELS,
+  SHARED_PROGRESS_NOUNS,
+} from "../issue/shared-page-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
@@ -180,7 +202,7 @@ export const BLOCK_TYPE_NAMES = joinWords("BLOCK_TYPE_NAMES", {
  * the row draws the name of who kept it after the word - and `replaced` one a later decision
  * replaced (`decisions.go`'s `replaced`, `waiting_review` and `kept`, read by `tree-drafts.ts`'s
  * `decisionState`). `change_requested` is a decision the reader sent a Change on since it last
- * changed, which waits on its agent and no longer on the reader (`decision-review.ts`). A
+ * changed, which waits on its agent and no longer on the reader (`review-rules.ts`). A
  * decision in none of them - an agent's that nobody has reviewed and nothing replaced, or a
  * person's own section - draws no state.
  */
@@ -651,7 +673,7 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
   child: "child",
   children: "children",
   task: "item",
-  tasks: "items",
+  tasks: SHARED_PROGRESS_NOUNS.tasks,
 } as const);
 
 /** How the issue stands, in a line of its own where no control's word carries it: a closed
@@ -755,7 +777,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
    *  these says the thing is done. */
   saving_close: "Closing…",
   saving_components: "Saving components…",
-  saving_field: "Saving…",
+  saving_field: SHARED_ANSWER_LINES.saving_field,
   saving_labels: "Saving labels…",
   saving_priorities: "Saving priorities…",
   saving_release: "Releasing…",
@@ -812,31 +834,12 @@ export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
 /**
  * What the blocked-by editor says when Dispatch refuses the list it saved
  * (`BlockedByControl.tsx`), one sentence per refusal, in place of the server's message, which
- * names the field by its wire token (`blocked_by issue CORE-9 not found`, R21). Each sentence is
- * cut where the issue it is about goes: that key is the server's detail and the reader's own
- * text, drawn between `before` and `after`. `BLOCKED_BY_INPUT` is three refusals, told apart by
- * the key it names: no issue, the issue itself, or none at all for a list over the limit; and
- * `DEPENDENCY_CYCLE` is two, the issue the list would make wait on itself, or none for a chain
- * longer than Dispatch follows (`packages/envoy/internal/dispatch/api/issue_parent.go`).
+ * names the field by its wire token (R21): the key of the issue it is about goes between each
+ * sentence's `before` and `after`. The words are `features/issue/blocked-by-words.ts`'s, which
+ * today's page says too and so cannot read from this list (`web/scripts/today-chunks.ts`, rule 1);
+ * this table takes them in, so the new page says them from its own list.
  */
-export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
-  cycle: {
-    after:
-      " would then wait on itself, through the issues it waits on, its parent or its children.",
-    before: "",
-  },
-  itself: { after: " is this issue, and an issue cannot wait on itself.", before: "" },
-  not_found: { after: ".", before: "There is no issue " },
-  too_deep: {
-    after: "",
-    before:
-      "These issues wait on one another through more links than Dispatch follows, so it cannot check them for a loop.",
-  },
-  too_many: { after: "", before: `An issue can wait on at most ${MAX_ISSUE_BLOCKERS} issues.` },
-} as const);
-
-/** One refusal of a blocked-by list the page has a sentence for. */
-export type BlockedByRefusalWords = keyof typeof BLOCKED_BY_REFUSALS;
+export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", BLOCKED_BY_REFUSAL_WORDS);
 
 /**
  * What a due date's row of Details says when Dispatch refuses the day it saved
@@ -883,16 +886,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** Takes a suggestion's replacement into its document, in the panel's facts of the focused
    *  comment that carries it (the old conversation's thread card's control). */
   accept: "Accept",
-  /** The one control that reaches a property with no value yet (R11, which bans "more"). */
-  add: "Add",
+  add: SHARED_CONTROL_LABELS.add,
   /** The labels control's word where the issue has no label yet, as `add_priority` is the
    *  priority's: the property's own name would draw "Labels" twice in its row of Details. */
   add_label: "Add a label",
-  /** What the priorities' picker trigger draws in a row of Details while the issue advances
-   *  none, and the words its name begins with, which `IssuePriorityLine.tsx`'s
-   *  `addPriorityControlName` writes out with `control_name_to` and the issue's key ("Add a
-   *  priority to CORE-1"). */
-  add_priority: "Add a priority",
+  add_priority: SHARED_CONTROL_LABELS.add_priority,
   /** What the priority row says of a priority the issue advances because an issue above it
    *  does, which is that issue's to remove (dispatch://INFRA-2947 R4). */
   advances_inherited: "inherited",
@@ -916,8 +914,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  reviews, in those names: "Request changes to the spec", "Approve v5 of the spec". */
   approval_request_changes_to: "to",
   approval_version_of: "of",
-  /** Leaves an editor with the value the issue had, in every editor the page opens. */
-  cancel: "Cancel",
+  cancel: SHARED_CONTROL_LABELS.cancel,
   /** Changes the reader's own answer to a question, on its focused row: sets the writer's answer
    *  to a change of it (`OutlineWriter.answer`; the old conversation's ask card's control). */
   change_answer: "Change answer",
@@ -1003,9 +1000,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** A file's latest version as a download, in the node menu, before that version's number:
    *  the link the Artifacts list drew on each row (R3, c-nothing-lost). */
   download_version: "Download version",
-  /** Opens the editor of a property beside the value it already holds, where that value is
-   *  drawn: the issues this one waits on (`BlockedByControl.tsx`). */
-  edit: "Edit",
+  edit: SHARED_CONTROL_LABELS.edit,
   /** What the line at the foot of the outline says of the reader's own comment it is editing,
    *  before that comment's first line: `edit` in the comment's facts opens it, and `save` sends
    *  it back (the old thread card's Edit and Save). */
@@ -1167,19 +1162,13 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   replying_to: "Replying to:",
   /** Marks a comment's thread done, in the panel's facts of the focused row. */
   resolve: "Resolve",
-  /** Sends a mention's delivery to its agent again, in the facts of the focused comment, while
-   *  that is safe (the old conversation's delivery line). */
-  retry: "Retry",
-  /** Where the repository shown comes from, where it is not the issue's own, said beside the
-   *  control rather than in a tooltip (R11, R21): the project's default gives it
-   *  (`repository_inherited`), or an issue above it does, which `repository_from` names with
-   *  that issue's key (the design's 11.2, Code; step 9's review, fix 29). */
-  repository_from: "from",
-  repository_inherited: "from the project",
+  retry: SHARED_CONTROL_LABELS.retry,
+  repository_from: SHARED_CONTROL_LABELS.repository_from,
+  repository_inherited: SHARED_CONTROL_LABELS.repository_inherited,
   /** Writes the reader's own comment back from the line that edits it. */
   save: "Save",
   /** Each editor's save, naming what it writes. */
-  save_blocked_by: "Save what it waits on",
+  save_blocked_by: SHARED_CONTROL_LABELS.save_blocked_by,
   save_parent: "Save parent",
   save_route: "Save route",
   /** The names a focused row's scrollers carry while each keeps its tab stop, so a reader on the

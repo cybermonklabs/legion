@@ -6,12 +6,12 @@ import { http } from "msw";
 
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import { issueMessagesQuery } from "../../../api/queries";
 import type { MessageRead } from "../../../api/types";
 import * as readersPlace from "../../doc/readers-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, THREADS_WORDS } from "../page-words";
 import { stubReads } from "../slots/stage-fixtures";
-import { issueMessagesQuery } from "../useIssueTree";
 import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";

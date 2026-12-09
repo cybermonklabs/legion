@@ -42,12 +42,12 @@ import {
 } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useNoteOwnAct } from "./own-act";
-import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 /** One control a row of the tree draws of its own: Keep and Change on a decision. */
@@ -363,7 +363,7 @@ function ChangeComposer({
     write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
       api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
     // The change is a comment of the issue's, and the comments read is what tells the page a
-    // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
+    // decision was changed (`review-rules.ts`): read again, so the decision says so, leaves
     // the review list and draws the change under it as soon as the comment lands.
     onSuccess: () => {
       setBody("");

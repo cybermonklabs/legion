@@ -6,13 +6,14 @@ import {
   createProject,
   editArtifact,
   getArtifact,
+  getIssue,
   listIssueAsks,
   requestApproval,
   reviewArtifact,
   setGatedSteps,
 } from "./api";
 import { expect, type Locator, type Page, test } from "./test";
-import { assertPageFits, assertWhole } from "./unclipped";
+import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 /**
@@ -42,9 +43,70 @@ function stepEntry(page: Page, step: string): Locator {
   return approvalSteps(page).locator(`[data-approval-step="${step}"]`);
 }
 
-/** The header row the single chip and the step list both sit in. */
-function stateActions(page: Page): Locator {
-  return page.getByTestId("issue-state-actions");
+/** The sidebar's Review group, where the single chip and the step list both sit. */
+function reviewGroup(page: Page): Locator {
+  return page.getByTestId("issue-review");
+}
+
+/**
+ * Nothing between `locator`'s own deepest content and the document hides or truncates it: no
+ * line-clamp or ellipsis anywhere, no horizontal overflow on any ancestor, and no hidden/clipped
+ * vertical overflow on any ancestor. Where the Review margin itself scrolls vertically
+ * (`overflow-y: auto` or `scroll`), the element must still scroll into that margin's visible
+ * viewport with its full width contained. Retry the scroll and checks through the resize's portal
+ * handoff, as `assertPageFits` does for the shell's layout.
+ */
+async function assertWholeInReviewMargin(locator: Locator): Promise<void> {
+  await expect(async () => {
+    await locator.scrollIntoViewIfNeeded();
+    const issues = await locator.evaluate((element) => {
+      const found: string[] = [];
+      let deepest: Node = element;
+      while (deepest.firstChild !== null) {
+        deepest = deepest.firstChild;
+      }
+      const target = element.getBoundingClientRect();
+      for (
+        let node: Element | null = deepest.parentElement;
+        node !== null;
+        node = node.parentElement
+      ) {
+        const style = getComputedStyle(node);
+        if (style.webkitLineClamp !== "none" || style.textOverflow === "ellipsis") {
+          found.push(`${node.tagName}: line clamp ${style.webkitLineClamp}, ${style.textOverflow}`);
+        }
+        if (style.overflowX !== "visible" && node.scrollWidth > node.clientWidth + 1) {
+          found.push(
+            `${node.tagName} sideways: ${node.scrollWidth}x${node.scrollHeight} in ${node.clientWidth}x${node.clientHeight}`
+          );
+        }
+        if (style.overflowY !== "visible" && node.scrollHeight > node.clientHeight + 1) {
+          const reviewMargin =
+            node.matches('aside[aria-label="Review margin"]') &&
+            (style.overflowY === "auto" || style.overflowY === "scroll");
+          if (!reviewMargin) {
+            found.push(
+              `${node.tagName}: ${node.scrollWidth}x${node.scrollHeight} in ${node.clientWidth}x${node.clientHeight}`
+            );
+            continue;
+          }
+          const box = node.getBoundingClientRect();
+          if (target.top < box.top - 1 || target.bottom > box.bottom + 1) {
+            found.push(
+              `Review margin scroll did not bring element (${Math.round(target.top)}..${Math.round(target.bottom)}) into ${Math.round(box.top)}..${Math.round(box.bottom)}`
+            );
+          }
+          if (target.left < box.left - 1 || target.right > box.right + 1) {
+            found.push(
+              `Review margin clips element horizontally (${Math.round(target.left)}..${Math.round(target.right)} in ${Math.round(box.left)}..${Math.round(box.right)})`
+            );
+          }
+        }
+      }
+      return found;
+    });
+    expect(issues, issues.join(", ")).toEqual([]);
+  }).toPass({ timeout: 5_000 });
 }
 
 // @pr: An approval: a gated project's root issue reads each step's own document as approved and changed since, or awaiting.
@@ -85,18 +147,24 @@ test("a root issue of a project gating both steps reads each step's own document
   // The spec has an open request, so it is the step the gate waits on.
   expect((await requestApproval(issue.primary_artifact_id, {}, session)).version).toBe(1);
 
+  // The server keeps the deployment's configured order independently of display order.
+  expect((await getIssue(issue.key)).approval_gate?.map((entry) => entry.step)).toEqual([
+    "criteria",
+    "spec",
+  ]);
+
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
 
-    // Two lines, in the order the deployment published them, and no second chip beside them.
+    // Two lines, Spec first in the Review group (`gated-steps.ts`), and no second chip beside them.
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(2);
     expect(
       await approvalSteps(page)
         .locator("[data-approval-step]")
         .evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-approval-step")))
-    ).toEqual(["criteria", "spec"]);
+    ).toEqual(["spec", "criteria"]);
 
     const criteriaEntry = stepEntry(page, "criteria");
     await expect(criteriaEntry).toContainText("Verification");
@@ -121,7 +189,7 @@ test("a root issue of a project gating both steps reads each step's own document
       criteriaEntry.getByRole("button", { exact: true, name: "Request changes" })
     ).toHaveCount(0);
     await expect(
-      stateActions(page).getByRole("button", { exact: true, name: "Approve" })
+      reviewGroup(page).getByRole("button", { exact: true, name: "Approve" })
     ).toHaveCount(1);
   } finally {
     await alice.close();
@@ -168,7 +236,7 @@ test("a project whose deployment publishes no gate keeps the header's one chip f
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const actions = stateActions(page);
+    const actions = reviewGroup(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
@@ -208,7 +276,7 @@ test("a child issue of a gated project keeps the header's one chip: only a root 
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(2);
 
     await page.goto(`/issues/${child.key}`);
-    const actions = stateActions(page);
+    const actions = reviewGroup(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
@@ -247,11 +315,36 @@ test("one request over two documents reads the same on both steps, and one Reque
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
 
-    // One request, so both lines say what is waiting: this document and the other, each at the
-    // version the request names.
-    const awaiting = "Awaiting approval of spec.md v1 and verification.md v1";
-    await expect(stepEntry(page, "criteria").getByRole("button", { name: awaiting })).toBeVisible();
-    await expect(stepEntry(page, "spec").getByRole("button", { name: awaiting })).toBeVisible();
+    // Step chips use short state words (`ApprovalSteps` passes `scope={false}`); both steps read
+    // awaiting on the one open request.
+    await expect(
+      stepEntry(page, "criteria").getByRole("button", { exact: true, name: "Awaiting approval" })
+    ).toBeVisible();
+    await expect(
+      stepEntry(page, "spec").getByRole("button", { exact: true, name: "Awaiting approval" })
+    ).toBeVisible();
+
+    // The request's own card keeps the full multi-document scope with links to both documents and
+    // versions (`AskApprovalLink`).
+    await page.getByRole("tab", { exact: true, name: "Conversation" }).click();
+    const requestCard = page
+      .getByRole("tabpanel", { name: "Conversation" })
+      .getByTestId(`ask-${opened.ask.id}`);
+    const specLink = requestCard.getByRole("link", { exact: true, name: "spec.md, version 1" });
+    const verificationLink = requestCard.getByRole("link", {
+      exact: true,
+      name: "verification.md, version 1",
+    });
+    await expect(specLink).toBeVisible();
+    await expect(specLink).toHaveAttribute(
+      "href",
+      `/issues/${issue.key}/spec?ask=${opened.ask.id}`
+    );
+    await expect(verificationLink).toBeVisible();
+    await expect(verificationLink).toHaveAttribute(
+      "href",
+      `/issues/${issue.key}/artifacts/${verification.artifact.slug}?ask=${opened.ask.id}`
+    );
 
     await stepEntry(page, "spec")
       .getByRole("button", { exact: true, name: "Request changes" })
@@ -357,7 +450,7 @@ test("a long changes-requested reason names its step and its reviewer whole, and
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
       }
-      await assertWhole(line);
+      await assertWholeInReviewMargin(line);
       await assertPageFits(page);
     }
   } finally {
@@ -384,9 +477,9 @@ test("a deployment that gates the Verification document, but not the spec, keeps
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(1);
 
     // The gate does not hold this deployment's spec, and the open request on it is still the
-    // reader's to answer: the header is where it has always been answered, so the primary
-    // document's own state and its two controls stay there whatever the gate names.
-    const actions = stateActions(page);
+    // reader's to answer: the sidebar's Review group keeps the primary document's own state and
+    // its two controls whatever the gate names.
+    const actions = reviewGroup(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
@@ -421,7 +514,7 @@ test("a gate with no step for the primary document, and the longest awaiting lab
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const actions = stateActions(page);
+    const actions = reviewGroup(page);
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(1);
     for (const width of [null, 320, 1440]) {
@@ -458,7 +551,7 @@ test("the longest awaiting label alone in an ungated header fits every width @ph
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const chip = stateActions(page).getByRole("button", {
+    const chip = reviewGroup(page).getByRole("button", {
       exact: true,
       name: "Awaiting approval of spec.md v1 and verification.md v1",
     });
@@ -469,7 +562,7 @@ test("the longest awaiting label alone in an ungated header fits every width @ph
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
       }
-      await assertWhole(chip);
+      await assertWholeInReviewMargin(chip);
       await assertPageFits(page);
     }
   } finally {

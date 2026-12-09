@@ -24,9 +24,9 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import type { PriorityUrgentMark } from "../issue/PriorityControl";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { AskRowCard, useIssueRowAsk } from "../issue-page/AskRowCard";
 import { useSetFocusedNode } from "../issue-page/focused-node";
-import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
   EMPTY_STATE_LINES,

@@ -391,13 +391,15 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "broadcasts-list-body",
   },
   // Done's answered asks (`/?show=done`, the Inbox's view of what the reader dismissed and
-  // answered, which `/answers` opens): an answered ask's row names its question, and the record
-  // of the reader's answers and replies in its opened card draws each answer's options and text
-  // and each reply's first line.
+  // answered): an answered ask's row names its question, and the record of the reader's answers
+  // and replies in its opened card draws each answer's options and text and each reply's first
+  // line. `/answers` (`AnswersPage`) draws the same four texts in each of its rows, so each row
+  // below names that page too.
   {
     files: [
       "packages/dispatch/web/src/features/inbox/RowParts.tsx",
       "packages/dispatch/web/src/features/inbox/MarkCheckbox.tsx",
+      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
     ],
     reach: "/?show=done, an answered ask's row question",
     record: true,
@@ -405,7 +407,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "answers-subject",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/DoneRecord.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/inbox/DoneRecord.tsx",
+      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+    ],
     reach: "/?show=done, an opened ask's record: an answer's text",
     record: true,
     rendered: true,
@@ -415,6 +420,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: [
       "packages/dispatch/web/src/features/inbox/DoneRecord.tsx",
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
+      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
     ],
     reach: "/?show=done, an opened ask's record: an answer's chosen options",
     record: true,
@@ -422,7 +428,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "answers-chosen-options",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/DoneRecord.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/inbox/DoneRecord.tsx",
+      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+    ],
     reach: "/?show=done, an opened ask's record: a reply's first line",
     record: true,
     rendered: true,

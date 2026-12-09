@@ -14,6 +14,7 @@ import {
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { RefusedRow } from "../issue/IssueSidebar";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
+import { pageChrome } from "../issue/text-marks";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -25,7 +26,7 @@ import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
-import { PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { openSidebarRow } from "./sidebar-reach";
 import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";

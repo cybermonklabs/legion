@@ -7,6 +7,7 @@ import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { drawsEdge } from "../../refs/ReferencedBy";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
@@ -16,7 +17,6 @@ import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
-import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import {

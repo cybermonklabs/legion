@@ -13,10 +13,11 @@ import {
 import { HeaderPullRequest } from "../issue/HeaderPullRequest";
 import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
+import { authorText, pageChrome } from "../issue/text-marks";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useWhoseTurn } from "../issue/useWhoseTurn";
 import { openIssueStatuses, statusText } from "../project/board-model";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useWaitingPress } from "./waiting";
 

@@ -29,11 +29,11 @@ import {
   putTheBoxAt,
   whereTheReaderIs,
 } from "../../doc/readers-place";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { holdPageScroll, type PageScrollHold } from "../identity-block";
 import { useOneLineBox } from "../one-line";
-import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_ANSWERS, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { askPageQuery, commentPageQuery, messagePageQuery, type RecordPage } from "./record-reads";

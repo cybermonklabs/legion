@@ -81,8 +81,8 @@ import { expandedState, settledState } from "./settled";
 //
 // The page's own convention holds inside the view: the view's words carry `data-page-chrome`, and
 // every value that is no word of the page stands inside an element that carries
-// `data-author-text` (`page-structure.ts`). Such a value is an entry's text, a name, a role token,
-// a key, a count, or a session's directory. Every time stands inside a `time` element.
+// `data-author-text` (`issue/text-marks.ts`). Such a value is an entry's text, a name, a role
+// token, a key, a count, or a session's directory. Every time stands inside a `time` element.
 
 /** The view's name. From 1280 px up it names the view row's toggle `button` (`aria-pressed`),
  *  whose `[data-preset-name]` reads it. Below 1280 px it starts the name of the one control's

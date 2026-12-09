@@ -5,9 +5,10 @@ import type { IssueChild } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import { issueStatusWord } from "./page-words";
 
 /**

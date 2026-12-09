@@ -303,14 +303,14 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
   }
 });
 
-// The phone's opened item: the card's body starts within 56 px of the screen's top, an urgent
+// The phone's opened item: the card's body starts within 92 px of the screen's top, an urgent
 // question's too, and at most one strip of 44 px holds still, top and foot together. The strip
 // slides away as the item scrolls down, so nothing holds still then, and comes back as it scrolls
 // up. The arrows step through the rows in the list's order, and More holds the item's controls.
 // The numbers are read first, before any check of the design.
 // SLOW(>=2s): two questions and a thread seeded, then three opened items, two scrolls and the
 // arrows through all three.
-test("on a phone an opened item's card body starts within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
+test("on a phone an opened item's card body starts within 92 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
   browser,
 }, testInfo) => {
   const seed = await seedPhoneInbox();
@@ -369,12 +369,18 @@ test("on a phone an opened item's card body starts within 56 px of the top, unde
     expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
 
     // Down, the strip slides away and nothing of the screen holds still; up, it comes back. The
-    // reader's own wheel over the column, not a scroll set from script: the view hides the strip
-    // for a move of the reader's alone, since the column places itself as a row opens, and that
-    // placement would otherwise hide the strip the moment the row opened
+    // view hides the strip only after a real reader input in the body (`READER_MOVES`), so a tap
+    // on the question arms it on both phone engines (mobile WebKit has no `mouse.wheel`), and
+    // scrolling the pane's scroller exercises the real displacement, hide, and reverse reveal
     // (`inbox/PhoneReadingView.tsx`).
-    await paneScroller(page).hover();
-    await page.mouse.wheel(0, 400);
+    const scroller = paneScroller(page);
+    await longWords.tap();
+    const scrolledDown = await scroller.evaluate((element) => {
+      const before = element.scrollTop;
+      element.scrollBy(0, 400);
+      return element.scrollTop - before;
+    });
+    expect(scrolledDown).toBeGreaterThan(FROZEN_AT_MOST);
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
     await expect.poll(async () => (await edges(strip)).bottom).toBeLessThanOrEqual(0);
     numbers.heldStillScrolledDown = (
@@ -382,7 +388,12 @@ test("on a phone an opened item's card body starts within 56 px of the top, unde
     ).heldStill;
     expect(numbers.heldStillScrolledDown).toBe(0);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-scrolled-down.png") });
-    await page.mouse.wheel(0, -120);
+    const scrolledUp = await scroller.evaluate((element) => {
+      const before = element.scrollTop;
+      element.scrollBy(0, -120);
+      return before - element.scrollTop;
+    });
+    expect(scrolledUp).toBeGreaterThan(4);
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
 

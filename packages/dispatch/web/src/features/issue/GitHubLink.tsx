@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 import { api, isGitHubTokenUnavailable } from "../../api/client";
 import { GITHUB } from "../../api/queries";
-import type { ExternalLink } from "../../api/types";
+import type { ExternalLink, IssueDetails } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
@@ -16,7 +16,7 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { PULL_REQUEST_STATE_WORDS } from "../issue-page/page-words-n";
+import { SHARED_PULL_REQUEST_STATE_WORDS } from "./shared-page-words";
 
 interface GitHubReference {
   head?: { sha?: string };
@@ -106,13 +106,36 @@ export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
 }
 
+/** The header owns the attributed pull request, or the highest-numbered link without one.
+ *  Keep its stored link when present, including its label; the sidebar draws only the others. */
+export function primaryPullRequest(
+  issue: Pick<IssueDetails, "external_links" | "pull_request">
+): ExternalLink | undefined {
+  const attributed = issue.pull_request;
+  let shown: ExternalLink | undefined;
+  let highest = -1;
+  for (const link of issue.external_links ?? []) {
+    if (!isPullRequestLink(link)) continue;
+    if (attributed !== undefined) {
+      if (link.url === attributed.url) return link;
+    } else {
+      const number = Number(link.url.match(/\/pull\/(\d+)/)?.[1] ?? 0);
+      if (number > highest) {
+        shown = link;
+        highest = number;
+      }
+    }
+  }
+  return attributed === undefined ? shown : { kind: "url", url: attributed.url };
+}
+
 /** The page's own word for a pull request's state, inside `NoTooltips` (the design's 11.1 row
  *  5): "Open", "Merged" or "Closed". GitHub may answer with a state the page has no word for,
  *  which reads as GitHub gives it - a state named as a property every object inherits
  *  (`toString`, `constructor`) among them, which the table's own words alone answer. */
 function pullRequestStateWord(state: string): string {
-  return Object.hasOwn(PULL_REQUEST_STATE_WORDS, state)
-    ? PULL_REQUEST_STATE_WORDS[state as keyof typeof PULL_REQUEST_STATE_WORDS]
+  return Object.hasOwn(SHARED_PULL_REQUEST_STATE_WORDS, state)
+    ? SHARED_PULL_REQUEST_STATE_WORDS[state as keyof typeof SHARED_PULL_REQUEST_STATE_WORDS]
     : state;
 }
 

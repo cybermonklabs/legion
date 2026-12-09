@@ -13,6 +13,7 @@ import { MultiSelect } from "../../../components/MultiSelect";
 import type { SegmentedPart } from "../../../components/SegmentedControl";
 import { useNestedPanels } from "../../../components/useNestedPanels";
 import { PhoneSearchOpen, PhoneShape, phoneControl } from "../../inbox/phone-controls";
+import { authorText } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import {
   THREAD_CHOICES,
@@ -26,7 +27,6 @@ import {
 } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../../threads/thread-order";
-import { authorText } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { filterCount, type ListView, personActor } from "./thread-address";

@@ -3,12 +3,12 @@ import type { ReactNode } from "react";
 import type { Actor, Agent } from "../../../api/types";
 import { useAgents } from "../../conversation/useAgents";
 import { isDaemon } from "../../dashboard/useWaitingItems";
+import { authorText } from "../../issue/text-marks";
 import { AgentName, useAgentText } from "../../refs/AgentName";
 import { registeredAgent, useAgentRegistry } from "../../refs/agent-registry";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
 import { AgentNameText } from "../../refs/SessionName";
-import { authorText } from "../page-structure";
 import type { ThreadRecord } from "./thread-records";
 import { nameOf, targetActor } from "./thread-row";
 

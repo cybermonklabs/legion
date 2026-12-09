@@ -419,12 +419,6 @@ export const successQuoteAccentBorder = "border-quote-accent-success";
  * it verbatim for their anchor blockquotes). */
 export const QUOTE_BODY_TEXT = THEME_COLORS["ink-muted-strong"];
 export const quoteBodyText = "text-ink-muted-strong";
-/** An ask's question as the card draws it: its first paragraph, which is the decision, in the
- *  card's question type, and every paragraph after it - the facts and the recommendation a
- *  question that stands alone carries - a step down, in body type and `TEXT_SECONDARY`, so the
- *  decision reads first. */
-export const askQuestionProse =
-  "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-ink-secondary";
 /** A selected/active card's accent border and background — `CALLOUT_INFO_BG`'s shades reused
  * for the fill, with a slightly bolder sky-500/400 border than `FOCUS_ACCENT` uses for a focus
  * ring (this is a resting selected state, not a focus indicator). */

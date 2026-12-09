@@ -2,10 +2,10 @@ import { useEffect, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails } from "../../api/types";
+import { pageChrome } from "../issue/text-marks";
 import { parseIssuePath } from "../refs/page-routes";
 import { issueAddress } from "./issue-address";
 import { type MarginDrawerPage, useMarginDrawer } from "./margin-slot";
-import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
 /**

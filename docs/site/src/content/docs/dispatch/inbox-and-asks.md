@@ -30,7 +30,7 @@ If the issue has approval steps, the row shows the first step that does not have
 If all steps have current approval, it shows the last step.
 The reading column shows all the steps, and a row with no issue has no approval mark.
 
-![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.](/legion/media/dispatch/inbox.png)
+![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and on the right the selected question's card, holding the spec the question was written in, open at the question's section.](/legion/media/dispatch/inbox.png)
 
 Drag the line between the two columns to make the list wider or narrower: the list keeps at
 least 320 px and the right column at least 480 px. The line is also a slider: give it the
@@ -39,8 +39,9 @@ where it started. Dispatch keeps the width you leave it at, in this browser.
 
 What the right column shows follows the row:
 
-- A question an agent wrote as an ask block opens as its own document, at the section the block
-  sits in. **Skip to the answer** brings the block itself into view.
+- A question an agent wrote as an ask block opens as its card. The card holds the document the
+  block is in, open at the section the block sits in. **Skip to the answer** brings the block
+  itself into view.
 - A request to approve a document opens its latest version inside the request's card, with
   **Approve** and **Request changes** under its thread.
 - A question anchored on a quote, and a question on no document, open as the card described in
@@ -389,11 +390,10 @@ session. Opening **New message** again does not reopen that draft.
 ## Answering an ask
 
 An ask card holds the question and the answer. The Inbox page draws it in the right column, or
-below 1024 px in place of the list, for a question anchored on a quote and a question on no
-document, and in the document itself for an ask block. The drawer draws it in the ask's own
-row.
+below 1024 px in place of the list. There, the card of an ask block also holds the document the
+block is in. The drawer draws the card in the ask's own row.
 
-![An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
+![An ask card in the Inbox drawer, its row opened: the question, its two options and Other, the answer field, and Answer.](/legion/media/dispatch/ask-card.png)
 
 1. Read the question. The card's head names its kind and urgency. The byline above the question
    shows who asked and when. The head's **⋯** menu copies the ask's `dispatch://` reference and

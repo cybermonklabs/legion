@@ -11,7 +11,7 @@ import {
 } from "../../agents/AgentRecipientList";
 import { plainDelivery } from "../../conversation/delivery";
 import { useAgents } from "../../conversation/useAgents";
-import { pageChrome } from "../page-structure";
+import { pageChrome } from "../../issue/text-marks";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_ANSWERS, THREADS_WORDS } from "../page-words";
 import { PostBox } from "./CommentBox";
 import { MessageBox } from "./MessageBox";

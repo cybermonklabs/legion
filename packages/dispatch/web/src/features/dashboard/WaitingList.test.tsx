@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { asksWithNoReplies } from "../../__tests__/waiting-reads";
+import { issueAskThreadsQuery } from "../../api/queries";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
@@ -13,7 +14,6 @@ import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node"
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
-import { issueAskThreadsQuery } from "../issue-page/useIssueTree";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import asksOpenBody from "./fixtures/asks-open.json";

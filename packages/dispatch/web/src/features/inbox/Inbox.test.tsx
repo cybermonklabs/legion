@@ -51,6 +51,7 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -119,6 +120,7 @@ import {
 } from "./inbox-page-fixture";
 import type { InboxRoute } from "./inbox-route";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
+import { formOwnsControl } from "./own-send-landing";
 import { SnoozeControl } from "./SnoozeControl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -1862,7 +1864,7 @@ test("in the list, the reader's own answer hands the focus to the first control 
   const { unmount } = renderInbox("/", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual([first.id, next.id]));
-    const card = within(screen.getByTestId("ask-ask-a"));
+    const card = within(await openCard(user, first.id));
     await user.click(await card.findByRole("radio", { name: "Ship" }));
     const send = card.getByRole<HTMLButtonElement>("button", { name: "Answer" });
     act(() => send.focus());
@@ -1874,7 +1876,10 @@ test("in the list, the reader's own answer hands the focus to the first control 
     expect(send).toHaveFocus();
 
     await act(async () => read.resolve([inserted]));
-    await screen.findByTestId("ask-ask-c");
+    // The replacement stays a closed row: its checkbox is the first control the focus takes.
+    await waitFor(() =>
+      expect(within(shortRow(inserted.id)).getByText("Which replacement?")).toBeInTheDocument()
+    );
     await waitFor(() => expect(within(shortRow(inserted.id)).getByRole("checkbox")).toHaveFocus());
     expect(rowIds()).toEqual([inserted.id]);
     expect(getInbox).toHaveBeenCalledTimes(2);
@@ -1906,7 +1911,7 @@ test("a row whose answer the server refused is held under the reader's focus whe
     .mockRejectedValueOnce(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-2 is closed" }));
   const { queryClient, unmount } = renderInbox("/", { pane: false });
   const answer = async () => {
-    const card = within(await screen.findByTestId("ask-ask-b"));
+    const card = within(await openCard(user, second.id));
     const field = card.getByLabelText("Your answer");
     await user.click(field);
     await user.paste("JSON");
@@ -1976,14 +1981,23 @@ test.each(["Answer", "Reply"] as const)(
     const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
     try {
       await waitFor(() => expect(rowIds()).toEqual([id, next.id]));
-      const row = shortRow(id);
+      // A drawer row is closed until pressed; opening it draws its card in place of the closed
+      // row, so the row is read again once it is open.
+      if (action === "Answer") await openCard(user, ask.id);
+      else await user.click(shortRow(id));
       const fieldName = action === "Answer" ? "Your answer" : "Reply";
-      const field = await within(row).findByRole("textbox", { name: fieldName });
+      const field = await waitFor(() =>
+        within(shortRow(id)).getByRole("textbox", { name: fieldName })
+      );
+      const row = shortRow(id);
       await user.click(field);
       await user.paste("Keep this draft visible.");
+      // The send stands on the card's control line, below the thread and outside the form, and
+      // names the form it submits.
       const send = within(row).getByRole<HTMLButtonElement>("button", { name: action });
-      const form = send.closest("form");
+      const form = field.closest("form");
       if (form === null) throw new Error(`${action} form missing`);
+      expect(formOwnsControl(form, send)).toBe(true);
       act(() => send.focus());
       await user.keyboard("{Enter}");
       await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
@@ -2008,7 +2022,7 @@ test.each(["Answer", "Reply"] as const)(
         refusal.reject(new ApiError(400, { error: "Dispatch refused this send." }));
         await refusal.promise.catch(() => undefined);
       });
-      expect(await within(form).findByRole("alert")).toHaveTextContent(
+      expect(await within(row).findByRole("alert")).toHaveTextContent(
         action === "Answer" ? "Could not save your answer." : "Could not post your reply."
       );
       await afterFrameAndTasks();
@@ -2017,9 +2031,10 @@ test.each(["Answer", "Reply"] as const)(
       expect(row).toContainElement(form);
       expect(within(form).getByRole("textbox", { name: fieldName })).toBe(field);
       expect(field).toHaveValue("Keep this draft visible.");
-      expect(within(form).getByRole("button", { name: action })).toBe(send);
+      expect(within(row).getByRole("button", { name: action })).toBe(send);
+      expect(formOwnsControl(form, send)).toBe(true);
       expect(send).toHaveFocus();
-      expect(within(form).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+      expect(within(row).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     } finally {
       unmount();
       createComment.mockRestore();
@@ -2053,7 +2068,10 @@ test.each([false, true])(
     const declineAsk = spyOn(api, "declineAsk").mockReturnValue(refusal.promise);
     const { unmount } = renderInbox("/?item=ask-a", { pane });
     try {
-      const card = within(await screen.findByTestId("ask-ask-a"));
+      // The column draws the addressed card; the drawer's row opens at the reader's press.
+      const card = within(
+        pane ? await screen.findByTestId("ask-ask-a") : await openCard(user, first.id)
+      );
       await user.click(await card.findByRole("radio", { name: "Ship" }));
       await user.click(card.getByRole("button", { name: "Answer" }));
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -2130,7 +2148,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     .mockReturnValueOnce(retried.promise);
   const { unmount } = renderInbox("/", { pane: false });
   try {
-    const card = within(await screen.findByTestId("ask-ask-a"));
+    const card = within(await openCard(user, first.id));
     await user.click(card.getByLabelText("Your answer"));
     await user.paste("Which shipment?");
     // Ask back is the card's menu's; the split button's action then reads Ask back.
@@ -3028,7 +3046,7 @@ test.each([
     sent: "ask-a",
   },
 ])(
-  "below 1280 px, an own Answer's row that leaves after Back to the Inbox list hands its focus to $at",
+  "below 1024 px, an own Answer's row that leaves after Back to the Inbox list hands its focus to $at",
   async ({ listed, lands, sent }) => {
     const user = userEvent.setup();
     const rows = listed.map((id, at) =>
@@ -3042,6 +3060,7 @@ test.each([
     const getIssue = mockIssueReads();
     const answer = Promise.withResolvers<InboxRow>();
     const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+    const narrow = setWindowWidth(PHONE_LAYOUT_WIDTH);
     const { unmount } = renderInbox();
     try {
       await waitFor(() => expect(rowIds()).toEqual([...listed]));
@@ -3072,6 +3091,7 @@ test.each([
       );
     } finally {
       unmount();
+      narrow();
       answerAsk.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
@@ -3264,8 +3284,14 @@ test.each([...OWN_SEND_TIMINGS])(
     const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
     try {
       await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+      // The drawer's row is closed until pressed; its card replaces the closed row, so the row
+      // is read again once it is open.
+      await user.click(shortRow("reply:comment-1"));
+      const field = await waitFor(() =>
+        within(shortRow("reply:comment-1")).getByRole("textbox", { name: "Reply" })
+      );
       const row = shortRow("reply:comment-1");
-      await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
+      await user.click(field);
       await user.paste("Agreed, raising it.");
       const send = within(row).getByRole("button", { name: "Send" });
       act(() => send.focus());
@@ -4918,7 +4944,9 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   }
   const narrowed = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`);
   try {
-    await screen.findByText("Orphan question?");
+    await waitFor(() =>
+      expect(within(shortRow("ask-orphan")).getByText("Orphan question?")).toBeInTheDocument()
+    );
     expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
     narrowed.unmount();
@@ -6769,10 +6797,15 @@ test("a Reply in the drawer keeps its row until the response, then lets the focu
   const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]));
-    const row = shortRow("reply:ask-done");
-    await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
+    /** The Reply row as the list draws it now: its press redraws it as the drawer's open card. */
+    const rowNow = (): HTMLElement => shortRow("reply:ask-done");
+    await user.click(rowNow());
+    // Opening the row places its card in view (`features/doc/readers-place.ts`), so the reader's
+    // own scroll is put back before the rows below it are read, as the case above does.
+    act(() => window.scrollBy(0, LAID_ROW_PX - window.scrollY));
+    await user.click(await within(rowNow()).findByRole("textbox", { name: "Reply" }));
     await user.paste("Thanks, shipping it.");
-    const send = within(row).getByRole<HTMLButtonElement>("button", { name: "Reply" });
+    const send = within(rowNow()).getByRole<HTMLButtonElement>("button", { name: "Reply" });
     await user.click(send);
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     // Move the focus below the pending Reply before the live read omits its thread.
@@ -8433,7 +8466,11 @@ for (const width of ["the reading column", "a row's own card"] as const) {
     const getIssue = mockIssueReads();
     const { cardScope, narrow, unmount } = inboxAt(width);
     try {
-      const card = await screen.findByTestId("ask-ask-a");
+      // The column draws the selected card; the drawer's row opens at the reader's press.
+      const card =
+        width === "the reading column"
+          ? await screen.findByTestId("ask-ask-a")
+          : await openCard(userEvent.setup(), "ask-a");
       const option = await within(card).findByRole("radio", { name: "Ship" });
       act(() => shortRow("ask-a").focus());
       expect(appKeymap.conflicts()).toEqual([]);
@@ -8470,7 +8507,11 @@ for (const width of ["the reading column", "a row's own card"] as const) {
     const getIssue = mockIssueReads();
     const { listScope, narrow, unmount } = inboxAt(width);
     try {
-      const card = await screen.findByTestId("ask-ask-a");
+      // The column draws the selected card; the drawer's row opens at the reader's press.
+      const card =
+        width === "the reading column"
+          ? await screen.findByTestId("ask-ask-a")
+          : await openCard(user, "ask-a");
       const option = await within(card).findByRole("radio", { name: "Ship" });
       act(() => shortRow("ask-a").focus());
       await user.keyboard("x");
@@ -8742,6 +8783,9 @@ test("a view of thread rows says nothing needs the reader only once its thread r
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
+  // The landed thread opens in the column, which reads its issue and its comments.
+  const getIssue = mockIssueReads();
+  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const threads = holdThreadsRead();
   const { queryClient, unmount } = renderInbox("/?type=reply");
 
@@ -8758,6 +8802,8 @@ test("a view of thread rows says nothing needs the reader only once its thread r
   } finally {
     unmount();
     threads.restore();
+    listComments.mockRestore();
+    getIssue.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -11493,8 +11539,8 @@ const SPEC_DOCUMENT: Artifact = {
 
 test("the answer keys act on the selected decision block, not the first one in the document", async () => {
   const user = userEvent.setup();
-  // Both questions are decision blocks of one document, so the column draws that document and
-  // hosts an answerable card for each of them. The selected one is the second card in the DOM.
+  // Both questions are decision blocks of one document. The selected decision's outer card
+  // wraps that document, which hosts the other block's card but no duplicate selected card.
   const narrow = widenToReadingPane();
   const blockArtifact = { id: "artifact-1", primary: true, slug: "spec" };
   const first = inboxIssue("ask-a", "CORE-1", "Ship behind a flag?", {
@@ -11519,6 +11565,11 @@ test("the answer keys act on the selected decision block, not the first one in t
     version: null,
     unsettled: true,
   });
+  // The card the column falls back to reads a decision block's own question from its document
+  // (`block-question.ts`); here it draws the ask's question.
+  const getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
+    new Error("no document seeded")
+  );
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
     rows.map((row) => ({ ...row, last_reply: null }))
@@ -11573,6 +11624,7 @@ test("the answer keys act on the selected decision block, not the first one in t
     getArtifact.mockRestore();
     getArtifactBlocks.mockRestore();
     getArtifactText.mockRestore();
+    getArtifactTextWithBlocks.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -11823,6 +11875,9 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     version: null,
     unsettled: true,
   });
+  const getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
+    new Error("no document seeded")
+  );
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
     rows.map((row) => ({ ...row, last_reply: null }))
@@ -11877,6 +11932,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     getArtifact.mockRestore();
     getArtifactBlocks.mockRestore();
     getArtifactText.mockRestore();
+    getArtifactTextWithBlocks.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -12870,10 +12926,11 @@ const REVIEWED_ROWS: readonly InboxRow[] = [
   inboxIssue("ask-h", "CORE-8", "Eighth question?"),
 ];
 
-/** The request still awaits approval at v4; these cases exercise its live review actions. */
+/** Approved at v3, with v4 current and requested: the stale state exposes the chip's own review
+ *  actions (`ApprovalRequestReview.tsx`'s `ApprovalState`), not the request's inline answer. */
 const REVIEWED_DOCUMENT: Artifact = {
   ...SPEC_DOCUMENT,
-  approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+  approval: { carries_version: null, latest_version: 4, state: "stale", version: 3 },
   versions: [
     {
       authors: [{ id: "alice", kind: "user" }],
@@ -12989,9 +13046,8 @@ async function sendChangeRequest(user: UserEvent, requestChanges: HTMLElement): 
 }
 
 // An approval reviewed from the reading column's card, above the row nearest the list column's
-// centre, which the list's anchor holds while the reader's hand is in the column. The card's
-// approval chip reviews by Request changes; its Approve is the request's own answer
-// (`ApprovalRequestReview`), which the Inbox holds as it holds any answer. The chip stands in the
+// centre, which the list's anchor holds while the reader's hand is in the column. The stale
+// approval's chip reviews by Request changes (`ApprovalRequestReview`). The chip stands in the
 // card, beside the question, not in the column's head: this part's design puts every control of
 // the column's head on the card's frame head (the design's Part 2, 9.6 row 2). A review takes
 // nothing out of the Inbox's read: Dispatch answers the request as it records the review, and the
@@ -13430,8 +13486,13 @@ test("a thread Reply keeps its focus and remounted refusal, and its pane keeps t
       "button",
       { name: "Replying…" }
     );
-    const retryForm = retrySend.closest("form");
-    expect(retryForm).not.toBeNull();
+    // The send stands on the card's control line, outside the form, and names the form it
+    // submits; the form is the one that holds the Reply box.
+    const retryForm = within(screen.getByTestId("inbox-pane"))
+      .getByRole("textbox", { name: "Reply" })
+      .closest("form");
+    if (retryForm === null) throw new Error("Reply form missing");
+    expect(formOwnsControl(retryForm, retrySend)).toBe(true);
     act(() => retrySend.focus());
     // The pane keeps this form, so the live read can remove its list row while the POST waits.
     listMyReplies.mockResolvedValue(threads([replyRow("c-fresh", { subject: "Fresh thread" })]));
@@ -14864,6 +14925,7 @@ describe("the approval mark", () => {
     const marks: string[][][] = [];
     try {
       for (const [px, pane] of [
+        [PHONE_LAYOUT_WIDTH, true],
         [1440, true],
         [1024, false],
         [1440, false],
@@ -14873,7 +14935,10 @@ describe("the approval mark", () => {
         try {
           await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
           if (pane) {
-            expect(shortRow(ask.id).querySelector("[data-inbox-row-head]")).not.toBeNull();
+            // A phone draws the phone's row (`PhoneRowFrame`); a wider page the compact row
+            // beside the reading pane (`ShortRowFrame`).
+            const frame = px < 1024 ? "[data-inbox-row-head]" : "[data-inbox-compact-row]";
+            expect(shortRow(ask.id).querySelector(frame)).not.toBeNull();
             expect(shortRow(threadId).querySelector("[data-inbox-thread-card]")).toBeNull();
             marks.push(rows.map(marksOf));
           } else {
@@ -14889,6 +14954,7 @@ describe("the approval mark", () => {
         }
       }
       expect(marks).toEqual([
+        [["Approved v1"], ["Approved v1"]],
         [["Approved v1"], ["Approved v1"]],
         [["Approved v1"], ["Approved v1"]],
         [["Approved v1"], ["Approved v1"]],
@@ -14972,6 +15038,7 @@ describe("the approval mark", () => {
     const sidebarReads = sidebarSlotReads(issue.key);
     const readProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
     const readSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+    const waitingReads = answerWaitingReads(issue);
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
@@ -15012,6 +15079,7 @@ describe("the approval mark", () => {
       client.clear();
       readProjects.mockRestore();
       readSources.mockRestore();
+      waitingReads();
       sidebarReads.restore();
     }
   });
@@ -15193,7 +15261,9 @@ describe("the Dismissed window", () => {
   test.each(["page", "narrow page", "phone page"] as const)(
     "%s: Select all redraws an undrawn last mark wholly clear of the bar that stays",
     async (where) => {
-      const phone = where === "phone page";
+      // Both page-scrolled widths, 1000 px and 390 px, are below the 1024 px split, so each draws
+      // the phone's bar (`INBOX_PHONE_VIEWPORT_QUERY`).
+      const phone = where !== "page";
       const view = openDismissed(() => [dismissedThreads(80)], where);
       const user = userEvent.setup();
       try {

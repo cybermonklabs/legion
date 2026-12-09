@@ -290,6 +290,13 @@ export async function waitForSettled(page: Page): Promise<void> {
   });
 }
 
+/** The issue sidebar's Review group, drawn with what it holds: it says "Loading…" until what
+ *  stands above it has settled (`IssueSidebarGroups.tsx`'s `useSettledAboveIt`). */
+export async function reviewGroupSettled(page: Page): Promise<void> {
+  await expect(page.locator('[data-issue-sidebar] [data-testid="issue-review"]')).toBeVisible();
+  await expect(page.locator("[data-issue-sidebar] [data-approval-loading]")).toHaveCount(0);
+}
+
 /**
  * Refuses a screen a reader should never see in the docs: the not-found page, a visible error
  * (`role="alert"`, which every Dispatch error state carries, the error boundary included), an

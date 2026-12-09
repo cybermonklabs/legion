@@ -12,12 +12,12 @@ import {
 import { dateKey } from "../activity/activity-model";
 import { toggleEventPin } from "../issue/pin-write";
 import { isPinnedEvent, stateForIssue } from "../issue/pins";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry } from "./history-entries";
 import { buildHistory, HISTORY_EXCLUDED_TYPES } from "./history-model";
-import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 /** How many events the sidebar's History group shows without a press (the design's Part 2,
