@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The public Cipher test rig can start the real airlock proxy and GitHub stand with captured
+  responses, expose their certificate roots and credential-free App/installation call records,
+  and cap grants at a short lifetime. The local broker stack has an opt-in intake service with
+  two profiles from one configurable App. The App-token redelivery POST remains refused before
+  any upstream request; this change does not widen the production proxy's policy.
+time: 2026-12-09T19:13:31Z
+custom:
+    Issue: broker-rig-airlock

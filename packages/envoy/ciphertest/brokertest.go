@@ -4,8 +4,8 @@
 // package whose own import path does not start with github.com/sjawhar/envoy import a package
 // under github.com/sjawhar/envoy/internal/..., which blocks a foreign module from importing
 // internal/cipher/ciphertest directly, however workspace-linked the two modules are. This facade
-// changes no behavior — Rig, Option and Introspection are type aliases for the internal packages'
-// own types, and NewRig and WithAccessLifetime simply forward to it — so every exported field and
+// changes no behavior — Rig, Option, GitHubCall and Introspection alias the internal types,
+// and the constructors/options forward to them — so every exported field and
 // method internal/cipher/ciphertest.Rig carries (Req, UI, Introspect, MintPodToken, Store,
 // Operator, ...) stays reachable exactly as documented there; that file remains the one place the
 // rig's own behavior is described and changed.
@@ -73,3 +73,24 @@ func NewRig(t *testing.T, opts ...Option) *Rig {
 func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
 }
+
+// WithProfiles forwards the profiles file's JSON text (not a filename) to the rig's policy.
+func WithProfiles(file string) Option {
+	return internal.WithProfiles(file)
+}
+
+// WithAirlockProxy starts the real proxy and GitHub stand, using directory's captured fixtures
+// when nonempty. The Rig's ProxyURL, ProxyCA, GitHubURL, GitHubCA and GitHubCalls accessors expose
+// its endpoints, roots and credential-free call identities. Use WithProfiles for its proxy rules.
+func WithAirlockProxy(directory string) Option {
+	return internal.WithAirlockProxy(directory)
+}
+
+// WithGrantLifetime caps each grant's actual expiry in the rig's isolated database. Zero keeps
+// the broker defaults; a shorter explicitly requested lifetime stays shorter.
+func WithGrantLifetime(lifetime time.Duration) Option {
+	return internal.WithGrantLifetime(lifetime)
+}
+
+// GitHubCall is one call's method, path, status and App/installation identity, never a credential.
+type GitHubCall = internal.GitHubCall

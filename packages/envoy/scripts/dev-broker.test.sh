@@ -293,6 +293,7 @@ owners=""
 hosts=""
 addresses=""
 held=""
+app_id=123456 app_slug="" fixtures=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dir) dir="$2" ;;
@@ -300,6 +301,9 @@ while [[ $# -gt 0 ]]; do
     --host) hosts="${hosts}${hosts:+ }$2" ;;
     --address) addresses="${addresses}${addresses:+ }$2" ;;
     --installation-permissions) held="${held}${held:+ }$2" ;;
+    --app-id) app_id="$2" ;;
+    --app-slug) app_slug="$2" ;;
+    --github-fixtures-dir) fixtures="$2" ;;
     *)
       echo "fake dev-airlock-stands: unexpected argument $1" >&2
       exit 2
@@ -324,7 +328,9 @@ cat <<JSON
  "records_url": "http://127.0.0.1:$$",
  "model_answer_url": "http://127.0.0.1:$$/answers/model",
  "github_answer_url": "http://127.0.0.1:$$/answers/github",
- "github_app_id": "123456",
+ "github_app_id": "$app_id",
+ "github_app_slug": "$app_slug",
+ "github_calls_url": "http://127.0.0.1:$$/calls/github",
  "github_app_key_file": "$dir/github-app.pem",
  "github_commit_sha": "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9",
  "stands": {"github": {"address": "127.0.0.1:$$", "url": "http://127.0.0.1:$$",
@@ -333,6 +339,7 @@ cat <<JSON
                            "records_url": "http://127.0.0.1:$$/records/github-tls"}}}
 JSON
 echo "fake stands: dir=$dir owners=[$owners] hosts=[$hosts] addresses=[$addresses] held=[$held]" >&2
+echo "fake GitHub settings: app-id=$app_id app-slug=$app_slug fixtures=$fixtures" >&2
 echo "dev-airlock-stands: stands listening records=http://127.0.0.1:$$" >&2
 exec sleep 999999
 STANDS
@@ -1318,3 +1325,42 @@ for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${
   fi
 done
 printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a DEV_BROKER_BROKER_BIN that is no executable file are refused with exit 2 before anything is created\n'
+
+# The intake stack is opt-in so the old demo profiles and stand defaults stay unchanged.
+# The same binaries serve either configured App, with a read token and App delivery profile
+# from that one App. The driver writes a recent failed-delivery fixture for the sweep.
+for app in "654321:proof-one:ONE_READ:ONE_DELIVERIES" "765432:proof-two:TWO_READ:TWO_DELIVERIES"; do
+  IFS=: read -r app_id app_slug read_profile app_profile <<<"$app"
+  DEV_BROKER_INTAKE=1 DEV_BROKER_GITHUB_APP_ID="$app_id" DEV_BROKER_GITHUB_APP_SLUG="$app_slug" \
+    DEV_BROKER_INTAKE_READ_PROFILE="$read_profile" DEV_BROKER_INTAKE_APP_PROFILE="$app_profile" \
+    run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$admin_url"
+  if ! wait_for_ready "$log1"; then
+    cat "$log1" >&2
+    echo "FAIL: configured intake App $app_slug never became ready" >&2
+    exit 1
+  fi
+  intake_dir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3)"
+  if ! jq -e --arg read "$read_profile" --arg app "$app_profile" '
+    [.profiles[] | select(.name == $read or .name == $app)] as $p
+    | ($p | length) == 2 and all($p[]; .source == "INTAKE_GITHUB_APP" and .requesters == ["envoy-intake-processor"])
+      and any($p[]; .name == $read and .github.value == "token")
+      and any($p[]; .name == $app and .github.value == "app")
+    ' "$intake_dir/profiles.json" >/dev/null ||
+    ! jq -e --arg id "$app_id" '
+      [.secrets[] | select(.name | endswith("/intake-github-app"))] as $s
+      | ($s | length) == 1 and $s[0].tags.owner == "envoy-intake-processor"
+        and $s[0].tags.proxy == "github" and ($s[0].value | fromjson | .app_id) == $id
+    ' "$intake_dir/memory-secrets.json" >/dev/null ||
+    ! grep -qF "app-id=$app_id app-slug=$app_slug fixtures=$intake_dir/github-fixtures" "$log1" ||
+    ! grep -qF "envoy-intake-processor=system:serviceaccount:envoy:envoy-intake-processor" "$log1" ||
+    ! grep -qF "APP_TOKEN_REFUSED" "$log1" ||
+    ! jq -e 'length == 1 and .[0].status_code == 503 and .[0].redelivery == false' "$intake_dir/github-fixtures/failed-delivery.json" >/dev/null ||
+    [[ ! -s "$intake_dir/intake-pod-token" ]]; then
+    echo "FAIL: intake App $app_slug was not wired to its own profiles, service, token and fixtures" >&2
+    exit 1
+  fi
+  kill -TERM "${instance_pid[1]}"
+  wait "${instance_pid[1]}" 2>/dev/null || true
+  instance_pid[1]=""
+  printf 'PASS: intake App %s uses its own configured id, profiles, service and captured fixtures; redelivery is documented as APP_TOKEN_REFUSED\n' "$app_slug"
+done

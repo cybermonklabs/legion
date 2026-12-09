@@ -104,6 +104,23 @@
 # any non-empty value, the profiles file is written without the namespaces list and without
 # github.demo.app, the profile of the App's own token.
 #
+# DEV_BROKER_INTAKE=1 adds the registered service envoy-intake-processor at
+# system:serviceaccount:envoy:envoy-intake-processor, its projected token, and two proxied profiles
+# from one App: DEV_BROKER_INTAKE_READ_PROFILE (INTAKE_GITHUB_READ) and
+# DEV_BROKER_INTAKE_APP_PROFILE (INTAKE_GITHUB_DELIVERIES). DEV_BROKER_GITHUB_APP_ID (123456) and
+# DEV_BROKER_GITHUB_APP_SLUG (unspecified) select that same App for the stand and both profiles.
+# Its intake installation is DEV_BROKER_INTAKE_GITHUB_OWNER (cybermonklabs) at
+# DEV_BROKER_INTAKE_GITHUB_INSTALLATION (10). DEV_BROKER_GITHUB_FIXTURES_DIR names a directory
+# whose routes.json maps methods, paths and optional query parameters to captured response files.
+# With intake enabled and no directory, this script writes one reusing intake's captured CI-head
+# responses and a constructed recent failed delivery derived from its documented delivery page.
+# The GitHub calls URL records only methods, paths, outcomes and App/installation identities.
+# This checkout's App entry uses today's value: app form. The real broker refuses a redelivery
+# POST with APP_TOKEN_REFUSED before any upstream request: GET/HEAD under /app alone carry an App
+# JWT. No profile allow row lifts that rule. A merged webhook-delivery operation-set implementation
+# must be integrated using its actual syntax before the success branch of the proof can run.
+# Intake is a memory-stack option; the normal demo and the real-store mode remain unchanged.
+#
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
 # and so does the RFC 8693 token exchange's subject token. With no cluster to mint one, this
@@ -267,6 +284,14 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] ||
   echo "dev-broker: DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN) is no executable file" >&2
   exit 2
 fi
+if [[ "${DEV_BROKER_INTAKE:-0}" != 0 && "${DEV_BROKER_INTAKE:-0}" != 1 ]]; then
+  echo "dev-broker: DEV_BROKER_INTAKE must be 0 or 1" >&2
+  exit 2
+fi
+if [[ "${DEV_BROKER_INTAKE:-0}" = 1 && -n "${DEV_BROKER_GCP_PREFIX:-}${DEV_BROKER_PROFILES_WITHOUT_NAMESPACES:-}" ]]; then
+  echo "dev-broker: DEV_BROKER_INTAKE needs the memory stack's current profiles format" >&2
+  exit 2
+fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-dev.XXXXXX")"
 BIN_DIR="$WORK_DIR/bin"
@@ -357,6 +382,21 @@ SERVICE="legion-daemon"
 EXCHANGE_PROJECT="EXAMPLE"
 # The session name this stack's pod is registered for, the one it exchanges under.
 EXCHANGE_SESSION="example-worker-session"
+INTAKE_SERVICE="envoy-intake-processor"
+INTAKE_ACCOUNT="system:serviceaccount:envoy:envoy-intake-processor"
+INTAKE_TOKEN_FILE="$WORK_DIR/intake-pod-token"
+INTAKE_OWNER="${DEV_BROKER_INTAKE_GITHUB_OWNER:-cybermonklabs}"
+INTAKE_INSTALLATION="${DEV_BROKER_INTAKE_GITHUB_INSTALLATION:-10}"
+INTAKE_READ_PROFILE="${DEV_BROKER_INTAKE_READ_PROFILE:-INTAKE_GITHUB_READ}"
+INTAKE_APP_PROFILE="${DEV_BROKER_INTAKE_APP_PROFILE:-INTAKE_GITHUB_DELIVERIES}"
+SERVICE_LOGINS="$SERVICE=$REGISTRAR_ACCOUNT"
+SERVICES="$SERVICE=$EXCHANGE_ACCOUNT"
+INTAKE_ISSUER_ARGS=()
+if [[ "${DEV_BROKER_INTAKE:-0}" = 1 ]]; then
+  SERVICE_LOGINS+=" $INTAKE_SERVICE=$INTAKE_ACCOUNT"
+  SERVICES+=" $INTAKE_SERVICE=$INTAKE_ACCOUNT"
+  INTAKE_ISSUER_ARGS=(--token "$BROKER_AUDIENCE=$INTAKE_ACCOUNT=$INTAKE_TOKEN_FILE")
+fi
 # The read entry (see the header), named as BROKER_EXCHANGE_READ_ACCOUNTS' own example in
 # internal/cipher/config names it. Its account is a pod account of its own, so dev-oidc-issuer
 # binds its token to a pod of its own, and it is listed in no other setting: the broker refuses an
@@ -489,7 +529,7 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
   fi
-  ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
+  ( cd "$ENVOY_DIR" && GOMAXPROCS="${GOMAXPROCS:-2}" GOGC="${GOGC:-50}" GOTOOLCHAIN=go1.27.3 go build -p 1 -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
 # The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
 # cold build cache the six builds take far longer than the start of what they built.
@@ -529,11 +569,44 @@ await() {
 # carries the github kind's host in its certificate, and with DEV_BROKER_PROXIED_GITHUB_IP it
 # binds that address's port 443, where the proxy dials it (the header); what each installation
 # holds is DEV_BROKER_GITHUB_PERMISSIONS', one --installation-permissions per owner it names. ---
+GITHUB_FIXTURES_DIR="${DEV_BROKER_GITHUB_FIXTURES_DIR:-}"
+if [[ "${DEV_BROKER_INTAKE:-0}" = 1 && -z "$GITHUB_FIXTURES_DIR" ]]; then
+  GITHUB_FIXTURES_DIR="$WORK_DIR/github-fixtures"
+  mkdir -p "$GITHUB_FIXTURES_DIR"
+  # Keep the capture itself unchanged. This constructed failure has the reference page's
+  # original-delivery shape, this installation's id, and a time inside the sweep's three-day keep.
+  jq --arg at "$(date -u +%FT%TZ)" --argjson installation "$INTAKE_INSTALLATION" \
+    '[.[1] | .delivered_at = $at | .installation_id = $installation
+      | .status = "Invalid HTTP Response: 503" | .status_code = 503]' \
+    "$ENVOY_DIR/internal/intake/sweep/testdata/app-deliveries-1.json" \
+    >"$GITHUB_FIXTURES_DIR/failed-delivery.json"
+  jq -n --arg captures "$ENVOY_DIR/internal/intake/github/testdata" \
+    --arg attempts "$ENVOY_DIR/internal/intake/sweep/testdata/attempts-202.txt" '
+    [{method:"GET", path:"/app/hook/deliveries", file:"failed-delivery.json"},
+     {method:"POST", path:"/app/hook/deliveries/12345678/attempts", file:$attempts}]
+    + [([{prefix:"head-open", sha:"e0144254f0243aac0805f7e5404b2f08f0af275d"},
+         {prefix:"head-merged", sha:"1fd857bf3fa19f73c0aa61a2ac7b0a46a3c0294b"},
+         {prefix:"head-two-pages", sha:"8aef1e2f9b9ff40615df2ab3e08c6da8276f681f"}][]) as $head
+       | ["check-runs","check-suites","status","statuses"][] as $route
+       | {method:"GET", path:("/repos/cybermonklabs/legion/commits/"+$head.sha+"/"+$route),
+          file:($captures+"/"+$head.prefix+"-"+$route
+            +(if $head.prefix == "head-two-pages" and $route == "check-runs" then "-page-1" else "" end)+".txt")}]
+    + [{method:"GET", path:"/repositories/1146927990/commits/8aef1e2f9b9ff40615df2ab3e08c6da8276f681f/check-runs",
+        query:"page=2", file:($captures+"/head-two-pages-check-runs-page-2.txt")}]
+    ' >"$GITHUB_FIXTURES_DIR/routes.json"
+fi
 STANDS_ARGS=(--dir "$STANDS_DIR"
   --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
   --installation "$GITHUB_CASE_OWNER=$GITHUB_CASE_INSTALLATION"
   --installation "$GITHUB_CASE_OTHER_OWNER=$GITHUB_CASE_OTHER_INSTALLATION"
   --host "github-tls=$GITHUB_PROXIED_HOST")
+STANDS_ARGS+=(--app-id "${DEV_BROKER_GITHUB_APP_ID:-123456}" --app-slug "${DEV_BROKER_GITHUB_APP_SLUG:-}")
+if [[ -n "$GITHUB_FIXTURES_DIR" ]]; then
+  STANDS_ARGS+=(--github-fixtures-dir "$GITHUB_FIXTURES_DIR")
+fi
+if [[ "${DEV_BROKER_INTAKE:-0}" = 1 ]]; then
+  STANDS_ARGS+=(--installation "$INTAKE_OWNER=$INTAKE_INSTALLATION")
+fi
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ]; then
   STANDS_ARGS+=(--address "github-tls=$DEV_BROKER_PROXIED_GITHUB_IP:443")
 fi
@@ -561,6 +634,8 @@ GITHUB_ANSWER_URL="$(stand .github_answer_url)"
 GITHUB_APP_ID="$(stand .github_app_id)"
 GITHUB_APP_KEY_FILE="$(stand .github_app_key_file)"
 GITHUB_COMMIT_SHA="$(stand .github_commit_sha)"
+GITHUB_APP_SLUG="$(stand .github_app_slug)"
+GITHUB_CALLS_URL="$(stand .github_calls_url)"
 CA_CERT_FILE="$(stand .ca_cert_file)"
 CA_KEY_FILE="$(stand .ca_key_file)"
 
@@ -580,7 +655,8 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
     --arg approver "$APPROVER_LOGIN" --arg service "$SERVICE" \
     --arg appid "$GITHUB_APP_ID" --rawfile appkey "$GITHUB_APP_KEY_FILE" \
     --arg owner "$GITHUB_OWNER" --arg casepair "$GITHUB_CASE_OWNER" --arg kind "$GITHUB_KIND" \
-    '{secrets: [
+    --arg intake "${DEV_BROKER_INTAKE:-0}" --arg intakeService "$INTAKE_SERVICE" --arg intakeOwner "$INTAKE_OWNER" \
+    '{secrets: ([
        {name: ($prefix + "demo-read-token"),
         tags: {owner: $approver, tier: "agent"}, value: "demo-read-token-value"},
        {name: ($prefix + "demo-api-key"),
@@ -602,7 +678,11 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
        {name: ($prefix + "demo-github-app-human"),
         tags: {owner: $approver, tier: "human", type: "github-app", "github-owners": $owner},
         value: ({app_id: $appid, private_key: $appkey} | tojson)}
-     ]}' >"$MEMORY_SECRETS_FILE"
+     ] + (if $intake == "1" then [
+       {name: ($prefix + "intake-github-app"),
+        tags: {owner: $intakeService, tier: "agent", type: "github-app", "github-owners": $intakeOwner, proxy: $kind},
+        value: ({app_id: $appid, private_key: $appkey} | tojson)}
+     ] else [] end))}' >"$MEMORY_SECRETS_FILE"
   chmod 600 "$MEMORY_SECRETS_FILE"
 fi
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
@@ -628,6 +708,8 @@ else
     --arg proxied "$GITHUB_PROXIED_SECRET" --arg kind "$GITHUB_KIND" \
     --arg read "$GITHUB_READ_PROFILE" --arg adminread "$GITHUB_ADMIN_READ_PROFILE" \
     --arg owner "$GITHUB_OWNER" --arg caseowner "$GITHUB_CASE_OWNER" --arg host "$GITHUB_PROXIED_HOST" \
+    --arg intake "${DEV_BROKER_INTAKE:-0}" --arg intakeService "$INTAKE_SERVICE" --arg intakeOwner "$INTAKE_OWNER" \
+    --arg intakeRead "$INTAKE_READ_PROFILE" --arg intakeApp "$INTAKE_APP_PROFILE" \
     '{"actions": "read", "attestations": "read", "checks": "read", "contents": "read",
       "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"} as $reads
      | {kinds: [
@@ -649,7 +731,13 @@ else
          {name: "github.demo.app", source: "github.demo",
           github: {accounts: [$owner], permissions: {"metadata": "read"}, value: "app"}}
        ]}
-     | if $without != "" then del(.namespaces) | .profiles |= map(select(.name != "github.demo.app")) else . end' \
+     | if $without != "" then del(.namespaces) | .profiles |= map(select(.name != "github.demo.app")) else . end
+     | if $intake == "1" then .profiles += [
+         {name:$intakeRead, source:"INTAKE_GITHUB_APP", requesters:[$intakeService],
+          github:{accounts:[$intakeOwner], permissions:$reads, value:"token"}},
+         {name:$intakeApp, source:"INTAKE_GITHUB_APP", requesters:[$intakeService],
+          github:{accounts:[$intakeOwner], permissions:{"metadata":"read"}, value:"app"}}
+       ] else . end' \
     >"$PROFILES_FILE"
 fi
 
@@ -674,6 +762,7 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
   --token "$EXCHANGE_AUDIENCE=$JOB_ACCOUNT=$JOB_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$EXCHANGE_ACCOUNT=$POD_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$REGISTRAR_ACCOUNT=$REGISTRAR_TOKEN_FILE" \
+  "${INTAKE_ISSUER_ARGS[@]}" \
   --code-flow "$SIGNIN_CLIENT_ID=$SIGNIN_SECRET_FILE=http://127.0.0.1/signin/callback" \
   --sign-in-as "$APPROVER_LOGIN" \
   --actions-token "$JOB_REPOSITORY=$JOB_WORKFLOW=$JOB_REF=$ACTIONS_REQUEST_TOKEN_FILE" \
@@ -804,9 +893,9 @@ BROKER_EXCHANGE_JOB_ACCOUNTS="$JOB_ACCOUNT=$EXCHANGE_PROJECT=$JOB_SESSION" \
 BROKER_EXCHANGE_JOB_WORKFLOWS="$JOB_REPOSITORY=$JOB_WORKFLOW=$JOB_REF=public=$WORKFLOW_SESSION" \
 BROKER_EXCHANGE_GITHUB_ISSUER="$ISSUER_URL" \
 BROKER_EXCHANGE_GITHUB_AUDIENCE="$WORKFLOW_AUDIENCE" \
-BROKER_SERVICE_LOGINS="$SERVICE=$REGISTRAR_ACCOUNT" \
+BROKER_SERVICE_LOGINS="$SERVICE_LOGINS" \
 BROKER_POD_REGISTRARS="$REGISTRAR_ACCOUNT=$EXCHANGE_ACCOUNT" \
-BROKER_SERVICES="$SERVICE=$EXCHANGE_ACCOUNT" \
+BROKER_SERVICES="$SERVICES" \
 BROKER_AIRLOCK_TEST_GITHUB_API_BASE="$TEST_GITHUB_URL" \
 BROKER_AIRLOCK_TEST_GITHUB_API_HOST="$TEST_GITHUB_HOST" \
 BROKER_PROFILES_FILE="$PROFILES_FILE" \
@@ -934,6 +1023,15 @@ GITHUB_HOLDS="the stand's own map for each installation"
 if [ -n "${DEV_BROKER_GITHUB_PERMISSIONS:-}" ]; then
   GITHUB_HOLDS="$DEV_BROKER_GITHUB_PERMISSIONS"
 fi
+INTAKE_POD_UID=""
+if [[ "${DEV_BROKER_INTAKE:-0}" = 1 ]]; then
+  INTAKE_POD_UID="$(sed -n "s#^dev-oidc-issuer: ${INTAKE_TOKEN_FILE} holds .* (pod \(.*\))\$#\1#p" "$ISSUER_LOG" | head -n1)"
+  if [[ -z "$INTAKE_POD_UID" ]]; then
+    echo "dev-broker: issuer logged no intake pod uid" >&2
+    exit 1
+  fi
+  echo "dev-broker: intake App redelivery policy: POST is refused APP_TOKEN_REFUSED before upstream (this checkout's App-token rule)" >&2
+fi
 
 cat <<EOF
 
@@ -967,6 +1065,14 @@ dev-broker: ready.
   export DEV_BROKER_GITHUB_PROXIED_URL=$GITHUB_PROXIED_URL
   export DEV_BROKER_GITHUB_TLS_RECORDS_URL=$GITHUB_TLS_RECORDS_URL
   export DEV_BROKER_GITHUB_COMMIT=$GITHUB_COMMIT_SHA
+  export DEV_BROKER_GITHUB_APP_ID=$GITHUB_APP_ID
+  export DEV_BROKER_GITHUB_APP_SLUG=$GITHUB_APP_SLUG
+  export DEV_BROKER_GITHUB_CALLS_URL=$GITHUB_CALLS_URL
+  export DEV_BROKER_INTAKE_TOKEN_FILE=$INTAKE_TOKEN_FILE
+  export DEV_BROKER_INTAKE_POD_UID=$INTAKE_POD_UID
+  export DEV_BROKER_INTAKE_SERVICE=$INTAKE_SERVICE
+  export DEV_BROKER_INTAKE_READ_PROFILE=$INTAKE_READ_PROFILE
+  export DEV_BROKER_INTAKE_APP_PROFILE=$INTAKE_APP_PROFILE
   export DEV_BROKER_PROFILES_FILE=$PROFILES_FILE
   export DEV_BROKER_PROXY_URL=$PROXY_URL
   export PATH=$BIN_DIR:\$PATH
