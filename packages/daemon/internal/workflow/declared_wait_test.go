@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -11,8 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -65,6 +68,17 @@ func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.
 		t.Fatalf("declaration did not keep its stored run: %+v", result.Wait)
 	}
 	return *result.Wait
+}
+
+// inFactTx runs write in a transaction with the commit scope a fact's own has (store.Transact),
+// where every end of a wait runs in the daemon: the fact's settlement (WaitReconciler.SettleFact),
+// the send guard's transaction (internal/daemon's waitHolds) and a start's enqueue, each of which
+// logs the end at the commit (endRunWait).
+func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, tx pgx.Tx) error) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, write); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedSilence and applySilence drive the same stored run and sweep fact as the ordinary repair.
@@ -191,9 +205,9 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
 			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", silenceClock())
-			seedRecord(t, pool, func(tx pgx.Tx) error {
+			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
 				c := supervise.Claim{Token: run.Claim, Issue: silenceIssue, Role: claim.RoleTester, Session: "ses"}
-				id, holds, err := engine.WaitHoldsSend(t.Context(), tx, c, tc.delivery)
+				id, holds, err := engine.WaitHoldsSend(ctx, tx, c, tc.delivery)
 				if err != nil {
 					return err
 				}
@@ -201,7 +215,7 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 					t.Fatalf("send %s = %q, held %t, want %q held %t", tc.name, id, holds, run.Wait.ID, tc.holds)
 				}
 				if !holds {
-					return engine.EndWaitAtSend(t.Context(), tx, c, tc.delivery, id)
+					return engine.EndWaitAtSend(ctx, tx, c, tc.delivery, id)
 				}
 				return nil
 			})
@@ -223,8 +237,8 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
 			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", silenceClock())
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				ctx, records := t.Context(), record.NewStore()
+			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
 				issue, err := records.Issue(ctx, tx, silenceIssue)
 				if err != nil {
 					return err
@@ -313,13 +327,15 @@ func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) 
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
 			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", silenceClock())
-			seedRecord(t, pool, func(tx pgx.Tx) error {
+			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+				// A tester's start of its testing phase, as the daemon's starts of a phase worker
+				// name the phase they start (startOrOwe refuses one that names none).
 				start := record.SuperviseRequest{Op: "start", Tree: silenceIssue, Role: claim.RoleTester,
-					Generation: 1, Task: "the new task", ResumeTask: resume}
+					Generation: 1, Phase: phase.Testing, Task: "the new task", ResumeTask: resume}
 				if !resume {
 					start.Entry = silenceEntry + 1
 				}
-				return StartOrOwe(t.Context(), tx, record.NewStore(), silenceIssue, start, silenceClock())
+				return StartOrOwe(ctx, tx, record.NewStore(), silenceIssue, start, silenceClock())
 			})
 			kept := runWaitOf(t, pool, run.Ref)
 			if (kept.Wait.EndedAt == nil) != resume {
