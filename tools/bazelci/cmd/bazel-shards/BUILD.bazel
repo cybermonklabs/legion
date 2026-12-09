@@ -55,12 +55,7 @@ go_test(
     data = [
         ":bazel-shards",
         "//:.github/ci/configurations.json",  # keep
-        "//:.github/workflows/ci.yaml",
-        "//.github/actions/setup-bazel:collect-invocation.sh",
-        "//.github/scripts:ci-replacement-family.sh",
-        "//.github/scripts:gh-read.sh",
-        "//.github/scripts:shard-owed.sh",
-        "//.github/scripts:testdata/shard-owed/gh.py",
+        "//.github/scripts:reads_bazel_shards",
         "//packages/envoy/scripts:database-skips.sh",
         "//tools/bazelci:shard_run_fixtures",
     ],

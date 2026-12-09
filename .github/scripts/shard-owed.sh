@@ -32,6 +32,11 @@
 #                       testlogs/);
 #   RUN_OUTCOME         for `skips`: the outcome of the job's step "Run this entry's configuration
 #                       groups";
+#   GITHUB_EVENT_NAME   for `skips`: the run's event, passed to report-skips;
+#   DISPATCH_MODE, REQUESTED_JOB
+#                       for `skips` on workflow_dispatch: changes' normalized mode and job;
+#   REPLACES_RUN        for `skips` with staged $RUNNER_TEMP/family/sources: the run whose plan
+#                       is staged at $RUNNER_TEMP/replaced/shard-plan.json.
 #   AUDIT               not empty: the step's one `bazel run` adds --config=audit, as the run's
 #                       other Bazel invocations do;
 #   REPLACES_RUN        for `rows`: on a replacement of a shard unit, the run it replaces (changes'
@@ -45,9 +50,9 @@
 # shard entries, with the entry that holds it. Its item is its two row lists,
 # shard-<n>.selection.jsonl and shard-<n>.ran.jsonl (packages/dispatch/e2e/shard-reporter.ts),
 # in its entry's artifact browser-rows-<entry>-<attempt>, wherever the upload's layout put them.
-# `skips`: each arm64 entry of the plan's shard entries that holds a group of a counted
-# configuration, one of those `tools/bazelci/cmd/bazel-shards/report.go#skipSuites` counts, named
-# once below, so the same list decides the owed set and the item. Its item is its artifact
+# `skips`: each arm64 entry of the plan's shard entries that holds a group of a configuration
+# whose database_skips field in .github/ci/configurations.json is nonempty, as
+# `tools/bazelci/cmd/bazel-shards/report.go#skipSuites` reads it. Its item is its artifact
 # skip-count-<entry>-<attempt>. An entry that owes nothing, and an owed set that is empty (an
 # ordinary pull request holds the full lane back), print one line that says so and exit 0, with
 # no read of the run.
@@ -164,9 +169,6 @@ cd "$script_dir/../.."
 # .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads); its reads take GH_TOKEN alone.
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 
-# The configurations whose database skips report-skips counts
-# (`tools/bazelci/cmd/bazel-shards/report.go#skipSuites`).
-counted_configurations=(arm64-envoy arm64-race-4200)
 full_lane_label='^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$'
 # The waits before each read of the run's artifacts after the first, while that list does not hold
 # this job's own item and its absence would fail the step (the header's "Its own items first").
@@ -204,7 +206,21 @@ if [ "$mode" != skip-item ]; then
   fi
   attempt=$GITHUB_RUN_ATTEMPT
 fi
-[ "$mode" != skips ] || need RUN_OUTCOME
+if [ "$mode" = skips ]; then
+  need RUN_OUTCOME GITHUB_EVENT_NAME
+fi
+
+# Row comparisons do not read skip metadata. Both skip modes use the same declared members,
+# and a failed or empty read is missing input, never a run that owes no skip count.
+if [ "$mode" != rows ]; then
+  configurations=.github/ci/configurations.json
+  if ! counted=$(jq -er '.configurations[] | select((.database_skips // "") != "") | .name' "$configurations") ||
+    [ -z "$counted" ]; then
+    echo "::error::shard-owed.sh cannot read a nonempty counted-configuration set from $configurations"
+    exit 1
+  fi
+  mapfile -t counted_configurations <<<"$counted"
+fi
 
 is_counted() {
   local configuration
@@ -787,8 +803,21 @@ for entry in "${owed_entries[@]}"; do
   cp -R "${item_dir[$entry]}/." "$results/$placed/"
   echo "shard ($entry): ${item_name[$entry]}, placed as $placed"
 done
+# Match the native report step: a staged sources file carries the replaced plan and run, and
+# each line is one source. Dispatch context belongs only to a workflow_dispatch.
+report_family=()
+if [ -f "$RUNNER_TEMP/family/sources" ]; then
+  report_family=(--replaces-plan "$RUNNER_TEMP/replaced/shard-plan.json" --replaces-run "$REPLACES_RUN")
+  while read -r run; do report_family+=(--source "$run"); done < "$RUNNER_TEMP/family/sources"
+fi
+report_mode=()
+if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+  [ -z "${DISPATCH_MODE:-}" ] || report_mode+=(--dispatch-mode "$DISPATCH_MODE")
+  [ -z "${REQUESTED_JOB:-}" ] || report_mode+=(--requested-job "$REQUESTED_JOB")
+fi
 status=0
 bazel run --config=ci "${audit[@]}" //tools/bazelci/cmd/bazel-shards -- report-skips \
-  --plan "$plan" --configurations .github/ci/configurations.json --results "$results" ||
+  --plan "$plan" --configurations "$configurations" --workflow .github/workflows/ci.yaml \
+  --results "$results" --event-name "$GITHUB_EVENT_NAME" "${report_family[@]}" "${report_mode[@]}" ||
   status=$?
 finish skips-0000 "$status"

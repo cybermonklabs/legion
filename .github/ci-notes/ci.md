@@ -427,6 +427,13 @@ Each line a report prints names the report and its configuration, as `broker (ar
 Each report reads every shard entry that holds a group of its configuration: the plan splits a configuration's labels over the entries, and a package's `EXPECTED_SKIPS` lines must find their tests across all of them.
 The two reports stay apart, as the old ones were.
 
+The producer's `shard-owed.sh skip-item` and `skips` modes read their counted configurations from every nonempty `database_skips` field in that same metadata.
+A failed metadata read or a read with no counted member fails those modes; `rows` does not read skip metadata.
+The `skips` mode calls the reporter with the native step's plan, configuration and workflow inputs and the actual `GITHUB_EVENT_NAME`.
+On `workflow_dispatch` it forwards the normalized `DISPATCH_MODE` and `REQUESTED_JOB` when set.
+When `$RUNNER_TEMP/family/sources` exists, it forwards `$RUNNER_TEMP/replaced/shard-plan.json` as `--replaces-plan`, `REPLACES_RUN` as `--replaces-run` and each sources-file line as one `--source`, under the native step's same condition.
+The two skip producer modes are not yet wired into `ci.yaml`; the native `browser-report` step still owns the counts.
+
 Of each shard job, a report reads the newest attempt's artifact alone.
 With several matching artifacts, the download gives each a directory named `bazel-results-<job>-<attempt>`.
 With one matching artifact, the download extracts it into its path directly.

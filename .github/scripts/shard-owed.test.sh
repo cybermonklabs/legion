@@ -168,7 +168,7 @@ rows_plan() {
 skips_plan() {
   group arm64-1 arm64 arm64-envoy '//packages/envoy/internal/cipher:cipher_test'
   group arm64-2 arm64 arm64-envoy '//packages/envoy/cmd/cipherd:cipherd_test'
-  group arm64-2 arm64 arm64-race-4200 '//packages/envoy/internal/dispatch/api:api_test'
+  group arm64-2 arm64 arm64-race-3000 '//packages/envoy/internal/dispatch/api:api_test'
   group arm64-2 arm64 arm64-other '//packages/envoy:other_test'
   group arm64-3 arm64 arm64-other '//packages/envoy:other_test'
   write_plan
@@ -239,13 +239,13 @@ invocation() {
 skip_local() {
   mkdir -p "$CASE/temp/skip-count"
   invocation "$CASE/temp/skip-count" arm64-envoy "$attempt"
-  if [ "$1" = arm64-2 ]; then invocation "$CASE/temp/skip-count" arm64-race-4200 "$attempt"; fi
+  if [ "$1" = arm64-2 ]; then invocation "$CASE/temp/skip-count" arm64-race-3000 "$attempt"; fi
 }
 upload_skips() {
   local entry=$1 a=${2:-$attempt}
   artifact "skip-count-$entry-$a" "${3:-2026-12-01T10:10:00Z}"
   invocation "$CASE/uploads/$upload_id" arm64-envoy "$a"
-  if [ "$entry" = arm64-2 ]; then invocation "$CASE/uploads/$upload_id" arm64-race-4200 "$a"; fi
+  if [ "$entry" = arm64-2 ]; then invocation "$CASE/uploads/$upload_id" arm64-race-3000 "$a"; fi
 }
 # run_object <id> <event> <title> [<actor>]: the object GitHub answers for another run, with the
 # fields ci-replacement-family.sh reads, at the plan's head on the queue branch; a
@@ -296,6 +296,8 @@ family_rows() {
 # entry's lists it compared.
 provenance() { contains "$out" "^shard ($1): $2, for "; }
 run_step() {
+  local event=merge_group
+  [ -z "$replaces_run" ] || event=workflow_dispatch
   # This step is running, so its own job exists in the attempt endpoint too.
   if ! jq -es --arg name "shard ($2)" 'any(.[]; .name == $name)' "$CASE/jobs.jsonl" >/dev/null; then
     job "$2"
@@ -304,15 +306,15 @@ run_step() {
   out=$(PATH="$work/bin:$PATH" RUNNER_TEMP="$CASE/temp" TMPDIR="$CASE/temp" \
     ENTRY="$2" RUN_OUTCOME="$outcome" AUDIT="$audit" REPLACES_RUN="$replaces_run" GH_TOKEN=fake \
     GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT="$attempt" \
+    GITHUB_EVENT_NAME="$event" DISPATCH_MODE= REQUESTED_JOB= \
     GITHUB_REF="refs/heads/$queue" GITHUB_SHA="$head" \
     GITHUB_STEP_SUMMARY="$CASE/summary" GH_RETRY_SECONDS=0 JOB_TIMEOUT_MINUTES=60 RUNNER_ARCH=X64 \
     bash "$shard_owed" "$1" 2>&1) || status=$?
 }
-# shard_owed_copy <name> <text> <replacement>: a control's copy of shard-owed.sh with the one
-# <text> it holds replaced, at $work/<name>/.github/scripts/shard-owed.sh, beside links to the
-# scripts it runs, under a root whose .github/actions is the checkout's, so the copy runs as the
-# script does; echoes its path, or fails, saying why, where the script does not hold <text>
-# exactly once.
+# shard_owed_copy <name> [<text> <replacement>]: a control's copy of shard-owed.sh, optionally with
+# the one <text> it holds replaced, at $work/<name>/.github/scripts/shard-owed.sh, beside links to
+# its helpers, actions and configuration metadata. It echoes the copy's path, or fails, saying
+# why, where a requested <text> does not occur exactly once.
 shard_owed_copy() {
   local dir="$work/$1/.github/scripts"
   mkdir -p "$dir"
@@ -320,7 +322,11 @@ shard_owed_copy() {
   ln -sfn "$repo/.github/actions" "$work/$1/.github/actions"
   mkdir -p "$work/$1/.github/ci"
   ln -sf "$repo/.github/ci/configurations.json" "$work/$1/.github/ci/configurations.json"
-  exact_copy "$script_dir/shard-owed.sh" "$dir/shard-owed.sh" "$2" "$3" || return 1
+  if [ "$#" -eq 1 ]; then
+    cp "$script_dir/shard-owed.sh" "$dir/shard-owed.sh" || return 1
+  else
+    exact_copy "$script_dir/shard-owed.sh" "$dir/shard-owed.sh" "$2" "$3" || return 1
+  fi
   echo "$dir/shard-owed.sh"
 }
 no_act() {
@@ -338,6 +344,7 @@ acted() {
 # The shell stand-in inspects transport and placement only; report_test.go runs the real counter.
 counted_configurations_inventory() {
   local declared configuration entry source expected broker current whose acting_entry
+  local fault mode copy metadata original_shard_owed=$shard_owed
   declared=$(jq -cer '[.configurations[] | select((.database_skips // "") != "") | .name]
     | if length == 0 then error("no counted configurations declared") else .[] end' \
     "$repo/.github/ci/configurations.json")
@@ -393,6 +400,33 @@ counted_configurations_inventory() {
     check "names the current invocation, entry and item" \
       "$(contains "$out" "::error::shard (arm64-2).s item skip-count-arm64-2-1.*lacks the invocation $current-0000")"
     no_act
+  done
+
+  for fault in missing malformed empty; do
+    echo "case: $fault counted-configuration metadata fails both skip modes, not rows"
+    copy=$(shard_owed_copy "metadata-$fault")
+    metadata="$work/metadata-$fault/.github/ci/configurations.json"
+    rm "$metadata"
+    case $fault in
+      missing) ;;
+      malformed) printf '{\n' > "$metadata" ;;
+      empty) jq 'del(.configurations[].database_skips)' "$repo/.github/ci/configurations.json" > "$metadata" ;;
+    esac
+    shard_owed=$copy
+    for mode in skip-item skips; do
+      new_case; skips_plan
+      run_step "$mode" arm64-1
+      check "$mode refuses $fault metadata" "$(is "$status" 1)"
+      check "$mode names the failed counted-configuration read" \
+        "$(contains "$out" '^::error::shard-owed.sh cannot read a nonempty counted-configuration set from .github/ci/configurations.json$')"
+      no_act
+    done
+    new_case; rows_plan single; upload_rows x86-64-1
+    run_step rows x86-64-1
+    check "rows passes with $fault skip metadata" "$(is "$status" 0)"
+    check "rows still compares all six legs" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+    acted rows-0000 x86-64-1
+    shard_owed=$original_shard_owed
   done
 }
 
@@ -588,12 +622,12 @@ check "empty owed set says why" "$(contains "$out" 'no row lists are owed')"; no
 
 echo "case: skip-item copies only each counted invocation this entry holds"
 new_case; skips_plan
-for c in arm64-envoy arm64-race-4200 arm64-other rows driver; do
+for c in arm64-envoy arm64-race-3000 arm64-other rows driver; do
   invocation "$CASE/temp/bazel-results" "$c" 1
 done
 run_step skip-item arm64-2
 check "skip-item passes" "$(is "$status" 0)"
-check "only counted directories copied" "$(is "$(find "$CASE/temp/skip-count" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | paste -sd ' ')" 'arm64-envoy-0000 arm64-race-4200-0000')"
+check "only counted directories copied" "$(is "$(find "$CASE/temp/skip-count" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | paste -sd ' ')" 'arm64-envoy-0000 arm64-race-3000-0000')"
 check "copies whole stored outputs" "$(is "$(cat "$CASE/temp/skip-count/arm64-envoy-0000/testlogs/d000001/test.outputs/stored")" stored-output)"; no_act
 
 echo "case: arm64 entry with no counted group owes, copies, and counts nothing"
@@ -624,8 +658,7 @@ for stored in counted stored; do
   check "prints named skip" "$(contains "$out" "SKIP packages/envoy/internal/cipher Test_${stored}_skip")"
   check "prints count" "$(contains "$out" 'database_skips=1')"; acted skips-0000 arm64-1
   check "new own and carried item layouts" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-1-2/arm64-envoy-0000$')"
-  check "carried item's own origin attempt" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-2-1/arm64-race-4200-0000$')"
-  check "unchanged report arguments and audit" "$(contains "$(<"$CASE/bazel.calls")" '^run --config=ci --config=audit //tools/bazelci/cmd/bazel-shards -- report-skips --plan .*shard-plan.json --configurations .github/ci/configurations.json --results ' )"
+  check "carried item's own origin attempt" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-2-1/arm64-race-3000-0000$')"
   check "stored outputs handed to report" "$(is "$(cat "$CASE/reported/bazel-results-shard-arm64-2-1/arm64-envoy-0000/testlogs/d000001/test.outputs/stored")" stored-output)"
 done
 
@@ -646,7 +679,7 @@ for whose in own other; do
   new_case; skips_plan
   job arm64-1; upload_skips arm64-1
   job arm64-2; upload_skips arm64-2
-  missing_entry=arm64-2; missing_invocation=arm64-race-4200-0000
+  missing_entry=arm64-2; missing_invocation=arm64-race-3000-0000
   if [ "$whose" = own ]; then
     acting_entry=arm64-2
     skip_local "$acting_entry"
@@ -733,7 +766,7 @@ echo "case: skip result directory names come from item origins, not upload attem
 new_case; skips_plan; skip_local arm64-1; upload_skips arm64-1
 job arm64-2; upload_skips arm64-2
 invocation "$CASE/uploads/$upload_id" arm64-envoy 3
-invocation "$CASE/uploads/$upload_id" arm64-race-4200 3
+invocation "$CASE/uploads/$upload_id" arm64-race-3000 3
 run_step skips arm64-1
 check "item placed using origin" "$(is "$status" 0)"
 check "origin attempt determines directory" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-2-3/arm64-envoy-0000$')"

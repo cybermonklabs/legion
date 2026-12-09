@@ -2057,6 +2057,20 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+filegroup(
+    name = "reads_bazel_shards",
+    # The real-process skip report test keeps each producer input at its repository runfile path.
+    srcs = [
+        "ci-replacement-family.sh",
+        "gh-read.sh",
+        "shard-owed.sh",
+        "testdata/shard-owed/gh.py",
+        "//:.github/workflows/ci.yaml",
+        "//.github/actions/setup-bazel:collect-invocation.sh",
+    ],
+    visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
