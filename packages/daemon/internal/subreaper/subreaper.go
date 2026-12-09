@@ -5,9 +5,9 @@
 // set PR_SET_CHILD_SUBREAPER, must reap them, or each stays a zombie. A reap that takes any exited
 // child can also take the exit of a child an exec.Cmd still waits for: that Wait then fails with
 // `waitid: no child processes`, or under gVisor at times `wait: no child processes` or `waitid: no
-// such process`, and the caller loses the child's status. The pod's launcher, its container's
-// PID 1, lost two of its own commands' exits that way before its pidGuard
-// (internal/launcher/process.go). So a Guard records the pid of every child the process starts
+// such process`, and the caller loses the child's status. PID 1 in a pod container can lose an
+// exit its own exec.Cmd waits for without a guard (internal/launcher/process.go). So a Guard
+// records the pid of every child the process starts
 // and waits for itself, under the lock each pass of its reaper holds for the whole pass, and the
 // reaper (Serve) reaps every other exited child.
 //

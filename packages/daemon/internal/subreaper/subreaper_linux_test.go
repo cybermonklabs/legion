@@ -104,10 +104,10 @@ func helperBoundOf(value string) (time.Duration, error) {
 }
 
 // recordDelay stops the reaper between its Wait4, which makes an orphan absent from /proc, and
-// helperRun.record, which records the pid the pass reaped. It makes the order in the flaky
-// together and orphan cases certain: an orphan can be gone before the test has seen the callback's
-// record. done is idempotent (sync.Once), and runHelper calls it before it stops the reaper, so a
-// helper that returns an error while the reaper is parked in record never leaves it stuck.
+// helperRun.record, which records the pid the pass reaped. It makes the callback order in the
+// together and orphan cases certain: an orphan can be gone before the test has seen the
+// callback's record. done is idempotent (sync.Once), and runHelper calls it before it stops the
+// reaper, so a helper that returns an error while the reaper is parked in record never leaves it stuck.
 type recordDelay struct {
 	entered chan struct{}
 	release chan struct{}
@@ -257,12 +257,11 @@ func (h *helperRun) guarded(script string) (first string, pid int, waited error)
 // loop is orphaned while it still runs, and reports whose child the loop became and, once it ends,
 // whether it was reaped (gone from /proc) and by how many of the reaper's passes. The loop runs
 // until the helper has read its parent and written its release file, or until the helper is gone,
-// so that read never meets an orphan that has ended and been reaped already: a sleep of a fixed
-// second ended before the read whenever the machine held the helper back longer.
+// so that read never meets an orphan that has already ended and been reaped.
 //
 // delayed, the forced control, holds the reaper after Wait4 made the orphan absent from /proc and
-// before record runs, so a count read right after awaitGone would read 0: the same callback order
-// that made the together case flake. awaitReaps below waits for the record instead.
+// before record runs, so a count read right after awaitGone would read 0. awaitReaps below waits
+// for the record instead.
 func (h *helperRun) orphan(subreaper bool, delay *recordDelay) error {
 	h.delay = delay
 	if subreaper {
@@ -597,7 +596,7 @@ func runCase(t *testing.T, name string) (map[string]string, string) {
 		t.Fatal(err)
 	}
 	helper := exec.CommandContext(testwait.Context(t), self, "-test.run=^$")
-	helper.Env = append(os.Environ(), helperEnv+"="+name, helperBoundEnv+"="+testwait.Remaining(t).String())
+	helper.Env = append(os.Environ(), helperEnv+"="+name, helperBoundEnv+"="+(testwait.Remaining(t)/2).String())
 	out, err := helper.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the %s helper: %v\n%s", name, err, out)
@@ -641,8 +640,8 @@ func TestAnOrphanComesToTheGuardsProcessAndIsReapedThere(t *testing.T) {
 // A guarded child and the orphan it leaves behind end at the same moment, twenty times over: each
 // time the guarded child's own wait reads its exit 5, the reaper never reaps the guarded child, and
 // it reaps the orphan exactly once. The delayed record control stops the reaper after Wait4 made
-// the orphan absent from /proc and before the callback records it, which forces the order that
-// flaked in CI. The test must wait for that record, rather than treating disappearance from /proc
+// the orphan absent from /proc and before the callback records it, forcing that callback order.
+// The test must wait for that record, rather than treating disappearance from /proc
 // as proof that it has happened.
 func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
 	for _, helper := range []string{"together", "together-delayed-record"} {
@@ -673,7 +672,7 @@ func TestAHelperErrorWithTheReaperParkedReachesTheTest(t *testing.T) {
 	}
 	ctx := testwait.Context(t)
 	helper := exec.CommandContext(ctx, self, "-test.run=^$")
-	helper.Env = append(os.Environ(), helperEnv+"=together-delayed-error", helperBoundEnv+"="+testwait.Remaining(t).String())
+	helper.Env = append(os.Environ(), helperEnv+"=together-delayed-error", helperBoundEnv+"="+(testwait.Remaining(t)/2).String())
 	out, err := helper.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("the helper did not exit on its own before the test binary's deadline less its margin, so h.stop hung on the parked reaper: %v\n%s", err, out)
