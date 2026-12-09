@@ -1190,12 +1190,18 @@ test("Add skips checkVisibility when mutations stay inside Details' history @pho
       const labelsBtn = document.querySelector<HTMLElement>(
         'button[aria-label^="Add a label to "]'
       );
-      if (!(historyEl instanceof HTMLElement) || !(heading instanceof HTMLElement) || labelsBtn === null) {
+      if (
+        !(historyEl instanceof HTMLElement) ||
+        !(heading instanceof HTMLElement) ||
+        labelsBtn === null
+      ) {
         throw new Error("Expected history heading and Labels control in Details");
       }
       const orig = Element.prototype.checkVisibility;
       let calls = 0;
-      Element.prototype.checkVisibility = function checkVisibilitySpy(options?: CheckVisibilityOptions) {
+      Element.prototype.checkVisibility = function checkVisibilitySpy(
+        options?: CheckVisibilityOptions
+      ) {
         calls += 1;
         return orig.call(this, options);
       };
@@ -1224,7 +1230,10 @@ test("Add skips checkVisibility when mutations stay inside Details' history @pho
       }
     });
     expect(result.historyCalls, "history mutation triggered checkVisibility").toBe(0);
-    expect(result.outsideCalls, "outside control mutation did not trigger checkVisibility").toBeGreaterThan(0);
+    expect(
+      result.outsideCalls,
+      "outside control mutation did not trigger checkVisibility"
+    ).toBeGreaterThan(0);
   });
 });
 
