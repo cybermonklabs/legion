@@ -42,6 +42,7 @@ import {
 import { recordClipboard } from "./clipboard";
 import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
+import { inboxCountBadge, inboxCountText } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { byDeadline, listFrames } from "./list-views";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
@@ -443,6 +444,8 @@ test("a message to an agent no store knows any more is queued for it, and its ca
   }
 });
 
+// SLOW(>=2s): two seeded exchanges, one page load, the fold opened, a Clear the server keeps,
+// Show anyway and Hide again, a reload, and two full-page screenshots.
 test("Agents shows the newest exchange, folds the older ones, and lets the viewer clear the conversation", async ({
   browser,
 }, testInfo) => {
@@ -542,6 +545,8 @@ test("Agents shows the newest exchange, folds the older ones, and lets the viewe
   }
 });
 
+// SLOW(>=2s): a seed, one page load, an opened card and a reply the row waits for on the live
+// socket.
 test("a session's untargeted reply lands in the open conversation", async ({ browser }) => {
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
@@ -621,6 +626,8 @@ test("a reconnect picks up a Clear made from another device", async ({ browser }
 
 // The server's times carry microseconds. Opening a row marks read through the newest reply, so of
 // two replies written in one millisecond it names the newer, or that one would stay unread.
+// SLOW(>=2s): seeded messages with two replies in one millisecond, one page load, and the row
+// opened.
 test("opening a row marks read the newer of two replies written in one millisecond", async ({
   browser,
 }) => {
@@ -706,6 +713,8 @@ test("opening a row marks read the newer of two replies written in one milliseco
 // INFRA-5200: the compact top bar's counts are one group - Peek, the Inbox and the new replies -
 // that moves under the title whole when it does not fit beside it, never one count alone; the
 // replies count is still the link that opens the Agents page. Two replies make the count.
+// SLOW(>=2s): two asks with replies seeded, the Settings page loaded on a phone, the counts
+// measured, and New replies followed to the Agents page.
 test("on a phone the top bar keeps its counts on one line, and New replies opens the Agents page @phone @phone-only", async ({
   browser,
 }) => {
@@ -777,6 +786,8 @@ test("a role with no break in it ends in an ellipsis inside its pill and stays i
   }
 });
 
+// SLOW(>=2s): four sessions selected and cleared through the header, under no filter and under
+// the role filter, by pointer and again by Space.
 test("the header checkbox selects and clears only the rows the filters match, by pointer and by Space", async ({
   browser,
 }) => {
@@ -932,6 +943,8 @@ async function headerAcrossATick(
   }
 }
 
+// SLOW(>=2s): three sessions with Dispatch activity, one page load at 1024 px, pins, and the
+// header measured as a row is ticked.
 test("at 1024 px ticking a row moves no row: the select-all header keeps its height as Clear selection appears", async ({
   browser,
 }) => {
@@ -1010,6 +1023,8 @@ test("select-all ticks the rows in the order the page shows them, not the order 
   }
 });
 
+// SLOW(>=2s): one page load on a phone, and the header checkbox clicked three times as the
+// composer opens and closes, measured each time.
 test("the header checkbox stays under the pointer on a phone when its click opens the composer", async ({
   browser,
 }) => {
@@ -1228,6 +1243,8 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
   }
 });
 
+// SLOW(>=2s): forty sessions selected, and the composer measured at each narrow or short size
+// with its message filled until it is stable.
 test("a narrow or short screen gets the compact composer, filled within 45% of its height", async ({
   browser,
 }) => {
@@ -1275,6 +1292,8 @@ test("a narrow or short screen gets the compact composer, filled within 45% of i
 // its computed style, not the composer by name: with a refused send's row present, which the rows
 // above never have, a strip inside that box would count against the 45%. A `display: contents`
 // element generates no box, so it sticks nothing.
+// SLOW(>=2s): forty sessions, a refused send, and the sticky block measured at each narrow or
+// short size with the message filled.
 test("on a narrow or short screen a refused send's row stays out of the sticky block, which holds 45% with the message filled", async ({
   browser,
 }) => {
@@ -1400,6 +1419,8 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   };
 }
 
+// SLOW(>=2s): forty recipients rendered for real on a touch phone, and the notice measured and
+// scrolled to its last name.
 test("with half the recipients unable to take the mode, the compact composer keeps its budget, and the last exclusion and its reason can be read on a phone, in the notice and on its own chip", async ({
   browser,
 }) => {
@@ -1491,6 +1512,8 @@ test("with half the recipients unable to take the mode, the compact composer kee
 // title runs past seventy characters ("Legion architect · INFRA-5201 · …"), where every other
 // budget row names its sessions `Planner NN`. That chip, here an excluded one that carries its
 // reason too, stays one line, so the composer keeps its budget at every compact size.
+// SLOW(>=2s): forty recipients rendered for real on a touch phone, one with a seventy-character
+// title, and the closed composer measured.
 test("on a phone the closed composer keeps its budget and its one chip one line when the first chosen agent's title is seventy characters", async ({
   browser,
 }) => {
@@ -1515,6 +1538,7 @@ test("on a phone the closed composer keeps its budget and its one chip one line 
 });
 
 test.describe("the composer's notices share one slot, highest first, within budget on compact screens", () => {
+  // SLOW(>=2s): 120 recipient chips rendered for real, and the limit's notice read.
   test("the limit alone: 120 recipients", async ({ browser }) => {
     const alice = await asUser(browser, "alice");
     try {
@@ -1529,6 +1553,8 @@ test.describe("the composer's notices share one slot, highest first, within budg
     }
   });
 
+  // SLOW(>=2s): 120 recipient chips rendered for real, all of them shown, and each excluded
+  // chip's reason read.
   test("the limit over exclusions: 120 selected, 110 recipients, each excluded chip still names its reason", async ({
     browser,
   }) => {
@@ -1582,6 +1608,8 @@ test.describe("the composer's notices share one slot, highest first, within budg
   });
 });
 
+// SLOW(>=2s): a draft typed, the selection cleared and picked again, and a send the server
+// refuses given back.
 test("a typed broadcast survives clearing the selection and picking again, and a refused send gives it back", async ({
   browser,
 }) => {
@@ -1662,6 +1690,8 @@ test("a typed broadcast survives clearing the selection and picking again, and a
   }
 });
 
+// SLOW(>=2s): two sends through a held route, the second waiting on the first's answer, each in
+// its own row.
 test("a second broadcast pressed while the first is on the wire waits its turn, and each send keeps its own row", async ({
   browser,
 }) => {
@@ -1749,6 +1779,7 @@ test("a second broadcast pressed while the first is on the wire waits its turn, 
 });
 
 // @pr: A write the server refuses: the refused broadcast keeps its row after a later send lands, and Retry sends exactly what was refused.
+// SLOW(>=2s): a refused send, a later send that succeeds, and Retry of the refused one.
 test("a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was @pr", async ({
   browser,
 }) => {
@@ -1817,6 +1848,7 @@ test("a send the server refuses keeps its row after a later send succeeds, and R
   }
 });
 
+// SLOW(>=2s): two sends the server refuses, and a double click on one Retry paced as a person's.
 test("a human-paced double click on one Retry sends that message once, and never the refused row beside it", async ({
   browser,
 }) => {
@@ -1882,6 +1914,8 @@ test("a human-paced double click on one Retry sends that message once, and never
   }
 });
 
+// SLOW(>=2s): 101 sessions selected, a send that must not reach the server pressed and waited
+// out for the absence margin, and a chip removed.
 test("a selection over the broadcast limit says so and never asks the server", async ({
   browser,
 }) => {
@@ -1936,6 +1970,8 @@ function builder(id: string, capabilities: string[]): FakeSession {
   };
 }
 
+// SLOW(>=2s): two sessions selected, focus walked to Send by Tab, a dead Send pressed by pointer
+// and by Enter, and the absence margin waited out.
 test("a mode no selected agent advertises leaves Send dead, and Send says so and names the mode that would reach them", async ({
   browser,
 }) => {
@@ -2135,6 +2171,8 @@ test("the Agents page loads through one dropped live socket", async ({ browser }
 // their own under the name, because on one line a 390 px row squeezed the name button to a
 // sliver the live link beside it took the press from, and left the directory unpainted. At
 // neither width is the row taller than the one the page drew before this change.
+// SLOW(>=2s): three sessions with Dispatch activity, one page load, and each row's name and
+// directory measured, with each name pressed open.
 test("an agent row is one line at 1440, and at 390 puts the age and the whole path under the name @phone", async ({
   browser,
 }, testInfo) => {
@@ -2289,6 +2327,8 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
   }
 });
 
+// SLOW(>=2s): two sessions with Dispatch activity, one page load, and the directory measured
+// beside the longest name.
 test("an agent row's directory is still shown beside the longest name in use, so its path stays one hover away", async ({
   browser,
 }) => {
@@ -2351,6 +2391,8 @@ test("an agent row's directory is still shown beside the longest name in use, so
   }
 });
 
+// SLOW(>=2s): two sessions with Dispatch activity, one page load at a phone's width, and both
+// filters measured, opened and picked.
 test("the Agents filters fit a phone beside a 59-character machine name, and the Machine dropdown holds the whole name @phone", async ({
   browser,
 }) => {
@@ -2446,10 +2488,12 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
 });
 
 // @pr: The first roster is selectable only in its answered groups, so a grouping read cannot move a row through a click.
+// SLOW(>=2s): three page loads, two holding a session-count answer until the roster has painted
+// (one behind a 500 and the 500 ms its retry waits), and two returns to the page in one tab.
 test("Agents first draw waits for grouping and keeps the first tick after it answers @pr", async ({
   browser,
 }) => {
-  await seedAgents();
+  const issueKey = await seedAgents();
   const context = await asUser(browser, "alice");
   const holds: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   try {
@@ -2463,7 +2507,11 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
         ) {
           Reflect.set(window, "__agentsLoadingAt", performance.now());
         }
-        for (const row of document.querySelectorAll<HTMLElement>("[data-agent-row]")) {
+        const rows = document.querySelectorAll<HTMLElement>("[data-agent-row]");
+        if (!Reflect.has(window, "__agentsRowsAt") && rows.length > 0) {
+          Reflect.set(window, "__agentsRowsAt", performance.now());
+        }
+        for (const row of rows) {
           history.add(`${row.dataset.agentRow}:${row.dataset.agentSection}`);
         }
       };
@@ -2570,6 +2618,155 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
         await page.close();
       });
     }
+    // A return to the page in the same tab finds the counts in the cache, while the roster's
+    // view, let go with the page, is subscribed again and answers with a frame of its own. While
+    // the counts are fresh, the return does not ask them again, and the rows draw as soon as the
+    // roster's frame lands. Once an ask event has marked them stale, the return asks them again,
+    // and that answer holds the rows as a first answer does: the cached one would draw a row in
+    // a group the new one moves it out of.
+    await test.step("the page is opened again in the tab, its counts fresh and then stale", async () => {
+      const freshHeld = Promise.withResolvers<void>();
+      const staleHeld = Promise.withResolvers<void>();
+      holds.push(freshHeld, staleHeld);
+      let countReads = 0;
+      let heldReads = 0;
+      // A count read sent while this is set waits on it, so a hold for that read shows.
+      let holding: Promise<void> | undefined;
+      const page = await context.newPage();
+      const frames = listFrames(page);
+      await page.route("**/api/v1/me/asks/by-session", async (route) => {
+        countReads += 1;
+        const hold = holding;
+        if (hold !== undefined) {
+          heldReads += 1;
+          await hold;
+        }
+        await route.continue();
+      });
+      const navigation = page.getByRole("navigation", { exact: true, name: "Navigation" });
+      // Leaves for Settings and waits until Settings has replaced the Agents page, so that the
+      // return mounts the page again: a return made as soon as the address changed did not.
+      const leave = async () => {
+        await navigation.getByRole("link", { exact: true, name: "Settings" }).click();
+        await expect(page).toHaveURL(/\/settings$/);
+        await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+        await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toHaveCount(0);
+      };
+      // The roster's frames: its first answer on a load is a snapshot, and its answer to a return,
+      // which resumes the view from the body the tab still holds, is a delta.
+      const rosterFrames = () =>
+        frames
+          .of("agents")
+          .filter(
+            ({ frame, view }) =>
+              (frame.type === "snapshot" || frame.type === "delta") &&
+              "all" in view &&
+              view.all === true &&
+              view.seen === true
+          ).length;
+      // Comes back to the page and waits for the roster's answer to reach it.
+      const comeBack = async () => {
+        await page.evaluate(() => {
+          Reflect.deleteProperty(window, "__agentsLoadingAt");
+          Reflect.deleteProperty(window, "__agentsRowsAt");
+          (Reflect.get(window, "__agentsGroupingHistory") as Set<string>).clear();
+        });
+        const before = rosterFrames();
+        await navigation.getByRole("link", { name: /^Agents(?: |$)/ }).click();
+        await expect(page).toHaveURL(/\/agents$/);
+        await expect
+          .poll(rosterFrames, "the roster's view answers the return with a frame")
+          .toBeGreaterThan(before);
+      };
+      const drawnGroups = () =>
+        page.evaluate(() =>
+          [...(Reflect.get(window, "__agentsGroupingHistory") as Set<string>)].sort()
+        );
+      const times = () =>
+        page.evaluate(() => ({
+          loadingAt: Reflect.get(window, "__agentsLoadingAt") as number | undefined,
+          now: performance.now(),
+          rowsAt: Reflect.get(window, "__agentsRowsAt") as number | undefined,
+        }));
+      await page.goto("/agents");
+      await expect(agentRow(page, sessionIds.planner)).toHaveAttribute(
+        "data-agent-section",
+        "needs-you"
+      );
+      await expect(agentRow(page, sessionIds.reviewer)).toHaveAttribute(
+        "data-agent-section",
+        "active"
+      );
+      expect(countReads, "the first visit reads the counts once").toBe(1);
+
+      // Fresh: the counts answered moments ago, and no event has moved them since. A count read
+      // the return sent would be held here, and a hold for it would keep the rows back until the
+      // page's 2 s limit.
+      await leave();
+      holding = freshHeld.promise;
+      await comeBack();
+      await expect(shownAgentRows(page)).toHaveCount(2);
+      const fresh = await times();
+      expect(fresh.loadingAt, "the return drew its loading state for the roster").toBeDefined();
+      expect(
+        (fresh.rowsAt ?? fresh.now) - (fresh.loadingAt ?? 0),
+        "a return with fresh counts held its rows for them"
+      ).toBeLessThan(1_900);
+      expect(countReads, "a return with fresh counts asks them again").toBe(1);
+      expect(await drawnGroups(), "a return with fresh counts drew a row out of its group").toEqual(
+        [`${sessionIds.planner}:needs-you`, `${sessionIds.reviewer}:active`].sort()
+      );
+      holding = undefined;
+      freshHeld.resolve();
+
+      // Stale: an ask by the Reviewer puts it in Needs you. Its event marks the cached counts
+      // stale while the page is away. The sidebar's Inbox count, which the same event refreshes
+      // under the same key, shows the event has reached the tab.
+      await leave();
+      const waiting = Number(
+        /\d+/.exec((await inboxCountBadge(page).textContent()) ?? "")?.[0] ?? 0
+      );
+      await createAsk(
+        issueKey,
+        { question: "Which reviewer?" },
+        { actor: { id: sessionIds.reviewer, kind: "session" }, as: "agent" }
+      );
+      await expect(inboxCountBadge(page)).toHaveText(inboxCountText(waiting + 1));
+      holding = staleHeld.promise;
+      await comeBack();
+      await expect.poll(() => heldReads, "the return asks the stale counts again").toBe(1);
+      // The roster has reached the page again. Let the browser paint it if the page permits it,
+      // while the counts' new answer remains held.
+      await page.evaluate(() => {
+        const painted = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
+        return painted.promise;
+      });
+      expect
+        .soft(await shownAgentRows(page).count(), "rows drawn from stale cached counts")
+        .toBe(0);
+      const stale = await times();
+      expect(stale.loadingAt, "the return drew its loading state").toBeDefined();
+      expect(
+        stale.now - (stale.loadingAt ?? stale.now),
+        "the rows were counted inside the 2 s the page holds an unanswered grouping read"
+      ).toBeLessThan(1_900);
+      const answered = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/v1/me/asks/by-session"
+      );
+      holding = undefined;
+      staleHeld.resolve();
+      expect((await answered).status()).toBe(200);
+      await expect(agentRow(page, sessionIds.reviewer)).toHaveAttribute(
+        "data-agent-section",
+        "needs-you"
+      );
+      expect(
+        await drawnGroups(),
+        "each row's first draw on the return must name the group the new answer gives it"
+      ).toEqual([`${sessionIds.planner}:needs-you`, `${sessionIds.reviewer}:needs-you`].sort());
+      await page.close();
+    });
   } finally {
     for (const held of holds) held.resolve();
     await context.close();
@@ -2578,6 +2775,8 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
 });
 
 // @pr: A failed grouping count read must not turn the Agents list into a permanent loading screen.
+// SLOW(>=2s): two page loads, one through a count read's retries and one held past the page's
+// 2 s grouping hold, which the row asserts it waited out.
 test("Agents first draw still lists sessions when the grouping count read fails @pr", async ({
   browser,
 }) => {
