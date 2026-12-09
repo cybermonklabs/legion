@@ -695,11 +695,13 @@ const actorWriteLostEditParagraph = "A passage the sweep reads."
 // actorWriteLostEdit is site's route's real 409 EDIT_LOST_TO_CONCURRENT_CHANGE, whose participants
 // are the document's connected actors (docs/lostedit.go, lostWriteParticipants): T among them,
 // connected through a writable document socket its broker token opens. On a fresh document the
-// login's own write, with no actor in its body, so that its writer is the login's person and never
-// T, replaces the text of a paragraph, or accepts a suggestion anchored in it. The write is held
-// after its first append (docs.PauseAfterFirstAppend), holding the document's advisory lock, while
-// T's socket removes that paragraph; once the room holds T's change the write goes on, finds its
-// text gone from the room, and is refused, naming T.
+// login's own write replaces the text of a paragraph, or accepts a suggestion anchored in it. Its
+// writer is never T, whom lostWriteParticipants would leave out as the writer: an edit's bearer
+// caller names a session, so the edit names U, whom both readers see; the accept, which takes the
+// person scope, names none and is the login's person. The write is held after its first append
+// (docs.PauseAfterFirstAppend), holding the document's advisory lock, while T's socket removes that
+// paragraph; once the room holds T's change the write goes on, finds its text gone from the room,
+// and is refused, naming T.
 //
 // The room holds T's change once it answers a request for its document, sent on T's socket after
 // the change, with a state holding everything T's copy holds (syncedPeer.barrier). The held write's
@@ -750,7 +752,10 @@ func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site se
 	w.expectActorAt(t, "$.participants[].act", stored["act"])
 
 	target := actorWritePath(t, site, actorWriteDocumentValues(w, site, document))
-	body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": actorWriteLostEditParagraph, "with": "A passage the sweep reads, edited."}}}
+	body := map[string]any{
+		"ops":   []map[string]any{{"op": "replace", "find": actorWriteLostEditParagraph, "with": "A passage the sweep reads, edited."}},
+		"actor": claimActorBody(sightSeen, sightSeenTitle),
+	}
 	if strings.HasSuffix(site.route, "/comments/{id}/state") {
 		suggestion := idOf(t, "T's fresh suggestion in the paragraph", actorWriteSeedT(t, w, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments", map[string]any{
 			"body": "Say it plainer.", "anchor": map[string]any{"artifact": room, "quote": "A passage"}, "suggestion": map[string]any{"replace_with": "A paragraph"},
