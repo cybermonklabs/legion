@@ -281,6 +281,7 @@ go_test(
         "plan_ratings_test.go",
         "plan_second_group_test.go",
         "plan_step_names_test.go",
+        "production_close_read_test.go",
         "production_wait_test.go",
         "publish_wait_test.go",
         "pull_request_missing_test.go",
