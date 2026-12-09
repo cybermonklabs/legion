@@ -582,7 +582,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			name: "17 L1 unconfirmed no send with Reported retired as served TimerTurn disarmed budgets zero",
 			run: func(t *testing.T) {
 				// Also verify that a report + close (one row with Reported true and one without)
-				// ends in the same state in either order (D5).
+				// ends in the same state in either order.
 				for _, order := range []struct {
 					name  string
 					calls []bool
