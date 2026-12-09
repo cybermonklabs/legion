@@ -95,9 +95,7 @@ def read_repository_text(path: Path) -> str:
 
 
 def load_repository_yaml(path: Path):
-    """Parse a repository YAML file, retaining its path if the parser refuses it. A mapping that
-    holds one key twice is refused (UniqueKeyLoader), as js-yaml and GitHub's workflow parser
-    refuse it, rather than read as its last copy."""
+    """Parse repository YAML with UniqueKeyLoader, retaining its path if the loader refuses it."""
     try:
         return yaml.load(read_repository_text(path), Loader=UniqueKeyLoader)
     except RepositoryInputError:
@@ -2630,7 +2628,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 
 
 # ------------------------------------------------- what check-workflow-files.sh runs
-def check(documents: dict | None = None) -> tuple:
+def check(documents: dict | None = None, reported_inputs: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
     report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
     ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
@@ -2639,7 +2637,10 @@ def check(documents: dict | None = None) -> tuple:
     and every rule here passes over a tree that holds one: what it would read of that file is
     unknown, and a second refusal of the same fault would say nothing more. When `documents` is
     given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
-    reuse those already-parsed mappings instead of re-reading and re-parsing every workflow."""
+    reuse those already-parsed mappings instead of re-reading and re-parsing every workflow.
+    `reported_inputs` names action files whose read or syntax errors rule 11 already reported.
+    An action loader refusal preserves collected problems and adds its own annotation unless
+    that input's error was already reported."""
     global _PRELOADED_WORKFLOWS
     problems: list = []
     report: list = []
@@ -2657,9 +2658,10 @@ def check(documents: dict | None = None) -> tuple:
         report += check_report_steps(workflows, problems)
         check_ci_results_workflow(problems)
     except RepositoryInputError as refusal:
-        if refusal.path.startswith(f"{WORKFLOW_DIR}/") or refusal.path.startswith(f"{ACTIONS_DIR}/"):
+        if refusal.path.startswith(f"{WORKFLOW_DIR}/"):
             return [], report
-        return [refusal.annotation()], report
+        if refusal.path not in (reported_inputs or ()):
+            problems.append(refusal.annotation())
     finally:
         _PRELOADED_WORKFLOWS = previous
     return list(dict.fromkeys(problems)), report
