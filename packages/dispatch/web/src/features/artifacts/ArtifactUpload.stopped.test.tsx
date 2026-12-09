@@ -587,8 +587,9 @@ test("a draft's Retry after a stopped upload sends that press's base under its k
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
+    // The base is read and the file is kept before the first attempt goes out and starts its
+    // deadline, so the clock moves only once that attempt is out.
     await untilAttempted(uploadArtifact, 1);
-    // The base is read and the file is kept before the first attempt starts its deadline.
     await tick(1_000);
     await stopTheLateWrite(view.queryClient);
     const stopped = uploadArtifact.mock.calls.length;
@@ -669,8 +670,9 @@ test("a draft's upload the reader stopped says Retry makes it again, not that it
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
+    // The base is read and the file is kept before the first attempt goes out and starts its
+    // deadline, so the clock moves only once that attempt is out.
     await untilAttempted(uploadArtifact, 1);
-    // The base is read and the file is kept before the first attempt starts its deadline.
     await tick(1_000);
     await stopTheLateWrite(view.queryClient);
 
@@ -715,8 +717,9 @@ test("a draft's Retry with two presses stopped sends the file whose refusal it s
     // their text as well as in their files.
     const chart = new File(["bytes"], "chart.png", { type: "image/png" });
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes, chart] } });
+    // Each file is kept and attempted on its own, and each attempt starts its own deadline, so
+    // the clock moves only once both attempts are out.
     await untilAttempted(uploadArtifact, 2);
-    // The writes start independently; each deadline starts after that file is kept and attempted.
     await tick(1_000);
     await tick(SEND_DEADLINE_MS + 1_000);
     await tick(SEND_DEADLINE_MS + 1_000);
@@ -789,8 +792,8 @@ test("a draft's Retry after Dispatch's refusal sends that file and leaves the st
     // user-event's paste carries text, never the files this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes, chart] } });
     await untilAttempted(uploadArtifact, 2);
-    // Each file is kept before its press goes out, so the second press's refusal reaches the
-    // field a few turns after the paste.
+    // Both files are kept and both presses are out, so this waits only for chart.png's refused
+    // attempt to settle and its refusal to reach the field.
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(tooLarge.message));
     // The write still out is notes.md's, so stopping it leaves the hook holding that press while
     // the refusal the field shows stays chart.png's.
