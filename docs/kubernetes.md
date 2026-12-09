@@ -1115,7 +1115,7 @@ If a required download still fails after its retries, the build fails.
 Never build it on a workstation — no `docker build`, `docker buildx`, or `docker compose build`:
 an unrelated buildx job took the devbox host to load 646 on 2026-09-12 and the Legion daemon with it (the CI runner is not a workstation).
 Iterate on a branch by dispatching the build there (trigger 3, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
-check the Dockerfile and workflow statically (`hadolint`, and `mise run check:actionlint`, which runs the actionlint and the ShellCheck that CI's lint job runs, at the severity it runs them, after the preparation in the root `README.md`) and run `bun test` for the TypeScript.
+check the Dockerfile and workflow statically (`hadolint`, and actionlint with the command in `.github/ci-notes/README.md`, which runs the actionlint, the shellcheck and the severity that CI runs) and run `bun test` for the TypeScript.
 A branch's dispatch pushes the `sha-` tag of the branch's head, and its attestation names the branch, so the verify command above refuses it:
 pin a deployment only to a digest a run on `main` built.
 Pulling and running the published image locally is fine.

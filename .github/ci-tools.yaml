@@ -30,14 +30,14 @@
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
 # install action picks one of the two from `uname -m`. The bun rows name their builds the way
 # Bun's own assets do, and answer to .bun-version each.
-# .github/scripts/check-ci-tools.sh holds each row to this file's shape and the older pins above;
-# check:tool-pins in mise.toml holds the eight mise-backed tool rows to their pins, URLs and checksums.
-# .github/scripts/mirror-ci-tools.sh fills each ghcr-mirror copy from the ci-images job.
+# .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
+# shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
+# `.github/workflows/ci.yaml#ci-images` job, the one copy path this repository has.
 #
 # Raising a tool is one commit: the row, its `-aarch64` row where it has one, and the pin they
 # answer to move together.
 # A row that disagrees with its pin installs one version and verifies another, and that is the
-# hole those checks close, so the tree never holds that state.
+# hole .github/scripts/check-ci-tools.sh exists to close, so the tree never holds that state.
 #
 # Raising Bun is the one raise that takes two commits, and the three bun rows below move in the
 # second one, with .bun-version. That raise takes two because it moves a container image as
@@ -62,11 +62,6 @@
 # crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
-# golangci-lint, ShellCheck, actionlint and Conftest take a copy too, of the release tarball mise.lock pins: the lint
-# job is needed for every merge, and both addresses mise.lock holds for that tarball, its `url`
-# and its `url_api`, are GitHub's, one of them the API whose budget no install may spend
-# (on 2026-11-21 mise's API requests spent the run token's shared hourly budget, which
-# packages/daemon/docker/worker.Dockerfile records above ARG OMP_SHA256).
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -102,26 +97,14 @@
 # host, and a copy needs none: .github/actions/setup-bazel fetches Bazel through the helper and
 # hands bazelisk the verified binary, so bazelisk downloads nothing on a runner.
 #
-# WHY THE BUN, jj AND mise ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE, AND WHY THE
-# golangci-lint, shellcheck, actionlint AND conftest ROWS PIN THE ARCHIVE.
+# WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all,
-# and mise, which .github/actions/install-jj installs jj with, verifies nothing of the jj binary
-# it builds or downloads.
+# and .github/actions/install-jj verifies the mise archive and nothing of the jj binary mise then
+# builds or downloads.
 # A GitHub zip and an npm tarball are different archives of the same program, so the only literal
 # both can be held to is the digest of the binary that ends up installed.
 # That is what those rows pin, and the check runs on the primary path too: an install that got its
 # bytes from the third party verifies the same digest as one that got them from the second source.
-# The mise rows pin the binary for the uv row's reason: `jdx/mise-action`, which
-# .github/actions/install-mise installs mise with, downloads one of the release's archives and
-# holds its `sha256` input to the binary it unpacked, not to that archive, and the release's bare
-# binary is the same bytes as the `mise/bin/mise` of each of its archives
-# (measured on 2026-12-07), so the binary is the one
-# literal that action's input, the copy and the worker image's `ARG MISE_SHA256` can each be held
-# to.
-# The golangci-lint, shellcheck, actionlint and conftest rows pin the release tarball, whole, and not the binary inside
-# it: mise, which .github/actions/install-mise installs them with, holds the tarball it
-# downloads to the checksum mise.lock carries for it, so the tarball is the literal the primary
-# is checked against, and the copy, which is that tarball whole, is held to the same literal.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be
@@ -269,189 +252,39 @@ tools:
     mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
     mirror_member: ""
 
-  # mise, which .github/actions/install-mise installs (.github/actions/install-jj installs jj with
-  # it), and which the worker image's tools stage installs too. The version and the digest are the
-  # `ARG MISE_VERSION` and `ARG MISE_SHA256` pair of packages/daemon/docker/worker.Dockerfile,
-  # without the tag's `v`.
-  # The digest is of the release's bare binary, which is what `primary` and `mirror_from` name and
-  # what the tools stage fetches. `jdx/mise-action` fetches an archive of the same release itself
-  # and holds the binary it unpacks to this digest; install-mise's fallback reads `primary` through
-  # ci_tools_fetch only where that action failed and left no mise, so a primary that serves the
-  # pinned bytes there is what installs mise, and only a primary that fails sends the install to
-  # the copy. The copy is that binary whole: .github/scripts/mirror-ci-tools.sh pushes
-  # it under the label it gives every whole file, a gzip tarball's, and an install fetches the copy
-  # by its digest and holds it to that digest, so the label decides nothing.
+  # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools
+  # stage installs the same way. The version and the digest are the `ARG MISE_VERSION` and
+  # `ARG MISE_SHA256` pair of packages/daemon/docker/worker.Dockerfile, without the tag's `v`.
   - name: mise
-    version: 2026.12.4
-    digest: afd33f0ecd6682a1760541af388d3b3edb005b7b225193af87221cba0bc45128
-    digest_of: the release binary mise-v2026.12.4-linux-x64, whole, which is the mise/bin/mise of each of the release's linux-x64 archives
+    version: 2026.8.12
+    digest: 0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
+    digest_of: the release tarball mise-v2026.8.12-linux-x64.tar.gz, whole
     primary_source: github-release
-    primary: https://github.com/jdx/mise/releases/download/v2026.12.4/mise-v2026.12.4-linux-x64
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/jdx/mise/releases/download/v2026.12.4/mise-v2026.12.4-linux-x64
+    mirror_from: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
     mirror_member: ""
 
-  # mise for an arm64 runner, which .github/actions/install-mise installs there. The worker image
-  # builds for linux/amd64 alone, so no ARG of its Dockerfile pins this digest: it is the one the
-  # release's own SHASUMS256.txt gives for this binary, and the version is the mise row's, which
-  # check-ci-tools.sh holds to ARG MISE_VERSION. Its two addresses and its copy are the row
-  # above's, built for aarch64.
+  # mise for an arm64 runner, which .github/actions/install-jj installs jj with there. The worker
+  # image builds for linux/amd64 alone, so no ARG of its Dockerfile pins this digest: it is the
+  # one the release's own SHASUMS256.txt gives for this tarball, and the version is the mise
+  # row's, which check-ci-tools.sh holds to ARG MISE_VERSION.
   - name: mise-aarch64
-    version: 2026.12.4
-    digest: ddf0f92897d024ee839a6c06358df6a7a2563cf04f33f7fd4d27618dfa525a46
-    digest_of: the release binary mise-v2026.12.4-linux-arm64, whole, which is the mise/bin/mise of each of the release's linux-arm64 archives
+    version: 2026.8.12
+    digest: 3ec7d4fd8ebd923794612a3cc89cb44617943845ebf0f4cea9a325dbb3756184
+    digest_of: the release tarball mise-v2026.8.12-linux-arm64.tar.gz, whole
     primary_source: github-release
-    primary: https://github.com/jdx/mise/releases/download/v2026.12.4/mise-v2026.12.4-linux-arm64
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/jdx/mise/releases/download/v2026.12.4/mise-v2026.12.4-linux-arm64
-    mirror_member: ""
-
-  # golangci-lint, which .github/actions/install-mise installs with mise for its `tools: rows`
-  # and `tools: locked`. The version is the one mise.toml and mise.lock hold, and the digest,
-  # `primary` and `mirror_from` are that lock entry's linux-x64 checksum and `url`, which
-  # check:tool-pins holds equal. mise fetches the primary itself and holds it to that
-  # checksum; install-mise reads `primary` through ci_tools_fetch only where mise's own install
-  # of the tool failed and named no checksum mismatch, so a primary that serves the pinned bytes
-  # there is what installs it, and only a primary that fails sends the install to the copy. The
-  # copy is the tarball whole: .github/scripts/mirror-ci-tools.sh pushes it under the label it
-  # gives every whole file, a gzip tarball's, and an install fetches the copy by its digest and
-  # holds it to that digest, so the label decides nothing.
-  - name: golangci-lint
-    version: 2.15.0
-    digest: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
-    digest_of: the release tarball golangci-lint-2.15.0-linux-amd64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
-    mirror_member: ""
-
-  # golangci-lint for an arm64 runner, which install-mise installs there and the lint job runs
-  # on: the row above's release, built for aarch64, held to mise.lock's linux-arm64 entry.
-  - name: golangci-lint-aarch64
-    version: 2.15.0
-    digest: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
-    digest_of: the release tarball golangci-lint-2.15.0-linux-arm64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
-    mirror_member: ""
-
-  # ShellCheck, which install-mise installs as it installs golangci-lint, and whose row answers
-  # to mise.toml and mise.lock the same way. Its release tarball is xz-compressed, and its copy,
-  # that tarball whole, carries the gzip label mirror-ci-tools.sh gives every whole file all the
-  # same: the copy is fetched by its digest and held to it, so the label decides nothing here
-  # either.
-  - name: shellcheck
-    version: 0.11.0
-    digest: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
-    digest_of: the release tarball shellcheck-v0.11.0.linux.x86_64.tar.xz, whole
-    primary_source: github-release
-    primary: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
-    mirror_member: ""
-
-  # ShellCheck for an arm64 runner: the row above's release, built for aarch64, held to
-  # mise.lock's linux-arm64 entry.
-  - name: shellcheck-aarch64
-    version: 0.11.0
-    digest: 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
-    digest_of: the release tarball shellcheck-v0.11.0.linux.aarch64.tar.xz, whole
-    primary_source: github-release
-    primary: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
-    mirror_member: ""
-
-  # actionlint, installed through mise like the tools above, from its release tarball through
-  # mise's `aqua:` backend and never built from its Go module, so its install needs no Go.
-  # check:tool-pins holds these two rows to mise.toml and the corresponding linux platform of
-  # mise.lock. Its tarball holds the actionlint binary at the tar root, as Conftest's does.
-  - name: actionlint
-    version: 1.7.12
-    digest: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-    digest_of: the release tarball actionlint_1.7.12_linux_amd64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-    mirror_member: ""
-
-  # actionlint for an arm64 runner: the same release, held to mise.lock's linux-arm64 entry.
-  - name: actionlint-aarch64
-    version: 1.7.12
-    digest: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
-    digest_of: the release tarball actionlint_1.7.12_linux_arm64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
-    mirror_member: ""
-
-  # Conftest, installed through mise like the tools above. check:tool-pins holds these
-  # two rows to mise.toml and the corresponding linux platform of mise.lock. Its tarball
-  # holds the conftest binary at the tar root, not in a wrapping directory.
-  - name: conftest
-    version: 0.71.1
-    digest: c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
-    digest_of: the release tarball conftest_0.71.1_Linux_x86_64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
-    mirror_member: ""
-
-  # Conftest for an arm64 runner: the same release, held to mise.lock's linux-arm64 entry.
-  - name: conftest-aarch64
-    version: 0.71.1
-    digest: 218c682e110ae7e826dc14a746a6f9b43eb782643dbe730b771fd305634e3f47
-    digest_of: the release tarball conftest_0.71.1_Linux_arm64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
+    mirror_from: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-arm64.tar.gz
     mirror_member: ""
 
   # jj, the fork the worker image ships, pinned by `ARG JJ_TOOL`. The version is the part of it in

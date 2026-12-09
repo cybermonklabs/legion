@@ -964,14 +964,14 @@ for row in readable:
             problems.append(
                 f"{CI_TOOLS}:{key_line(row, 'version')}: the mise row's version is {version} and "
                 f"{WORKER_DOCKERFILE} pins ARG MISE_VERSION={mise_version}, which is {wanted} "
-                f"without its leading v. .github/actions/install-mise installs the row's mise and "
+                f"without its leading v. .github/actions/install-jj installs the row's mise and "
                 f"the worker image installs the ARG's, and they are one tool."
             )
     if name == "mise" and mise_sha256 and digest != mise_sha256:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'digest')}: the mise row's digest is {digest} and "
             f"{WORKER_DOCKERFILE} pins ARG MISE_SHA256={mise_sha256}. Both check the same "
-            f"binary, so one of the two admits bytes the other refuses."
+            f"archive, so one of the two admits bytes the other refuses."
         )
     if name == "jj" and jj_tool:
         wanted = jj_tool.rpartition("@")[2]

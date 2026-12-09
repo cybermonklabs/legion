@@ -110,10 +110,7 @@ operator=$omp_home/shop
 mkdir -p "$operator"
 export XDG_STATE_HOME=$work/xdg TMUX_TMPDIR=$work/tmux
 pin=$(<"$root/.omp-pin")
-# The install of the one pin reads no root mise.toml of this checkout: the pin needs none, and
-# mise 2026.8.12, the pods' mise until their image moves, rewrites the root mise.lock on every
-# `mise install <tool>` inside the checkout (scripts/e2e/lib/install-plugin-profile.sh says how).
-mise where "$pin" >/dev/null 2>&1 || MISE_IGNORED_CONFIG_PATHS="$root/mise.toml${MISE_IGNORED_CONFIG_PATHS:+:$MISE_IGNORED_CONFIG_PATHS}" mise install "$pin" >&2
+mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 # The pinned Oh My Pi as the run's own `omp` (LEGION_OMP_PATH), so what `legion controller start`
 # prints of its invocation names the run's directory and nothing of the machine's tool layout.
 printf '#!/bin/sh\nexec %q "$@"\n' "$(mise where "$pin")/bin/omp" >"$work/bin/omp"

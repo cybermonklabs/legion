@@ -73,3 +73,4 @@ The test requires the output to equal `expected.jsonl` byte for byte.
 `go -C tools test ./moves/cmd/legion-carry -run TestSpecifiersPrintsTheFixturesResolutions -update` writes the output again.
 Read each changed line before you commit it.
 Biome does not format this directory (`biome.json`), because `expected.jsonl` holds byte offsets into these files.
+The tsc report reads neither tsconfig (`tscExcluded` in `tools/quality/internal/tools/tsc.go`), because the rows name missing and ambiguous files on purpose.

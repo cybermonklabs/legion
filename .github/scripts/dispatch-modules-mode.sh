@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# dispatch-modules-mode prints the check that mise.toml's check:golangci-boundaries task runs
-# first: `check --exact` or `check`, the arguments of `go run ./cmd/dispatch-modules` in
-# packages/envoy. The lint job prepares it before the task runs with fetching off
+# dispatch-modules-mode prints the check that the lint job's step "Dispatch reaches Envoy through
+# public packages" (.github/workflows/ci-job-lint.yaml) runs first: `check --exact` or `check`, the
+# arguments of `go run ./cmd/dispatch-modules` in packages/envoy
 # (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
 #
 # check holds the committed lint rules, the lint's package list and the baseline to what the module

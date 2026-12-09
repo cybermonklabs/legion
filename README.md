@@ -143,7 +143,7 @@ You need Bun at the version `.bun-version` pins, Go at the minimum version `go.w
 Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
 The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
-`packages/envoy`, `packages/envoy/infra` and `tools/`,
+`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
 so each resolves the same version of every module it shares with another. Its `replace` holds
 `github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
 (`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
@@ -172,6 +172,7 @@ bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or h
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
 bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 

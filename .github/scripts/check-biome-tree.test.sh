@@ -18,8 +18,8 @@
 # panics on a file symlink that points outside the project (biomejs/biome#12984,
 # .github/ci-notes/ci.md#why-biome-is-pinned). Every case but the stand-in ones also links in
 # this repository's node_modules, so it runs the Biome that bun.lock pins. No case runs the check
-# over this repository's own tree: the root mise.toml's task check:biome does, which ci.yaml's
-# lint job runs on every change.
+# over this repository's own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml,
+# "Check the whole tree with Biome"), on every change.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
 # CI runs it in ci.yaml's test job.

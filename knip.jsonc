@@ -1,4 +1,4 @@
-// Knip's rules. Each entry is a file that a runner
+// Knip's configuration for the quality report (tools/quality). Each entry is a file that a runner
 // Knip's plugins do not read starts, and its comment names that runner's file. A file nothing
 // runs gets no entry and no ignore: Knip reports it unused.
 {

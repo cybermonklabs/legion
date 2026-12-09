@@ -11,10 +11,10 @@ description: >-
   so a reader fetches one job's record by that id (docs/testing.md, "When each shell harness ran
   its cases"). Call it with `if: always()`, so a failed, timed-out or cancelled job's record is
   kept too: a cancel is the run whose times a reader most wants.
-  A job with a second pool keeps that pool's directory under `$RUNNER_TEMP/harness-pool/`,
-  and each glob's `**`, which matches zero directories or more, keeps its record too, in the
-  artifact under that directory's name, while .github/scripts/harness_case_times.py reads the
-  top-level pool.
+  A job with a second pool keeps that pool's directory under `$RUNNER_TEMP/harness-pool/` (lint's
+  quality report: `harness-pool/quality`), and each glob's `**`, which matches zero directories or
+  more, keeps its record too, in the artifact under that directory's name, while
+  .github/scripts/harness_case_times.py reads the top-level pool.
   The harnesses' own logs are left out: the record carries every line's text beside its time,
   and the wait step prints each log into the job's own log as before.
   A job that kept no file only warns (if-no-files-found: warn), because a job whose every harness

@@ -22,46 +22,23 @@ import (
 //	go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture -args --check
 var checkWebFixture = flag.Bool("check", false, "fail when the committed web display fixture is stale instead of writing it")
 
-// pmdocStartDir is the folder this test binary started in, read once while the package's
-// variables are built, before any test can move the process (t.Chdir). `go test` starts a
-// package's binary in the package's own folder. A failed read is kept rather than raised here,
-// where it would take down every test of the binary; pmdocSourceDir reports it to the test that
-// needs the folder.
-var pmdocStartDir, pmdocStartDirErr = os.Getwd()
-
-// pmdocSourceDir is this package's own folder, found without the process's current working
-// directory: a compiled test binary is run from wherever its caller stands, gen/differential.sh
-// runs it from the repository root, where a path relative to the process reaches nothing, and
-// TestTheWebFixtureFindsItsFilesFromAnyDirectory moves the process before it reads.
-//
-// Bazel records this file's workspace-relative path, which testcheckout.Runfile resolves in
-// its runfiles tree. A normal Go build records an absolute path, which that helper preserves.
-// A Go build with -trimpath records the module path instead, so without Bazel's runfiles the
-// folder is the one the binary started in (pmdocStartDir), the package's own under `go test`.
-// A trimmed binary started in another folder fails here rather than using that folder's files.
+// pmdocSourceDir is this package's own folder, found from this file's own path rather than from
+// the process's working directory: a compiled test binary is run from wherever its caller
+// stands, and gen/differential.sh runs it from the repository root, where a path relative to the
+// process reaches nothing.
 func pmdocSourceDir(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("this test binary carries no path for web_fixtures_test.go")
 	}
-	file = testcheckout.Runfile(file)
-	if filepath.IsAbs(file) {
-		return filepath.Dir(file)
-	}
-	if pmdocStartDirErr != nil {
-		t.Fatalf("this trimmed test binary carries %s rather than a path, and the folder it started in cannot be read: %v", file, pmdocStartDirErr)
-	}
-	if _, err := os.Stat(filepath.Join(pmdocStartDir, filepath.Base(file))); err != nil {
-		t.Fatalf("this trimmed test binary carries %s rather than a path, and the folder it started in is not its package's (start it there, as go test does): %v", file, err)
-	}
-	return pmdocStartDir
+	return filepath.Dir(testcheckout.Runfile(file))
 }
 
 // webFixturePath is where the fixture lands: inside the web app, beside the tests that import
 // it, so a unit test of a view reads a tree this package made rather than one the browser's own
 // parser made of the same text. It is anchored to this package's folder (pmdocSourceDir), so the
-// binary writes and reads the one file wherever the process stands when it does.
+// binary writes and reads the one file wherever it is run from.
 func webFixturePath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(pmdocSourceDir(t),
@@ -244,7 +221,7 @@ const webOpenerInACodeSpan = "Write `<!--` to open a " + webSnippetStart + "comm
 // panicked in init and took down every test of the binary.
 //
 // The corpus is read from this package's own folder (pmdocSourceDir) rather than through the
-// process's working directory, so the binary finds it wherever the process stands when it reads.
+// process's working directory, so the binary finds it wherever it is run from.
 func markedSurfacesFixture(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(pmdocSourceDir(t), "testdata", "fixtures.json"))
@@ -338,11 +315,10 @@ func TestWebDisplayFixture(t *testing.T) {
 // TestTheWebFixtureFindsItsFilesFromAnyDirectory runs the two reads of this file with the
 // process standing somewhere else, which is how the compiled test binary is run: `go test` runs
 // a binary in the package's own folder, and gen/differential.sh runs the one it builds from the
-// repository root. Both paths are anchored to this package's folder as pmdocSourceDir finds it,
-// from this source file's path or, in a trimmed build, from the folder the binary started in, so
-// neither depends on where the process stands when it reads; before that the corpus read ran
-// while the package's variables were built and panicked in init, which failed every test of the
-// binary rather than this one.
+// repository root. Both paths are anchored to this source file (pmdocSourceDir), so neither
+// depends on where the process stands; before that the corpus read ran while the package's
+// variables were built and panicked in init, which failed every test of the binary rather than
+// this one.
 func TestTheWebFixtureFindsItsFilesFromAnyDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if marked := markedSurfacesFixture(t); !strings.Contains(marked, webSnippetStart) {

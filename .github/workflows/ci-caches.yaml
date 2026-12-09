@@ -131,7 +131,7 @@ jobs:
           KEY: ${{ steps.go-daemon.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-notices: lint's notices and boundary checks, on lint's runner and Go.
+  # go-notices: lint's notices step, on lint's runner, its key naming the architecture first.
   # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
   notices:
     if: (inputs.only || 'all') == 'all'
@@ -176,20 +176,6 @@ jobs:
       # warmed here too.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
-
-      # Warm the packages golangci-lint loads, with lint's default CGO_ENABLED; the other
-      # release builds leave only a partly warm cache for that load.
-      # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
-      - name: Build what the Dispatch boundary check loads
-        working-directory: packages/envoy
-        run: |
-          patterns=$(go run ./cmd/dispatch-modules patterns)
-          [ -n "$patterns" ] || { echo "::error::dispatch-modules patterns printed no package to build"; exit 1; }
-          # shellcheck disable=SC2086 # patterns prints a whitespace-separated package list
-          go build $patterns ./cmd/dispatch-modules
-          # Keep these extra real imports in sync with the generated proof rows:
-          # `packages/envoy/cmd/dispatch-modules/prove_rows.go#namedRows`.
-          GOWORK=off go build ./internal/cipher/oauthwire ./internal/explaintest
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-notices-working-set"

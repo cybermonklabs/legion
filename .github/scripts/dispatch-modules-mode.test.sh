@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-modules-mode.sh`: the check that mise.toml's check:golangci-boundaries
-# task runs first, `check --exact` or `check`, for each event and each kind of change.
+# Tests for `dispatch-modules-mode.sh`: the check that the lint job's step "Dispatch reaches Envoy
+# through public packages" runs first, `check --exact` or `check`, for each event and each kind of
+# change.
 #
 # The fixture origin's main: a root that holds the two outputs (packages/envoy/.golangci-boundaries.yml,
 # with two generated rules between its markers, and packages/envoy/internal/dispatch/tables/lint-packages.txt)

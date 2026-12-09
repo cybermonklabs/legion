@@ -1,4 +1,5 @@
-# ryl's YAML rules, from its `default` preset. Each change from that preset says why.
+# ryl's configuration for the quality report (tools/quality): yamllint's rules, in Rust, from
+# ryl's `default` preset. Each change from that preset says why.
 [files]
 yaml = ["*.yaml", "*.yml"]
 

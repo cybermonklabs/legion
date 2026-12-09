@@ -3,7 +3,7 @@
     {
       "name": "no-circular",
       "severity": "error",
-      "comment": "A cycle: each module of it loads the others first.",
+      "comment": "A cycle: each module of it loads the others first. The quality report counts each cycle once.",
       "from": {},
       "to": { "circular": true }
     }

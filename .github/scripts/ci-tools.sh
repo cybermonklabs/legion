@@ -449,9 +449,9 @@ PY
 
 # ci_tools_source_name <row> <primary|second>: the one word that source of that row is named by,
 # which is the word its log line and its refusal say.
-# It is what .github/actions/install-jj, .github/actions/install-mise and .github/actions/setup-bun
-# read their source words from, so no action holds a source word of its own and a row that moves
-# to another second source moves every sentence about it with one edit.
+# It is what .github/actions/install-jj and .github/actions/setup-bun read their two source words
+# from, so no action holds a source word of its own and a row that moves to another second source
+# moves every sentence about it with one edit.
 #
 # `second` is the row's own `second_source` and `primary` is its own `primary_source`, and a
 # word ci_tools__source_fetch below reads no source of that side with is refused rather than
@@ -609,12 +609,7 @@ ci_tools__tempfile() {
 # eight negative controls each drive two ladders, because their primary meets the fault and
 # their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
 # installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, which carry mise's own 10 s: mise 2026.8.12 resolved jj over api.github.com,
-# which the fault holds). So 126 s is two ladders and not one. At mise 2026.12.4 that resolve reads
-# mise-versions.jdx.dev, which the fault does not hold, and an install-jj that meets the fault
-# with no mise in place carries `jdx/mise-action`'s own attempts at github.com instead, which
-# .github/actions/install-mise makes before its fallback reaches this function and which no
-# ladder of this file bounds.
+# and 72 s for jj, which carry mise's own 10 s). So 126 s is two ladders and not one.
 # The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
 # through this function: its negative control drives one ladder, against the dead port, after
 # that action's own failed download, and measured 104 s, while its head install and its
